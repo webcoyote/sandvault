@@ -46,6 +46,8 @@ check_real_git_config() {
 
 # shellcheck source=../helpers/sv-identity.sh
 source "$SCRIPT_DIR/../helpers/sv-identity.sh"
+# shellcheck source=../helpers/sv-ownable.sh
+source "$SCRIPT_DIR/../helpers/sv-ownable.sh"
 HOST_HOME="$(dscl . -read "/Users/$HOST_USER" NFSHomeDirectory | cut -d' ' -f2)"
 SANDVAULT_USER="sandvault-$HOST_USER$SV_SUFFIX"
 SANDVAULT_HOME="/Users/$SANDVAULT_USER"
@@ -1385,6 +1387,44 @@ STUB
         fi
     }
     queue_test test_fix_permissions_overrides
+
+    # What the root ownership passes select (helpers/sv-ownable.sh), run as
+    # this user on a throwaway tree: every directory, nested or empty, and
+    # every file with one link; never a link, nor a file with a second name.
+    # A directory's link count is never 1, so `! -type l -links 1` alone
+    # skipped them all and left the sandbox's directories the sandbox's.
+    test_ownable_selects_directories_and_single_link_files() {
+        local dir got want
+        dir="$(/usr/bin/mktemp -d)"
+        /bin/mkdir -p "$dir/repo/.git/hooks" "$dir/empty"
+        echo x > "$dir/repo/file"
+        echo y > "$dir/outside"
+        /bin/ln "$dir/outside" "$dir/repo/hard"
+        /bin/ln -s /etc/passwd "$dir/repo/link"
+        /bin/ln -s "$dir/empty" "$dir/repo/dirlink"
+        got="$(/usr/bin/find "$dir/repo" "$dir/empty" "${SV_OWNABLE[@]}" -print \
+            | /usr/bin/sed "s|^$dir/||" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+        want="empty repo repo/.git repo/.git/hooks repo/file "
+        /bin/rm -rf "$dir"
+        if [[ "$got" == "$want" ]]; then
+            pass "ownership passes select directories and single-link files only"
+        else
+            fail "ownership passes select directories and single-link files only" "$want" "$got"
+        fi
+    }
+    queue_test test_ownable_selects_directories_and_single_link_files
+
+    # Every root ownership pass in sv uses that selection.
+    test_every_chown_pass_uses_ownable() {
+        local stray
+        stray="$(/usr/bin/grep -n 'find .*-links 1.*chown\|find .*! -type l -links 1 *\\$' "$SCRIPT_DIR/../sv" || true)"
+        if [[ -z "$stray" && "$(/usr/bin/grep -c 'SV_OWNABLE\[@\]}" .*chown\|SV_OWNABLE\[@\]}" \\$' "$SCRIPT_DIR/../sv")" -ge 3 ]]; then
+            pass "every root chown pass in sv uses SV_OWNABLE"
+        else
+            fail "every root chown pass in sv uses SV_OWNABLE" "no stray -links 1 chown pass" "$stray"
+        fi
+    }
+    queue_test test_every_chown_pass_uses_ownable
 
     # Test that --fix-permissions rejects non-build commands
     test_fix_permissions_rejects_non_build() {
