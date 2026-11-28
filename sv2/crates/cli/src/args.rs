@@ -8,6 +8,7 @@
 //!                                    --chrome, --lightpanda, --ios
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
 //! sv2 repair PATH | doctor
+//! sv2 migrate [PROFILE] [--from PATH] [--dry-run]
 //! sv2 agent new NAME [--from AGENT]
 //! sv2 deploy-key [--profile NAME] OWNER/REPO [--write]
 //! sv2 gh-token [--profile NAME] [--owner NAME] [--days N] [--no-browser]
@@ -37,6 +38,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "profile",
     "run",
     "repair",
+    "migrate",
     "doctor",
     "deploy-key",
     "gh-token",
@@ -70,6 +72,8 @@ pub enum Cmd {
         args: Vec<OsString>,
     },
     Repair(OsString),
+    /// Move a sandvault 1 workspace into a profile.
+    Migrate(crate::migrate::Request),
     Doctor,
     /// Make a deploy key for a repository in a profile's sandbox.
     DeployKey {
@@ -252,6 +256,34 @@ fn take_profile(rest: &[OsString]) -> Result<(String, Vec<String>), String> {
     Ok((profile, words))
 }
 
+fn parse_migrate(rest: &[OsString]) -> Result<Cmd, String> {
+    const USAGE: &str = "usage: sv2 migrate [PROFILE] [--from PATH] [--dry-run]";
+    let mut profile = None;
+    let mut from = None;
+    let mut dry_run = false;
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        match arg.to_str() {
+            Some("--dry-run") => dry_run = true,
+            Some("--from") => from = Some(it.next().ok_or("--from needs a path")?.clone()),
+            Some(a) if a.starts_with('-') => return Err(format!("unknown option '{a}'; {USAGE}")),
+            _ if profile.is_some() => return Err(USAGE.to_string()),
+            _ => profile = Some(utf8(arg, "profile name")?),
+        }
+    }
+    if let Some(p) = profile.as_deref().filter(|p| !valid_profile(p)) {
+        return Err(format!(
+            "invalid profile name '{p}': use 1-16 characters from a-z and 0-9"
+        ));
+    }
+    Ok(Cmd::Migrate(crate::migrate::Request {
+        explicit: profile.is_some(),
+        profile: profile.unwrap_or_else(|| DEFAULT_PROFILE.to_string()),
+        from,
+        dry_run,
+    }))
+}
+
 fn parse_deploy_key(rest: &[OsString]) -> Result<Cmd, String> {
     const USAGE: &str = "usage: sv2 deploy-key [--profile NAME] OWNER/REPO [--write]";
     let (profile, words) = take_profile(rest)?;
@@ -363,6 +395,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
             [path] => Ok(Cmd::Repair(path.clone())),
             _ => Err("usage: sv2 repair PATH".to_string()),
         },
+        "migrate" => parse_migrate(rest),
         "doctor" => none(rest, "sv2 doctor").map(|()| Cmd::Doctor),
         "deploy-key" => parse_deploy_key(rest),
         "gh-token" => parse_gh_token(rest),
@@ -501,6 +534,34 @@ mod tests {
             &["agent", "new", "a", "--from"][..],
             &["agent", "new", "a", "--from", "b", "c"][..],
             &["agent", "new", "--from", "b", "a"][..],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn migrate() {
+        let m = |profile: &str, explicit: bool, from: Option<&str>, dry_run: bool| {
+            Ok(Cmd::Migrate(crate::migrate::Request {
+                profile: profile.into(),
+                explicit,
+                from: from.map(OsString::from),
+                dry_run,
+            }))
+        };
+        assert_eq!(p(&["migrate"]), m("default", false, None, false));
+        assert_eq!(p(&["migrate", "work"]), m("work", true, None, false));
+        assert_eq!(p(&["migrate", "default"]), m("default", true, None, false));
+        assert_eq!(
+            p(&["migrate", "--dry-run", "x", "--from", "/a b"]),
+            m("x", true, Some("/a b"), true)
+        );
+        assert_eq!(p(&["mi", "--dry-run"]), m("default", false, None, true));
+        for bad in [
+            &["migrate", "a", "b"][..],
+            &["migrate", "--from"],
+            &["migrate", "Work"],
+            &["migrate", "--force"],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }

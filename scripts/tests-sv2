@@ -43,7 +43,7 @@ main() {
     # agents' scripts run inside the sandbox too.
     if command -v shellcheck >/dev/null; then
         step "shellcheck: the guest scripts and the test scripts"
-        shellcheck guest/launch.sh guest/deploy-key.sh guest/git-ssh.sh agents/*/*.sh tests/profile-probes.sh tests/integration tests/root-checks tests/mutation-checks
+        shellcheck guest/launch.sh guest/deploy-key.sh guest/git-ssh.sh guest/migrate-fix.sh agents/*/*.sh tests/profile-probes.sh tests/integration tests/root-checks tests/mutation-checks
     else
         echo >&2 "sv2 tests: shellcheck not found; the guest scripts were NOT LINTED"
         [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || exit 1

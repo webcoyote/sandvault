@@ -59,6 +59,13 @@ use sv2_common::{account_name, valid_host_user, valid_profile, WORKSPACE_ROOT};
 /// each level holds a descriptor open.
 const MAX_DEPTH: usize = 64;
 
+/// Why a file with more than one name is skipped. `sv2 migrate` tells the
+/// user what to do about it.
+pub(crate) const HARD_LINKED: &str =
+    "it has more than one hard link, so it may also exist outside the workspace";
+/// The start of why an entry of another account is skipped.
+pub(crate) const OTHER_ACCOUNT: &str = "it belongs to another account";
+
 const ACL_HEADER: &str = "!#acl 1";
 /// `ACL_TYPE_EXTENDED` from `<sys/acl.h>`.
 const ACL_TYPE_EXTENDED: c_int = 0x100;
@@ -373,11 +380,11 @@ pub enum What {
     OwnershipOnly,
 }
 
-fn cstr(name: &OsStr) -> Result<CString, String> {
+pub(crate) fn cstr(name: &OsStr) -> Result<CString, String> {
     CString::new(name.as_bytes()).map_err(|_| "name contains a NUL byte".to_string())
 }
 
-fn fstat(fd: RawFd) -> io::Result<libc::stat> {
+pub(crate) fn fstat(fd: RawFd) -> io::Result<libc::stat> {
     // SAFETY: `st` is a valid out-pointer; it is read only on success.
     unsafe {
         let mut st: libc::stat = std::mem::zeroed();
@@ -389,7 +396,7 @@ fn fstat(fd: RawFd) -> io::Result<libc::stat> {
     }
 }
 
-fn lstat_at(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
+pub(crate) fn lstat_at(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
     // SAFETY: `name` is NUL-terminated and `st` a valid out-pointer.
     unsafe {
         let mut st: libc::stat = std::mem::zeroed();
@@ -403,7 +410,7 @@ fn lstat_at(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
 
 /// Open `name` in `dir` without following a link in the last component.
 /// `O_NONBLOCK` so that a FIFO planted under the name returns at once.
-fn open_at(dir: RawFd, name: &CStr, directory: bool) -> io::Result<OwnedFd> {
+pub(crate) fn open_at(dir: RawFd, name: &CStr, directory: bool) -> io::Result<OwnedFd> {
     let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
     if directory {
         flags |= libc::O_DIRECTORY;
@@ -426,7 +433,7 @@ fn open_dir_path(path: &str) -> io::Result<OwnedFd> {
 }
 
 /// The names in an open directory, without `.` and `..`.
-fn list(dir: RawFd) -> io::Result<Vec<CString>> {
+pub(crate) fn list(dir: RawFd) -> io::Result<Vec<CString>> {
     // SAFETY: fdopendir takes ownership of the duplicate, which closedir
     // releases. Each d_name is a NUL-terminated string valid until the next
     // readdir, and is copied before that.
@@ -465,7 +472,7 @@ fn account_exists(uid: u32) -> bool {
     unsafe { !libc::getpwuid(uid).is_null() }
 }
 
-fn uid_of(account: &str) -> Option<u32> {
+pub(crate) fn uid_of(account: &str) -> Option<u32> {
     let c = CString::new(account).ok()?;
     // SAFETY: `c` is NUL-terminated; the result is read before any other
     // passwd call.
@@ -524,14 +531,11 @@ impl Walk {
             return self.skip(path, "it is on another volume");
         }
         if !is_dir && st.st_nlink > 1 {
-            return self.skip(
-                path,
-                "it has more than one hard link, so it may also exist outside the workspace",
-            );
+            return self.skip(path, HARD_LINKED);
         }
         let owner = st.st_uid;
         if owner != self.host_uid && Some(owner) != self.sandbox_uid && account_exists(owner) {
-            return self.skip(path, format!("it belongs to another account (UID {owner})"));
+            return self.skip(path, format!("{OTHER_ACCOUNT} (UID {owner})"));
         }
 
         let mut changed = false;
@@ -695,7 +699,11 @@ pub fn repair_in(
 /// Open `<WORKSPACE_ROOT>/<user>/<profile>`. The two directories above the
 /// workspace must be root's and not writable by anyone else: then nobody but
 /// root can have put a different directory under the workspace's name.
-fn open_workspace(host_user: &str, host_uid: u32, profile: &str) -> Result<OwnedFd, String> {
+pub(crate) fn open_workspace(
+    host_user: &str,
+    host_uid: u32,
+    profile: &str,
+) -> Result<OwnedFd, String> {
     let root_only = |fd: &OwnedFd, path: &str| -> Result<(), String> {
         let st = fstat(fd.as_raw_fd()).map_err(|e| format!("{path}: {e}"))?;
         if st.st_uid != 0 || st.st_mode & 0o022 != 0 {
@@ -725,7 +733,7 @@ fn open_workspace(host_user: &str, host_uid: u32, profile: &str) -> Result<Owned
     Ok(ws)
 }
 
-fn current_user() -> Result<(u32, String), String> {
+pub(crate) fn current_user() -> Result<(u32, String), String> {
     // SAFETY: getuid cannot fail. getpwuid returns NULL or a pointer to
     // static storage, which is copied before any other passwd call.
     unsafe {
@@ -770,7 +778,7 @@ fn hand_back(host_user: &str, profile: &str, sandbox_uid: u32) {
 
 /// `repair_in`, and once more after the sandbox account has handed back
 /// whatever the first walk found closed.
-fn repair_with_hand_back(
+pub(crate) fn repair_with_hand_back(
     root: &OwnedFd,
     root_path: &Path,
     rel: &[OsString],
@@ -830,7 +838,7 @@ pub fn run(arg: &OsStr) -> Result<bool, String> {
 
 /// Names below the workspace are the sandbox's to choose: {:?} keeps control
 /// characters out of the terminal.
-fn report_skipped(stats: &Stats) {
+pub(crate) fn report_skipped(stats: &Stats) {
     for (path, why) in &stats.skipped {
         eprintln!("sv2: skipped {path:?}: {why}");
     }

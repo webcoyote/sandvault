@@ -1,10 +1,11 @@
 ---
 id: TASK-0031
 title: 'sv2: migrate a profile from sv (v1) to sv2'
-status: To Do
+status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28T20:54:44Z'
+updated_date: '2026-11-28T21:25:05Z'
 labels:
   - sv2
 dependencies: []

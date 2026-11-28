@@ -2,14 +2,17 @@
 //!
 //! Runs as the host user and never as root. Everything privileged goes
 //! through `sv2-helper` under sudo. `sv2` itself does not open, read, or
-//! write anything inside a workspace or a sandbox home, with one exception:
-//! `sv2 repair` (see `repair.rs`).
+//! write anything inside a workspace or a sandbox home, with two
+//! exceptions: `sv2 repair` (see `repair.rs`), and the renames of
+//! `sv2 migrate` (see `migrate.rs`).
 
 mod agent;
 mod args;
 mod credentials;
 mod doctor;
 mod home;
+mod identity;
+mod migrate;
 mod repair;
 mod shell;
 
@@ -45,6 +48,7 @@ Usage:
   sv2 agent new NAME [--from AGENT]     write your own agent definition
   sv2 doctor                            report problems and how to fix them
   sv2 repair PATH                       fix access to files in a workspace
+  sv2 migrate [PROFILE] [--from PATH]   move a sandvault 1 workspace into sv2
 
 Options (before AGENT):
   -p, --profile NAME                    profile to use (default: default)
@@ -654,6 +658,10 @@ fn run(
     if let Some(def) = &def {
         env.extend(def.env_pairs());
     }
+    // The user's git identity, for a sandbox home with no git
+    // configuration; the launcher decides, and takes it out of the
+    // environment.
+    env.extend(identity::seed_env(agent::brew_prefix()).map(OsString::from));
     let launch = |kind: &shell::Kind, args: &[OsString]| {
         // The browser and the simulator are for the session itself, not
         // for the one before it that unpacks the user's configuration:
@@ -813,6 +821,7 @@ fn main() -> ExitCode {
             Ok(false) => ExitCode::FAILURE,
             Err(e) => fail(&e),
         },
+        Cmd::Migrate(req) => migrate::run(&req),
         Cmd::AgentNew { name, from } => agent_new(&sources, &name, from.as_deref()),
         Cmd::Doctor => doctor::run(&sources),
         Cmd::DeployKey {
@@ -1005,7 +1014,7 @@ mod tests {
             assert!(line.len() <= 80, "wider than 80 columns: {line}");
         }
         let commands: Vec<&str> = text.lines().filter(|l| l.starts_with("  sv2 ")).collect();
-        assert_eq!(commands.len(), 10, "{commands:#?}");
+        assert_eq!(commands.len(), 11, "{commands:#?}");
         // Every command is there, once.
         for name in args::SUBCOMMANDS.iter().filter(|n| **n != "help") {
             let mentions = commands
@@ -1015,7 +1024,7 @@ mod tests {
             assert_eq!(mentions, 1, "{name}");
         }
         assert!(
-            text.lines().count() <= 24,
+            text.lines().count() <= 25,
             "the help has grown: {} lines",
             text.lines().count()
         );

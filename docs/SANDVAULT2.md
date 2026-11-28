@@ -34,9 +34,10 @@ So v2 starts from this rule:
 The rule binds sandvault's own code (`sv2` and the helper), not the person:
 the host user still edits files in the workspace by hand.
 
-There is one stated exception: `sv2 repair` (see "Workspace permissions").
-A second, an iOS bridge on the host, was designed, built and taken out
-again on 2026-11-27 (see "iOS bridge").
+There are two stated exceptions: `sv2 repair` (see "Workspace
+permissions") and the renames of `sv2 migrate` (see "Migration from
+sandvault 1"). A third, an iOS bridge on the host, was designed, built and
+taken out again on 2026-11-27 (see "iOS bridge").
 
 Of the 19 findings in the security review, about 12 no longer have a code
 path under this rule and the feature removals below.
@@ -354,6 +355,7 @@ sv2 policy remove NAME
 sv2 run [OPTIONS] NAME [ARGS...]
 sv2 [OPTIONS] NAME [ARGS...]      # shorthand for sv2 run
 sv2 repair PATH
+sv2 migrate [PROFILE] [--from PATH] [--dry-run]
 sv2 doctor
 sv2 agent new NAME [--from AGENT]
 sv2 deploy-key [--profile NAME] OWNER/REPO [--write]
@@ -554,6 +556,93 @@ sandbox.
 `sv-gh-token` carries over. It already follows the rule: the token is sent on
 stdin to a script running as the sandbox user, and the host writes nothing
 into the workspace.
+
+## Migration from sandvault 1
+
+**Decided (2026-11-28):** `sv2 migrate [PROFILE] [--from PATH] [--dry-run]`
+moves a sandvault 1 workspace into an sv2 profile, in
+`crates/cli/src/migrate.rs`. README-SV2.md, "Moving from sv", has the steps
+for the user; this is why the steps are what they are.
+
+- *Names.* sandvault 1's default workspace is `/Users/Shared/sv-USER` and
+  goes to sv2's `default`; `/Users/Shared/sv-USER-P` goes to `P`. Profile
+  names follow the same rule in both. A sandvault 1 profile itself named
+  `default` would land on the same sv2 profile as the default workspace, so
+  it needs the sv2 profile named on the command line.
+- *Preparation is sandvault 1's.* `scripts/kill-sandvault` and
+  `sv --fix-permissions` leave the files the host user's (but for those with
+  a second hard link) and stop the v1 sandbox. sv2 does no root pass over
+  them: sandvault 1 stays installed, so the way back stays open. sv2 refuses
+  while a process of the matching sandvault 1 account runs (`pgrep -U`).
+- *Moved, never copied.* A real workspace holds about a million files. The
+  source must be on the volume of `/Users/sv2`. Each top-level entry is
+  renamed with `renameatx_np(RENAME_EXCL)` between two directories held open;
+  a name the workspace has is skipped, and a link moves as a link.
+  `_sandvault`, `SANDVAULT-README.md`, `user`, `_tests` and `tmp.XXXXXXXXXX`
+  directories are left.
+- *The source.* `/Users/Shared` is writable by everybody, so a directory of
+  the expected name could be anybody's: the source is opened without
+  following a link at its last component and must be the host user's. It
+  may not be in `/Users/sv2`, or be the host user's home or hold it, which
+  is decided by device and inode (a disk that ignores case spells a path
+  many ways). It must hold `_sandvault` or `SANDVAULT-README.md`, which
+  sandvault 1 makes in every workspace, so that `--from ~/Documents` moves
+  nothing.
+- *Why the renames are within the rule.* They are host operations in two
+  sandbox-writable directories, the second exception after `sv2 repair`, and
+  are held to §1 the same way: no file in either is opened, only names at
+  the top of directories held by descriptor are renamed, nothing is
+  replaced, and nothing is followed. The sandvault 1 sandbox is stopped, and
+  the sv2 sandbox cannot plant anything at a name that is about to be used:
+  `RENAME_EXCL` fails instead. What moves is the host user's own files, from
+  one place of theirs to another.
+- *Afterwards.* The whole workspace is repaired as `sv2 repair` repairs it,
+  with the hand-back. Moved files keep the group of the sandvault 1 account
+  and its ACL entries until then; the sandvault 1 account cannot reach them
+  in the meantime, because the workspace directory is mode 0700 with entries
+  for the sv2 account and the host user only. Entries the repair skips are
+  reported with what to do.
+- *`safe.directory` and entries of another account.* The session marks the
+  whole workspace safe, so git in it does not tell apart a repository whose
+  directories belong to another account, such as sandvault 1's. After
+  `sv --fix-permissions` only files with a second hard link can still
+  belong to it, and git judges a repository by its directories, which the
+  host user then owns, as it owns everything else the sandbox is meant to
+  work on. What sandvault 1's sandbox wrote into a repository is moved in
+  as content, like a cloned repository's, and the sv2 agent runs it as it
+  runs any build. Not measured: whether a hard-linked file owned by the
+  sandvault 1 account can matter to git.
+- *Repositories, from the sandbox's side.* Linked worktrees record absolute
+  paths, and `sv-clone` set `core.sshCommand` to a key in `_sandvault`. Both
+  are fixed by the sandbox account in a session (`guest/migrate-fix.sh`):
+  `git worktree repair` in the main worktree given each linked one's new
+  path, and `git config --unset core.sshCommand` where the value names
+  `OLD/_sandvault/`. The script prints the remote of each repository it
+  changed; that is sandbox data, so `sv2` turns only a GitHub URL whose
+  name `sv2 deploy-key` accepts into a suggested command, says where the
+  list comes from, and never suggests `--write`.
+- *`user/`.* The default workspace's `user/` is copied into
+  `~/.config/sandvault2/home`. sandvault 1's sandbox could write it, and the
+  overlay goes to every profile with links followed, so only regular files
+  with one link and directories are copied, each opened without following
+  links and checked on its descriptor; `.git` is not, since in every sandbox
+  home it would make the home a work tree; files over 16 MB and names the
+  overlay cannot hold (not UTF-8, a tab, a newline) are left out; nothing in
+  the overlay is replaced, and a symbolic link in the overlay is not
+  followed (one to `~/.ssh` would have new files written there); set-ID
+  bits and write for others are dropped.
+  sandvault 1's other exclusions (`configure`, zsh startup files) are not
+  carried over. Another profile's `user/` is compared and not copied: sv2
+  has one overlay for all profiles.
+- *Interrupted runs.* A marker in `~/.local/state/sandvault2/migrate/P` is
+  written before the first rename and removed after the session's fixes, so
+  a second run finishes the repair and the fixes; after a run that finished
+  it moves nothing.
+- *Not carried over:* agent logins (each account's Keychain), sandvault 1
+  deploy keys (`sv2 deploy-key` makes new ones), and the sandvault 1
+  sandbox home, which host code may not read (TASK-0031.07).
+- *The way back* is documentation only: `profile remove`, `mv`, and
+  `sv --fix-permissions`.
 
 ## iOS bridge
 
@@ -1042,11 +1131,33 @@ Decisions this milestone made:
     a command in a login zsh's environment. ARGS stay positional parameters
     from `sv2` to the program and are never parsed as shell text.
   - *Startup files.* A login zsh runs `/etc/zprofile`, whose `path_helper`
-    puts the system directories first again, so the order has to be restored
-    from a file zsh reads later. The launcher writes `~/.zprofile` (Homebrew
-    and the bin directories) and an empty `~/.zshrc`, each only when nothing
-    has that name. From then on the file is the user's: `sv2` never rewrites
-    it, so a later change to the text does not reach an existing home.
+    puts the system directories first again, and then the user's
+    `~/.zprofile`. **Changed (2026-11-28):** the launcher no longer writes a
+    `~/.zprofile` to restore the order, which a `.zprofile` of the user's
+    replaced. It restores it itself, as the first thing of the `-c` string
+    of the login zsh (`zsh -lc '<fix>; exec -- "$@"'`). An interactive shell
+    is `zsh -lc '<fix>; exec /bin/zsh'`: a second zsh that is not a login
+    shell, so `path_helper` does not run again. In it `[[ -o login ]]` is
+    false, and aliases and functions from `.zprofile` are gone (its exports
+    are not). Pointing `ZDOTDIR` at startup files of sv2's own was rejected:
+    it breaks configurations that use `${ZDOTDIR:-$HOME}` and moves the
+    default `HISTFILE`. A `.zprofile` an earlier launcher wrote is left
+    alone and does no harm. The launcher still writes an empty `~/.zshrc`
+    when nothing has that name, and exports `HOMEBREW_PREFIX`,
+    `HOMEBREW_CELLAR` and `HOMEBREW_REPOSITORY`, which `brew shellenv` in
+    the old file set.
+  - *git (2026-11-28).* `safe.directory` is the profile's workspace and
+    everything below it, in the environment (`GIT_CONFIG_COUNT`, measured
+    with git 2.56 and Apple's 2.54: honoured, the `/*` form covers nested
+    repositories and not siblings; the form needs git 2.46 or later). The
+    entries are added after any `GIT_CONFIG_*` an agent's definition sets. A sandbox home with neither `~/.gitconfig` nor
+    `~/.config/git/config` gets a `~/.gitconfig` with the host user's
+    global `user.name` and `user.email`, which `sv2` reads with
+    `git config --global --includes` from `/` and quotes itself; a value with
+    a control character is dropped. The text goes to the launcher in
+    `SV2_SEED_GITCONFIG`, which it unsets, and is written as any seeded file
+    is. Not in the `unpack` session, so a `.gitconfig` of the overlay comes
+    first.
 - **Holding the lock (2026-11-25).** The registry lock is shared by every
   user, and the caller controls a good deal about the helper that holds it.
   Three things keep one caller from making everyone else wait:
@@ -1376,9 +1487,9 @@ Decisions this milestone made:
   - *Failure.* A copy that fails is reported and the session starts; the
     next session tries again. `deploy-key` and `gh-token` sessions do not
     copy.
-  - *A `.zprofile` of the user's own replaces the one the launcher wrote*,
-    which puts Homebrew and the account's bin directories ahead of the
-    system's in a login shell. An agent is still started by its full path.
+  - *A `.zprofile` of the user's own* no longer changes the order of `PATH`
+    (see *Startup files* above). An agent is started by its full path in
+    any case.
   - *`SV2_NO_HOME_COPY`*, set to anything in `sv2`'s environment, copies
     nothing. The integration suite and root-checks set it. Without it the
     suite's throwaway profile was given the configuration of whoever ran

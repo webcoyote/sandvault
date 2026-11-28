@@ -329,7 +329,7 @@ mod tests {
         // The limit was 16 KB until the simulator of --ios (2026-11-27).
         // It is a tripwire against growth nobody notices, not a bound of
         // the system's, which takes about a megabyte.
-        assert!(LAUNCHER.len() < 20 * 1024, "the launcher has grown large");
+        assert!(LAUNCHER.len() < 24 * 1024, "the launcher has grown large");
     }
 
     /// A scratch home and starting directory for running the real launcher
@@ -476,31 +476,158 @@ mod tests {
     }
 
     #[test]
-    fn startup_files_are_written_once_and_then_left_alone() {
+    fn a_zshrc_is_written_once_and_no_zprofile() {
         let s = Scratch::new("seed");
-        let zprofile = s.home.join(".zprofile");
         let zshrc = s.home.join(".zshrc");
-
         s.stdout(&["/usr/bin/true"]);
-        let seeded = std::fs::read_to_string(&zprofile).unwrap();
-        assert!(seeded.contains("Written once by sandvault2"), "{seeded}");
         assert_eq!(std::fs::read_to_string(&zshrc).unwrap(), "");
+        assert!(!s.home.join(".zprofile").exists());
 
-        // The user's own versions: a file with other content, and a link
-        // that points nowhere. Neither is replaced, and the first is read.
-        std::fs::write(&zprofile, "export SV2_TEST_MARK=mine\n").unwrap();
+        // The user's own: a link that points nowhere is not replaced.
         std::fs::remove_file(&zshrc).unwrap();
         std::os::unix::fs::symlink(s.root.join("nowhere"), &zshrc).unwrap();
-        assert_eq!(
-            s.stdout(&["/bin/sh", "-c", "printf %s \"$SV2_TEST_MARK\""]),
-            "mine"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&zprofile).unwrap(),
-            "export SV2_TEST_MARK=mine\n"
-        );
+        s.stdout(&["/usr/bin/true"]);
         assert!(zshrc.symlink_metadata().unwrap().file_type().is_symlink());
         assert!(!s.root.join("nowhere").exists());
+    }
+
+    /// The order of PATH is put back after ~/.zprofile, for a command and
+    /// for the shell: one that resets PATH changes nothing, still runs once,
+    /// and what it exports arrives.
+    #[test]
+    fn a_zprofile_that_resets_path_does_not_change_its_order() {
+        use std::io::Write;
+        let s = Scratch::new("zprofile");
+        std::fs::write(
+            s.home.join(".zprofile"),
+            "export PATH=/usr/bin:/bin\nexport SV2_TEST_MARK=\"mine$SV2_TEST_MARK\"\n",
+        )
+        .unwrap();
+        let home = s.home.to_str().unwrap();
+        let lead = format!("{home}/.local/bin:{home}/bin:");
+        let out = s.stdout(&[
+            "/bin/sh",
+            "-c",
+            "printf '%s %s' \"$SV2_TEST_MARK\" \"$PATH\"",
+        ]);
+        assert!(out.starts_with(&format!("mine {lead}")), "{out}");
+
+        let v = argv(&[], s.dir.as_os_str(), &Kind::Shell, &[]);
+        let mut child = s
+            .command(&v)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"printf '%s %s' \"$SV2_TEST_MARK\" \"$PATH\"\n")
+            .unwrap();
+        let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        assert!(out.starts_with(&format!("mine {lead}")), "{out}");
+        for brew in ["/opt/homebrew", "/usr/local"] {
+            if Path::new(brew).join("bin/brew").exists() {
+                let want = format!("{lead}{brew}/bin:{brew}/sbin:");
+                assert!(out.contains(&want), "{out}");
+                break;
+            }
+        }
+    }
+
+    /// The host user's identity becomes ~/.gitconfig once, when the home
+    /// has no git configuration, and is not left in the environment.
+    #[test]
+    fn the_git_identity_is_written_only_where_there_is_none() {
+        let s = Scratch::new("gitconfig");
+        let gitconfig = s.home.join(".gitconfig");
+        let run = |text: &str, kind: &Kind| {
+            let env = [OsString::from(format!("SV2_SEED_GITCONFIG={text}"))];
+            let v = argv(&env, s.dir.as_os_str(), kind, &os(&["/usr/bin/env"]));
+            let out = s.command(&v).stdin(Stdio::null()).output().unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        // Not in the session that unpacks the user's own files: they may
+        // bring a .gitconfig.
+        let _ = run("[user]\n\tname = early\n", &Kind::Unpack);
+        assert!(!gitconfig.exists());
+
+        let env = run("[user]\n\tname = \"first\"\n", &Kind::Shell);
+        assert!(!env.contains("SV2_SEED"), "{env}");
+        assert_eq!(
+            std::fs::read_to_string(&gitconfig).unwrap(),
+            "[user]\n\tname = \"first\"\n"
+        );
+        let _ = run("[user]\n\tname = second\n", &Kind::Shell);
+        assert_eq!(
+            std::fs::read_to_string(&gitconfig).unwrap(),
+            "[user]\n\tname = \"first\"\n"
+        );
+
+        // A home with git's other file gets none.
+        std::fs::remove_file(&gitconfig).unwrap();
+        std::fs::create_dir_all(s.home.join(".config/git")).unwrap();
+        std::fs::write(s.home.join(".config/git/config"), "").unwrap();
+        let _ = run("[user]\n\tname = third\n", &Kind::Shell);
+        assert!(!gitconfig.exists());
+    }
+
+    /// git is told that the workspace, and what is in it, is safe; nothing
+    /// else, and only through the environment.
+    #[test]
+    fn the_workspace_is_safe_for_git() {
+        let s = Scratch::new("safe");
+        let v = argv(
+            &[],
+            s.dir.as_os_str(),
+            &Kind::Shell,
+            &os(&["/bin/sh", "-c", "env | grep ^GIT_CONFIG | sort"]),
+        );
+        let out = s
+            .command(&v)
+            .env("SV2_WORKSPACE", "/Users/sv2/pat/work")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            "GIT_CONFIG_COUNT=2\n\
+             GIT_CONFIG_KEY_0=safe.directory\n\
+             GIT_CONFIG_KEY_1=safe.directory\n\
+             GIT_CONFIG_VALUE_0=/Users/sv2/pat/work\n\
+             GIT_CONFIG_VALUE_1=/Users/sv2/pat/work/*\n"
+        );
+        assert!(!s.home.join(".gitconfig").exists());
+
+        // What an agent's definition set comes first and is kept.
+        let env = [
+            OsString::from("GIT_CONFIG_COUNT=1"),
+            OsString::from("GIT_CONFIG_KEY_0=core.pager"),
+            OsString::from("GIT_CONFIG_VALUE_0=cat"),
+        ];
+        let v = argv(
+            &env,
+            s.dir.as_os_str(),
+            &Kind::Shell,
+            &os(&["/bin/sh", "-c", "env | grep ^GIT_CONFIG | sort"]),
+        );
+        let out = s
+            .command(&v)
+            .env("SV2_WORKSPACE", "/ws")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            "GIT_CONFIG_COUNT=3\n\
+             GIT_CONFIG_KEY_0=core.pager\n\
+             GIT_CONFIG_KEY_1=safe.directory\n\
+             GIT_CONFIG_KEY_2=safe.directory\n\
+             GIT_CONFIG_VALUE_0=cat\n\
+             GIT_CONFIG_VALUE_1=/ws\n\
+             GIT_CONFIG_VALUE_2=/ws/*\n"
+        );
     }
 
     /// A home that cannot be written still gets a session.

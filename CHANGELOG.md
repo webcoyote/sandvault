@@ -2,6 +2,18 @@
 
 All notable user-facing changes to SandVault are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- sv2: `sv2 migrate [PROFILE]` moves a sandvault 1 workspace (`/Users/Shared/sv-$USER[-PROFILE]`) into an sv2 profile. It renames entries in place and never copies them, repairs their access, has the sandbox fix worktree paths and remove `core.sshCommand` values that used a sandvault 1 deploy key, and copies the default profile's `user/` into `~/.config/sandvault2/home`. See "Moving from sv" in README-SV2.md
+- sv2: a new sandbox home gets your global git `user.name` and `user.email`, as sandvault 1 did
+- sv2: git in a session works in repositories of the workspace whose files are yours (`safe.directory`)
+
+### Changed
+
+- sv2: the launcher puts Homebrew and `~/.local/bin` first in `PATH` itself, after your startup files, and no longer writes `~/.zprofile`. A `.zprofile` of yours no longer changes that order
+
 ## [1.43.0] - 2026-11-27
 
 ### Fixed

@@ -73,13 +73,32 @@ if [[ -x "$HOME/.ssh/sv2-deploy-keys/ssh" ]]; then
 fi
 
 ###############################################################################
+# git refuses a repository whose files belong to another account ("detected
+# dubious ownership"). In the workspace that is the host user's files: what
+# the user puts there, what a removed profile left, what "sv2 migrate" moved
+# in. This profile's own workspace, and nothing else, is marked safe, in the
+# environment for the same reason as above. Only the sandbox's own git reads
+# it, and it can already write everything there.
+###############################################################################
+# After any an agent's definition set: those are kept. (The "/*" form takes
+# git 2.46 or later.)
+if [[ "${SV2_WORKSPACE:-}" == /* ]]; then
+    n="${GIT_CONFIG_COUNT:-0}"
+    [[ "$n" =~ ^[0-9]{1,3}$ ]] || n=0
+    export "GIT_CONFIG_KEY_$n=safe.directory" "GIT_CONFIG_VALUE_$n=$SV2_WORKSPACE"
+    n=$((n + 1))
+    export "GIT_CONFIG_KEY_$n=safe.directory" "GIT_CONFIG_VALUE_$n=$SV2_WORKSPACE/*"
+    export GIT_CONFIG_COUNT=$((n + 1))
+    unset n
+fi
+
+###############################################################################
 # Shell startup files, written once.
 #
-# A login zsh runs /etc/zprofile, whose path_helper puts the system
-# directories first again, so the order above has to be restored from a file
-# zsh reads after that. Each file is written only when nothing has that name,
-# and is the user's from then on: sv2 never rewrites it, and a later change
-# to the text below does not reach a home that already has the file.
+# Each file is written only when nothing has that name, and is the user's
+# from then on: sv2 never rewrites it, and a later change to the text below
+# does not reach a home that already has the file. Not in the session that
+# unpacks the user's own configuration, which may bring these files itself.
 ###############################################################################
 # seed NAME: write standard input to ~/NAME unless something is there.
 seed() {
@@ -92,27 +111,47 @@ seed() {
         || warn "could not write $file"
 }
 
-seed .zprofile <<'ZPROFILE'
-# Written once by sandvault2 because this file did not exist. It is yours:
-# sandvault2 will not change it again.
-
-# Homebrew, then your own bin directories, ahead of the system's. (macOS
-# puts the system directories first in every login shell.)
-for _sv2_dir in /opt/homebrew /usr/local; do
-    if [[ -x "$_sv2_dir/bin/brew" ]]; then
-        eval "$("$_sv2_dir/bin/brew" shellenv)"
-        break
-    fi
-done
-unset _sv2_dir
-path=("$HOME/.local/bin" "$HOME/bin" $path)
-typeset -U path
-export PATH
-ZPROFILE
-
-# An empty one is enough to keep zsh from offering to write it.
-seed .zshrc <<'ZSHRC'
+# SV2_SEED_GITCONFIG: the host user's git identity, as a [user] section
+# that sv2 has already quoted. Written when this home has no git
+# configuration of its own, so that commits made here carry the user's
+# name, as they did in sandvault 1. It is not left in the environment.
+SEED_GITCONFIG="${SV2_SEED_GITCONFIG:-}"
+unset SV2_SEED_GITCONFIG
+if [[ "$KIND" != "unpack" ]]; then
+    # An empty one is enough to keep zsh from offering to write it.
+    seed .zshrc <<'ZSHRC'
 ZSHRC
+    # Not over ~/.config/git/config either: ~/.gitconfig is read after it,
+    # and would win.
+    if [[ -n "$SEED_GITCONFIG" && ! -e "$HOME/.config/git/config" \
+        && ! -L "$HOME/.config/git/config" ]]; then
+        printf '%s' "$SEED_GITCONFIG" | seed .gitconfig
+    fi
+fi
+
+###############################################################################
+# PATH, again, inside the login zsh every session starts in.
+#
+# A login zsh runs /etc/zprofile, whose path_helper puts the system
+# directories first again, and then the user's own ~/.zprofile. So the order
+# set above is put back after those, as the first thing the -c string of
+# that zsh does. An interactive shell is a second zsh started from there, not
+# a login shell, so that path_helper does not run again. Directories already
+# on PATH are moved to the front, not repeated.
+###############################################################################
+# shellcheck disable=SC2016 # expanded by the zsh this starts
+FIX_PATH='path=("$HOME/.local/bin" "$HOME/bin"'"${BREW:+ $BREW/bin $BREW/sbin}"' $path); typeset -U path; export PATH'
+# What `brew shellenv` sets beside PATH, for the tools that read it.
+if [[ -n "$BREW" ]]; then
+    HOMEBREW_PREFIX="$BREW"
+    HOMEBREW_CELLAR="$BREW/Cellar"
+    if [[ "$BREW" == /usr/local ]]; then
+        HOMEBREW_REPOSITORY="$BREW/Homebrew"
+    else
+        HOMEBREW_REPOSITORY="$BREW"
+    fi
+    export HOMEBREW_PREFIX HOMEBREW_CELLAR HOMEBREW_REPOSITORY
+fi
 
 ###############################################################################
 # Agents
@@ -364,13 +403,15 @@ case "$KIND" in
     shell)
         if [[ $# -eq 0 ]]; then
             # Interactive on a terminal; with piped input it reads commands
-            # from the pipe.
-            exec /bin/zsh -l
+            # from the pipe. The login shell reads ~/.zprofile once, and
+            # what it exports reaches this one; its aliases and functions
+            # do not.
+            exec /bin/zsh -lc "$FIX_PATH; exec /bin/zsh"
         fi
         # The login shell reads the startup files once, for the environment,
         # and becomes the command.
         # shellcheck disable=SC2016 # expanded by the zsh this starts
-        exec /bin/zsh -lc 'exec -- "$@"' sv2 "$@"
+        exec /bin/zsh -lc "$FIX_PATH; "'exec -- "$@"' sv2 "$@"
         ;;
     agent)
         if [[ $# -lt 6 ]]; then
@@ -407,12 +448,12 @@ case "$KIND" in
             warn "running $PROGRAM as ${USER:-the sandbox user}, through the wrapper of $NAME"
             # In the login shell's environment, like the program itself.
             # shellcheck disable=SC2016 # expanded by the zsh this starts
-            exec /bin/zsh -lc 'exec -- "$@"' sv2 \
+            exec /bin/zsh -lc "$FIX_PATH; "'exec -- "$@"' sv2 \
                 /bin/bash -c "$WRAPPER" "sv2-wrapper-$NAME" "$PROGRAM" "$@"
         fi
         warn "running $PROGRAM as ${USER:-the sandbox user}"
         # shellcheck disable=SC2016 # expanded by the zsh this starts
-        exec /bin/zsh -lc 'exec -- "$@"' sv2 "$PROGRAM" "$@"
+        exec /bin/zsh -lc "$FIX_PATH; "'exec -- "$@"' sv2 "$PROGRAM" "$@"
         ;;
     unpack)
         # No login shell: the startup files may be what is being replaced.

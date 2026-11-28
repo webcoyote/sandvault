@@ -132,9 +132,12 @@ when it copies, and `sv2 doctor` shows which profiles are up to date.
   sandbox, which cannot read it. A `.gitconfig` that names a hooks
   directory is one example: keep the hooks in the directory too, and name
   them by their place in the sandbox home.
-- A `.zprofile` of yours replaces the one `sv2` writes, which puts Homebrew
-  and `~/.local/bin` ahead of the system's directories. Include that
-  yourself if you want it.
+- `sv2` puts `~/.local/bin`, `~/bin` and Homebrew ahead of the system's
+  directories in `PATH` after your startup files have run, so a `.zprofile`
+  of yours cannot undo it. `.zprofile` runs once a session, and what it
+  exports reaches the agent and the shell. Aliases and functions defined
+  in it do not reach an interactive `sv2 shell`, which is not a login shell
+  (so that macOS does not reorder `PATH` again): define those in `.zshrc`.
 
 
 ## Git and GitHub from a sandbox
@@ -150,6 +153,19 @@ sv2 gh-token                        # a read-only token for gh
 `deploy-key` makes the key inside the sandbox and prints the command that
 adds its public half to the repository; you run that yourself. See
 [docs/DEPLOY-KEYS.md](docs/DEPLOY-KEYS.md).
+
+- **Your name on commits.** A sandbox home that has no git configuration
+  (no `~/.gitconfig` and no `~/.config/git/config`) gets a `~/.gitconfig`
+  with the `user.name` and `user.email` of your own
+  `git config --global`, at its first session. It is the sandbox's file from
+  then on, and `sv2` does not change it again. For another identity, put a
+  `.gitconfig` in `~/.config/sandvault2/home`, which takes precedence, or
+  run `git config --global user.email ...` in `sv2 shell`.
+- **Your files in the workspace.** git refuses a repository whose files
+  belong to another account ("detected dubious ownership"). In a session
+  every repository in the profile's own workspace is marked safe, so ones
+  you made yourself, or moved in, work. Nothing is written to
+  `~/.gitconfig` for it.
 
 
 ## A browser in the sandbox
@@ -273,6 +289,81 @@ key. `sv2` refuses a definition kept where a sandbox could change it.
 A program that needs more than the keys say can have a `wrapper`: a shell
 script beside `agent.toml` that runs in the sandbox, is given the program
 and its arguments, and runs it (`sv2/agents/herdr/run.sh` is one).
+
+
+## Moving from sv
+
+`sv2 migrate` moves a sandvault 1 workspace into an sv2 profile. Your
+files are renamed into `/Users/sv2/YOU/PROFILE`, on the same disk, and
+never copied. sandvault 1 stays installed and is not changed.
+
+1. Stop everything sandvault 1 runs, from the sandvault checkout:
+   `scripts/kill-sandvault` (for a profile, `scripts/kill-sandvault --profile P`).
+2. Make the files yours: `sv --fix-permissions` (for a profile,
+   `sv --profile P --fix-permissions`).
+3. Look first: `sv2 migrate --dry-run` lists what would move and what
+   stays.
+4. Move: `sv2 migrate` for sandvault 1's default workspace
+   (`/Users/Shared/sv-YOU`, into the sv2 profile `default`), and
+   `sv2 migrate P` for each profile P (`/Users/Shared/sv-YOU-P`). A
+   sandvault 1 profile that was itself named `default` needs a name of
+   its own: `sv2 migrate NAME --from /Users/Shared/sv-YOU-default`.
+   `--from PATH` names a workspace somewhere else; it has to hold
+   `_sandvault` or `SANDVAULT-README.md`, as every sandvault 1 workspace
+   does, so that a wrong path moves nothing.
+5. For each repository that used a sandvault 1 deploy key, make a new one
+   with the command `sv2 migrate` prints: `sv2 deploy-key OWNER/REPO`
+   (with `--write` if it should push).
+
+What `sv2 migrate` does:
+
+- It creates the sv2 profile when there is none.
+- It moves each entry at the top of the workspace. A name the sv2
+  workspace already has is skipped and listed, never replaced. Run it
+  again after a stop halfway and it goes on; after a run that finished it
+  moves nothing.
+- It gives what it moved the access `sv2 repair` gives, and lists what it
+  could not repair with what to do: a file with a second hard link, or one
+  that still belongs to sandvault 1's account.
+- In a session of the profile, the sandbox repairs the paths that linked
+  git worktrees record (`git worktree repair`), and removes a
+  `core.sshCommand` that `sv-clone` set to a key in `_sandvault`.
+- It copies sandvault 1's `user/` into `~/.config/sandvault2/home`, for
+  the default workspace only: sv2 has one such directory for every
+  profile. For another profile it lists how that profile's `user/` differs,
+  and copies nothing. It copies only files and directories: no symbolic
+  links, no file with a second hard link, and no `.git` (which would make
+  every sandbox home a work tree of that repository). It replaces nothing
+  that is there already. sandvault 1's sandbox could write `user/`, so look
+  over what was copied before your next session: every profile gets it.
+
+What does not carry over:
+
+- **Agent logins.** They are in the Keychain of sandvault 1's account.
+  Log in again in a session.
+- **Deploy keys.** sandvault 1's stay in `_sandvault`; make new ones (step 5).
+- **The sandvault 1 sandbox home** (`/Users/sandvault-YOU`), with the
+  agents' settings and memory in it.
+- **What stays in the sandvault 1 workspace:** `_sandvault`,
+  `SANDVAULT-README.md`, `user`, `_tests`, and directories named like
+  `tmp.AbCdE12345`.
+- **Other absolute paths.** Anything else that recorded the old path
+  breaks: Python virtual environments (make them again), direnv's list of
+  allowed `.envrc` files (`direnv allow` again), and the project memory of
+  agents, which some keep by path.
+
+### And back
+
+1. `sv2 profile remove P`. It keeps a workspace with files in it, and makes
+   them yours.
+2. Move the entries back: `mv /Users/sv2/YOU/P/* /Users/Shared/sv-YOU-P/`
+   (`/Users/Shared/sv-YOU` for sv2's `default`), and the same for names
+   that start with a dot.
+3. `sv --fix-permissions` (or `sv --profile P --fix-permissions`) gives
+   them sandvault 1's owner and access again.
+4. Worktree paths are wrong again: run `git worktree repair` in each
+   repository with linked worktrees, in an `sv` session. Repositories that
+   need a deploy key need one from `sv-clone` again.
 
 
 ## When something is wrong

@@ -111,6 +111,8 @@ section() {
 }
 # check NAME EXPECTED GOT
 check() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "expected [$2] got [$3]"; fi; }
+# leads PREFIX TEXT: "yes" when TEXT starts with PREFIX, TEXT otherwise.
+leads() { if [[ "$2" == "$1"* ]]; then echo yes; else echo "$2"; fi; }
 refused() { # NAME CMD...
     local name="$1"; shift
     if "$@" >/dev/null 2>&1; then fail "$name" "command succeeded: $*"; else pass "$name"; fi
@@ -123,6 +125,11 @@ security_of() { $STAT -f '%Sp %u %g' "$1"; /bin/ls -lde "$1" | /usr/bin/tail -n 
 SCRATCH="$(/usr/bin/mktemp -d)"
 PROGRESS="$SCRATCH/progress"
 progress "(none yet)"
+# sv2 gives a sandbox home with no git configuration the host user's git
+# identity. The suite's sessions get this one, not the identity of whoever
+# runs it; the name is one that needs quoting.
+export GIT_CONFIG_GLOBAL="$SCRATCH/gitconfig"
+/usr/bin/printf '[user]\n\tname = "Test \\"Q\\" \303\234n\303\257 ; #x"\n\temail = sv2-test@example.invalid\n' > "$GIT_CONFIG_GLOBAL"
 
 # The watcher: when no check has finished for STALL_SECONDS, say where the
 # run is, and again at every further STALL_SECONDS. A step that hangs is the
@@ -153,6 +160,7 @@ cleanup() {
     "$SV2" profile remove "$P" >/dev/null 2>&1
     "$SV2" profile remove "$P2" >/dev/null 2>&1
     /bin/rm -rf "$HOME/.local/state/sandvault2/deploy-keys/$P"
+    /bin/rm -f "$HOME/.local/state/sandvault2/migrate/$P"
 }
 trap cleanup EXIT
 
@@ -274,8 +282,57 @@ for BREW in /opt/homebrew /usr/local; do
     fi
     break
 done
-check "launcher: startup files are written into the sandbox home" "yes yes" \
-    "$(sb /bin/sh -c 'grep -q "Written once by sandvault2" ~/.zprofile && printf "yes "; test -f ~/.zshrc && printf yes')"
+check "launcher: an empty ~/.zshrc is written, and no ~/.zprofile" "zshrc no-zprofile" \
+    "$(sb /bin/sh -c 'test -f ~/.zshrc && printf "zshrc "; test -e ~/.zprofile && printf zprofile || printf no-zprofile')"
+# The PATH order does not depend on ~/.zprofile: one that resets PATH still
+# runs, once, and the order is put back after it.
+sb /bin/sh -c 'cat > ~/.zprofile' <<'ZPROFILE'
+export PATH=/usr/bin:/bin
+export SV2_TEST_ZPROFILE="ran$SV2_TEST_ZPROFILE"
+ZPROFILE
+SB_PATH="$(sb /bin/sh -c 'printf %s "$PATH"')"
+check "launcher: with a .zprofile that resets PATH, a command's PATH still leads with the account's bin directories" \
+    "yes" "$(leads "/Users/$ACCOUNT/.local/bin:/Users/$ACCOUNT/bin:" "$SB_PATH")"
+SB_PATH="$(echo 'printf %s "$PATH"' | "$SV2" --profile "$P" shell)"
+check "launcher: and so does the PATH of an interactive shell" \
+    "yes" "$(leads "/Users/$ACCOUNT/.local/bin:/Users/$ACCOUNT/bin:" "$SB_PATH")"
+for BREW in /opt/homebrew /usr/local; do
+    [[ -x "$BREW/bin/brew" ]] || continue
+    if [[ "${SB_PATH%%:/usr/bin:*}" == *":$BREW/bin:$BREW/sbin"* ]]; then
+        pass "launcher: with that .zprofile Homebrew still comes before the system"
+    else
+        fail "launcher: with that .zprofile Homebrew still comes before the system" "$SB_PATH"
+    fi
+    break
+done
+check "launcher: the .zprofile runs once, and what it exports reaches the command and the shell" "ran ran" \
+    "$(sb /bin/sh -c 'printf "%s " "$SV2_TEST_ZPROFILE"'; echo 'printf %s "$SV2_TEST_ZPROFILE"' | "$SV2" --profile "$P" shell)"
+sb /bin/rm -f "/Users/$ACCOUNT/.zprofile"
+
+# git: the host user's identity was written into the new home, quoted as
+# git needs; a .gitconfig that is there is left alone.
+check "git identity: the host user's name and email are in the new home" \
+    "$(/usr/bin/printf 'Test "Q" \303\234n\303\257 ; #x|sv2-test@example.invalid')" \
+    "$(sb /bin/sh -c 'git config --global user.name; git config --global user.email' 2>&1 | /usr/bin/tr '\n' '|' | /usr/bin/sed 's/|$//')"
+sb /bin/sh -c 'printf "[user]\n\tname = sandbox-own\n" > ~/.gitconfig'
+check "git identity: an existing ~/.gitconfig is not changed" "sandbox-own|" \
+    "$(sb /bin/sh -c 'git config --global user.name; git config --global user.email' 2>&1 | /usr/bin/tr '\n' '|')"
+check "git identity: not left in the session's environment" "" \
+    "$(sb /usr/bin/env | /usr/bin/grep '^SV2_SEED' || true)"
+# git: a repository whose files are the host user's (moved in, as by
+# sv2 migrate) works in a session; only this workspace is marked safe.
+/bin/mkdir "$SCRATCH/host-repo"
+(cd "$SCRATCH/host-repo" && git init -q && echo x > f && git add f \
+    && git -c user.name=t -c user.email=t@t commit -qm x) >/dev/null
+/bin/mv "$SCRATCH/host-repo" "$WS/host-repo"
+check "git: precondition, the repository's files are the host user's" "$HOST_UID" "$($STAT -f '%u' "$WS/host-repo/.git/HEAD")"
+check "git: status works in a host-owned repository in the workspace" "ok" \
+    "$(sb /bin/sh -c 'cd host-repo && git status --porcelain >/dev/null && git log -1 --format=ok' 2>&1)"
+check "git: only this profile's workspace is marked safe" "$WS|$WS/*|" \
+    "$(sb git config --get-all safe.directory 2>&1 | /usr/bin/tr '\n' '|')"
+check "git: nothing is written to ~/.gitconfig for it" "" \
+    "$(sb git config --global --get-all safe.directory 2>&1 || true)"
+/bin/rm -rf "$WS/host-repo"
 # The user's own configuration (crates/cli/src/home.rs): the host packs a
 # directory of its own and the sandbox account unpacks it into its home. The
 # launcher's part is run here as sv2 runs it, with an archive made in the
@@ -653,6 +710,97 @@ sb /bin/sh -c 'chflags nouchg locked'
 /bin/rm -f "$WS/locked"
 
 ###############################################################################
+# migrate
+###############################################################################
+section "migrate"
+# A small workspace shaped like sandvault 1's, made in host-only scratch. It is
+# named for a sandvault 1 profile other than the default, so sv2 migrate
+# compares its user/ with ~/.config/sandvault2/home and copies nothing there:
+# the suite never changes the configuration of whoever runs it.
+# By its resolved path, as git records it ($TMPDIR is under the link /var).
+V1="$(cd "$SCRATCH" && /bin/pwd -P)/sv-$HOST_USER-$P"
+/bin/mkdir -p "$V1/_sandvault/.ssh" "$V1/user/.config" "$V1/_tests" "$V1/tmp.AbCdE12345" "$V1/notes dir"
+echo kept > "$V1/_sandvault/.ssh/deploy_x"
+echo readme > "$V1/SANDVAULT-README.md"
+echo v1-conf > "$V1/user/.config/conf"
+echo ünï > "$V1/notes dir/ünï file"
+echo v1 > "$V1/host-file"
+echo linked > "$SCRATCH/linked"
+/bin/ln "$SCRATCH/linked" "$V1/hard-linked"
+(
+    set -e
+    cd "$V1"
+    git init -q repo && cd repo && echo x > f && git add f && git commit -qm x
+    git worktree add -q "$V1/wt/feature" 2>/dev/null
+    git remote add origin git@github.com:sv2-test-owner/sv2-test-repo.git
+    git config core.sshCommand "ssh -i '$V1/_sandvault/.ssh/deploy_x' -o IdentitiesOnly=yes"
+    cd "$V1" && git init -q other && git -C other config core.sshCommand "ssh -v"
+) >/dev/null
+if [[ "$($STAT -f %d "$V1")" != "$($STAT -f %d /Users/sv2)" ]]; then
+    fail "migrate: precondition, the scratch directory is on the volume of /Users/sv2" "it is not; the migrate checks need it"
+else
+    OUT="$("$SV2" migrate "$P" --from "$V1" --dry-run 2>&1)"
+    if [[ "$OUT" == *'would move "repo"'* && "$OUT" == *'would move "notes dir"'* \
+        && "$OUT" == *'skipped "host-file"'* && "$OUT" == *'left in '*'"_sandvault"'* \
+        && "$OUT" == *'"tmp.AbCdE12345"'* && -d "$V1/repo" && ! -e "$WS/repo" ]]; then
+        pass "migrate: --dry-run lists what it would move and leave, and moves nothing"
+    else
+        fail "migrate: --dry-run lists what it would move and leave, and moves nothing" "$OUT"
+    fi
+    /bin/ln -s "$V1" "$SCRATCH/v1-link"
+    refused "migrate: a source that is a symbolic link is refused" "$SV2" migrate "$P" --from "$SCRATCH/v1-link"
+    refused "migrate: a source that is not a directory is refused" "$SV2" migrate "$P" --from "$SCRATCH/linked"
+    refused "migrate: a source that is root's is refused" "$SV2" migrate "$P" --from /usr/share
+    # With --dry-run, so that a broken guard lists the home and moves nothing.
+    OUT="$("$SV2" migrate "$P" --from "$HOME" --dry-run 2>&1)" && rc=0 || rc=$?
+    check "migrate: the home directory is refused" "1 yes" \
+        "$rc $([[ "$OUT" == *"your home directory"* ]] && echo yes || echo "$OUT")"
+    /bin/mkdir "$SCRATCH/plain-dir"
+    OUT="$("$SV2" migrate "$P" --from "$SCRATCH/plain-dir" --dry-run 2>&1)" && rc=0 || rc=$?
+    check "migrate: a directory not shaped like a sandvault 1 workspace is refused" "1 yes" \
+        "$rc $([[ "$OUT" == *"does not look like a sandvault 1 workspace"* ]] && echo yes || echo "$OUT")"
+    /bin/rmdir "$SCRATCH/plain-dir"
+    /bin/mkdir "$SCRATCH/sv-$HOST_USER-default"
+    OUT="$("$SV2" migrate --from "$SCRATCH/sv-$HOST_USER-default" 2>&1)" && rc=0 || rc=$?
+    check "migrate: a sandvault 1 profile named default needs an sv2 profile named" "1 yes" \
+        "$rc $([[ "$OUT" == *"say which sv2 profile"* ]] && echo yes || echo "$OUT")"
+    /bin/rmdir "$SCRATCH/sv-$HOST_USER-default"
+
+    OUT="$("$SV2" migrate "$P" --from "$V1" 2>&1)" && rc=0 || rc=$?
+    # The hard link is reported by the repair, which fails the run.
+    check "migrate: a run with a hard-linked file fails and names it" "1 yes" \
+        "$rc $([[ "$OUT" == *hard-linked*"more than one hard link"* ]] && echo yes || echo "$OUT")"
+    check "migrate: the entries moved, sandvault 1's own stayed, the existing name was not replaced" \
+        "yes yes yes yes changed" \
+        "$([[ -d "$WS/repo" && ! -e "$V1/repo" ]] && printf 'yes ')$([[ -f "$WS/notes dir/ünï file" ]] && printf 'yes ')$([[ -d "$V1/_sandvault" && -d "$V1/user" && -d "$V1/_tests" && -f "$V1/SANDVAULT-README.md" ]] && printf 'yes ')$([[ -d "$V1/tmp.AbCdE12345" && ! -e "$WS/tmp.AbCdE12345" ]] && printf 'yes ')$(/bin/cat "$WS/host-file" 2>&1)"
+    check "migrate: moved files get the workspace's ACL" "$(security_of "$WS/host-file" | /usr/bin/tail -n +2)" \
+        "$(security_of "$WS/repo/f" | /usr/bin/tail -n +2)"
+    check "migrate: git works in the moved repository and its worktree, in a session" "ok ok" \
+        "$(sb /bin/sh -c 'git -C repo status --porcelain >/dev/null && printf "ok "; git -C wt/feature status --porcelain >/dev/null && printf ok' 2>&1)"
+    check "migrate: the worktree's paths are the new ones" "$WS/wt/feature" \
+        "$(sb git -C repo worktree list --porcelain 2>&1 | /usr/bin/sed -n 's/^worktree //p' | /usr/bin/tail -1)"
+    check "migrate: a core.sshCommand with a sandvault 1 key is removed, another is left" "|ssh -v" \
+        "$(sb /bin/sh -c 'git -C repo config core.sshCommand; printf "|"; git -C other config core.sshCommand' 2>&1)"
+    if [[ "$OUT" == *"sv2 deploy-key --profile $P sv2-test-owner/sv2-test-repo"* && "$OUT" == *"comes from the sandbox"* && "$OUT" != *"--write sv2"* ]]; then
+        pass "migrate: the repository that used a sandvault 1 key is named with the command for a new one"
+    else
+        fail "migrate: the repository that used a sandvault 1 key is named with the command for a new one" "$OUT"
+    fi
+    if [[ "$OUT" == *"user was not copied"* && "$OUT" == *".config/conf"* ]]; then
+        pass "migrate: the user/ of another sandvault 1 profile is compared, not copied"
+    else
+        fail "migrate: the user/ of another sandvault 1 profile is compared, not copied" "$OUT"
+    fi
+    /bin/mv "$WS/hard-linked" "$SCRATCH/hard-linked-back"
+    OUT="$("$SV2" migrate "$P" --from "$V1" 2>&1)" && rc=0 || rc=$?
+    check "migrate: a second run moves nothing" "0 yes" \
+        "$rc $([[ "$OUT" == *"nothing to move"* && "$OUT" != *moving* ]] && echo yes || echo "$OUT")"
+    /bin/rm -rf "$WS/repo" "$WS/wt" "$WS/other" "$WS/notes dir"
+    /bin/rm -f "$HOME/.local/state/sandvault2/migrate/$P"
+fi
+/bin/rm -rf "$V1" "$SCRATCH/v1-link"
+
+###############################################################################
 # the helper refuses what it must
 ###############################################################################
 section "the helper refuses what it must"
@@ -765,6 +913,12 @@ if [[ "$OUT" == *"--sv2-test-flag"* ]]; then
 else
     pass "agent: the banner does not claim a flag that was not given"
 fi
+# An agent's PATH is put right after ~/.zprofile too.
+sb /bin/sh -c 'echo "export PATH=/usr/bin:/bin" > ~/.zprofile; printf "#!/bin/sh\nprintf %%s \"\$PATH\"\n" > ~/.local/bin/sv2test'
+SB_PATH="$(agent --native sv2test 2>/dev/null)"
+check "agent: with a .zprofile that resets PATH, the agent's PATH leads with the account's bin directories" \
+    "yes" "$(leads "/Users/$ACCOUNT/.local/bin:/Users/$ACCOUNT/bin:" "$SB_PATH")"
+sb /bin/rm -f "/Users/$ACCOUNT/.zprofile"
 check "agent: the exit status is the agent's" "7" \
     "$(sb /bin/sh -c 'printf "#!/bin/sh\nexit 7\n" > ~/.local/bin/sv2test'; agent --native sv2test >/dev/null 2>&1; echo $?)"
 

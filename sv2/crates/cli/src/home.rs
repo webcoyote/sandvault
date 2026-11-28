@@ -37,7 +37,7 @@ const TAR: &str = "/usr/bin/tar";
 /// Set, to anything but nothing: copy nothing.
 const DISABLE: &str = "SV2_NO_HOME_COPY";
 /// Under the user's home.
-const SOURCE: &str = ".config/sandvault2/home";
+pub(crate) const SOURCE: &str = ".config/sandvault2/home";
 const STATE: &str = ".local/state/sandvault2/home";
 /// Deeper than any configuration; a link that leads back up ends here. Under
 /// the 32 links the kernel follows in one path, so that this is what is said.
