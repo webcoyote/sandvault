@@ -7,10 +7,10 @@
 ;; rules win over earlier ones, so the broad allows come first and the denies
 ;; that cut pieces out of them after.
 ;;
-;; Two things are still as wide as they were, by decision and not by
-;; measurement: reading files (everything but the places denied below) and
-;; the network (everything but this Mac's own SSH port). Narrowing either
-;; further is separate work.
+;; Two things are still wide, by decision and not by measurement: reading
+;; files (everything but the places denied below) and IP networking (every
+;; address but this Mac's own SSH port). Narrowing either further is
+;; separate work.
 (version 1)
 ;; sv2-profile-version: __PROFILE_VERSION__
 (deny default)
@@ -19,10 +19,13 @@
 ;; cannot read a program.
 (allow file-read*)
 
-;; The network, unrestricted but for the rule after this one. Probes: DNS,
-;; https with curl, git over https, listen on localhost, "own listener on
-;; localhost".
-(allow network*)
+;; IP networking, unrestricted but for the rules after these: connecting
+;; out, and listening. Probes: https with curl, git over https, listen on
+;; localhost, "own listener on localhost".
+(allow network-outbound
+    (remote ip))
+(allow network-bind network-inbound
+    (local ip))
 
 ;; Not this Mac's own SSH port. sshd refuses the sandbox accounts whoever
 ;; connects; this keeps a session from reaching sshd at all, so from trying
@@ -33,8 +36,36 @@
 ;; host answers", which is git over ssh. Probe "this Mac's SSH port".
 ;; One rule a port: 22 always, and the ports the helper finds this Mac's
 ;; sshd to have (sv2-common, "This Mac's SSH ports"). The helper reads
-;; these rules back before every session.
+;; these rules back before every session. Each names network-outbound,
+;; the operation the allow above names: between rules of different
+;; operation names a later one does not win (measured: after the allow, a
+;; (deny network* ...) left port 22 open).
 __SSH_PORT_RULES__
+
+;; Unix sockets are named by path, and a socket's own mode is all that
+;; guards it: several system daemons leave theirs open to every user.
+;; Probes "printing daemon (cupsd)" and "USB device daemon (usbmuxd)". So
+;; only these, the operations as Apple's app sandbox writes them for a
+;; container: bind and connect. (The tmux probes listen and accept too.)
+;;
+;; mDNSResponder, which answers host names. Probe "DNS".
+(allow network-outbound
+    (literal "/private/var/run/mDNSResponder"))
+;; The session's own: the home, the workspace, and the temporary
+;; directories. TMPDIR is under /private/var/folders: probes "mktemp,
+;; mkfifo, sockets in TMPDIR" and "tmux server". tmux's default socket is
+;; in /private/tmp: probe "tmux server, default socket". In the home: probe
+;; "Unix socket in the home" (gpg-agent, ssh's ControlMaster). In the
+;; workspace: probe "Unix socket in the workspace" (git's fsmonitor daemon,
+;; in .git).
+;;
+;; A socket another user leaves open in /private/tmp can be reached; see
+;; "Unix sockets" in docs/SANDVAULT2.md for why that stays.
+(allow network-bind network-outbound
+    (subpath "__HOME__")
+    (subpath "__WORKSPACE__")
+    (subpath "/private/tmp")
+    (subpath "/private/var/folders"))
 
 ;; kill and the shell's job control. Probe "signals to own processes": kill
 ;; fails with "Operation not permitted". Whom a signal may go to is the

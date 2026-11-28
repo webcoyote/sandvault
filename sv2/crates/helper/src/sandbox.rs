@@ -151,8 +151,35 @@ mod tests {
         );
         assert_eq!(local_ports_left_open(&plain, &[22, 2222]), [2222]);
         // Each after the allow it cuts a piece out of: later rules win.
-        let allow = moved.find("(allow network*)").unwrap();
+        let allow = moved.find("(remote ip))").unwrap();
         assert!(moved.find("localhost:22\"").unwrap() > allow);
+    }
+
+    /// No rule on all of the network, and Unix sockets only at these paths:
+    /// a system daemon's socket open to every user stays closed.
+    #[test]
+    fn unix_sockets_only_where_named() {
+        let text = render("pat", "work", &[]).unwrap();
+        let rules: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with(";;"))
+            .collect();
+        assert!(!rules.iter().any(|l| l.contains("network*")));
+        let at = |line: &str| rules.iter().position(|l| *l == line).unwrap();
+        let mdns = at("(literal \"/private/var/run/mDNSResponder\"))");
+        assert_eq!(rules[mdns - 1], "(allow network-outbound");
+        let own = at("(allow network-bind network-outbound");
+        assert_eq!(
+            rules[own + 1..own + 5],
+            [
+                "(subpath \"/Users/sv2-pat-work\")",
+                "(subpath \"/Users/sv2/pat/work\")",
+                "(subpath \"/private/tmp\")",
+                "(subpath \"/private/var/folders\"))",
+            ]
+        );
+        assert!(!text.contains("/private/var/run\")"));
     }
 
     /// A profile with the extra rules loads, and they do what they say: as

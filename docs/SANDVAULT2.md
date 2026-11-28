@@ -289,6 +289,19 @@ separates user from profile unambiguously.
   another session, that listens on this Mac and asks for no credentials is
   open to every sandbox. Besides 22, the ports this Mac's sshd is found
   to listen on are closed too. See "Local port 22" under "Milestone 1".
+- **Decided (2026-11-28), Unix sockets:** a session may bind and connect
+  to Unix sockets only in its home, its workspace, `/private/tmp` and
+  `/private/var/folders`, and connect to mDNSResponder's. A socket is named
+  by its path, and its mode is all that guards it: `cupsd` (printing) and
+  `usbmuxd` (USB devices) leave theirs open to every user, and were
+  reachable while the profile allowed `network*`. IP networking is still
+  every address but this Mac's SSH ports. What follows: a socket another
+  user leaves open in `/private/tmp` can still be reached (a VPN client's
+  was, on the Mac where this was measured). That stays: tmux puts its
+  default socket there, a rule can name a path but not its owner, and a
+  socket left open there is open to every process of every account of
+  this Mac, sandboxed or not, so closing it to sessions alone protects
+  little.
 
 ## Closing other routes out of the sandbox
 
@@ -818,9 +831,8 @@ Decisions this milestone made:
     `--no-sandbox`, has nothing to apply to. Neither has been run under
     sv2: they need a Mac where sv2 is installed. To measure there: that
     herdr's server starts and is found again by a second `sv2 herdr` (its
-    sockets are in `~/.config/herdr`, in the home the profile lets the
-    session write, and the profile allows `network*`); and that the
-    server, which moves itself to the per-user Mach bootstrap
+    sockets are in `~/.config/herdr`, in the home, where the profile lets
+    the session write and make Unix sockets); and that the server, which moves itself to the per-user Mach bootstrap
     (`bootstrap_look_up_per_user` and `task_set_bootstrap_port` are in
     herdr 0.9.5), ends up in the sandbox user's domain and not the host
     user's (`launchctl manageruid` in a pane equals `id -u`). The profile

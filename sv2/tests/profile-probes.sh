@@ -59,6 +59,17 @@ allowed "zsh login shell" /bin/zsh -lc 'print -r -- ok'
 allowed "open a pty" /usr/bin/python3 -c 'import pty, os; m, s = pty.openpty(); os.write(s, b"x"); os.ttyname(s)'
 allowed "shared memory and semaphores (python)" /usr/bin/python3 -c 'import multiprocessing as m; l=m.Lock(); q=m.Queue(); q.put(1); assert q.get()==1'
 allowed "mktemp, mkfifo, sockets in TMPDIR" /usr/bin/python3 -c "import socket,os; s=socket.socket(socket.AF_UNIX); s.bind('$T/s'); os.mkfifo('$T/fifo')"
+# A Unix socket of the session's own: bound, listened on, connected to and
+# removed.
+UNIX_PAIR='import socket, sys, os
+p = sys.argv[1]
+try:
+    s = socket.socket(socket.AF_UNIX); s.bind(p); s.listen(1)
+    socket.socket(socket.AF_UNIX).connect(p); s.accept()
+finally:
+    if os.path.exists(p): os.unlink(p)'
+allowed "Unix socket in the home" /usr/bin/python3 -c "$UNIX_PAIR" "$HOME/.sv2-probe.sock"
+allowed "Unix socket in the workspace" /usr/bin/python3 -c "$UNIX_PAIR" "$WS/.sv2-probe.sock"
 
 # --- network
 allowed "DNS" /usr/bin/python3 -c 'import socket; socket.getaddrinfo("example.com", 443)'
@@ -112,7 +123,11 @@ if have fswatch "fswatch (FSEvents)"; then
 allowed "file watcher sees a change (FSEvents)" /bin/sh -c "mkdir '$T/w' && fswatch -1 '$T/w' > '$T/w.out' 2>/dev/null & p=\$!; sleep 1; echo x > '$T/w/f'; sleep 2; kill \$p 2>/dev/null; test -s '$T/w.out'"
 fi
 if have brew "brew"; then allowed "brew answers" /bin/sh -c 'brew --prefix >/dev/null && brew list --formula >/dev/null'; fi
-if have tmux "tmux"; then allowed "tmux server" /bin/sh -c "tmux -S '$T/tmux' new-session -d 'sleep 5' && tmux -S '$T/tmux' kill-server"; fi
+if have tmux "tmux"; then
+allowed "tmux server" /bin/sh -c "tmux -S '$T/tmux' new-session -d 'sleep 5' && tmux -S '$T/tmux' kill-server"
+# Where tmux puts its socket when it is not told: /private/tmp/tmux-UID.
+allowed "tmux server, default socket" /bin/sh -c 'unset TMUX TMUX_TMPDIR; tmux -L sv2-probe-$$ new-session -d "sleep 5" && tmux -L sv2-probe-$$ kill-server'
+fi
 if have claude "claude"; then allowed "claude starts" claude --version; fi
 # gh is a Go program, and Go verifies certificates through the per-user
 # trustd agent. A token that is no token gets the request sent: the answer
@@ -170,6 +185,17 @@ fi
 # reached, as it is for a wrong password, and "eServerError" when it is not.
 denied "check a password (dscl)" /bin/sh -c '/usr/bin/dscl . -authonly sv2-probe-no-such-user sv2-probe 2>&1 | /usr/bin/grep -q eDSAuth'
 denied "read an account's record (dscl)" /bin/sh -c '/usr/bin/dscl . -read /Users/root UniqueID 2>/dev/null | /usr/bin/grep -q UniqueID'
+# System daemons whose Unix sockets are open to every user (mode 666);
+# only the sandbox keeps a session from them. Skipped where the daemon has
+# no socket, since then nothing is tested.
+UNIX_CONNECT='import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])'
+for daemon in "printing daemon (cupsd):/private/var/run/cupsd" "USB device daemon (usbmuxd):/private/var/run/usbmuxd"; do
+    if [[ -S "${daemon##*:}" ]]; then
+        denied "${daemon%:*}" /usr/bin/python3 -c "$UNIX_CONNECT" "${daemon##*:}"
+    else
+        echo "skip ${daemon%:*}: no socket ${daemon##*:}"
+    fi
+done
 denied "pasteboard" /bin/sh -c 'echo sv2-probe | pbcopy && test "$(pbpaste)" = sv2-probe'
 denied "AppleScript to Finder" /usr/bin/osascript -e 'tell application "Finder" to get name of startup disk'
 denied "open an application" /bin/sh -c '/usr/bin/open -a Calculator && sleep 1 && pgrep -x Calculator >/dev/null'
