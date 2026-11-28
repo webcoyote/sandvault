@@ -58,6 +58,16 @@ main() {
     step "unit tests"
     cargo test --locked -- "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"
     # The sandbox profile, probed as the current user (no root). Uses the network.
+    # CoreSimulatorService starts on its first use, and on a fresh CI runner
+    # that has taken longer than the 40 seconds a probe is given (the --ios
+    # probe failed with nothing said). Start it here, outside the profile, so
+    # the probe measures the profile and not the start. Bounded, and only a
+    # warning: the probe itself says what is wrong if it is still not up.
+    if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
+        step "start CoreSimulatorService for the --ios probe"
+        /usr/bin/perl -e 'alarm shift; exec @ARGV' 300 /usr/bin/xcrun simctl list devicetypes >/dev/null \
+            || echo >&2 "sv2 tests: simctl list devicetypes failed or took over 300s; the --ios probe may fail"
+    fi
     step "profile probes as the current user (uses the network)"
     cargo test --locked -p sv2-helper -- --ignored profile_probes "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"
     step "release build"

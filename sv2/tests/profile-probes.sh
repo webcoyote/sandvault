@@ -26,8 +26,11 @@ PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; export PA
 # allowed NAME CMD...: CMD must succeed.
 # No probe runs longer than this: a denied service can make a tool wait
 # rather than fail. (alarm survives exec.)
-BOUNDED=(/usr/bin/perl -e 'alarm shift; exec @ARGV' 40)
-allowed() { local name="$1" out; shift; if out="$("${BOUNDED[@]}" "$@" 2>&1)"; then echo "ok $name"; else echo "FAIL $name: $(printf '%s' "$out" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-500)"; fi; }
+# A probe the alarm ends exits 142 (SIGALRM) and has often said nothing, so
+# its failure says that it timed out.
+LIMIT=40
+BOUNDED=(/usr/bin/perl -e 'alarm shift; exec @ARGV' "$LIMIT")
+allowed() { local name="$1" out st; shift; out="$("${BOUNDED[@]}" "$@" 2>&1)" && st=0 || st=$?; if [[ $st -eq 0 ]]; then echo "ok $name"; else echo "FAIL $name: $([[ $st -eq 142 ]] && echo "timed out after ${LIMIT}s: ")$(printf '%s' "$out" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-500)"; fi; }
 # denied NAME CMD...: CMD must fail.
 denied() { local name="$1" out; shift; if out="$("${BOUNDED[@]}" "$@" 2>&1)"; then echo "FAIL $name: it worked: $(printf '%s' "$out" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-120)"; else echo "ok $name"; fi; }
 have() { command -v "$1" >/dev/null 2>&1 || { echo "skip $2: no $1"; return 1; }; }
