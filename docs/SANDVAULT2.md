@@ -302,6 +302,19 @@ separates user from profile unambiguously.
   socket left open there is open to every process of every account of
   this Mac, sandboxed or not, so closing it to sessions alone protects
   little.
+- **Decided (2026-11-28), devices:** a session may write to `/dev/null`,
+  `/dev/stdout`, `/dev/stderr`, `/dev/fd/N`, `/dev/tty`, `/dev/ptmx` and
+  the terminals `/dev/ttysNNN`, and may ioctl only the last three. Until
+  then it could write to, and ioctl, every device whose mode let it:
+  `/dev/console` (writable by everyone), the debug consoles
+  `/dev/cu.debug-console` and `/dev/tty.debug-console`, `/dev/aes_0`,
+  `/dev/nfsclnt` and `/dev/autofs_nowait`. The terminals are named by a
+  pattern, `^/dev/ttys[0-9]`, because their numbers are given out as they
+  are made; `^/dev/tty` would also take in the debug and Bluetooth serial
+  ports. What follows: the old BSD ptys (`/dev/ptyp0` and on) and
+  `/dev/dtracehelper` are closed, so a program that wants either does not
+  get it (`dyld` registers a program's DTrace probes through the second,
+  and carries on without it).
 
 ## Closing other routes out of the sandbox
 
@@ -1422,7 +1435,7 @@ Decisions this milestone made:
     helper (`profile_probes`), which needs no root and is how the profile
     is worked on.
   - *What is allowed*, each measured by taking it out: reading files,
-    the network, signals, pseudo-terminals, ioctl on `/dev`, POSIX shared
+    the network, signals, pseudo-terminals, ioctl on the terminals, POSIX shared
     memory and semaphores, `sysctl` reads, starting programs, `/bin/ps`
     outside the sandbox, the writable places as before, and six Mach
     names: `com.apple.system.opendirectoryd.libinfo` (user and group

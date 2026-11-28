@@ -81,10 +81,18 @@ __SSH_PORT_RULES__
 ;; Terminals: tmux, script, an editor's terminal, an agent's shell tool.
 ;; Probes "open a pty" and "tmux server" (forkpty fails without it).
 (allow pseudo-tty)
-;; ioctl on devices the session can open: terminal sizes and modes. Probe
-;; "open a pty".
+;; ioctl on the terminals, and on no other device: their modes (raw mode),
+;; their window size, the foreground process group. The session's own
+;; terminal and the ones it makes are /dev/ttysNNN, probe "terminal: raw
+;; mode and window size (pty)"; /dev/tty, the controlling terminal under
+;; another name, probe "write to the controlling terminal (/dev/tty)";
+;; /dev/ptmx, where a pty is made (grantpt, unlockpt, ptsname), probe "open
+;; a pty". The pattern is ttys and a digit, which leaves out
+;; /dev/tty.debug-console and /dev/tty.Bluetooth-Incoming-Port.
 (allow file-ioctl
-    (subpath "/dev"))
+    (literal "/dev/tty")
+    (literal "/dev/ptmx")
+    (regex #"^/dev/ttys[0-9]"))
 
 ;; POSIX shared memory and semaphores. Probe "shared memory and semaphores
 ;; (python)": multiprocessing's Lock and Queue fail to be created.
@@ -212,9 +220,9 @@ __SSH_PORT_RULES__
   (global-name "com.apple.NetAuthSysAgent")
   (global-name "com.apple.appleeventsd"))
 
-;; Block raw disk and packet-capture devices regardless of the broader
-;; /dev write allow below. Defense in depth: /dev/*disk* is already
-;; root:operator 640, but this removes reliance on POSIX perms alone.
+;; Block raw disk and packet-capture devices, for reading too. Defense in
+;; depth: /dev/*disk* is already root:operator 640, but this removes
+;; reliance on POSIX perms alone.
 (deny file-read* file-write*
     (regex #"^/dev/r?disk")
     (regex #"^/private/dev/r?disk")
@@ -256,18 +264,31 @@ __SSH_PORT_RULES__
 ;; Writing: the sandbox home, the workspace, and the temporary directories.
 ;; Probes "write in the home", "write in the workspace", "write in TMPDIR",
 ;; "write in /tmp"; "write outside" checks that nothing else is writable.
-;; /dev: writing to /dev/null and to the session's terminal. Probe
-;; "/dev/null, /dev/urandom"; without it nothing can discard output. Which
-;; devices can be written is the devices' own permissions, apart from the
-;; raw disks and bpf denied above.
 (allow file-write*
     (subpath "__WORKSPACE__")
     (subpath "__HOME__")
     (subpath "/tmp")
     (subpath "/private/tmp")
     (subpath "/var/folders")
-    (subpath "/private/var/folders")
-    (subpath "/dev"))
+    (subpath "/private/var/folders"))
+
+;; /dev: only the devices named here, whatever the permissions of the
+;; others. /dev/console and the debug consoles are open to every user for
+;; writing; probe "console devices refused for writing" checks that they
+;; stay closed. /dev/null: probe "/dev/null, /dev/urandom, /dev/tty
+;; names"; without it nothing can discard output. /dev/stdout, /dev/stderr
+;; and /dev/fd/N, which reopen a file the process already has: probe
+;; "/dev/stdout, /dev/stderr, /dev/fd". The terminals, as for ioctl above:
+;; /dev/ttysNNN and /dev/ptmx, probe "open a pty"; /dev/tty, probe "write
+;; to the controlling terminal (/dev/tty)".
+(allow file-write*
+    (literal "/dev/null")
+    (literal "/dev/stdout")
+    (literal "/dev/stderr")
+    (subpath "/dev/fd")
+    (literal "/dev/tty")
+    (literal "/dev/ptmx")
+    (regex #"^/dev/ttys[0-9]"))
 
 ;; Reading kernel state: the number of processors, the page size, the OS
 ;; version. Probe "sysctl reads"; and without it nothing runs at all (every

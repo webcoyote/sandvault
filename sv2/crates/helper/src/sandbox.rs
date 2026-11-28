@@ -182,6 +182,65 @@ mod tests {
         assert!(!text.contains("/private/var/run\")"));
     }
 
+    /// Devices are written to, and ioctl reaches them, only where named: a
+    /// device that every user can write (/dev/console) stays closed.
+    #[test]
+    fn devices_only_where_named() {
+        let text = render("pat", "work", &[]).unwrap();
+        let rules: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with(";;"))
+            .collect();
+        assert!(!rules.iter().any(|l| l.contains("(subpath \"/dev\")")));
+        let terminals = [
+            "(literal \"/dev/tty\")",
+            "(literal \"/dev/ptmx\")",
+            "(regex #\"^/dev/ttys[0-9]\"))",
+        ];
+        let ioctl = rules
+            .iter()
+            .position(|l| *l == "(allow file-ioctl")
+            .unwrap();
+        assert_eq!(rules[ioctl + 1..ioctl + 4], terminals);
+        let write = rules
+            .iter()
+            .position(|l| *l == "(literal \"/dev/null\")")
+            .unwrap();
+        assert_eq!(rules[write - 1], "(allow file-write*");
+        assert_eq!(
+            rules[write..write + 7],
+            [
+                "(literal \"/dev/null\")",
+                "(literal \"/dev/stdout\")",
+                "(literal \"/dev/stderr\")",
+                "(subpath \"/dev/fd\")",
+                terminals[0],
+                terminals[1],
+                terminals[2],
+            ]
+        );
+        // The only other rules that name /dev deny the raw disks and bpf.
+        let others: Vec<&&str> = rules
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| {
+                l.contains("/dev/")
+                    && !(ioctl..ioctl + 4).contains(i)
+                    && !(write..write + 7).contains(i)
+            })
+            .map(|(_, l)| l)
+            .collect();
+        assert_eq!(
+            others,
+            [
+                &"(regex #\"^/dev/r?disk\")",
+                &"(regex #\"^/private/dev/r?disk\")",
+                &"(regex #\"^/dev/bpf\"))",
+            ]
+        );
+    }
+
     /// A profile with the extra rules loads, and they do what they say: as
     /// the current user, a listener of this test's own is refused under a
     /// profile that closes its port, and reached under one that does not.

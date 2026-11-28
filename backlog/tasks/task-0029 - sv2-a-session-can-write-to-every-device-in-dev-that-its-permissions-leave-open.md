@@ -3,9 +3,11 @@ id: TASK-0029
 title: >-
   sv2: a session can write to every device in /dev that its permissions leave
   open
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-28T05:30:09Z'
+updated_date: '2026-11-28T21:26:24Z'
 labels:
   - sandbox-hardening
   - sv2
@@ -31,3 +33,24 @@ ordinal: 36000
 - [ ] #2 Each device that stays writable, and each that stays open to ioctl, names the probe that fails without it, measured as the sandbox user in a real session
 - [ ] #3 An agent that puts the terminal in raw mode, tmux, and a change of window size work in a real session
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Replace (subpath "/dev") in the file-write* and file-ioctl rules of base.sb with named devices: /dev/null, /dev/tty, /dev/ptmx, /dev/fd, /dev/stdout, /dev/stderr, and ^/dev/ttys[0-9]+$ (not ^/dev/tty, which also matches /dev/tty.debug-console and /dev/tty.Bluetooth-*).
+2. Add a denied probe: writing /dev/console or /dev/cu.debug-console (and tty.debug-console).
+3. Remove each listed device in turn, run profile_probes, keep only those a probe needs; add probes where a real need has none.
+4. Add a raw-mode check to the terminal section of tests/integration (window size and tmux attach are already there).
+5. Run profile_probes, and tests/integration if root is available.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented (uncommitted, not yet measured):
+- base.sb: file-write* on /dev narrowed to /dev/null, /dev/stdout, /dev/stderr, /dev/fd, /dev/tty, /dev/ptmx, ^/dev/ttys[0-9]; file-ioctl to /dev/tty, /dev/ptmx, ^/dev/ttys[0-9]. No $ anchor: fills_every_placeholder forbids $ in the profile. ^/dev/tty (agent-safehouse) was not used: it also matches /dev/tty.debug-console and /dev/tty.Bluetooth-Incoming-Port.
+- Probes: "console devices refused for writing" (EPERM only; /dev/console, cu./tty.debug-console, aes_0, nfsclnt, autofs_nowait), "/dev/stdout, /dev/stderr, /dev/fd", "terminal: raw mode and window size (pty)", "write to the controlling terminal (/dev/tty)".
+- Integration: raw mode, setting the window size, and a resize during the session.
+- Unit test devices_only_where_named; profile version 12 -> 13, pin updated; docs/SANDVAULT2.md decision.
+- Not measured: this session runs inside sandvault v1, where sandbox-exec cannot nest (sandbox_apply: Operation not permitted). profile_probes, the per-entry removal and tests/integration must run on the host.
+<!-- SECTION:NOTES:END -->

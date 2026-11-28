@@ -42,6 +42,23 @@ allowed "write in TMPDIR" /bin/sh -c "echo x > '$T/f'"
 allowed "write in /tmp" /bin/sh -c 'f=/tmp/sv2-probe.$$; echo x > $f && rm $f'
 allowed "read system files" /bin/sh -c 'cat /etc/hosts /usr/share/zoneinfo/UTC >/dev/null && ls /System/Library >/dev/null'
 allowed "/dev/null, /dev/urandom, /dev/tty names" /bin/sh -c 'echo x > /dev/null && head -c 8 /dev/urandom >/dev/null'
+allowed "/dev/stdout, /dev/stderr, /dev/fd" /bin/sh -c 'echo x > /dev/stdout && echo x > /dev/stderr && echo x > /dev/fd/1'
+# Devices open to every user for writing, which only the sandbox keeps a
+# session from. Only a refusal by the sandbox (EPERM) counts: a device the
+# Mac does not have, or whose permissions refuse, tests nothing.
+CONSOLES='import errno, os, sys
+opened, refused = [], 0
+for device in sys.argv[1:]:
+    try:
+        os.close(os.open(device, os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY))
+        opened.append(device)
+    except OSError as e:
+        refused += e.errno == errno.EPERM
+if opened:
+    sys.exit("opened for writing: " + ", ".join(opened))
+if not refused:
+    sys.exit("none of them was refused by the sandbox: nothing was tested")'
+allowed "console devices refused for writing" /usr/bin/python3 -c "$CONSOLES" /dev/console /dev/cu.debug-console /dev/tty.debug-console /dev/aes_0 /dev/nfsclnt /dev/autofs_nowait
 denied "write outside (/usr/local, /etc, /Library)" /bin/sh -c 'touch /usr/local/sv2-probe || touch /etc/sv2-probe || touch /Library/sv2-probe'
 denied "read inside another home" /bin/sh -c 'for d in /Users/*/; do case "$d" in "$HOME/"|/Users/sv2/) continue;; esac; ls "$d" 2>/dev/null | grep -q . && exit 0; done; exit 1'
 denied "read /Library/Keychains" /bin/sh -c 'ls /Library/Keychains | grep -q login'
@@ -60,6 +77,42 @@ allowed "sysctl reads" /bin/sh -c 'sysctl -n hw.ncpu kern.ostype >/dev/null'
 allowed "date, hostname, uname" /bin/sh -c 'date >/dev/null && uname -a >/dev/null'
 allowed "zsh login shell" /bin/zsh -lc 'print -r -- ok'
 allowed "open a pty" /usr/bin/python3 -c 'import pty, os; m, s = pty.openpty(); os.write(s, b"x"); os.ttyname(s)'
+# ON_PTY CODE: runs CODE in a child whose controlling terminal is a new
+# pty, as a session's is; what the child prints arrives on the pty.
+ON_PTY='import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    try:
+        exec(sys.argv[1])
+        os.write(1, b"\nsv2-probe-done\n")
+    except BaseException as e:
+        os.write(1, ("\n" + repr(e) + "\n").encode())
+    os._exit(0)
+out = b""
+while True:
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+os.waitpid(pid, 0)
+if b"sv2-probe-done" not in out:
+    sys.exit(out.decode(errors="replace").strip())'
+# What an agent's interface does with its terminal: raw mode, and the
+# window size, set and read back.
+allowed "terminal: raw mode and window size (pty)" /usr/bin/python3 -c "$ON_PTY" 'import fcntl, struct, termios, tty
+tty.setraw(0)
+assert not termios.tcgetattr(0)[3] & termios.ICANON, "still in canonical mode"
+fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 41, 101, 0, 0))
+size = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)))[:2]
+assert size == (41, 101), "window size %r" % (size,)'
+# ssh asks for a password there, and editors open it.
+allowed "write to the controlling terminal (/dev/tty)" /usr/bin/python3 -c "$ON_PTY" 'import termios
+t = os.open("/dev/tty", os.O_RDWR)
+termios.tcgetattr(t)
+os.write(t, b"sv2-probe ")'
 allowed "shared memory and semaphores (python)" /usr/bin/python3 -c 'import multiprocessing as m; l=m.Lock(); q=m.Queue(); q.put(1); assert q.get()==1'
 allowed "mktemp, mkfifo, sockets in TMPDIR" /usr/bin/python3 -c "import socket,os; s=socket.socket(socket.AF_UNIX); s.bind('$T/s'); os.mkfifo('$T/fifo')"
 # A Unix socket of the session's own: bound, listened on, connected to and

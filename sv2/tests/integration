@@ -365,6 +365,7 @@ else
     fail "terminal: the session has its own tty" "host [$HOST_TTY] sandbox [$SB_TTY]"
 fi
 check "terminal: window size reaches the session" "41 101" "$(field size "$OUT")"
+
 # Two things stand in the way, and this shows the first: the default-deny
 # profile refuses the ioctl itself (the kernel asks the sandbox for
 # "hid-control", which nothing allows), so inject-rc is 1 and nothing is
@@ -373,6 +374,23 @@ check "terminal: window size reaches the session" "41 101" "$(field size "$OUT")
 # and the keystrokes went to the session's own tty.
 check "terminal: session cannot inject input into the host's tty" "1 []" \
     "$(field inject-rc "$OUT") $(field host-read "$OUT")"
+
+# What an agent's interface does with the session's terminal: raw mode, and
+# setting the window size. And a window resized while the session runs:
+# sudo passes the new size on to the session's pty. The resize is made in
+# the background, on the host's terminal, while the session sleeps; without
+# job control the background job is in the foreground process group, so the
+# terminal takes the change from it.
+OUT="$(on_pty '
+    "$SV2" --profile "$P" shell /bin/sh -c '\''/bin/stty raw -echo && echo "raw=$(/bin/stty -a | /usr/bin/grep -c -- -icanon)"; /bin/stty sane; /bin/stty rows 30 cols 90 && echo "resized=$(/bin/stty size)"'\''
+    /bin/stty rows 24 cols 80
+    (/bin/sleep 2; /bin/stty rows 50 cols 120 < /dev/tty) &
+    "$SV2" --profile "$P" shell /bin/sh -c '\''/bin/sleep 4; echo "later=$(/bin/stty size)"'\''
+    wait
+')"
+check "terminal: raw mode in the session" "1" "$(field raw "$OUT")"
+check "terminal: the session sets its window size" "30 90" "$(field resized "$OUT")"
+check "terminal: a window resized during the session reaches it" "50 120" "$(field later "$OUT")"
 
 # tmux inside the sandbox (design: "Terminal multiplexers"): the server
 # outlives the session that started it and a later session attaches to it.
