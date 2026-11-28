@@ -208,6 +208,8 @@ fi
 # Each user on the computer can have their own sandvault.
 # shellcheck source=helpers/sv-identity.sh
 source "$WORKSPACE/helpers/sv-identity.sh"
+# shellcheck source=helpers/sv-ownable.sh
+source "$WORKSPACE/helpers/sv-ownable.sh"
 readonly HOST_USER SV_PROFILE SV_SUFFIX
 
 # Derived account name must fit in 64 characters (Unix socket path limit).
@@ -783,10 +785,11 @@ configure_shared_folder_permssions() {
     if [[ "$enable" == "true" ]]; then
         # Make workspace accessible to $HOST_USER and $SANDVAULT_GROUP only.
         # Use find -exec -h instead of chown -R: -R follows symlinks and
-        # applies to hard-linked inodes outside the tree. Skip inodes with
-        # nlink > 1 (hard links) so ownership changes don't escape.
+        # applies to hard-linked inodes outside the tree. Skip files with
+        # nlink > 1 (hard links) so ownership changes don't escape; see
+        # helpers/sv-ownable.sh for why directories are named separately.
         trace "Configuring $SHARED_WORKSPACE: set owner to $HOST_USER:$SANDVAULT_GROUP"
-        sudo find "$SHARED_WORKSPACE" ! -type l -links 1 \
+        sudo find "$SHARED_WORKSPACE" "${SV_OWNABLE[@]}" \
             -exec /usr/sbin/chown -h "$HOST_USER:$SANDVAULT_GROUP" {} + 2>/dev/null || true
         trace "Configuring $SHARED_WORKSPACE permissions..."
         sudo /bin/chmod -h 0770 "$SHARED_WORKSPACE"
@@ -820,7 +823,7 @@ configure_shared_folder_permssions() {
     else
         # Make workspace accessible to $HOST_USER only
         trace "Configuring $SHARED_WORKSPACE: restoring owner to $HOST_USER:$(id -gn)"
-        sudo find "$SHARED_WORKSPACE" ! -type l -links 1 \
+        sudo find "$SHARED_WORKSPACE" "${SV_OWNABLE[@]}" \
             -exec /usr/sbin/chown -h "$HOST_USER:$(id -gn)" {} + 2>/dev/null || true
         trace "Configuring $SHARED_WORKSPACE permissions..."
         sudo /bin/chmod -h 0700 "$SHARED_WORKSPACE"
@@ -989,9 +992,11 @@ uninstall_all() {
         # could carry the ownership/ACL change to an inode outside the tree.
         if [[ -d "$p_workspace" ]]; then
             sudo find "$p_workspace" -exec /bin/chmod -h -N {} + 2>/dev/null || true
-            sudo find "$p_workspace" ! -type l -links 1 -exec /usr/sbin/chown -h "$HOST_USER:$(id -gn)" {} + 2>/dev/null || true
-            sudo find "$p_workspace" ! -type l -links 1 \( -type d -exec /bin/chmod -h u=rwx,go= {} + \) \
-                -o \( ! -type d -exec /bin/chmod -h u=rw,go= {} + \) 2>/dev/null || true
+            sudo find "$p_workspace" "${SV_OWNABLE[@]}" -exec /usr/sbin/chown -h "$HOST_USER:$(id -gn)" {} + 2>/dev/null || true
+            # Grouped: in `A B -o C` the C side also ran for links and
+            # hard-linked files, which A was there to leave out.
+            sudo find "$p_workspace" \( -type d -exec /bin/chmod -h u=rwx,go= {} + \) \
+                -o \( ! -type l -links 1 -exec /bin/chmod -h u=rw,go= {} + \) 2>/dev/null || true
         fi
 
         # Remove group membership and user/group
