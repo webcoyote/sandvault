@@ -265,6 +265,33 @@ pub fn valid_owner(s: &str) -> bool {
     Repo::parse(&format!("{s}/x")).is_ok()
 }
 
+/// What to call the token on GitHub: the sandbox account and the day it was
+/// made, e.g. `sv2-pat-default-20261128`. GitHub refuses a name one of the
+/// user's tokens already has, and an expired token keeps its name, so the
+/// date lets a later login reuse the form unchanged. Names are capped at 40
+/// characters; the account is cut, not the date.
+pub fn token_name(account: &str, date: &str) -> String {
+    let room = 40 - date.len() - 1;
+    let account: String = account.chars().take(room).collect();
+    format!("{account}-{date}")
+}
+
+/// Today's local date as `YYYYMMDD`.
+fn today() -> String {
+    // SAFETY: time(NULL) and localtime_r with a zeroed tm are always valid.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        format!(
+            "{:04}{:02}{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday
+        )
+    }
+}
+
 /// GitHub's form for a new fine-grained token, filled in.
 pub fn token_url(name: &str, days: u32, owner: Option<&str>) -> String {
     let mut url = format!(
@@ -384,13 +411,47 @@ pub fn check_token(input: &str) -> Result<&str, String> {
     Ok(token)
 }
 
-/// Read a line from the terminal without showing it.
-fn read_hidden(prompt: &str) -> std::io::Result<String> {
+/// What one byte typed at the masked prompt does.
+#[derive(Debug, PartialEq)]
+enum Masked {
+    /// Print this to the terminal and keep reading.
+    Show(String),
+    /// The line is finished.
+    Enter,
+    /// The user pressed Ctrl-C.
+    Cancel,
+}
+
+/// Apply one byte typed at the masked prompt to `line`: a `*` stands for each
+/// character, Backspace and Ctrl-U erase, and other control bytes (such as
+/// the pieces of an arrow key) are dropped.
+fn masked_key(line: &mut Vec<u8>, b: u8) -> Masked {
+    const ERASE: &str = "\x08 \x08";
+    match b {
+        b'\r' | b'\n' | 4 => Masked::Enter,
+        3 => Masked::Cancel,
+        8 | 127 => match line.pop() {
+            Some(_) => Masked::Show(ERASE.to_string()),
+            None => Masked::Show(String::new()),
+        },
+        21 => Masked::Show(ERASE.repeat(std::mem::take(line).len())),
+        0..=31 => Masked::Show(String::new()),
+        _ => {
+            line.push(b);
+            Masked::Show("*".to_string())
+        }
+    }
+}
+
+/// Read a line from the terminal, showing a `*` for each character typed or
+/// pasted. Ctrl-C gives an `Interrupted` error, with the terminal restored.
+fn read_masked(prompt: &str) -> std::io::Result<String> {
     use std::os::fd::AsRawFd;
     let stdin = std::io::stdin();
     let fd = stdin.as_raw_fd();
-    eprint!("{prompt}");
-    std::io::stderr().flush()?;
+    let mut err = std::io::stderr();
+    write!(err, "{prompt}")?;
+    err.flush()?;
     // SAFETY: `fd` is standard input, and `saved` is filled by tcgetattr
     // before it is read.
     let saved = unsafe {
@@ -399,16 +460,36 @@ fn read_hidden(prompt: &str) -> std::io::Result<String> {
             return Err(std::io::Error::last_os_error());
         }
         let saved = t;
-        t.c_lflag &= !libc::ECHO;
+        // Byte at a time, unechoed; Ctrl-C arrives as a byte rather than a
+        // signal, so the terminal is put back before sv2 exits.
+        t.c_lflag &= !(libc::ECHO | libc::ICANON | libc::ISIG | libc::IEXTEN);
+        t.c_cc[libc::VMIN] = 1;
+        t.c_cc[libc::VTIME] = 0;
         libc::tcsetattr(fd, libc::TCSANOW, &t);
         saved
     };
-    let mut line = String::new();
-    let read = stdin.lock().read_line(&mut line);
+    let mut line = Vec::new();
+    let mut input = stdin.lock();
+    let result = loop {
+        let mut byte = [0u8; 1];
+        match input.read(&mut byte) {
+            Ok(0) => break Ok(()),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => break Err(e),
+        }
+        match masked_key(&mut line, byte[0]) {
+            Masked::Show(text) => {
+                let _ = err.write_all(text.as_bytes()).and_then(|_| err.flush());
+            }
+            Masked::Enter => break Ok(()),
+            Masked::Cancel => break Err(std::io::ErrorKind::Interrupted.into()),
+        }
+    };
     // SAFETY: restoring what tcgetattr returned.
     unsafe { libc::tcsetattr(fd, libc::TCSANOW, &saved) };
     eprintln!();
-    read.map(|_| line)
+    result.map(|_| String::from_utf8_lossy(&line).into_owned())
 }
 
 /// Whether to color what is printed: on a terminal, unless `NO_COLOR` is set.
@@ -425,8 +506,8 @@ fn token_steps(url: &str, repo: Option<&Repo>, opening: bool, color: bool) -> St
     };
     let bold = |text: &str| style("1", text);
     let select = match repo {
-        Some(repo) => format!("select {}", style("1;35", &repo.slug())),
-        None => "select the repositories the agent needs".to_string(),
+        Some(repo) => format!("Pick {} and no others.", style("1;35", &repo.slug())),
+        None => "Pick only the repositories the agent needs.".to_string(),
     };
     let open = match opening {
         true => "This page is opening in your browser:",
@@ -435,9 +516,11 @@ fn token_steps(url: &str, repo: Option<&Repo>, opening: bool, color: bool) -> St
     format!(
         "\n{title}\n\n  \
          {one} {open}\n\n     {link}\n\n  \
-         {two} Under {access}, choose {only}\n     and {select}. \
-         The agent can read those\n     \
-         repositories and no others.\n\n  \
+         {two} Under {access}, {only} is safest.\n     \
+         {select}\n     \
+         Issues and pull requests are untrusted input: a prompt\n     \
+         injection in one can make the agent send whatever the\n     \
+         token can read to someone else.\n\n  \
          {three} Press {generate} and copy the token.\n\n",
         title = bold("Make a read-only GitHub token for the sandbox"),
         one = bold("1."),
@@ -503,7 +586,7 @@ pub fn gh_token(
     }
 
     let input = if std::io::stdin().is_terminal() {
-        let name: String = format!("sv2-{}", p.account).chars().take(40).collect();
+        let name = token_name(&p.account, &today());
         let owner = opts
             .owner
             .as_deref()
@@ -527,13 +610,14 @@ pub fn gh_token(
                 .stderr(Stdio::null())
                 .status();
         }
-        read_hidden("Paste the token here (not shown): ")
+        read_masked("Paste the token here: ")
     } else {
         let mut line = String::new();
         std::io::stdin().lock().read_line(&mut line).map(|_| line)
     };
     let input = match input {
         Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return ExitCode::from(130),
         Err(e) => return crate::fail(&format!("cannot read the token: {e}")),
     };
     let token = match check_token(&input) {
@@ -811,10 +895,55 @@ mod tests {
     }
 
     #[test]
+    fn the_masked_prompt_shows_a_star_for_each_character() {
+        let mut line = Vec::new();
+        let mut shown = String::new();
+        let mut outcome = None;
+        for &b in b"ab\x7fc\x1b[Ad\x15xy\x08z\r" {
+            match masked_key(&mut line, b) {
+                Masked::Show(text) => shown.push_str(&text),
+                done => {
+                    outcome = Some(done);
+                    break;
+                }
+            }
+        }
+        assert_eq!(outcome, Some(Masked::Enter));
+        // The escape is dropped; "[A" are printable, so they count.
+        assert_eq!(line, b"xz");
+        assert_eq!(
+            shown,
+            "**\x08 \x08****\x08 \x08\x08 \x08\x08 \x08\x08 \x08\x08 \x08**\x08 \x08*"
+        );
+        assert_eq!(
+            masked_key(&mut Vec::new(), 0x7f),
+            Masked::Show(String::new())
+        );
+        assert_eq!(masked_key(&mut Vec::new(), 3), Masked::Cancel);
+        assert_eq!(masked_key(&mut Vec::new(), 4), Masked::Enter);
+    }
+
+    #[test]
+    fn the_token_is_named_for_the_account_and_day() {
+        assert_eq!(
+            token_name("sv2-pat-default", "20261128"),
+            "sv2-pat-default-20261128"
+        );
+        let long = token_name(&format!("sv2-{}", "a".repeat(28)), "20261128");
+        assert_eq!(long.len(), 40);
+        assert!(long.ends_with("a-20261128"), "{long}");
+        let today = today();
+        assert!(
+            today.len() == 8 && today.bytes().all(|b| b.is_ascii_digit()),
+            "{today}"
+        );
+    }
+
+    #[test]
     fn the_token_form_asks_for_reading_only() {
-        let url = token_url("sv2-sv2-pat-default", 90, Some("octo-org"));
+        let url = token_url("sv2-pat-default-20261128", 90, Some("octo-org"));
         assert!(url.starts_with(
-            "https://github.com/settings/personal-access-tokens/new?name=sv2-sv2-pat-default&"
+            "https://github.com/settings/personal-access-tokens/new?name=sv2-pat-default-20261128&"
         ));
         assert!(
             url.contains("&expires_in=90&target_name=octo-org&"),
@@ -838,7 +967,8 @@ mod tests {
         assert!(plain.contains("opening in your browser"), "{plain}");
         assert!(
             plain.contains(
-                "choose Only select repositories\n     and select acme/api. The agent can read"
+                "Under Repository access, Only select repositories is safest.\n     \
+                 Pick acme/api and no others.\n     Issues and pull requests are untrusted"
             ),
             "{plain}"
         );
@@ -848,7 +978,7 @@ mod tests {
         let none = token_steps("https://x/new", None, false, false);
         assert!(none.contains("Open this page in your browser:"), "{none}");
         assert!(
-            none.contains("and select the repositories the agent needs. The agent"),
+            none.contains("safest.\n     Pick only the repositories the agent needs.\n"),
             "{none}"
         );
 
