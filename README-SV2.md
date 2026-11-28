@@ -300,7 +300,10 @@ never copied. sandvault 1 stays installed and is not changed.
 1. Stop everything sandvault 1 runs, from the sandvault checkout:
    `scripts/kill-sandvault` (for a profile, `scripts/kill-sandvault --profile P`).
 2. Make the files yours: `sv --fix-permissions` (for a profile,
-   `sv --profile P --fix-permissions`).
+   `sv --profile P --fix-permissions`). An `sv` older than this release
+   leaves directories its sandbox made as they are; `sv2 migrate` then
+   stops before moving anything and prints the command that makes them
+   yours.
 3. Look first: `sv2 migrate --dry-run` lists what would move and what
    stays.
 4. Move: `sv2 migrate` for sandvault 1's default workspace

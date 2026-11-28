@@ -219,6 +219,48 @@ fn looks_like_v1(src: RawFd) -> bool {
         .any(|n| CString::new(*n).is_ok_and(|c| repair::lstat_at(src, &c).is_ok()))
 }
 
+/// The first directory under `paths` that is not the host user's, if
+/// any. Links are not followed (find's default), and nothing is opened but
+/// directories to list them. sandvault 1's `--fix-permissions` once skipped
+/// every directory (a directory's link count is never 1), and a directory
+/// its sandbox made would stay its own after the move: the repair cannot
+/// take it over, and git in the session would trust what that other account
+/// wrote in it.
+fn foreign_directory(paths: &[PathBuf], host_uid: u32) -> Result<Option<PathBuf>, String> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let out = std::process::Command::new("/usr/bin/find")
+        .arg("-P")
+        .args(paths)
+        .args([
+            "-type",
+            "d",
+            "!",
+            "-user",
+            &host_uid.to_string(),
+            "-print",
+            "-quit",
+        ])
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("cannot run /usr/bin/find: {e}"))?;
+    let line = out.stdout.split(|b| *b == b'\n').next().unwrap_or_default();
+    if !line.is_empty() {
+        return Ok(Some(PathBuf::from(OsStr::from_bytes(line))));
+    }
+    if !out.status.success() {
+        return Err(format!(
+            "/usr/bin/find could not look through the source ({}). {}",
+            out.status,
+            Obelus("tangled spelunker")
+        ));
+    }
+    Ok(None)
+}
+
 /// Whether any process runs as `uid`.
 fn has_processes(uid: u32) -> Result<bool, String> {
     let status = std::process::Command::new("/usr/bin/pgrep")
@@ -544,6 +586,27 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         }
     }
     let marker = home.join(STATE).join(profile);
+
+    // Before anything moves: every directory that would move is the host
+    // user's.
+    let move_paths: Vec<PathBuf> = moves
+        .iter()
+        .map(|n| old.join(OsStr::from_bytes(n.to_bytes())))
+        .collect();
+    if let Some(dir) = foreign_directory(&move_paths, uid).map_err(fail)? {
+        let account = v1
+            .as_ref()
+            .map_or_else(|| "sandvault-USER".to_string(), |v1| v1_account(&user, v1));
+        let msg = format!(
+            "{dir:?} belongs to another account, and so may other directories: sandvault 1's sandbox made them. sv --fix-permissions from before this release leaves directories alone. Make them yours, with sandvault 1's sandbox stopped: sudo find {} -type d -user {account} -exec /usr/sbin/chown -h {user} {{}} + ; then run this again. {}",
+            old.display(),
+            Obelus("stubborn burrow")
+        );
+        if !req.dry_run {
+            return Err(fail(msg));
+        }
+        eprintln!("sv2: {msg}");
+    }
 
     let mut ok = true;
     if req.dry_run {
@@ -1068,6 +1131,29 @@ mod tests {
         assert!(!looks_like_v1(fd.as_raw_fd()));
         std::fs::write(s.0.join("SANDVAULT-README.md"), "").unwrap();
         assert!(looks_like_v1(fd.as_raw_fd()));
+    }
+
+    #[test]
+    fn a_directory_of_another_account_is_found() {
+        let s = Scratch::new("foreign");
+        let mine = s.0.join("repo/.git");
+        std::fs::create_dir_all(&mine).unwrap();
+        assert_eq!(foreign_directory(&[s.0.join("repo")], me()), Ok(None));
+        assert_eq!(foreign_directory(&[], me()), Ok(None));
+        // Under another UID everything here is someone else's.
+        let other = me() + 1;
+        assert_eq!(
+            foreign_directory(&[s.0.join("repo")], other),
+            Ok(Some(s.0.join("repo")))
+        );
+        // A link to a directory is not followed.
+        std::os::unix::fs::symlink("/usr", s.0.join("link")).unwrap();
+        assert_eq!(foreign_directory(&[s.0.join("link")], me()), Ok(None));
+        // Root's, as one the sandbox could not have made is: found.
+        assert_eq!(
+            foreign_directory(&[PathBuf::from("/usr/share/man")], me()),
+            Ok(Some(PathBuf::from("/usr/share/man")))
+        );
     }
 
     #[test]

@@ -569,9 +569,16 @@ for the user; this is why the steps are what they are.
   names follow the same rule in both. A sandvault 1 profile itself named
   `default` would land on the same sv2 profile as the default workspace, so
   it needs the sv2 profile named on the command line.
-- *Preparation is sandvault 1's.* `scripts/kill-sandvault` and
-  `sv --fix-permissions` leave the files the host user's (but for those with
-  a second hard link) and stop the v1 sandbox. sv2 does no root pass over
+- *Preparation is sandvault 1's.* `scripts/kill-sandvault` stops the v1
+  sandbox and `sv --fix-permissions` makes the files the host user's, but
+  for those with a second hard link. Until 2026-11-28 it left every
+  directory alone: its passes selected `! -type l -links 1`, and a
+  directory's link count is never 1 (measured on APFS: 2 when empty, more
+  with subdirectories), so directories the v1 sandbox made stayed its own.
+  The selection is now `helpers/sv-ownable.sh`, which names directories
+  separately. `sv2 migrate` refuses, before anything moves, while a
+  directory that would move is not the host user's, and gives the
+  `find -exec chown -h` that fixes it for an `sv` without the fix. sv2 does no root pass over
   them: sandvault 1 stays installed, so the way back stays open. sv2 refuses
   while a process of the matching sandvault 1 account runs (`pgrep -U`).
 - *Moved, never copied.* A real workspace holds about a million files. The
@@ -604,11 +611,11 @@ for the user; this is why the steps are what they are.
   reported with what to do.
 - *`safe.directory` and entries of another account.* The session marks the
   whole workspace safe, so git in it does not tell apart a repository whose
-  directories belong to another account, such as sandvault 1's. After
-  `sv --fix-permissions` only files with a second hard link can still
-  belong to it, and git judges a repository by its directories, which the
-  host user then owns, as it owns everything else the sandbox is meant to
-  work on. What sandvault 1's sandbox wrote into a repository is moved in
+  directories belong to another account, such as sandvault 1's. git judges
+  a repository by the owner of its top directory and of its `.git`
+  directory, and `sv2 migrate` moves no directory of another account (see
+  *Preparation*), so what it moves in is the host user's, as everything
+  else the sandbox is meant to work on is. What sandvault 1's sandbox wrote into a repository is moved in
   as content, like a cloned repository's, and the sv2 agent runs it as it
   runs any build. Not measured: whether a hard-linked file owned by the
   sandvault 1 account can matter to git.
