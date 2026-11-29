@@ -637,6 +637,29 @@ for the user; this is why the steps are what they are.
   changed; that is sandbox data, so `sv2` turns only a GitHub URL whose
   name `sv2 deploy-key` accepts into a suggested command, says where the
   list comes from, and never suggests `--write`.
+- *Files with a second hard link (2026-11-28).* The repair leaves each one
+  alone: access is a property of the file, not the name, and the other name
+  may be a file of the host's (on macOS anybody may hard-link a file they
+  can reach, `/opt/homebrew/bin/brew` say). Counting the names found in the
+  workspace and repairing a file when they are all of them was rejected:
+  the walk takes minutes and the sandbox can move a name to a directory not
+  yet walked, so one name is counted twice. Instead the session gives each
+  such name a file of its own, as the sandbox account (§1, rule 2): `cp -c
+  -p` then a rename over the name. A clone (`clonefile(2)`) shares the data
+  until one side changes, so it takes no space (measured: 0 MB for a
+  256 MB file, 255 MB for `cp -p`); it gets the directory's inherited ACL,
+  not the source's, even with `-p` (measured), so it needs no repair; it
+  keeps the modification time, which builds use. The sandbox can clone only
+  what it can read, and the other name keeps its file, so a planted link
+  gains nothing. `cp -c` silently makes a full copy where it cannot clone,
+  so `sv2` passes `clone` only when the workspace's volume is APFS
+  (`fstatfs`), the clone is made in the same directory (the same volume),
+  and `find -x` stays on it. Files are cloned a directory at a time into a
+  temporary directory beside them, then renamed back: 0.3 s for 1,000 files,
+  against 3.7 s with two programs for each. Afterwards `sv2` looks at each
+  skipped name (`lstat`, which opens nothing) and leaves out of the summary
+  those with one name now; that decides only what is shown. What the
+  sandbox cannot read stays, and is reported.
 - *`user/`.* The default workspace's `user/` is copied into
   `~/.config/sandvault2/home`. sandvault 1's sandbox could write it, and the
   overlay goes to every profile with links followed, so only regular files
@@ -658,12 +681,27 @@ for the user; this is why the steps are what they are.
   entries (pnpm stores and `git clone --local` are full of hard links,
   each skipped by the repair). Every list goes whole into a log made new
   for each run, `~/.local/state/sandvault2/logs/migrate-P-YYYYMMDD-HHMMSS.log`
-  (mode 0600, created without following a link); the terminal gets counts,
-  the first five items of each list, the repair's skips counted by reason
-  with one example each, and a line of progress while entries move and
-  the repair walks. What the fixing session writes on standard error is
-  data from the sandbox: it is escaped, capped at 16 MB, and goes only to
-  the log, with its last lines on the terminal when the session fails.
+  (mode 0600, created without following a link). The terminal gets an
+  overview (`crates/cli/src/report.rs`): a line for each step with a mark
+  (done, done with something to do, failed, nothing done) and its counts,
+  then "Needs your attention", numbered, each item with how many, an
+  example and the command to run; the log's path comes last. A dry run
+  prints rows of what a real run would do and "Before you run it". A line
+  of progress shows while entries move, the repair walks, and the session
+  works; on a terminal each numbered step's last line stays when it is
+  done, with how long it took, and the steps' results come after them all
+  (they are held back until the end, and are shown however the run ends).
+  On a terminal text wraps at 80 columns or the terminal's width
+  (elsewhere, in a pipe, a file or the log, every line is whole); paths
+  and commands are kept whole, names the sandbox chose have control characters
+  escaped, and color (the 16 standard colors, so the user's theme decides)
+  is used only on a terminal and never with `NO_COLOR`. An error that
+  stops the run is a red line, `Error: MESSAGE (OBELUS)` as
+  docs/OBELUS.md has it, then what to do.
+  What the fixing session writes on standard error is data from the
+  sandbox: it is escaped, capped at 16 MB, and goes only to the log, with
+  its last lines on the terminal when the session fails. On standard
+  output it writes a line for each change, which sv2 counts.
 - *Not carried over:* agent logins (each account's Keychain), sandvault 1
   deploy keys (`sv2 deploy-key` makes new ones), and the sandvault 1
   sandbox home, which host code may not read (TASK-0031.07).
@@ -791,8 +829,32 @@ Decisions this milestone made:
     before and after the change. Afterwards the sandbox cannot set them: the
     kernel lets only a file's owner do that, whatever the ACL says
     (measured). The sandbox can still `chmod +x` such a file through its ACL
-    entry. Entries of any other existing account are skipped. Other mode
-    bits and the group are not changed.
+    entry. Entries of any other existing account are skipped.
+  - *Set-ID bits (2026-11-29).* Every file the sandbox is given (`What::
+    Everything`) has its set-user-ID and set-group-ID bits cleared, before
+    its ACL is written, whoever owns it. A set-ID program of the host
+    user's that the sandbox could write would run what the sandbox chose
+    with the host user's rights; nothing in a workspace needs the bits.
+    Such files can arrive: sandvault 1 changed owners as root, which keeps
+    the bits. The sandbox itself cannot set them, even on its own files
+    (measured: `chmod u+s` is refused with EPERM inside the sandbox), so a
+    file only has them if the host user or root gave them. Directories keep
+    theirs, which mean nothing on macOS. Other mode bits are not changed.
+  - *Group (2026-11-29).* Every entry gets the host user's primary group
+    (`staff`, as a rule). Access does not come from it: who gets in is
+    decided by the workspace directory (`0700`, the host user's, with an
+    ACL entry for the sandbox account; its parents root's), which nobody
+    else can pass whatever an entry's mode bits say, and by the ACLs, which
+    name the two accounts. The group is made the same everywhere because
+    new entries get it anyway (macOS gives a new entry its directory's
+    group), so only what was moved in differs: sandvault 1 gave its files
+    its own group, `sandvault-USER`, as its ACL entries named that group;
+    it goes away when sandvault 1 is uninstalled. A group with only the two
+    accounts was rejected: macOS has none for the host user, and making one
+    would mean adding the host user to a group by root, for no access the
+    workspace directory does not already deny. The change is the owner's
+    own `fchown` through the open descriptor; a set-group-ID file has the
+    bit cleared first, or it would run with the new group's rights.
   - *ACL.* Each file and directory gets the ACL the kernel would have given
     it by inheritance, replacing whatever ACL it had. That ACL is computed
     from the workspace directory's own, which the helper writes and the
@@ -807,12 +869,14 @@ Decisions this milestone made:
     ACLs then name an account that is gone and a UID that is never used
     again). The first-use creation of `default` counts as an add. A problem
     in the automatic pass is reported and does not fail the add or remove.
-  - *What it says.* A count of entries repaired, already correct, and
-    skipped. Skipped entries can number hundreds of thousands (hard links
-    in pnpm stores), so each one goes to a log made new for the run,
+  - *What it says.* A step line: entries checked, repaired, already right,
+    and skipped. Skipped entries can number hundreds of thousands (hard
+    links in pnpm stores), so each one goes to a log made new for the run,
     `~/.local/state/sandvault2/logs/repair-P-YYYYMMDD-HHMMSS.log`, and
-    standard error shows them counted by reason, with one example and what
-    to do. A run that skipped nothing writes no log. On a terminal a line
+    "Needs your attention" has an item for each reason: how many, where
+    most of them are when most are in one kind of directory
+    (`node_modules/`, `.git/`, `target/`, ...), one of them, and what to
+    do. A run that skipped nothing writes no log. On a terminal a line
     of progress counts the entries walked. The same goes for the automatic
     pass and for `sv2 migrate` (see "Migration from sandvault 1").
   - *PATH.* Checked as text first (inside `sv2/<caller>/<profile>`, no `..`),
@@ -1723,6 +1787,16 @@ Decisions this milestone made:
         test moves the SSH port of the Mac it runs on: that means
         editing `/etc/services` or `sshd_config`. So the refusal at
         `launch` has not been seen with a real moved port.
+      - *Placement (2026-11-29, profile version 14).* The rules are the
+        last lines of the profile. Right after the allow, as they were
+        until then, macOS ignored the rule for some ports every time and
+        for others never: of ten ports near 51200 on macOS 26.7.3, seven
+        were reached ten times out of ten. As the last lines, none was. A
+        minimal profile (the allow and the rule) refused every port; no
+        other rule of the profile is about the network; so the cause is in
+        the sandbox, and is to be reported to Apple. The unit test tries the
+        seven ports, and another checks that no rule follows the port
+        rules. Port 22 itself was not affected.
     - *Limits.* Not found: an sshd started with `-p`, and a launchd job
       of the user's own with a port number in it; the drop-in is then the
       only defence. The rules bind processes under the profile, like

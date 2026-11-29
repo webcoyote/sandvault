@@ -19,28 +19,13 @@
 ;; cannot read a program.
 (allow file-read*)
 
-;; IP networking, unrestricted but for the rules after these: connecting
-;; out, and listening. Probes: https with curl, git over https, listen on
+;; IP networking, unrestricted but for the SSH ports closed at the end of
+;; this profile: connecting out, and listening. Probes: https with curl, git over https, listen on
 ;; localhost, "own listener on localhost".
 (allow network-outbound
     (remote ip))
 (allow network-bind network-inbound
     (local ip))
-
-;; Not this Mac's own SSH port. sshd refuses the sandbox accounts whoever
-;; connects; this keeps a session from reaching sshd at all, so from trying
-;; any other account of this Mac. "localhost" is every address of this Mac,
-;; not only the loopback ones (measured: 127.0.0.1, ::1, fe80::1, the LAN
-;; address and the link-local ones of every other interface are refused
-;; with EPERM), and no address of another host: probe "port 22 of a remote
-;; host answers", which is git over ssh. Probe "this Mac's SSH port".
-;; One rule a port: 22 always, and the ports the helper finds this Mac's
-;; sshd to have (sv2-common, "This Mac's SSH ports"). The helper reads
-;; these rules back before every session. Each names network-outbound,
-;; the operation the allow above names: between rules of different
-;; operation names a later one does not win (measured: after the allow, a
-;; (deny network* ...) left port 22 open).
-__SSH_PORT_RULES__
 
 ;; Unix sockets are named by path, and a socket's own mode is all that
 ;; guards it: several system daemons leave theirs open to every user.
@@ -304,3 +289,26 @@ __SSH_PORT_RULES__
 (allow process-exec
     (literal "/bin/ps")
     (with no-sandbox))
+
+;; Not this Mac's own SSH port. sshd refuses the sandbox accounts whoever
+;; connects; this keeps a session from reaching sshd at all, so from trying
+;; any other account of this Mac. "localhost" is every address of this Mac,
+;; not only the loopback ones (measured: 127.0.0.1, ::1, fe80::1, the LAN
+;; address and the link-local ones of every other interface are refused
+;; with EPERM), and no address of another host: probe "port 22 of a remote
+;; host answers", which is git over ssh. Probe "this Mac's SSH port".
+;; One rule a port: 22 always, and the ports the helper finds this Mac's
+;; sshd to have (sv2-common, "This Mac's SSH ports"). The helper reads
+;; these rules back before every session. Each names network-outbound,
+;; the operation the allow near the top names: between rules of different
+;; operation names a later one does not win (measured: after the allow, a
+;; (deny network* ...) left port 22 open).
+;;
+;; Last in the profile, after every other rule (2026-11-29). Right after the
+;; allow, as they were, the rules left some ports open every time and others
+;; never: of ten ports tried near 51200 on macOS 26.7.3, 51120, 51142,
+;; 51150, 51173, 51249, 51357 and 51400 were reached ten times out of ten,
+;; 51121, 51200 and 51300 not once. At the end none was reached. No other
+;; rule here is about the network; the cause is in the sandbox itself. The
+;; unit test a_closed_port_is_refused_and_another_is_not tries those ports.
+__SSH_PORT_RULES__

@@ -14,6 +14,12 @@
 # shellcheck disable=SC2310,SC2312 # failures are handled by the checks
 set -euo pipefail
 
+# Everything is in a function, called from the last line: bash reads a script
+# as it runs it, so a script that is saved while it runs would go on from
+# the same offset in other text. A function is read whole before it starts.
+# (The body is not indented, so that its history stays readable.)
+main() {
+
 BIN_DIR="${1:?usage: integration DIR}"
 # The suite runs in a session of its own, with no terminal. No check reads
 # the terminal of whoever runs it: the ones about terminals make their own
@@ -111,6 +117,26 @@ section() {
 }
 # check NAME EXPECTED GOT
 check() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "expected [$2] got [$3]"; fi; }
+# repaired ARGS...: what sv2 repair ARGS says it did, from its step line
+# ("3 repaired, 1 already right"), when it said that and nothing more (a
+# header, a blank line, the step); otherwise all it said. The mark at the
+# start of the step is the locale's, so it is not compared.
+repaired() {
+    local out counts
+    out="$("$SV2" repair "$@" 2>&1)" || true
+    counts="$(/usr/bin/sed -n 's/^  .* Repair  *[0-9,]* entr[a-z]* checked: //p' <<<"$out")"
+    if [[ -n "$counts" && "$(/usr/bin/wc -l <<<"$out" | /usr/bin/tr -d ' ')" == 3 ]]; then
+        printf '%s' "$counts"
+    else
+        printf '%s' "$out"
+    fi
+}
+# log_of OUTPUT: the log a run names last, as a path.
+log_of() {
+    local log
+    log="$(/usr/bin/sed -n 's/^Log: //p' <<<"$1" | /usr/bin/tail -1)"
+    printf '%s' "${log/#\~/$HOME}"
+}
 # leads PREFIX TEXT: "yes" when TEXT starts with PREFIX, TEXT otherwise.
 leads() { if [[ "$2" == "$1"* ]]; then echo yes; else echo "$2"; fi; }
 refused() { # NAME CMD...
@@ -149,6 +175,7 @@ STALL_SECONDS="${SV2_TESTS_STALL_SECONDS:-30}"
 ) &
 WATCHER=$!
 
+# shellcheck disable=SC2329 # run by the EXIT trap below
 cleanup() {
     set +e
     # wait: so that bash does not report the watcher as "Terminated".
@@ -629,22 +656,22 @@ section "repair"
 /bin/chmod -R -N "$WS/moved" "$WS/moved-dir"
 check "repair: precondition, sandbox cannot open entries without the ACL" "" \
     "$(sb /bin/sh -c 'cat moved moved-dir/sub/inner' 2>/dev/null || true)"
-check "repair: a file by absolute path" "repaired 1, already correct 0, skipped 0" "$("$SV2" repair "$WS/moved" 2>&1)"
+check "repair: a file by absolute path" "1 repaired, 0 already right" "$(repaired "$WS/moved")"
 check "repair: sandbox can read and write the repaired file" "moved-in" \
     "$(sb /bin/sh -c 'cat moved && echo more >> moved' 2>&1)"
-check "repair: a directory by relative path, with its contents" "repaired 3, already correct 0, skipped 0" \
-    "$(cd "$WS" && "$SV2" repair moved-dir 2>&1)"
+check "repair: a directory by relative path, with its contents" "3 repaired, 0 already right" \
+    "$(cd "$WS" && repaired moved-dir)"
 check "repair: sandbox can use the repaired directory" "inner" \
     "$(sb /bin/sh -c 'cat moved-dir/sub/inner && echo new > moved-dir/sub/from-sandbox' 2>&1)"
 # moved, moved-dir, sub, inner and host-file (from above) are right already.
 # from-sandbox is the sandbox account's, and becomes the host user's.
-check "repair: sandbox-owned entries are counted as repaired" "repaired 1, already correct 5, skipped 0" \
-    "$("$SV2" repair "$WS" 2>&1)"
+check "repair: sandbox-owned entries are counted as repaired" "1 repaired, 5 already right" \
+    "$(repaired "$WS")"
 check "repair: takes ownership for the host user" "$HOST_UID" "$($STAT -f '%u' "$WS/moved-dir/sub/from-sandbox")"
 check "repair: the sandbox can still use and chmod what it no longer owns" "new ok" \
     "$(sb /bin/sh -c 'cat moved-dir/sub/from-sandbox && echo more >> moved-dir/sub/from-sandbox && chmod +x moved-dir/sub/from-sandbox && echo ok' 2>&1 \
         | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
-check "repair: a second run changes nothing" "repaired 0, already correct 6, skipped 0" "$("$SV2" repair "$WS" 2>&1)"
+check "repair: a second run changes nothing" "0 repaired, 6 already right" "$(repaired "$WS")"
 check "repair: the workspace directory itself is untouched" "$WS_BEFORE" "$(security_of "$WS" 2>&1)"
 /bin/rm -rf "$WS/moved" "$WS/moved-dir"
 
@@ -685,30 +712,30 @@ check "repair: precondition, the host cannot open what the sandbox holds" "" \
     "$(/bin/cat "$WS/held-moved" "$WS/held-tree/sub/deep" "$WS/held-closed/in/file" 2>/dev/null || true)"
 check "repair: precondition, nor remove it" "held-closed held-tree" \
     "$(/bin/rm -rf "$WS/held-tree" "$WS/held-closed" 2>/dev/null; /bin/ls "$WS" | /usr/bin/grep '^held-[ct]' | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
-check "repair: the sandbox account hands back what it holds" "repaired 7, already correct 1, skipped 0" \
-    "$("$SV2" repair "$WS" 2>&1)"
+check "repair: the sandbox account hands back what it holds" "7 repaired, 1 already right" \
+    "$(repaired "$WS")"
 check "repair: what was handed back is the host user's and readable" "$HOST_UID $HOST_UID $HOST_UID moved deep in" \
     "$({ $STAT -f '%u' "$WS/held-moved" "$WS/held-tree/sub/deep" "$WS/held-closed/in"
         /bin/cat "$WS/held-moved" "$WS/held-tree/sub/deep" "$WS/held-closed/in/file"; } 2>&1 \
         | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
 check "repair: and the sandbox can still use it" "moved deep in" \
     "$(sb /bin/sh -c 'cat held-moved held-tree/sub/deep held-closed/in/file' 2>&1 | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
-check "repair: a second run changes nothing after a hand-back" "repaired 0, already correct 8, skipped 0" \
-    "$("$SV2" repair "$WS" 2>&1)"
+check "repair: a second run changes nothing after a hand-back" "0 repaired, 8 already right" \
+    "$(repaired "$WS")"
 /bin/rm -rf "$WS/held-moved" "$WS/held-tree" "$WS/held-closed"
 check "repair: the host can remove what was handed back" "host-file" "$(/bin/ls -A "$WS")"
 
-# The log a run names last, when it skipped something: every skipped entry
-# is there, and an overview on the terminal. Each is removed once read.
-log_of() { /usr/bin/sed -n 's/^sv2: the details are in //p' <<<"$1" | /usr/bin/tail -1; }
+# A run that skipped something names its log: every skipped entry is
+# there, and an overview on the terminal. Each log is removed once read.
 # What even its owner cannot change is reported, and the exit status says so.
 sb /bin/sh -c 'umask 077; echo mine > locked; chmod -N locked; chflags uchg locked'
 rc=0; OUT="$("$SV2" repair "$WS" 2>&1)" || rc=$?
 LOG="$(log_of "$OUT")"
 LOGGED="$(/bin/cat "$LOG" 2>&1 || true)"
-if [[ "$rc" -ne 0 && "$OUT" == *"skipped 1"* && "$OUT" == *"1 entry: "*locked* \
+if [[ "$rc" -ne 0 && "$OUT" == *"; 1 could not be repaired"* \
+    && "$OUT" == *"1 entry was left as it is: "*locked* \
     && "$LOG" == "$HOME/.local/state/sandvault2/logs/repair-$P-"*.log \
-    && "$LOGGED" == *'skipped "'*'/locked": '* ]]; then
+    && "$LOGGED" == *'skipped locked: '* ]]; then
     pass "repair: an entry it may not change is reported, in its log, and fails the run"
 else
     fail "repair: an entry it may not change is reported, in its log, and fails the run" "rc=$rc $OUT
@@ -734,8 +761,16 @@ echo readme > "$V1/SANDVAULT-README.md"
 echo v1-conf > "$V1/user/.config/conf"
 echo ünï > "$V1/notes dir/ünï file"
 echo v1 > "$V1/host-file"
+# Files with a second name outside the workspace: one the sandbox can read,
+# which gets a clone of its own in the session, and one it cannot, which the
+# repair reports. Modes are set: the umask is the user's.
 echo linked > "$SCRATCH/linked"
+/bin/chmod 644 "$SCRATCH/linked"
 /bin/ln "$SCRATCH/linked" "$V1/hard-linked"
+echo unreadable > "$SCRATCH/locked"
+/bin/chmod 600 "$SCRATCH/locked"
+/bin/ln "$SCRATCH/locked" "$V1/locked-linked"
+LINKED_BEFORE="$(security_of "$SCRATCH/linked")"
 (
     set -e
     cd "$V1"
@@ -751,11 +786,14 @@ else
     OUT="$("$SV2" migrate "$P" --from "$V1" --dry-run 2>&1)"
     LOG="$(log_of "$OUT")"
     LOGGED="$(/bin/cat "$LOG" 2>&1 || true)"
-    if [[ "$OUT" == *'would move 5 entries'* && "$OUT" == *'left in '*': 5 entries'* \
+    if [[ "$OUT" == *'Nothing was changed.'* && "$OUT" == *'  Move      6 entries into '* \
+        && "$OUT" == *'  Skip      1 entry sv2 already has: host-file'* \
+        && "$OUT" == *'  Leave     5 sandvault 1 files where they are'* \
         && "$LOG" == "$HOME/.local/state/sandvault2/logs/migrate-$P-"*.log \
-        && "$LOGGED" == *'    "repo"'* && "$LOGGED" == *'    "notes dir"'* \
-        && "$LOGGED" == *'already has an entry of that name'*'    "host-file"'* \
-        && "$LOGGED" == *'    "_sandvault" ('* && "$LOGGED" == *'    "tmp.AbCdE12345" ('* \
+        && "$LOGGED" == *'to move: repo/'* && "$LOGGED" == *'to move: notes dir/'* \
+        && "$LOGGED" == *'already in sv2, not moved: host-file'* \
+        && "$LOGGED" == *'left in sandvault 1: _sandvault/ ('* \
+        && "$LOGGED" == *'left in sandvault 1: tmp.AbCdE12345/ ('* \
         && -d "$V1/repo" && ! -e "$WS/repo" ]]; then
         pass "migrate: --dry-run lists what it would move and leave in its log, and moves nothing"
     else
@@ -786,10 +824,15 @@ $LOGGED"
     LOG="$(log_of "$OUT")"
     LOGGED="$(/bin/cat "$LOG" 2>&1 || true)"
     /bin/rm -f "$LOG"
-    # The hard link is reported by the repair, which fails the run: by its
-    # reason on the terminal, by its path in the log.
-    check "migrate: a run with a hard-linked file fails and names it" "1 yes yes" \
-        "$rc $([[ "$OUT" == *"1 entry: it has more than one hard link"*hard-linked* ]] && echo yes || echo "$OUT") $([[ "$LOGGED" == *'hard-linked": it has more than one hard link'* ]] && echo yes || echo "$LOGGED")"
+    # The hard-linked file the sandbox can read got a clone of its own; the
+    # other name kept its file, its access unchanged.
+    check "migrate: a readable hard-linked file gets a file of its own, and the other name is left alone" \
+        "1 yes linked $LINKED_BEFORE yes" \
+        "$($STAT -f %l "$WS/hard-linked") $([[ "$($STAT -f %i "$WS/hard-linked")" != "$($STAT -f %i "$SCRATCH/linked")" ]] && echo yes || echo no) $(/bin/cat "$SCRATCH/linked") $(security_of "$SCRATCH/linked") $([[ "$OUT" == *"1 hard-linked file given a file of its own"* ]] && echo yes || echo "$OUT")"
+    # The one it cannot read is reported by the repair, which fails the run:
+    # by its reason on the terminal, by its path in the log.
+    check "migrate: a hard-linked file the sandbox cannot read fails the run and is named" "1 yes yes" \
+        "$rc $([[ "$OUT" == *"1 file has a second hard link"*locked-linked* ]] && echo yes || echo "$OUT") $([[ "$LOGGED" == *'skipped locked-linked: it has more than one hard link'* && "$LOGGED" != *'skipped hard-linked:'*'more than one'* ]] && echo yes || echo "$LOGGED")"
     check "migrate: the entries moved, sandvault 1's own stayed, the existing name was not replaced" \
         "yes yes yes yes changed" \
         "$([[ -d "$WS/repo" && ! -e "$V1/repo" ]] && printf 'yes ')$([[ -f "$WS/notes dir/ünï file" ]] && printf 'yes ')$([[ -d "$V1/_sandvault" && -d "$V1/user" && -d "$V1/_tests" && -f "$V1/SANDVAULT-README.md" ]] && printf 'yes ')$([[ -d "$V1/tmp.AbCdE12345" && ! -e "$WS/tmp.AbCdE12345" ]] && printf 'yes ')$(/bin/cat "$WS/host-file" 2>&1)"
@@ -806,18 +849,19 @@ $LOGGED"
     else
         fail "migrate: the repository that used a sandvault 1 key is named with the command for a new one" "$OUT"
     fi
-    if [[ "$OUT" == *"user was not copied"* && "$OUT" == *".config/conf"* ]]; then
+    if [[ "$OUT" == *"user/ was not copied"* && "$LOGGED" == *"only in sandvault 1's user/: .config/conf"* ]]; then
         pass "migrate: the user/ of another sandvault 1 profile is compared, not copied"
     else
-        fail "migrate: the user/ of another sandvault 1 profile is compared, not copied" "$OUT"
+        fail "migrate: the user/ of another sandvault 1 profile is compared, not copied" "$OUT
+$LOGGED"
     fi
-    /bin/mv "$WS/hard-linked" "$SCRATCH/hard-linked-back"
+    /bin/mv "$WS/locked-linked" "$SCRATCH/locked-linked-back"
     OUT="$("$SV2" migrate "$P" --from "$V1" 2>&1)" && rc=0 || rc=$?
     /bin/rm -f "$(log_of "$OUT")"
     check "migrate: a second run moves nothing" "0 yes" \
-        "$rc $([[ "$OUT" == *"nothing to move"* && "$OUT" != *moving* ]] && echo yes || echo "$OUT")"
+        "$rc $([[ "$OUT" == *"Nothing left to move."* && "$OUT" != *"moved into"* ]] && echo yes || echo "$OUT")"
     /bin/rm -rf "$WS/repo" "$WS/wt" "$WS/other" "$WS/notes dir"
-    /bin/rm -f "$HOME/.local/state/sandvault2/migrate/$P"
+    /bin/rm -f "$WS/hard-linked" "$HOME/.local/state/sandvault2/migrate/$P"
 fi
 /bin/rm -rf "$V1" "$SCRATCH/v1-link"
 
@@ -986,153 +1030,6 @@ if "$SV2" --profile "$P" --chrome --lightpanda shell /usr/bin/true >/dev/null 2>
     fail "browser: two browsers at once are refused"
 else
     pass "browser: two browsers at once are refused"
-fi
-
-###############################################################################
-# iOS simulator
-###############################################################################
-section "iOS simulator"
-# --ios: the helper opens the simulator's services in the session's sandbox
-# profile, and the session runs a simulator itself, as the sandbox account.
-# Nothing of it runs as the host user.
-check "ios: a session without --ios has no simulator" "unset" \
-    "$(sb /bin/sh -c 'echo "${SV_IOS_SIMULATOR_UDID-unset}"')"
-if "${CALL[@]}" launch "$P" other -- /usr/bin/true >/dev/null 2>&1; then
-    fail "helper: only the word ios may stand before the command"
-else
-    pass "helper: only the word ios may stand before the command"
-fi
-check "helper: the word ios starts a session like any other" "$ACCOUNT" \
-    "$("${CALL[@]}" launch "$P" ios -- /usr/bin/id -un 2>&1)"
-
-# The rest needs Xcode and an iOS runtime, and takes a minute or two: the
-# session boots a simulator, installs and launches an app built here, and
-# the app reports what it is and what it can reach.
-ios_checks() {
-    local build="$SCRATCH/ios-build" victim="$SCRATCH/ios-victim" d="$WS/ios"
-    local sdk sv2_pid n=0
-    sdk="$(/usr/bin/xcrun --sdk iphonesimulator --show-sdk-path)"
-    /bin/mkdir -p "$build/Probe.app" "$victim" "$d"
-    /usr/bin/xcrun --sdk iphonesimulator clang -arch "$(/usr/bin/uname -m)" \
-        -isysroot "$sdk" -mios-simulator-version-min=16.0 -fobjc-arc \
-        -framework UIKit -framework Foundation \
-        "$TESTS_DIR/ios-probe/main.m" -o "$build/Probe.app/Probe"
-    /bin/cp "$TESTS_DIR/ios-probe/Info.plist" "$build/Probe.app/Info.plist"
-    /usr/bin/codesign -s - --force "$build/Probe.app" 2>/dev/null
-    /bin/cp -R "$build/Probe.app" "$d/Probe.app"
-
-    # Without the option the same tool reaches nothing.
-    check "ios: without --ios the simulator's services are closed" "closed" \
-        "$(sb /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone && echo open || echo closed')"
-
-    /bin/cat > "$d/session.sh" <<'SESSION'
-set -u
-D="$1"; VICTIM="$2"; HOST_HOME="$3"
-U="${SV_IOS_SIMULATOR_UDID:-}"
-S="/usr/bin/xcrun simctl"
-out() { echo "$1=$2" >> "$D/results"; }
-until_deadline() { [[ "$(/bin/date +%s)" -lt "$1" ]]; }
-# No command here waits longer than this. (alarm survives exec.)
-bounded() { /usr/bin/perl -e 'alarm shift; exec @ARGV' "$@"; }
-
-out account "$(/usr/bin/id -un)"
-[[ "$U" =~ ^[0-9A-F-]{36}$ ]] && out udid yes || out udid "no: $U"
-bounded 400 $S bootstatus "$U" -b > /dev/null 2>&1 && out booted yes || out booted no
-bounded 120 $S install "$U" "$D/Probe.app" > "$D/install.log" 2>&1 && out install yes || out install "no: $(/usr/bin/tail -1 "$D/install.log")"
-# The simulator says it has booted before it can launch anything.
-deadline=$(($(/bin/date +%s) + 90))
-until SIMCTL_CHILD_SV2_PROBE_REPORT="$D/report" SIMCTL_CHILD_SV2_PROBE_HOME="$HOST_HOME" \
-    SIMCTL_CHILD_SV2_PROBE_VICTIM="$VICTIM" \
-    bounded 60 $S launch "$U" com.sandvault.sv2test.probe > /dev/null 2>&1 \
-    || ! until_deadline "$deadline"; do /bin/sleep 3; done
-/bin/sleep 3
-[[ -s "$D/report" ]] && out launch yes || out launch no
-bounded 120 $S io "$U" screenshot "$D/screen.png" > /dev/null 2>&1
-out screenshot "$(/usr/bin/head -c 8 "$D/screen.png" 2>/dev/null | /usr/bin/xxd -p)"
-
-# iosef, when the launcher could install it in this home.
-I="$HOME/.local/bin/iosef"
-if [[ -x "$I" ]]; then
-    describe() { bounded 90 "$I" describe --device="$U" 2>/dev/null || true; }
-    deadline=$(($(/bin/date +%s) + 150))
-    until tree="$(describe)"; [[ "$tree" == *"Hello from sv2 probe"* ]] || ! until_deadline "$deadline"; do /bin/sleep 2; done
-    [[ "$tree" == *"Hello from sv2 probe"* && "$tree" == *"Press me"* ]] && out describe yes || out describe "no: ${tree:0:200}"
-    bounded 60 "$I" tap --device="$U" --name="Press me" > /dev/null 2>&1 && out tap yes || out tap no
-    deadline=$(($(/bin/date +%s) + 60))
-    until tree="$(describe)"; [[ "$tree" == *"Pressed"* ]] || ! until_deadline "$deadline"; do /bin/sleep 2; done
-    [[ "$tree" == *"Pressed"* ]] && out pressed yes || out pressed no
-else
-    out iosef missing
-fi
-
-echo "$U" > "$D/for-host"
-n=0
-until [[ -e "$D/host-done" || "$n" -ge 120 ]]; do /bin/sleep 1; n=$((n + 1)); done
-SESSION
-
-    "$SV2" --profile "$P" --ios shell /bin/bash "$d/session.sh" "$d" "$victim" "$HOME" \
-        < /dev/null > "$SCRATCH/ios-session.log" 2>&1 &
-    sv2_pid=$!
-    # Booting takes most of this; the session gives up on its own.
-    while /bin/kill -0 "$sv2_pid" 2>/dev/null && [[ ! -s "$d/for-host" && "$n" -lt 900 ]]; do
-        /bin/sleep 1
-        n=$((n + 1))
-    done
-    result() { /usr/bin/sed -n "s/^$1=//p" "$d/results" 2>/dev/null; }
-    report() { /usr/bin/sed -n "s/^$1=//p" "$d/report" 2>/dev/null; }
-    if [[ ! -s "$d/for-host" ]]; then
-        fail "ios: the session has a simulator" "$(/usr/bin/tail -5 "$SCRATCH/ios-session.log")"
-    else
-        pass "ios: the session has a simulator"
-        # From the host, while the session waits: whose process the app is.
-        check "ios: the app in the simulator runs as the sandbox account" "$ACCOUNT" \
-            "$(/bin/ps -axww -o user=,command= | /usr/bin/awk '/Probe\.app\/Probe$/ {print $1}' | /usr/bin/sort -u)"
-        check "ios: nothing of it is a simulator of the host user's" "" \
-            "$(/usr/bin/xcrun simctl list devices | /usr/bin/grep 'sv2-ios-' || true)"
-    fi
-    : > "$d/host-done"
-    wait "$sv2_pid" || true
-
-    check "ios: the session is the sandbox account's" "$ACCOUNT" "$(result account)"
-    check "ios: the launcher gives it a simulator" "yes" "$(result udid)"
-    check "ios: the simulator boots, with no window" "yes" "$(result booted)"
-    check "ios: install" "yes" "$(result install)"
-    check "ios: launch" "yes" "$(result launch)"
-    check "ios: a screenshot, as a PNG" "89504e470d0a1a0a" "$(result screenshot)"
-    if [[ "$(result iosef)" == "missing" ]]; then
-        echo "     skip ios: describe and tap: iosef is not in the sandbox home (no uv from Homebrew to install it with)"
-    else
-        check "ios: iosef describes the app" "yes" "$(result describe)"
-        check "ios: iosef taps" "yes" "$(result tap)"
-        check "ios: the tap reached the app" "yes" "$(result pressed)"
-    fi
-    # What --ios grants, measured: the app is outside the sandbox profile
-    # but is the sandbox account, which the host's files are closed to.
-    check "ios: the app's own word for who it is" "uid=$SB_UID" "uid=$(report uid)"
-    check "ios: the app cannot list the host home" "no" "$(report list-home)"
-    check "ios: the app cannot list a directory of the host's" "no" "$(report list-victim)"
-    check "ios: the app cannot write there (its word)" "no" "$(report write-victim)"
-    check "ios: the app did not write there (the host's look)" "" "$(/bin/ls -A "$victim")"
-    # The launcher's watcher shuts the simulator down and deletes it.
-    n=0
-    while /usr/bin/pgrep -u "$ACCOUNT" -f launchd_sim >/dev/null 2>&1 && [[ "$n" -lt 60 ]]; do
-        /bin/sleep 1
-        n=$((n + 1))
-    done
-    check "ios: the simulator is shut down when the session has ended" "" \
-        "$(/usr/bin/pgrep -u "$ACCOUNT" -lf launchd_sim || true)"
-    # Only its own: CoreSimulator makes an account a set of devices of its
-    # own the first time it is asked.
-    check "ios: and deleted" "gone" \
-        "$(sb /bin/sh -c 'test -e "$HOME/Library/Developer/CoreSimulator/Devices/$1" && echo there || echo gone' sh "$(/bin/cat "$d/for-host" 2>/dev/null || echo none)" 2>&1)"
-    /bin/rm -rf "$d"
-}
-if ! /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
-    echo "     skip ios: a simulator in a session: no Xcode (simctl)"
-elif ! /usr/bin/xcrun simctl list runtimes 2>/dev/null | /usr/bin/grep -q '^iOS'; then
-    echo "     skip ios: a simulator in a session: no iOS simulator runtime"
-else
-    ios_checks
 fi
 
 ###############################################################################
@@ -1360,6 +1257,155 @@ check "helper: printing into a full pipe does not hold the lock" "first=blocked 
     "$(/usr/bin/perl -e "$FULL_PIPE" "$HELPER" "$VERSION" "$P" "$SV2")"
 
 ###############################################################################
+# iOS simulator
+###############################################################################
+# Last but for profile remove, which needs no simulator: booting one takes a
+# minute or two, and every check before it is quick.
+section "iOS simulator"
+# --ios: the helper opens the simulator's services in the session's sandbox
+# profile, and the session runs a simulator itself, as the sandbox account.
+# Nothing of it runs as the host user.
+check "ios: a session without --ios has no simulator" "unset" \
+    "$(sb /bin/sh -c 'echo "${SV_IOS_SIMULATOR_UDID-unset}"')"
+if "${CALL[@]}" launch "$P" other -- /usr/bin/true >/dev/null 2>&1; then
+    fail "helper: only the word ios may stand before the command"
+else
+    pass "helper: only the word ios may stand before the command"
+fi
+check "helper: the word ios starts a session like any other" "$ACCOUNT" \
+    "$("${CALL[@]}" launch "$P" ios -- /usr/bin/id -un 2>&1)"
+
+# The rest needs Xcode and an iOS runtime, and takes a minute or two: the
+# session boots a simulator, installs and launches an app built here, and
+# the app reports what it is and what it can reach.
+ios_checks() {
+    local build="$SCRATCH/ios-build" victim="$SCRATCH/ios-victim" d="$WS/ios"
+    local sdk sv2_pid n=0
+    sdk="$(/usr/bin/xcrun --sdk iphonesimulator --show-sdk-path)"
+    /bin/mkdir -p "$build/Probe.app" "$victim" "$d"
+    /usr/bin/xcrun --sdk iphonesimulator clang -arch "$(/usr/bin/uname -m)" \
+        -isysroot "$sdk" -mios-simulator-version-min=16.0 -fobjc-arc \
+        -framework UIKit -framework Foundation \
+        "$TESTS_DIR/ios-probe/main.m" -o "$build/Probe.app/Probe"
+    /bin/cp "$TESTS_DIR/ios-probe/Info.plist" "$build/Probe.app/Info.plist"
+    /usr/bin/codesign -s - --force "$build/Probe.app" 2>/dev/null
+    /bin/cp -R "$build/Probe.app" "$d/Probe.app"
+
+    # Without the option the same tool reaches nothing.
+    check "ios: without --ios the simulator's services are closed" "closed" \
+        "$(sb /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone && echo open || echo closed')"
+
+    /bin/cat > "$d/session.sh" <<'SESSION'
+set -u
+D="$1"; VICTIM="$2"; HOST_HOME="$3"
+U="${SV_IOS_SIMULATOR_UDID:-}"
+S="/usr/bin/xcrun simctl"
+out() { echo "$1=$2" >> "$D/results"; }
+until_deadline() { [[ "$(/bin/date +%s)" -lt "$1" ]]; }
+# No command here waits longer than this. (alarm survives exec.)
+bounded() { /usr/bin/perl -e 'alarm shift; exec @ARGV' "$@"; }
+
+out account "$(/usr/bin/id -un)"
+[[ "$U" =~ ^[0-9A-F-]{36}$ ]] && out udid yes || out udid "no: $U"
+bounded 400 $S bootstatus "$U" -b > /dev/null 2>&1 && out booted yes || out booted no
+bounded 120 $S install "$U" "$D/Probe.app" > "$D/install.log" 2>&1 && out install yes || out install "no: $(/usr/bin/tail -1 "$D/install.log")"
+# The simulator says it has booted before it can launch anything.
+deadline=$(($(/bin/date +%s) + 90))
+until SIMCTL_CHILD_SV2_PROBE_REPORT="$D/report" SIMCTL_CHILD_SV2_PROBE_HOME="$HOST_HOME" \
+    SIMCTL_CHILD_SV2_PROBE_VICTIM="$VICTIM" \
+    bounded 60 $S launch "$U" com.sandvault.sv2test.probe > /dev/null 2>&1 \
+    || ! until_deadline "$deadline"; do /bin/sleep 3; done
+/bin/sleep 3
+[[ -s "$D/report" ]] && out launch yes || out launch no
+bounded 120 $S io "$U" screenshot "$D/screen.png" > /dev/null 2>&1
+out screenshot "$(/usr/bin/head -c 8 "$D/screen.png" 2>/dev/null | /usr/bin/xxd -p)"
+
+# iosef, when the launcher could install it in this home.
+I="$HOME/.local/bin/iosef"
+if [[ -x "$I" ]]; then
+    describe() { bounded 90 "$I" describe --device="$U" 2>/dev/null || true; }
+    deadline=$(($(/bin/date +%s) + 150))
+    until tree="$(describe)"; [[ "$tree" == *"Hello from sv2 probe"* ]] || ! until_deadline "$deadline"; do /bin/sleep 2; done
+    [[ "$tree" == *"Hello from sv2 probe"* && "$tree" == *"Press me"* ]] && out describe yes || out describe "no: ${tree:0:200}"
+    bounded 60 "$I" tap --device="$U" --name="Press me" > /dev/null 2>&1 && out tap yes || out tap no
+    deadline=$(($(/bin/date +%s) + 60))
+    until tree="$(describe)"; [[ "$tree" == *"Pressed"* ]] || ! until_deadline "$deadline"; do /bin/sleep 2; done
+    [[ "$tree" == *"Pressed"* ]] && out pressed yes || out pressed no
+else
+    out iosef missing
+fi
+
+echo "$U" > "$D/for-host"
+n=0
+until [[ -e "$D/host-done" || "$n" -ge 120 ]]; do /bin/sleep 1; n=$((n + 1)); done
+SESSION
+
+    "$SV2" --profile "$P" --ios shell /bin/bash "$d/session.sh" "$d" "$victim" "$HOME" \
+        < /dev/null > "$SCRATCH/ios-session.log" 2>&1 &
+    sv2_pid=$!
+    # Booting takes most of this; the session gives up on its own.
+    while /bin/kill -0 "$sv2_pid" 2>/dev/null && [[ ! -s "$d/for-host" && "$n" -lt 900 ]]; do
+        /bin/sleep 1
+        n=$((n + 1))
+    done
+    result() { /usr/bin/sed -n "s/^$1=//p" "$d/results" 2>/dev/null; }
+    report() { /usr/bin/sed -n "s/^$1=//p" "$d/report" 2>/dev/null; }
+    if [[ ! -s "$d/for-host" ]]; then
+        fail "ios: the session has a simulator" "$(/usr/bin/tail -5 "$SCRATCH/ios-session.log")"
+    else
+        pass "ios: the session has a simulator"
+        # From the host, while the session waits: whose process the app is.
+        check "ios: the app in the simulator runs as the sandbox account" "$ACCOUNT" \
+            "$(/bin/ps -axww -o user=,command= | /usr/bin/awk '/Probe\.app\/Probe$/ {print $1}' | /usr/bin/sort -u)"
+        check "ios: nothing of it is a simulator of the host user's" "" \
+            "$(/usr/bin/xcrun simctl list devices | /usr/bin/grep 'sv2-ios-' || true)"
+    fi
+    : > "$d/host-done"
+    wait "$sv2_pid" || true
+
+    check "ios: the session is the sandbox account's" "$ACCOUNT" "$(result account)"
+    check "ios: the launcher gives it a simulator" "yes" "$(result udid)"
+    check "ios: the simulator boots, with no window" "yes" "$(result booted)"
+    check "ios: install" "yes" "$(result install)"
+    check "ios: launch" "yes" "$(result launch)"
+    check "ios: a screenshot, as a PNG" "89504e470d0a1a0a" "$(result screenshot)"
+    if [[ "$(result iosef)" == "missing" ]]; then
+        echo "     skip ios: describe and tap: iosef is not in the sandbox home (no uv from Homebrew to install it with)"
+    else
+        check "ios: iosef describes the app" "yes" "$(result describe)"
+        check "ios: iosef taps" "yes" "$(result tap)"
+        check "ios: the tap reached the app" "yes" "$(result pressed)"
+    fi
+    # What --ios grants, measured: the app is outside the sandbox profile
+    # but is the sandbox account, which the host's files are closed to.
+    check "ios: the app's own word for who it is" "uid=$SB_UID" "uid=$(report uid)"
+    check "ios: the app cannot list the host home" "no" "$(report list-home)"
+    check "ios: the app cannot list a directory of the host's" "no" "$(report list-victim)"
+    check "ios: the app cannot write there (its word)" "no" "$(report write-victim)"
+    check "ios: the app did not write there (the host's look)" "" "$(/bin/ls -A "$victim")"
+    # The launcher's watcher shuts the simulator down and deletes it.
+    n=0
+    while /usr/bin/pgrep -u "$ACCOUNT" -f launchd_sim >/dev/null 2>&1 && [[ "$n" -lt 60 ]]; do
+        /bin/sleep 1
+        n=$((n + 1))
+    done
+    check "ios: the simulator is shut down when the session has ended" "" \
+        "$(/usr/bin/pgrep -u "$ACCOUNT" -lf launchd_sim || true)"
+    # Only its own: CoreSimulator makes an account a set of devices of its
+    # own the first time it is asked.
+    check "ios: and deleted" "gone" \
+        "$(sb /bin/sh -c 'test -e "$HOME/Library/Developer/CoreSimulator/Devices/$1" && echo there || echo gone' sh "$(/bin/cat "$d/for-host" 2>/dev/null || echo none)" 2>&1)"
+    /bin/rm -rf "$d"
+}
+if ! /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
+    echo "     skip ios: a simulator in a session: no Xcode (simctl)"
+elif ! /usr/bin/xcrun simctl list runtimes 2>/dev/null | /usr/bin/grep -q '^iOS'; then
+    echo "     skip ios: a simulator in a session: no iOS simulator runtime"
+else
+    ios_checks
+fi
+
+###############################################################################
 # profile remove
 ###############################################################################
 section "profile remove"
@@ -1463,7 +1509,7 @@ check "re-add: kept workspace directory is reused" "host-file sandbox-kept" \
 check "re-add: the new account can use the kept files at once" "kept changed" \
     "$(sb /bin/sh -c 'cat sandbox-kept host-file && echo more >> sandbox-kept && echo more >> host-file' 2>&1 \
         | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
-check "re-add: nothing is left to repair" "repaired 0, already correct 2, skipped 0" "$("$SV2" repair "$WS" 2>&1)"
+check "re-add: nothing is left to repair" "0 repaired, 2 already right" "$(repaired "$WS")"
 
 # The same when the account went without sv2 seeing it (here: the helper
 # called directly), so its files belong to no account when the profile is
@@ -1493,3 +1539,8 @@ if [[ "$FAILED" -ne 0 ]]; then
     exit 1
 fi
 echo -e "${GREEN}sv2 integration: $PASSED passed in ${SECONDS}s${NC}"
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

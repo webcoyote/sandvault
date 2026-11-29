@@ -4,15 +4,21 @@ All notable user-facing changes to SandVault are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- sv2: a session could reach this Mac's SSH port when sshd listens on some ports other than 22: for some port numbers, macOS ignored the rule closing the port, because of where it was in the sandbox profile. The rules are now last in the profile (profile version 14; an admin must run `sv2 install`)
+
 ### Added
 
-- sv2: `sv2 migrate [PROFILE]` moves a sandvault 1 workspace (`/Users/Shared/sv-$USER[-PROFILE]`) into an sv2 profile. It renames entries in place and never copies them, repairs their access, has the sandbox fix worktree paths and remove `core.sshCommand` values that used a sandvault 1 deploy key, and copies the default profile's `user/` into `~/.config/sandvault2/home`. When sandvault 1's sandbox is still running, it asks to stop it (with sudo) first. It shows an overview and progress, and writes every detail to a log in `~/.local/state/sandvault2/logs`. See "Moving from sv" in README-SV2.md
+- sv2: `sv2 migrate [PROFILE]` moves a sandvault 1 workspace (`/Users/Shared/sv-$USER[-PROFILE]`) into an sv2 profile. It renames entries in place and never copies them, repairs their access, has the sandbox fix worktree paths and remove `core.sshCommand` values that used a sandvault 1 deploy key, and copies the default profile's `user/` into `~/.config/sandvault2/home`. When sandvault 1's sandbox is still running, it asks to stop it (with sudo) first. It shows a line for each step, progress, and a numbered list of what needs you with the commands to run, and writes every detail to a log in `~/.local/state/sandvault2/logs`; `--dry-run` shows what a real run would do. Files with a second hard link, which the repair cannot fix, get files of their own as APFS clones, which take no extra space. See "Moving from sv" in README-SV2.md
 - sv2: a new sandbox home gets your global git `user.name` and `user.email`, as sandvault 1 did
 - sv2: git in a session works in repositories of the workspace whose files are yours (`safe.directory`)
 
 ### Changed
 
-- sv2: `sv2 repair` and the repair after `sv2 profile add` no longer print one line for each entry they skip: they count them by reason, with an example and what to do, list every one in a log in `~/.local/state/sandvault2/logs`, and show progress on a terminal
+- sv2: `sv2 repair`, and the repair of `sv2 migrate`, give every entry your primary group; files moved from sandvault 1 had its group, `sandvault-$USER`. Access still comes from the ACLs alone
+- sv2: the repair clears the set-user-ID and set-group-ID bits of every file it gives the sandbox, so the sandbox can never write a program that runs with your rights
+- sv2: `sv2 repair` and the repair after `sv2 profile add` no longer print one line for each entry they skip: they list each reason with how many, where most of them are, an example and what to do, list every one in a log in `~/.local/state/sandvault2/logs`, and show progress on a terminal
 - sv2: the launcher puts Homebrew and `~/.local/bin` first in `PATH` itself, after your startup files, and no longer writes `~/.zprofile`. A `.zprofile` of yours no longer changes that order
 
 ## [1.43.0] - 2026-11-27

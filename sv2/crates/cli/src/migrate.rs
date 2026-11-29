@@ -53,11 +53,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{ExitCode, Stdio};
+use std::time::Instant;
 
 use sv2_common::{valid_host_user, valid_profile, workspace_path, Obelus, WORKSPACE_ROOT};
 
 use crate::repair;
-use crate::report::{self, count, grouped, Report, SHOWN};
+use crate::report::{
+    self, count, grouped, some_of, Item, Look, Mark, Report, Stream, Text, LAST_LINES,
+};
 
 /// Where sandvault 1 keeps its workspaces.
 const V1_ROOT: &str = "/Users/Shared";
@@ -225,42 +228,54 @@ fn looks_like_v1(src: RawFd) -> bool {
         .any(|n| CString::new(*n).is_ok_and(|c| repair::lstat_at(src, &c).is_ok()))
 }
 
-/// The first directory under `paths` that is not the host user's, if
-/// any. Links are not followed (find's default), and nothing is opened but
-/// directories to list them. sandvault 1's `--fix-permissions` once skipped
-/// every directory (a directory's link count is never 1), and a directory
-/// its sandbox made would stay its own after the move: the repair cannot
-/// take it over, and git in the session would trust what that other account
-/// wrote in it.
-fn foreign_directory(paths: &[PathBuf], host_uid: u32) -> Result<Option<PathBuf>, String> {
+/// The directories under `paths` that are not the host user's: the first
+/// and how many. Links are not followed (find's default), and nothing is
+/// opened but directories to list them. sandvault 1's `--fix-permissions`
+/// once skipped every directory (a directory's link count is never 1), and
+/// a directory its sandbox made would stay its own after the move: the
+/// repair cannot take it over, and git in the session would trust what that
+/// other account wrote in it.
+fn foreign_directories(
+    paths: &[PathBuf],
+    host_uid: u32,
+) -> Result<Option<(PathBuf, usize)>, String> {
+    use std::io::BufRead;
+    use std::os::unix::ffi::OsStringExt;
     if paths.is_empty() {
         return Ok(None);
     }
-    let out = std::process::Command::new("/usr/bin/find")
+    let mut child = std::process::Command::new("/usr/bin/find")
         .arg("-P")
         .args(paths)
-        .args([
-            "-type",
-            "d",
-            "!",
-            "-user",
-            &host_uid.to_string(),
-            "-print",
-            "-quit",
-        ])
+        .args(["-type", "d", "!", "-user", &host_uid.to_string(), "-print0"])
         .current_dir("/")
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
-        .output()
+        .spawn()
         .map_err(|e| format!("cannot run /usr/bin/find: {e}"))?;
-    let line = out.stdout.split(|b| *b == b'\n').next().unwrap_or_default();
-    if !line.is_empty() {
-        return Ok(Some(PathBuf::from(OsStr::from_bytes(line))));
+    let (mut first, mut n) = (None, 0);
+    if let Some(out) = child.stdout.take() {
+        for found in std::io::BufReader::new(out).split(0) {
+            let Ok(found) = found else { break };
+            if found.is_empty() {
+                continue;
+            }
+            n += 1;
+            if first.is_none() {
+                first = Some(PathBuf::from(OsString::from_vec(found)));
+            }
+        }
     }
-    if !out.status.success() {
+    let status = child
+        .wait()
+        .map_err(|e| format!("/usr/bin/find did not end cleanly: {e}"))?;
+    if let Some(first) = first {
+        return Ok(Some((first, n)));
+    }
+    if !status.success() {
         return Err(format!(
-            "/usr/bin/find could not look through the source ({}). {}",
-            out.status,
+            "/usr/bin/find could not look through the source ({status}). {}",
             Obelus("tangled spelunker")
         ));
     }
@@ -356,7 +371,6 @@ fn stop_v1(account: &str, v1_uid: u32, own_uid: u32) -> Result<(), ExitCode> {
     // A killed process is gone once its parent reaps it.
     for _ in 0..50 {
         if !has_processes(v1_uid).map_err(fail)? {
-            eprintln!("sv2: stopped the processes of {account}");
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -396,8 +410,9 @@ fn fate(name: &[u8], is_dir: bool, in_workspace: bool) -> Fate {
     }
 }
 
-/// Each entry at the top of the source with its fate, sorted by name.
-fn plan(src: RawFd, ws: Option<RawFd>) -> Result<Vec<(CString, Fate)>, String> {
+/// Each entry at the top of the source, whether it is a directory, and its
+/// fate, sorted by name.
+fn plan(src: RawFd, ws: Option<RawFd>) -> Result<Vec<(CString, bool, Fate)>, String> {
     let mut names = repair::list(src).map_err(|e| format!("cannot list the source: {e}"))?;
     names.sort();
     Ok(names
@@ -407,7 +422,7 @@ fn plan(src: RawFd, ws: Option<RawFd>) -> Result<Vec<(CString, Fate)>, String> {
                 .is_ok_and(|st| st.st_mode & libc::S_IFMT == libc::S_IFDIR);
             let there = ws.is_some_and(|ws| repair::lstat_at(ws, &name).is_ok());
             let f = fate(name.to_bytes(), is_dir, there);
-            (name, f)
+            (name, is_dir, f)
         })
         .collect())
 }
@@ -425,18 +440,24 @@ fn rename_excl(src: RawFd, ws: RawFd, name: &CString) -> std::io::Result<()> {
     }
 }
 
-/// A name the sandbox chose, safe to print.
-fn shown(name: &CString) -> String {
-    format!("{:?}", OsStr::from_bytes(name.to_bytes()))
+/// A name at the top of the source, as the user is shown it. The sandbox
+/// chose it, so control characters are escaped; a directory ends in `/`.
+fn shown(name: &CString, is_dir: bool) -> String {
+    let mut s = report::escaped(name.to_bytes());
+    if is_dir {
+        s.push('/');
+    }
+    s
 }
 
-/// What to do about an entry the repair skipped, after a migration.
-fn hint(why: &str) -> Option<&'static str> {
-    if why.starts_with(repair::OTHER_ACCOUNT) {
-        Some("sv --fix-permissions does not reach it here any more; make it yours with: sudo chown -h $USER PATH, then: sv2 repair PATH")
-    } else {
-        repair::hint(why)
-    }
+/// `path` below `root`, as the user is shown it.
+fn below(path: &Path, root: &Path) -> String {
+    report::escaped(
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .as_os_str()
+            .as_bytes(),
+    )
 }
 
 /// `OWNER/REPO` of a GitHub remote URL, or `None`. The URL comes from the
@@ -450,14 +471,96 @@ fn github_repo(url: &str) -> Option<String> {
     crate::credentials::Repo::parse(rest).ok().map(|r| r.slug())
 }
 
+/// Whether the volume of the open workspace can clone files: APFS can. On
+/// another, the session copies nothing, as `cp -c` would copy in full.
+fn clones(ws: &OwnedFd) -> bool {
+    // SAFETY: `st` is written by fstatfs for an open descriptor.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(ws.as_raw_fd(), &mut st) } != 0 {
+        return false;
+    }
+    // SAFETY: f_fstypename is NUL-terminated.
+    let name = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
+    name.to_bytes() == b"apfs"
+}
+
+/// Whether an entry the repair left for having more than one name has one
+/// now, after the session gave it a file of its own. A look at the name
+/// only, which opens nothing: what it finds decides what is shown, never
+/// what is changed.
+fn has_one_name(why: &repair::Skip, path: &Path) -> bool {
+    *why == repair::Skip::HardLinked
+        && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.nlink() == 1)
+}
+
+/// The line of progress for a line `progress PHASE N` from the session, or
+/// `None` for any other. The sandbox wrote it: only a phase known here and
+/// a number make it, so nothing else it writes reaches that line.
+fn session_progress(line: &[u8]) -> Option<(&'static str, String)> {
+    let number = |s: &str| -> Option<String> {
+        if s.is_empty() || s.len() > 12 || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(grouped(s.parse().ok()?))
+    };
+    let rest = std::str::from_utf8(line).ok()?.strip_prefix("progress ")?;
+    let mut words = rest.split(' ');
+    let (phase, n, dirs) = (
+        words.next()?,
+        number(words.next()?)?,
+        number(words.next()?)?,
+    );
+    if words.next().is_some() {
+        return None;
+    }
+    let dirs = format!(
+        "{dirs} {}",
+        if dirs == "1" {
+            "directory"
+        } else {
+            "directories"
+        }
+    );
+    match phase {
+        "clone" => Some((
+            "clone",
+            format!(
+                "[3/4] Cloning hard links  {n} {}, {dirs}",
+                if n == "1" { "file" } else { "files" }
+            ),
+        )),
+        "repo" => Some((
+            "repo",
+            format!("[4/4] Fixing repositories  {n} found, {dirs}"),
+        )),
+        _ => None,
+    }
+}
+
+/// What the session that fixes the repositories did.
+#[derive(Debug, Default)]
+struct Fixed {
+    /// Whether it ran to the end.
+    ok: bool,
+    worktrees: usize,
+    /// Files with more than one name given files of their own.
+    cloned: u64,
+    /// `core.sshCommand` values removed.
+    removed: usize,
+    /// The repositories those were in, as `OWNER/REPO`.
+    repos: Vec<String>,
+    /// Its last lines on standard error, for when it failed.
+    last: Vec<String>,
+}
+
 /// The sandbox's part: the session that fixes worktrees and
-/// `core.sshCommand`. Returns whether it succeeded, and the repositories
-/// that used a sandvault 1 deploy key.
+/// `core.sshCommand`.
 ///
 /// What the session says on standard error goes into the log, escaped and
-/// up to a limit (the sandbox chooses how much), with a count on the
-/// terminal; when the session fails, its last lines are shown as well.
-fn fix_in_session(report: &mut Report, p: &crate::ProfileLine, old: &Path) -> (bool, Vec<String>) {
+/// up to a limit (the sandbox chooses how much); its last lines are kept
+/// for when it fails. What it says on standard output is counted, and only
+/// GitHub repository names are taken from it.
+fn fix_in_session(report: &mut Report, p: &crate::ProfileLine, old: &Path, clone: bool) -> Fixed {
     use std::io::BufRead;
     const SCRIPT: &str = include_str!("../../../guest/migrate-fix.sh");
     /// More than the session needs to say about any workspace.
@@ -469,6 +572,7 @@ fn fix_in_session(report: &mut Report, p: &crate::ProfileLine, old: &Path) -> (b
         SCRIPT.into(),
         "sv2-migrate-fix".into(),
         old.as_os_str().to_owned(),
+        if clone { "clone" } else { "no-clone" }.into(),
     ];
     let child = crate::session_command(p, &args)
         .stdin(Stdio::null())
@@ -478,22 +582,27 @@ fn fix_in_session(report: &mut Report, p: &crate::ProfileLine, old: &Path) -> (b
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
-            report.note(&format!("cannot run {}: {e}", crate::SUDO));
-            return (false, Vec::new());
+            return Fixed {
+                last: vec![format!("cannot run {}: {e}", crate::SUDO)],
+                ..Fixed::default()
+            }
         }
     };
-    // The sandbox writes this: as much as a list of repositories takes, and
-    // the rest is read and dropped, so that the session is not held up. Read
-    // beside standard error, so that neither fills while the other is read.
+    // As much as the counts and a list of repositories take, and the rest
+    // is read and dropped, so that the session is not held up. Read beside
+    // standard error, so that neither fills while the other is read.
     let stdout = child.stdout.take().map(|mut stdout| {
         std::thread::spawn(move || {
             let mut text = Vec::new();
-            let _ = (&mut stdout).take(64 * 1024).read_to_end(&mut text);
+            let _ = (&mut stdout).take(1024 * 1024).read_to_end(&mut text);
             let _ = std::io::copy(&mut stdout, &mut std::io::sink());
             text
         })
     });
-    let (mut lines, mut kept, mut dropped) = (0usize, 0usize, 0usize);
+    let (mut kept, mut dropped) = (0usize, 0usize);
+    // The phase of the session under way, its last line of progress, and
+    // when it began.
+    let mut phase: Option<(&'static str, String, Instant)> = None;
     let mut last: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     if let Some(stderr) = child.stderr.take() {
         let mut stderr = std::io::BufReader::new(stderr);
@@ -511,89 +620,82 @@ fn fix_in_session(report: &mut Report, p: &crate::ProfileLine, old: &Path) -> (b
                 continue;
             }
             kept += line.len();
-            lines += 1;
-            let line = report::escaped(line.strip_suffix(b"\n").unwrap_or(&line));
+            let line = line.strip_suffix(b"\n").unwrap_or(&line);
+            if let Some((name, text)) = session_progress(line) {
+                // A new phase: the one before is done, and its last line
+                // stays.
+                match &mut phase {
+                    Some((was, last, _)) if *was == name => *last = text.clone(),
+                    _ => {
+                        if let Some((_, last, since)) = phase.take() {
+                            report.finish(&last, since);
+                        }
+                        phase = Some((name, text.clone(), Instant::now()));
+                    }
+                }
+                report.progress(|| text);
+                continue;
+            }
+            let line = report::escaped(line);
             report.log(&format!("session: {line}"));
-            report.progress(|| {
-                format!(
-                    "fixing the repositories: {} from the session",
-                    count(lines, "line", "lines")
-                )
-            });
-            if last.len() == SHOWN {
+            if last.len() == LAST_LINES {
                 last.pop_front();
             }
             last.push_back(line);
         }
     }
-    let text = stdout.and_then(|t| t.join().ok()).unwrap_or_default();
-    let status = match child.wait() {
-        Ok(s) => s,
-        Err(e) => {
-            report.note(&format!("the session did not end cleanly: {e}"));
-            return (false, Vec::new());
-        }
+    let last_phase = phase.as_ref().map(|(name, _, _)| *name);
+    if let Some((_, last, since)) = phase.take() {
+        report.finish(&last, since);
+    }
+    // The phases it did not reach: the session ended first.
+    let reached = |name: &str| match last_phase {
+        Some("repo") => true,
+        Some("clone") => name == "clone",
+        _ => false,
     };
+    if clone && !reached("clone") {
+        report.done("[3/4] Cloning hard links  not done: the session ended first");
+    }
+    if !reached("repo") {
+        report.done("[4/4] Fixing repositories  not done: the session ended first");
+    }
+    let text = stdout.and_then(|t| t.join().ok()).unwrap_or_default();
+    let status = child.wait();
     report.erase();
     if dropped > 0 {
         report.log(&format!("session: ... and {dropped} more bytes, not kept"));
     }
-    if !status.success() {
-        let last: Vec<String> = last.into_iter().collect();
-        report.list("the session ended with:", &last, true);
-        crate::explain_call_failure(status);
-    } else if lines > 0 {
-        report.say(&format!(
-            "the session said {}, which are in the log",
-            count(lines, "line", "lines")
-        ));
-    }
-    let mut repos: Vec<String> = String::from_utf8_lossy(&text)
-        .lines()
-        .filter_map(|l| l.strip_prefix("deploy-key "))
-        .filter_map(github_repo)
-        .collect();
-    repos.sort();
-    repos.dedup();
-    (status.success(), repos)
-}
-
-/// Repair the whole workspace, and report what was skipped and what to do:
-/// each path in the log, and on the terminal how many for each reason.
-fn repair_workspace(
-    report: &mut Report,
-    ws: &OwnedFd,
-    ws_path: &Path,
-    user: &str,
-    uid: u32,
-    profile: &str,
-) -> bool {
-    let mut tick =
-        |n: u64| report.progress(|| format!("repairing access: {} entries looked at", grouped(n)));
-    let stats = repair::repair_with_hand_back(
-        ws,
-        ws_path,
-        &[],
-        (uid, user),
-        profile,
-        repair::What::Everything,
-        &mut tick,
-    );
-    let stats = match stats {
-        Ok(s) => s,
+    let ok = match status {
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            crate::explain_call_failure(status);
+            false
+        }
         Err(e) => {
-            report.note(&format!("the moved files were not repaired: {e}"));
-            return false;
+            last.push_back(format!("the session did not end cleanly: {e}"));
+            false
         }
     };
-    report.say(&format!(
-        "repaired {}, already correct {}, skipped {}",
-        grouped(stats.repaired),
-        grouped(stats.unchanged),
-        grouped(stats.skipped.len() as u64)
-    ));
-    repair::report_skipped(report, &stats, &hint);
-    stats.skipped.is_empty()
+    let text = String::from_utf8_lossy(&text);
+    let urls: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("deploy-key "))
+        .collect();
+    let mut repos: Vec<String> = urls.iter().filter_map(|u| github_repo(u)).collect();
+    repos.sort();
+    repos.dedup();
+    Fixed {
+        ok,
+        worktrees: text.lines().filter(|l| *l == "worktree").count(),
+        cloned: text
+            .lines()
+            .find_map(|l| l.strip_prefix("cloned ")?.parse().ok())
+            .unwrap_or(0),
+        removed: urls.len(),
+        repos,
+        last: last.into_iter().collect(),
+    }
 }
 
 pub fn run(req: &Request) -> ExitCode {
@@ -604,8 +706,19 @@ pub fn run(req: &Request) -> ExitCode {
     }
 }
 
+/// The entries at the top of the source, as the user is shown them.
+#[derive(Default)]
+struct Entries<'a> {
+    /// To move, with whether each is a directory.
+    moves: Vec<(&'a CString, bool)>,
+    /// Not moved: the workspace has the name.
+    exists: Vec<String>,
+    /// sandvault 1's, left where they are.
+    left: Vec<String>,
+}
+
 fn migrate(req: &Request) -> Result<bool, ExitCode> {
-    let fail = |e: String| crate::fail(&e);
+    let fail = |e: String| Report::terminal(Stream::Out).fail(&e);
     let (uid, user) = repair::current_user().map_err(fail)?;
     if !valid_host_user(&user) {
         return Err(fail(format!("unsupported user name '{user}'")));
@@ -637,7 +750,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     }
     if !looks_like_v1(src.as_raw_fd()) {
         return Err(fail(format!(
-            "{} does not look like a sandvault 1 workspace: it has neither _sandvault nor SANDVAULT-README.md. Everything in it would move. {}",
+            "{} does not look like a sandvault 1 workspace: it has neither _sandvault nor SANDVAULT-README.md, and everything in it would move. {}",
             source.display(),
             Obelus("misplaced caravan")
         )));
@@ -658,51 +771,57 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         .map_err(|e| fail(format!("{}: {e}", source.display())))?;
 
     // Dropped, however the run ends, it says where the log is.
-    let mut report = Report::open(&home, &format!("migrate-{profile}")).map_err(fail)?;
-    if let Some(path) = report.path() {
-        eprintln!("sv2: the details of this run go to {}", path.display());
-    }
-    let ws_path = PathBuf::from(workspace_path(&user, profile));
-    report.log(&format!(
-        "sv2 migrate{}: from {} into the sv2 profile '{profile}' ({})",
-        if req.dry_run { " --dry-run" } else { "" },
-        old.display(),
-        ws_path.display()
-    ));
+    let mut report =
+        Report::open(&home, &format!("migrate-{profile}"), Stream::Out).map_err(fail)?;
     let report = &mut report;
+    let ws_path = PathBuf::from(workspace_path(&user, profile));
+    let arrow = report.arrow();
+    report.header(
+        Text::new()
+            .bold(if req.dry_run {
+                "sv2 migrate --dry-run"
+            } else {
+                "sv2 migrate"
+            })
+            .plain("  ")
+            .path(old.display().to_string())
+            .plain(format!(" {arrow} profile "))
+            .bold(profile),
+    );
+    report.log(&format!("into {}", ws_path.display()));
     let (v1, user) = (v1.as_ref(), user.as_str());
+
+    let mut stopped = None;
     match v1 {
         Some(v1) => {
             let account = v1_account(user, v1);
             if let Some(v1_uid) = repair::uid_of(&account) {
                 if has_processes(v1_uid).map_err(|e| report.fail(&e))? {
                     if req.dry_run {
-                        report.note(&format!(
-                            "processes of the sandvault 1 account {account} are running; sv2 migrate will ask to stop them"
-                        ));
+                        report.attention(Item::new(format!(
+                            "Processes of {account} are running. sv2 migrate will offer to stop them, which ends any open sandvault 1 session."
+                        )));
                     } else {
+                        report.erase();
                         stop_v1(&account, v1_uid, uid)?;
-                        report.log(&format!("stopped the processes of {account}"));
+                        stopped = Some(account);
                     }
                 }
             }
         }
-        None => report.note(&format!(
-            "{} is not named like a sandvault 1 workspace (sv-{user} or sv-{user}-PROFILE), so nothing checks that its sandbox is stopped",
+        None => report.attention(Item::new(format!(
+            "{} is not named like a sandvault 1 workspace (sv-{user} or sv-{user}-PROFILE), so sv2 did not check that its sandbox is stopped.",
             old.display()
-        )),
+        ))),
     }
 
     let profiles = crate::list_profiles()?;
-    let existing = profiles.iter().find(|p| p.name == profile);
-    if existing.is_none() && req.dry_run {
-        report.say(&format!("would create the sv2 profile '{profile}'"));
-    } else if existing.is_none() {
-        report.note(&format!("creating the sv2 profile '{profile}'"));
+    let existing = profiles.iter().any(|p| p.name == profile);
+    if !existing && !req.dry_run {
         crate::call("profile-add", &[profile])?;
         repair::after_profile_add(profile);
     }
-    let p = if existing.is_some() || !req.dry_run {
+    let p = if existing || !req.dry_run {
         let p = crate::list_profiles()?
             .into_iter()
             .find(|p| p.name == profile)
@@ -727,165 +846,751 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         None => None,
     };
 
-    let entries =
+    let planned =
         plan(src.as_raw_fd(), ws.as_ref().map(AsRawFd::as_raw_fd)).map_err(|e| report.fail(&e))?;
-    let (src_shown, ws_shown) = (old.display(), ws_path.display());
-    let mut moves = Vec::new();
-    let (mut exists, mut left) = (Vec::new(), Vec::new());
-    for (name, f) in &entries {
+    let mut entries = Entries::default();
+    for (name, is_dir, f) in &planned {
+        let name_shown = shown(name, *is_dir);
         match f {
-            Fate::Move => moves.push(name),
-            Fate::Exists => exists.push(shown(name)),
-            Fate::LeftBehind(why) => left.push(format!("{} ({why})", shown(name))),
+            Fate::Move => {
+                report.log(&format!("to move: {name_shown}"));
+                entries.moves.push((name, *is_dir));
+            }
+            Fate::Exists => {
+                report.log(&format!("already in sv2, not moved: {name_shown}"));
+                entries.exists.push(name_shown);
+            }
+            Fate::LeftBehind(why) => {
+                report.log(&format!("left in sandvault 1: {name_shown} ({why})"));
+                entries.left.push(name_shown);
+            }
         }
     }
-    let names: Vec<String> = moves.iter().map(|n| shown(n)).collect();
-    report.list(
-        &format!(
-            "{} {} from {src_shown} into {ws_shown}:",
-            if req.dry_run { "would move" } else { "moving" },
-            count(moves.len(), "entry", "entries")
-        ),
-        &names,
-        false,
-    );
-    report.list(
-        &format!(
-            "skipped {}: {ws_shown} already has an entry of that name; nothing is replaced:",
-            count(exists.len(), "entry", "entries")
-        ),
-        &exists,
-        false,
-    );
-    report.list(
-        &format!(
-            "left in {src_shown}: {}",
-            count(left.len(), "entry", "entries")
-        ),
-        &left,
-        false,
-    );
+    if !entries.exists.is_empty() {
+        report.attention(
+            Item::new(
+                Text::new()
+                    .bold(grouped(entries.exists.len() as u64))
+                    .plain(format!(
+                        " {} not moved, because sv2 already has entries of the same names:",
+                        if entries.exists.len() == 1 {
+                            "entry was"
+                        } else {
+                            "entries were"
+                        }
+                    )),
+            )
+            .text(Text::new().path(some_of(&entries.exists)))
+            .text(
+                "Nothing was replaced. Move or rename them yourself, then run sv2 migrate again.",
+            ),
+        );
+    }
     let marker = home.join(STATE).join(profile);
 
     // Before anything moves: every directory that would move is the host
     // user's.
-    let move_paths: Vec<PathBuf> = moves
+    let move_paths: Vec<PathBuf> = entries
+        .moves
         .iter()
-        .map(|n| old.join(OsStr::from_bytes(n.to_bytes())))
+        .map(|(n, _)| old.join(OsStr::from_bytes(n.to_bytes())))
         .collect();
-    report.progress(|| "checking who owns the directories to move".to_string());
-    let foreign = foreign_directory(&move_paths, uid).map_err(|e| report.fail(&e))?;
+    report.progress(|| "Checking owners".to_string());
+    let foreign = foreign_directories(&move_paths, uid).map_err(|e| report.fail(&e))?;
     report.erase();
-    if let Some(dir) = foreign {
-        let account = v1.map_or_else(|| "sandvault-USER".to_string(), |v1| v1_account(user, v1));
-        let msg = format!(
-            "{dir:?} belongs to another account, and so may other directories: sandvault 1's sandbox made them. sv --fix-permissions from before this release leaves directories alone. Make them yours, with sandvault 1's sandbox stopped: sudo find {} -type d -user {account} -exec /usr/sbin/chown -h {user} {{}} + ; then run this again. {}",
-            old.display(),
-            Obelus("stubborn burrow")
-        );
+    if let Some((first, n)) = foreign {
+        let these = count(n, "directory does", "directories do");
+        let what_to_do = Item::new(
+            "Most likely sandvault 1's sandbox made them: an sv --fix-permissions older than this release skips directories. For example",
+        )
+        .path(below(&first, &old))
+        .text("Make them yours, then run sv2 migrate again:")
+        .command(&[
+            &format!("sudo find {} -type d ! -user {user} \\", old.display()),
+            &format!("-exec /usr/sbin/chown -h {user} {{}} +"),
+        ]);
         if !req.dry_run {
-            return Err(report.fail(&msg));
-        }
-        report.note(&msg);
-    }
-
-    let mut ok = true;
-    if req.dry_run {
-        if moves.is_empty() {
-            report.say("nothing to move");
-        }
-    } else if let (Some(p), Some(ws)) = (&p, &ws) {
-        if !moves.is_empty() {
-            // Before the first rename: a run that stops after it has the
-            // rest to finish.
-            let write = || -> std::io::Result<()> {
-                std::fs::create_dir_all(home.join(STATE))?;
-                std::fs::write(&marker, format!("{}\n", old.display()))
-            };
-            write().map_err(|e| report.fail(&format!("cannot write {}: {e}", marker.display())))?;
-        }
-        let (mut moved, attempted) = (0, moves.len());
-        let (mut appeared, mut failed) = (Vec::new(), Vec::new());
-        for (i, name) in moves.into_iter().enumerate() {
-            report.progress(|| format!("moving {} of {attempted}", i + 1));
-            match rename_excl(src.as_raw_fd(), ws.as_raw_fd(), name) {
-                Ok(()) => {
-                    moved += 1;
-                    report.log(&format!("moved {}", shown(name)));
-                }
-                Err(e) if e.raw_os_error() == Some(libc::EEXIST) => appeared.push(shown(name)),
-                Err(e) => failed.push(format!("{}: {e}", shown(name))),
-            }
-        }
-        report.erase();
-        if attempted > 0 {
-            report.say(&format!(
-                "moved {} from {src_shown} into {ws_shown}",
-                count(moved, "entry", "entries")
+            return Err(report.fatal(
+                Text::new()
+                    .add(
+                        Look::Bad,
+                        format!("stopped before moving anything: {these} not belong to you"),
+                    )
+                    .obelus(Obelus("stubborn burrow")),
+                Some(what_to_do),
             ));
         }
-        report.list(
-            &format!(
-                "skipped {}: it appeared in {ws_shown} meanwhile",
-                count(appeared.len(), "entry", "entries")
+        report.attention(
+            what_to_do.before(
+                Text::new()
+                    .bold(these)
+                    .plain(" not belong to you, so a real run would stop before moving anything."),
             ),
-            &appeared,
-            false,
         );
-        if !failed.is_empty() {
-            report.list(
-                &format!(
-                    "could not move {}. {}",
-                    count(failed.len(), "entry", "entries"),
-                    Obelus("reluctant porter")
-                ),
-                &failed,
-                true,
-            );
-            ok = false;
-        }
-        if marker.exists() {
-            report.say(&format!("repairing access to the files in {ws_shown}"));
-            ok &= repair_workspace(report, ws, &ws_path, user, uid, profile);
-            report.say(&format!(
-                "fixing worktrees and sandvault 1 deploy-key settings, in a session of '{profile}'"
-            ));
-            let (fixed, repos) = fix_in_session(report, p, &old);
-            if !repos.is_empty() {
-                report.say(
-                    "These repositories used a sandvault 1 deploy key, which was not moved (this list comes from the sandbox):",
-                );
-                for r in &repos {
-                    report.say(&format!("    sv2 deploy-key --profile {profile} {r}"));
-                }
-                report.say(
-                    "Check each against what you expect before running it; add --write for a key that may push.",
-                );
-            }
-            if fixed {
-                if let Err(e) = std::fs::remove_file(&marker) {
-                    report.note(&format!("cannot remove {}: {e}", marker.display()));
-                }
-            } else {
-                report.note(
-                    "the session that fixes the repositories did not finish; run this command again to finish it",
-                );
-                ok = false;
-            }
-        } else {
-            report.say("nothing to move");
-        }
     }
 
     let overlay_home = home.join(crate::home::SOURCE);
-    ok &= overlay::from_v1(report, &src, &old, &overlay_home, v1, req.dry_run);
-    if let (false, Some(v1)) = (req.dry_run, v1) {
-        report.say(&format!(
-            "Not carried over: agent logins (log in again in a session), sandvault 1 deploy keys, and the sandvault 1 sandbox home (/Users/{}). See \"Moving from sv\" in README-SV2.md.",
+    let default = matches!(v1, Some(None));
+    let copied = overlay::from_v1(&src, &overlay_home, default && !req.dry_run);
+    if req.dry_run {
+        dry_run(
+            report,
+            &entries,
+            existing,
+            profile,
+            &ws_path,
+            marker.exists(),
+        );
+        settings_preview(report, &copied, default);
+        report.items("Before you run it", false);
+        return Ok(true);
+    }
+    let (Some(p), Some(ws)) = (&p, &ws) else {
+        return Err(report.fail("the workspace was not opened"));
+    };
+    // The lines of progress of the steps first, as each finishes; then
+    // what came of them.
+    report.hold();
+
+    let mut ok = true;
+    if let Some(account) = &stopped {
+        report.step(
+            Mark::Done,
+            "Stop",
+            Text::from(format!("Stopped the processes of {account}")),
+            &[],
+        );
+    }
+    if !existing {
+        report.step(
+            Mark::Done,
+            "Profile",
+            Text::new().plain("Created the sv2 profile ").bold(profile),
+            &[],
+        );
+    }
+
+    // Move.
+    let mut details = Vec::new();
+    if !entries.exists.is_empty() {
+        details.push(Text::new().dim(format!(
+            "{} not moved: sv2 already has {}",
+            grouped(entries.exists.len() as u64),
+            some_of(&entries.exists)
+        )));
+    }
+    let moved = if entries.moves.is_empty() {
+        let text = if marker.exists() {
+            "Nothing left to move; finishing the run before this one."
+        } else {
+            "Nothing left to move."
+        };
+        report.done("[1/4] Moving  nothing to move");
+        report.step(Mark::Done, "Move", Text::from(text), &details);
+        0
+    } else {
+        // Before the first rename: a run that stops after it has the rest
+        // to finish.
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(home.join(STATE))?;
+            std::fs::write(&marker, format!("{}\n", old.display()))
+        };
+        write().map_err(|e| report.fail(&format!("cannot write {}: {e}", marker.display())))?;
+        let total = entries.moves.len();
+        let moving = Instant::now();
+        let (mut moved, mut appeared, mut failed) = (0, Vec::new(), Vec::new());
+        for (i, (name, is_dir)) in entries.moves.iter().enumerate() {
+            report.progress(|| {
+                format!(
+                    "[1/4] Moving  {} of {}",
+                    grouped(i as u64 + 1),
+                    grouped(total as u64)
+                )
+            });
+            let name_shown = shown(name, *is_dir);
+            match rename_excl(src.as_raw_fd(), ws.as_raw_fd(), name) {
+                Ok(()) => {
+                    moved += 1;
+                    report.log(&format!("moved: {name_shown}"));
+                }
+                Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
+                    report.log(&format!(
+                        "appeared in sv2 meanwhile, not moved: {name_shown}"
+                    ));
+                    appeared.push(name_shown);
+                }
+                Err(e) => {
+                    report.log(&format!("could not move {name_shown}: {e}"));
+                    failed.push(format!("{name_shown}: {e}"));
+                }
+            }
+        }
+        report.finish(
+            &format!(
+                "[1/4] Moving  {} of {}",
+                grouped(total as u64),
+                grouped(total as u64)
+            ),
+            moving,
+        );
+        let into = |n: usize| {
+            Text::new()
+                .bold(grouped(n as u64))
+                .plain(if n == 1 {
+                    " entry moved into "
+                } else {
+                    " entries moved into "
+                })
+                .path(ws_path.display().to_string())
+        };
+        if !appeared.is_empty() {
+            details.push(Text::new().dim(format!(
+                "{} appeared in sv2 meanwhile and were not moved: {}",
+                grouped(appeared.len() as u64),
+                some_of(&appeared)
+            )));
+        }
+        if failed.is_empty() {
+            report.step(Mark::Done, "Move", into(moved), &details);
+        } else {
+            ok = false;
+            let mut lines = vec![Text::new().dim(into(moved).to_plain())];
+            lines.extend(
+                failed
+                    .iter()
+                    .take(LAST_LINES)
+                    .map(|f| Text::new().dim(f.as_str())),
+            );
+            lines.extend(details);
+            report.step(
+                Mark::Failed,
+                "Move",
+                Text::new()
+                    .add(Look::BadBold, "Error:")
+                    .add(
+                        Look::Bad,
+                        format!(
+                            " could not move {} of {total}",
+                            count(failed.len(), "entry", "entries")
+                        ),
+                    )
+                    .obelus(Obelus("reluctant porter")),
+                &lines,
+            );
+        }
+        moved
+    };
+
+    if marker.exists() {
+        // Repair.
+        let since = Instant::now();
+        let mut tick = |pass: repair::Pass| {
+            repair::show_pass(report.progress_line(), "[2/4] Repairing", pass, since)
+        };
+        let stats = repair::repair_with_hand_back(
+            ws,
+            &ws_path,
+            &[],
+            (uid, user),
+            profile,
+            repair::What::Everything,
+            &mut tick,
+        );
+        match &stats {
+            Ok(st) => report.finish(
+                &format!(
+                    "[2/4] Repairing  {} files",
+                    grouped(st.repaired + st.unchanged + st.skipped.len() as u64)
+                ),
+                since,
+            ),
+            Err(_) => report.finish("[2/4] Repairing  stopped", since),
+        }
+
+        // Fix the repositories, and give the files the repair left for
+        // having more than one name files of their own: that is the
+        // sandbox's to do, and only clones take no space.
+        let clone = clones(ws);
+        if !clone {
+            report.done("[3/4] Cloning hard links  skipped: this volume cannot clone");
+        }
+        report.progress_now(if clone {
+            "[3/4] Starting a session"
+        } else {
+            "[4/4] Starting a session"
+        });
+        let fixed = fix_in_session(report, p, &old, clone);
+        match stats {
+            Ok(mut stats) => {
+                if fixed.cloned > 0 {
+                    stats.skipped.retain(|(path, why)| !has_one_name(why, path));
+                }
+                let cloned = match fixed.cloned {
+                    0 => Vec::new(),
+                    1 => vec![Text::new().dim("1 hard-linked file given a file of its own")],
+                    n => vec![Text::new().dim(format!(
+                        "{} hard-linked files given files of their own",
+                        grouped(n)
+                    ))],
+                };
+                repair::step(report, &stats, "Repair", &cloned);
+                repair::attention_for_skipped(report, &stats, &ws_path, user);
+                let linked = stats
+                    .skipped
+                    .iter()
+                    .any(|(_, why)| *why == repair::Skip::HardLinked);
+                if linked && !clone {
+                    report.attention(Item::new(
+                        "sv2 did not give the files with a second hard link files of their own: this volume cannot clone files, and copies of them could take a lot of space.",
+                    ));
+                }
+                ok &= stats.skipped.is_empty();
+            }
+            Err(e) => {
+                ok = false;
+                report.step(
+                    Mark::Failed,
+                    "Repair",
+                    Text::new().add(Look::Bad, format!("The moved files were not repaired: {e}")),
+                    &[],
+                );
+            }
+        }
+        if fixed.ok {
+            let mut did = Vec::new();
+            if fixed.worktrees > 0 {
+                did.push(format!(
+                    "{} updated",
+                    count(fixed.worktrees, "worktree", "worktrees")
+                ));
+            }
+            if fixed.removed > 0 {
+                did.push(format!(
+                    "{} removed",
+                    count(fixed.removed, "deploy-key setting", "deploy-key settings")
+                ));
+            }
+            let text = if did.is_empty() {
+                "Nothing needed fixing.".to_string()
+            } else {
+                did.join(", ")
+            };
+            report.step(Mark::Done, "Fix repos", Text::from(text), &[]);
+            if let Err(e) = std::fs::remove_file(&marker) {
+                report.attention(Item::new(format!(
+                    "sv2 could not remove {} ({e}); until you do, every sv2 migrate repairs the whole workspace again.",
+                    marker.display()
+                )));
+            }
+        } else {
+            ok = false;
+            let last: Vec<Text> = fixed
+                .last
+                .iter()
+                .map(|l| Text::new().dim(l.as_str()))
+                .collect();
+            report.step(
+                Mark::Failed,
+                "Fix repos",
+                Text::new().add(
+                    Look::Bad,
+                    "The session in the sandbox did not finish; run sv2 migrate again to finish it.",
+                ),
+                &last,
+            );
+        }
+        if !fixed.repos.is_empty() {
+            let commands: Vec<String> = fixed
+                .repos
+                .iter()
+                .map(|r| format!("sv2 deploy-key --profile {profile} {r}"))
+                .collect();
+            let mut item = Item::new(
+                "These repositories used a sandvault 1 deploy key, which stays behind. Make new ones:",
+            )
+            .text(Text::new().dim(
+                "(This list comes from the sandbox: check it first. Add --write for a key that may push.)",
+            ));
+            for c in &commands {
+                item = item.command(&[c]);
+            }
+            report.attention(item);
+        }
+    } else {
+        // Every step has its line, done or not.
+        for step in [
+            "[2/4] Repairing",
+            "[3/4] Cloning hard links",
+            "[4/4] Fixing repositories",
+        ] {
+            report.done(&format!("{step}  not needed: nothing was moved"));
+        }
+    }
+
+    ok &= settings(report, &copied, default);
+    if !entries.left.is_empty() {
+        report.blank();
+        report.para(Text::new().dim(format!(
+            "sandvault 1's own files stay in {}: {}.",
+            old.display(),
+            some_of(&entries.left)
+        )));
+    }
+    report.items("Needs your attention", true);
+    if let (true, Some(v1)) = (moved > 0, v1) {
+        report.blank();
+        report.para(Text::new().dim(format!(
+            "Not carried over: agent logins (log in again), sandvault 1 deploy keys, and the sandvault 1 home /Users/{}. See \"Moving from sv\" in README-SV2.md.",
             v1_account(user, v1)
+        )));
+    }
+    report.release();
+    Ok(ok)
+}
+
+/// What a dry run shows: what a real one would do.
+fn dry_run(
+    report: &mut Report,
+    entries: &Entries,
+    existing: bool,
+    profile: &str,
+    ws_path: &Path,
+    resuming: bool,
+) {
+    report.para(
+        Text::new()
+            .bold("Nothing was changed.")
+            .plain(" A real run would:"),
+    );
+    report.blank();
+    if !existing {
+        report.row(
+            "Create",
+            Text::new().plain("the sv2 profile ").bold(profile),
+            &[],
+        );
+    }
+    let n = entries.moves.len();
+    if n == 0 {
+        report.row(
+            "Move",
+            Text::from("nothing: there is nothing left to move"),
+            &[],
+        );
+    } else {
+        let names: Vec<String> = entries.moves.iter().map(|(n, d)| shown(n, *d)).collect();
+        report.row(
+            "Move",
+            Text::new()
+                .bold(grouped(n as u64))
+                .plain(if n == 1 {
+                    " entry into "
+                } else {
+                    " entries into "
+                })
+                .path(ws_path.display().to_string()),
+            &[Text::new().dim(some_of(&names))],
+        );
+    }
+    if !entries.exists.is_empty() {
+        report.row(
+            "Skip",
+            Text::new()
+                .bold(grouped(entries.exists.len() as u64))
+                .plain(if entries.exists.len() == 1 {
+                    " entry sv2 already has: "
+                } else {
+                    " entries sv2 already has: "
+                })
+                .path(some_of(&entries.exists)),
+            &[],
+        );
+    }
+    if !entries.left.is_empty() {
+        report.row(
+            "Leave",
+            Text::new()
+                .bold(grouped(entries.left.len() as u64))
+                .plain(" sandvault 1 files where they are"),
+            &[Text::new().dim(some_of(&entries.left))],
+        );
+    }
+    if n > 0 || resuming {
+        report.row("Repair", Text::from("access to everything moved"), &[]);
+        report.row(
+            "Fix",
+            Text::from("worktree paths and deploy-key settings, in a session"),
+            &[],
+        );
+    }
+}
+
+/// The names in `items`, a few of them, grouped by why each is there, as
+/// detail lines: `.git, a/.git  repositories`.
+fn by_reason<T: Ord + Copy>(
+    items: &[(PathBuf, T)],
+    short: impl Fn(T, usize) -> &'static str,
+) -> Vec<Text> {
+    let mut groups: std::collections::BTreeMap<T, Vec<String>> = Default::default();
+    for (p, why) in items {
+        groups
+            .entry(*why)
+            .or_default()
+            .push(report::escaped(p.as_os_str().as_bytes()));
+    }
+    let rows: Vec<(String, &str)> = groups
+        .into_iter()
+        .map(|(why, names)| (some_of(&names), short(why, names.len())))
+        .collect();
+    let wide = rows
+        .iter()
+        .map(|(n, _)| n.chars().count())
+        .max()
+        .unwrap_or(0);
+    rows.into_iter()
+        .map(|(names, why)| {
+            let pad = wide - names.chars().count() + 2;
+            Text::new().path(names).plain(" ".repeat(pad)).dim(why)
+        })
+        .collect()
+}
+
+/// Into the log: every file of the copy, and why each other was not.
+fn log_copy(report: &mut Report, out: &overlay::Outcome, verb: &str) {
+    for p in &out.new {
+        report.log(&format!("{verb}: {}", p.display()));
+    }
+    for (p, why) in &out.conflicts {
+        report.log(&format!(
+            "not copied, yours differs: {}: {why}",
+            p.display()
         ));
     }
-    Ok(ok)
+    for (p, why) in &out.skipped {
+        report.log(&format!("never copied: {}: {}", p.display(), why.why()));
+    }
+    for (p, e) in &out.failed {
+        report.log(&format!("could not copy {}: {e}", p.display()));
+    }
+}
+
+/// Files in `user/` that differ from the overlay's, which are not copied.
+fn conflicts_item(report: &mut Report, out: &overlay::Outcome) {
+    if out.conflicts.is_empty() {
+        return;
+    }
+    let names: Vec<String> = out
+        .conflicts
+        .iter()
+        .map(|(p, _)| report::escaped(p.as_os_str().as_bytes()))
+        .collect();
+    report.attention(
+        Item::new(Text::new().bold(grouped(names.len() as u64)).plain(format!(
+            " {} in sandvault 1's user/ {} from yours in {}, so {} not copied:",
+            if names.len() == 1 { "file" } else { "files" },
+            if names.len() == 1 {
+                "differs"
+            } else {
+                "differ"
+            },
+            crate::home::SOURCE_SHOWN,
+            if names.len() == 1 {
+                "it was"
+            } else {
+                "they were"
+            },
+        )))
+        .text(Text::new().path(some_of(&names)))
+        .text("Compare them if you want sandvault 1's version."),
+    );
+}
+
+/// The step of the copy of `user/`; returns whether nothing failed.
+fn settings(
+    report: &mut Report,
+    copied: &Result<Option<overlay::Outcome>, String>,
+    default: bool,
+) -> bool {
+    let shown_overlay = crate::home::SOURCE_SHOWN;
+    let out = match copied {
+        Ok(None) => return true,
+        Ok(Some(out)) => out,
+        Err(e) => {
+            report.step(
+                Mark::Failed,
+                "Settings",
+                Text::new().add(Look::Bad, e.as_str()),
+                &[],
+            );
+            return false;
+        }
+    };
+    if !default {
+        log_copy(report, out, "only in sandvault 1's user/");
+        let differ = out.new.len() + out.conflicts.len();
+        let detail = match differ {
+            0 => "Every file is the same as yours.".to_string(),
+            1 => "1 of its files differs from yours; it's in the log.".to_string(),
+            n => format!(
+                "{} of its files differ from yours; they're listed in the log.",
+                grouped(n as u64)
+            ),
+        };
+        report.step(
+            Mark::Info,
+            "Settings",
+            Text::from(format!(
+                "user/ was not copied: sv2 has one {shown_overlay} for every profile, and only sandvault 1's default profile's user/ goes there."
+            )),
+            &[Text::new().dim(detail)],
+        );
+        return true;
+    }
+    log_copy(report, out, "copied");
+    let new = out.new.len();
+    let ok = out.failed.is_empty();
+    if !ok {
+        let mut lines = vec![Text::new().dim(format!("{} copied", count(new, "file", "files")))];
+        lines.extend(
+            out.failed
+                .iter()
+                .take(LAST_LINES)
+                .map(|(p, e)| Text::new().dim(format!("{}: {e}", p.display()))),
+        );
+        report.step(
+            Mark::Failed,
+            "Settings",
+            Text::new().add(
+                Look::Bad,
+                format!(
+                    "Could not copy {} from user/ into {shown_overlay}",
+                    count(out.failed.len(), "file", "files")
+                ),
+            ),
+            &lines,
+        );
+    } else if new > 0 {
+        let details: Vec<Text> = if out.same > 0 {
+            vec![Text::new().dim(format!("{} were already there", grouped(out.same)))]
+        } else {
+            Vec::new()
+        };
+        report.step(
+            Mark::Done,
+            "Settings",
+            Text::new()
+                .bold(grouped(new as u64))
+                .plain(if new == 1 {
+                    " file copied into "
+                } else {
+                    " files copied into "
+                })
+                .path(shown_overlay),
+            &details,
+        );
+        let mut item = Item::new(
+            Text::new()
+                .plain("Look over the ")
+                .bold(grouped(new as u64))
+                .plain(" copied settings files before your next session. Every sv2 profile gets them, and sandvault 1's sandbox could change them."),
+        );
+        if report.has_log() {
+            item = item.text(Text::new().dim("They're listed in the log."));
+        }
+        report.attention(item);
+    } else if out.same > 0 {
+        report.step(
+            Mark::Done,
+            "Settings",
+            Text::new()
+                .plain("All ")
+                .bold(grouped(out.same))
+                .plain(" files from user/ are already in ")
+                .path(shown_overlay)
+                .plain("."),
+            &[],
+        );
+    } else {
+        report.step(
+            Mark::Done,
+            "Settings",
+            Text::from("user/ has no files to copy."),
+            &[],
+        );
+    }
+    conflicts_item(report, out);
+    if !out.skipped.is_empty() {
+        report.step(
+            Mark::Info,
+            "Skipped",
+            Text::from(format!(
+                "{} in user/ {} never copied to sv2:",
+                count(out.skipped.len(), "item", "items"),
+                if out.skipped.len() == 1 { "is" } else { "are" }
+            )),
+            &by_reason(&out.skipped, overlay::Left::short),
+        );
+    }
+    ok
+}
+
+/// What a dry run says about the copy of `user/`.
+fn settings_preview(
+    report: &mut Report,
+    copied: &Result<Option<overlay::Outcome>, String>,
+    default: bool,
+) {
+    let shown_overlay = crate::home::SOURCE_SHOWN;
+    let out = match copied {
+        Ok(None) => return,
+        Ok(Some(out)) => out,
+        Err(e) => {
+            report.attention(Item::new(Text::new().add(Look::Bad, e.as_str())));
+            return;
+        }
+    };
+    log_copy(
+        report,
+        out,
+        if default {
+            "would copy"
+        } else {
+            "only in sandvault 1's user/"
+        },
+    );
+    if !default {
+        report.row(
+            "Copy",
+            Text::from("nothing: only sandvault 1's default profile's user/ is copied"),
+            &[],
+        );
+        return;
+    }
+    let mut details = Vec::new();
+    if out.same > 0 {
+        details.push(Text::new().dim(format!("{} are already there", grouped(out.same))));
+    }
+    if !out.skipped.is_empty() {
+        details.push(Text::new().dim(format!(
+            "{} never copied, such as {}",
+            count(out.skipped.len(), "item is", "items are"),
+            report::escaped(out.skipped[0].0.as_os_str().as_bytes())
+        )));
+    }
+    let new = out.new.len();
+    report.row(
+        "Copy",
+        Text::new()
+            .bold(grouped(new as u64))
+            .plain(if new == 1 {
+                " settings file into "
+            } else {
+                " settings files into "
+            })
+            .path(shown_overlay),
+        &details,
+    );
+    conflicts_item(report, out);
 }
 
 /// The copy of sandvault 1's `user/` into `~/.config/sandvault2/home`.
@@ -913,7 +1618,54 @@ mod overlay {
     const MAX_DEPTH: usize = 24;
     /// Larger than any configuration file; and the sandbox chose the size.
     const MAX_SIZE: u64 = 16 * 1024 * 1024;
-    pub const GIT_REASON: &str = "a repository's .git: in every sandbox home it would make the whole home a work tree of that repository";
+
+    /// Why something in `user/` is never copied.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub enum Left {
+        Git,
+        Link,
+        HardLinked,
+        TooBig,
+        Name,
+        Nested,
+        Special,
+        Changed,
+    }
+
+    impl Left {
+        /// The whole reason, for the log.
+        pub fn why(self) -> &'static str {
+            match self {
+                Left::Git => "a repository's .git: in every sandbox home it would make the whole home a work tree of that repository",
+                Left::Link => "a symbolic link: none is copied from a directory sandvault 1's sandbox could write",
+                Left::HardLinked => "it has more than one hard link: its other name could be any file of yours",
+                Left::TooBig => "larger than 16 MB, which is no configuration file",
+                Left::Name => "its name is not UTF-8 or has a tab or a newline, which the overlay cannot hold",
+                Left::Nested => "nested too deeply",
+                Left::Special => "not a regular file or a directory",
+                Left::Changed => "it changed while being examined",
+            }
+        }
+
+        /// What `n` of them are, in a word or two.
+        pub fn short(self, n: usize) -> &'static str {
+            let one = n == 1;
+            match self {
+                Left::Git if one => "repository",
+                Left::Git => "repositories",
+                Left::Link if one => "symbolic link",
+                Left::Link => "symbolic links",
+                Left::HardLinked => "more than one hard link",
+                Left::TooBig => "over 16 MB",
+                Left::Name if one => "unusual name",
+                Left::Name => "unusual names",
+                Left::Nested => "nested too deeply",
+                Left::Special if one => "not a file",
+                Left::Special => "not files",
+                Left::Changed => "changed meanwhile",
+            }
+        }
+    }
 
     #[derive(Debug, Default, PartialEq, Eq)]
     pub struct Outcome {
@@ -923,8 +1675,8 @@ mod overlay {
         pub same: u64,
         /// In the overlay with other contents, or not as a file.
         pub conflicts: Vec<(PathBuf, String)>,
-        /// Not copied, and why.
-        pub skipped: Vec<(PathBuf, String)>,
+        /// Never copied, and why.
+        pub skipped: Vec<(PathBuf, Left)>,
         /// What could not be read or written.
         pub failed: Vec<(PathBuf, String)>,
     }
@@ -943,15 +1695,12 @@ mod overlay {
             match std::str::from_utf8(bytes) {
                 Ok(s) if !s.contains(['\t', '\n']) => {}
                 _ => {
-                    out.skipped.push((
-                        path,
-                        "its name is not UTF-8 or has a tab or a newline, which the overlay cannot hold".into(),
-                    ));
+                    out.skipped.push((path, Left::Name));
                     continue;
                 }
             }
             if bytes == b".git" {
-                out.skipped.push((path, GIT_REASON.into()));
+                out.skipped.push((path, Left::Git));
                 continue;
             }
             let st = match repair::lstat_at(src, &name) {
@@ -965,13 +1714,8 @@ mod overlay {
             match st.st_mode & libc::S_IFMT {
                 libc::S_IFDIR => dir(src, &name, &target, &path, depth, copy, out),
                 libc::S_IFREG => file(src, &name, &target, path, copy, out),
-                libc::S_IFLNK => out.skipped.push((
-                    path,
-                    "a symbolic link: none is copied from a directory sandvault 1's sandbox could write".into(),
-                )),
-                _ => out
-                    .skipped
-                    .push((path, "not a regular file or a directory".into())),
+                libc::S_IFLNK => out.skipped.push((path, Left::Link)),
+                _ => out.skipped.push((path, Left::Special)),
             }
         }
     }
@@ -986,9 +1730,7 @@ mod overlay {
         out: &mut Outcome,
     ) {
         if depth >= MAX_DEPTH {
-            return out
-                .skipped
-                .push((path.to_path_buf(), "nested too deeply".into()));
+            return out.skipped.push((path.to_path_buf(), Left::Nested));
         }
         let fd = match repair::open_at(src, name, true) {
             Ok(fd) => fd,
@@ -1040,21 +1782,13 @@ mod overlay {
             Err(e) => return out.failed.push((path, e.to_string())),
         };
         if st.st_mode & libc::S_IFMT != libc::S_IFREG {
-            return out
-                .skipped
-                .push((path, "it changed while being examined".into()));
+            return out.skipped.push((path, Left::Changed));
         }
         if st.st_nlink > 1 {
-            return out.skipped.push((
-                path,
-                "it has more than one hard link: its other name could be any file of yours".into(),
-            ));
+            return out.skipped.push((path, Left::HardLinked));
         }
         if st.st_size as u64 > MAX_SIZE {
-            return out.skipped.push((
-                path,
-                "larger than 16 MB, which is no configuration file".into(),
-            ));
+            return out.skipped.push((path, Left::TooBig));
         }
         // SAFETY: the descriptor is ours, and the File takes it over.
         let mut f = unsafe { std::fs::File::from_raw_fd(fd_into_raw(fd)) };
@@ -1064,10 +1798,7 @@ mod overlay {
         }
         // It may have grown since it was looked at.
         if data.len() as u64 > MAX_SIZE {
-            return out.skipped.push((
-                path,
-                "larger than 16 MB, which is no configuration file".into(),
-            ));
+            return out.skipped.push((path, Left::TooBig));
         }
         match std::fs::symlink_metadata(target) {
             Ok(m) if m.is_file() => match std::fs::read(target) {
@@ -1102,114 +1833,23 @@ mod overlay {
         std::os::fd::IntoRawFd::into_raw_fd(fd)
     }
 
-    /// The copy, or the comparison, for a migration from `src` (the open
-    /// sandvault 1 workspace at `old`). `v1` is its sandvault 1 profile.
-    /// Returns whether nothing failed.
-    pub fn from_v1(
-        report: &mut Report,
-        src: &OwnedFd,
-        old: &Path,
-        overlay: &Path,
-        v1: Option<&Option<String>>,
-        dry_run: bool,
-    ) -> bool {
+    /// The copy (with `copy`) or the comparison of `user/` in the open
+    /// sandvault 1 workspace `src` with `overlay`. `None` when there is no
+    /// `user/`.
+    pub fn from_v1(src: &OwnedFd, overlay: &Path, copy: bool) -> Result<Option<Outcome>, String> {
         let user_c = CString::new("user").expect("no NUL");
-        let shown_overlay = crate::home::SOURCE_SHOWN;
         let fd = match repair::open_at(src.as_raw_fd(), &user_c, true) {
             Ok(fd) => fd,
-            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return true,
-            Err(e) => {
-                report.say(&format!("{}/user was not looked at: {e}", old.display()));
-                return true;
-            }
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
+            Err(e) => return Err(format!("user/ was not looked at: {e}")),
         };
-        let default = matches!(v1, Some(None));
-        let copy = default && !dry_run;
         if copy {
-            if let Err(e) = std::fs::create_dir_all(overlay) {
-                report.note(&format!("cannot create {}: {e}", overlay.display()));
-                return false;
-            }
+            std::fs::create_dir_all(overlay)
+                .map_err(|e| format!("cannot create {}: {e}", overlay.display()))?;
         }
         let mut out = Outcome::default();
         walk(fd.as_raw_fd(), overlay, Path::new(""), 0, copy, &mut out);
-        let user_dir = old.join("user");
-        let why = |items: &[(PathBuf, String)]| -> Vec<String> {
-            items
-                .iter()
-                .map(|(p, why)| format!("{p:?}: {why}"))
-                .collect()
-        };
-        if default {
-            let new: Vec<String> = out.new.iter().map(|p| format!("{p:?}")).collect();
-            let title = format!(
-                "{} {} from {} into {shown_overlay}{}",
-                if dry_run { "would copy" } else { "copied" },
-                count(out.new.len(), "file", "files"),
-                user_dir.display(),
-                if out.same > 0 {
-                    format!(" ({} already there)", grouped(out.same))
-                } else {
-                    String::new()
-                },
-            );
-            if new.is_empty() {
-                report.say(&title);
-            }
-            report.list(&format!("{title}:"), &new, false);
-            if !out.new.is_empty() {
-                report.say(&format!(
-                    "sandvault 1's sandbox could write {}: look over what {} (each file is listed in the log) before your next sv2 session, which copies {shown_overlay} into the sandbox home of every profile.",
-                    user_dir.display(),
-                    if dry_run { "would be copied" } else { "was copied" }
-                ));
-            }
-            report.list(
-                &format!(
-                    "not copied, because {shown_overlay} has its own: {}",
-                    count(out.conflicts.len(), "file", "files")
-                ),
-                &why(&out.conflicts),
-                false,
-            );
-        } else {
-            let mut differs: Vec<String> = out
-                .new
-                .iter()
-                .map(|p| format!("{p:?}: only in {}", user_dir.display()))
-                .collect();
-            differs.extend(why(&out.conflicts));
-            let title = format!(
-                "{} was not copied: only sandvault 1's default profile's is, and sv2 has one {shown_overlay} for every profile. How it differs:",
-                user_dir.display()
-            );
-            if differs.is_empty() {
-                report.say(&format!("{title} not at all: every file is the same"));
-            }
-            report.list(&title, &differs, false);
-        }
-        report.list(
-            &format!("left out: {}", count(out.skipped.len(), "entry", "entries")),
-            &why(&out.skipped),
-            false,
-        );
-        if !out.failed.is_empty() {
-            let failed: Vec<String> = out
-                .failed
-                .iter()
-                .map(|(p, e)| format!("{}/{}: {e}", user_dir.display(), p.display()))
-                .collect();
-            report.list(
-                &format!(
-                    "{} could not be read or written:",
-                    count(failed.len(), "entry", "entries")
-                ),
-                &failed,
-                true,
-            );
-            return false;
-        }
-        true
+        Ok(Some(out))
     }
 }
 
@@ -1365,21 +2005,25 @@ mod tests {
         let s = Scratch::new("foreign");
         let mine = s.0.join("repo/.git");
         std::fs::create_dir_all(&mine).unwrap();
-        assert_eq!(foreign_directory(&[s.0.join("repo")], me()), Ok(None));
-        assert_eq!(foreign_directory(&[], me()), Ok(None));
-        // Under another UID everything here is someone else's.
+        assert_eq!(foreign_directories(&[s.0.join("repo")], me()), Ok(None));
+        assert_eq!(foreign_directories(&[], me()), Ok(None));
+        // Under another UID everything here is someone else's: the first,
+        // and how many.
         let other = me() + 1;
         assert_eq!(
-            foreign_directory(&[s.0.join("repo")], other),
-            Ok(Some(s.0.join("repo")))
+            foreign_directories(&[s.0.join("repo")], other),
+            Ok(Some((s.0.join("repo"), 2)))
         );
         // A link to a directory is not followed.
         std::os::unix::fs::symlink("/usr", s.0.join("link")).unwrap();
-        assert_eq!(foreign_directory(&[s.0.join("link")], me()), Ok(None));
+        assert_eq!(foreign_directories(&[s.0.join("link")], me()), Ok(None));
         // Root's, as one the sandbox could not have made is: found.
-        assert_eq!(
-            foreign_directory(&[PathBuf::from("/usr/share/man")], me()),
-            Ok(Some(PathBuf::from("/usr/share/man")))
+        let found = foreign_directories(&[PathBuf::from("/usr/share/man")], me()).unwrap();
+        assert!(
+            found
+                .as_ref()
+                .is_some_and(|(first, n)| first == Path::new("/usr/share/man") && *n > 1),
+            "{found:?}"
         );
     }
 
@@ -1431,7 +2075,7 @@ mod tests {
         let entries = plan(sfd.as_raw_fd(), Some(wfd.as_raw_fd())).unwrap();
         let fates: Vec<(String, &Fate)> = entries
             .iter()
-            .map(|(n, f)| (n.to_str().unwrap().to_string(), f))
+            .map(|(n, _, f)| (n.to_str().unwrap().to_string(), f))
             .collect();
         assert_eq!(
             fates,
@@ -1442,7 +2086,7 @@ mod tests {
                 ("link".into(), &Fate::Move),
             ]
         );
-        for (name, f) in &entries {
+        for (name, _, f) in &entries {
             if *f == Fate::Move {
                 rename_excl(sfd.as_raw_fd(), wfd.as_raw_fd(), name).unwrap();
             }
@@ -1462,7 +2106,7 @@ mod tests {
         assert_eq!(e.raw_os_error(), Some(libc::EEXIST));
         // Again: nothing more to move.
         let again = plan(sfd.as_raw_fd(), Some(wfd.as_raw_fd())).unwrap();
-        assert!(again.iter().all(|(_, f)| *f != Fate::Move), "{again:?}");
+        assert!(again.iter().all(|(_, _, f)| *f != Fate::Move), "{again:?}");
     }
 
     #[test]
@@ -1488,10 +2132,69 @@ mod tests {
     }
 
     #[test]
-    fn what_the_repair_skips_comes_with_what_to_do() {
-        assert!(hint(repair::HARD_LINKED).is_some());
-        assert!(hint(&format!("{} (UID 601)", repair::OTHER_ACCOUNT)).is_some());
-        assert!(hint("it is on another volume").is_none());
+    fn only_a_known_phase_and_a_number_make_progress() {
+        assert_eq!(
+            session_progress(b"progress clone 45000 120000")
+                .map(|(_, t)| t)
+                .as_deref(),
+            Some("[3/4] Cloning hard links  45,000 files, 120,000 directories")
+        );
+        assert_eq!(
+            session_progress(b"progress repo 12 98000")
+                .map(|(_, t)| t)
+                .as_deref(),
+            Some("[4/4] Fixing repositories  12 found, 98,000 directories")
+        );
+        assert_eq!(
+            session_progress(b"progress clone 1 1")
+                .map(|(_, t)| t)
+                .as_deref(),
+            Some("[3/4] Cloning hard links  1 file, 1 directory")
+        );
+        for other in [
+            &b"progress clone"[..],
+            b"progress clone 1",
+            b"progress clone 1 ",
+            b"progress clone 12x 1",
+            b"progress clone -1 1",
+            b"progress clone 1 2 3",
+            b"progress clone 9999999999999 1",
+            b"progress \x1b[2J 1",
+            b"progress other 1",
+            b"sv2: migrate: something",
+            b"Progress clone 1",
+        ] {
+            assert_eq!(session_progress(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn names_are_shown_safely_and_directories_end_in_a_slash() {
+        let name = CString::new("evil\x1b[2Jname").unwrap();
+        assert_eq!(shown(&name, false), "evil\\u{1b}[2Jname");
+        assert_eq!(shown(&CString::new("repo").unwrap(), true), "repo/");
+        assert_eq!(
+            below(Path::new("/old/sv-pat/repo/x"), Path::new("/old/sv-pat")),
+            "repo/x"
+        );
+    }
+
+    #[test]
+    fn what_is_never_copied_is_listed_by_reason() {
+        use overlay::Left;
+        let items = vec![
+            (PathBuf::from(".git"), Left::Git),
+            (PathBuf::from("hook"), Left::Link),
+            (PathBuf::from("a/.git"), Left::Git),
+        ];
+        let lines: Vec<String> = by_reason(&items, Left::short)
+            .iter()
+            .map(Text::to_plain)
+            .collect();
+        assert_eq!(
+            lines,
+            [".git, a/.git  repositories", "hook          symbolic link"]
+        );
     }
 
     /// A v1 `user/` and an overlay, side by side.
@@ -1531,7 +2234,7 @@ mod tests {
         out
     }
 
-    fn names(items: &[(PathBuf, String)]) -> Vec<String> {
+    fn names<T>(items: &[(PathBuf, T)]) -> Vec<String> {
         items.iter().map(|(p, _)| p.display().to_string()).collect()
     }
 
@@ -1555,7 +2258,8 @@ mod tests {
             names(&out.skipped),
             [".config/tool/.git", ".git", "hard", "id_ed25519", "up"]
         );
-        assert!(out.skipped[1].1.contains("work tree"), "{:?}", out.skipped);
+        assert_eq!(out.skipped[1].1, overlay::Left::Git, "{:?}", out.skipped);
+        assert!(out.skipped[1].1.why().contains("work tree"));
         assert!(out.failed.is_empty(), "{:?}", out.failed);
         assert_eq!(
             std::fs::read_to_string(dest.join(".zprofile")).unwrap(),

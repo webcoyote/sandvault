@@ -321,18 +321,26 @@ never copied. sandvault 1 stays installed and is not changed.
 
 What `sv2 migrate` does:
 
-- It prints an overview, with progress while it works, and writes every
-  detail (each entry moved, skipped, repaired or copied) to a log that it
-  names at the start and the end:
+- It prints one line for each step (move, repair, fix the repositories,
+  copy settings) with what it did, shows progress while it works, and ends
+  with a numbered list of anything that needs you, each with an example
+  and the command to run. Every detail (each entry moved, skipped,
+  repaired or copied) goes to a log it names last:
   `~/.local/state/sandvault2/logs/migrate-PROFILE-DATE-TIME.log`.
+  `--dry-run` prints what a real run would do, and what to deal with first.
 - It creates the sv2 profile when there is none.
 - It moves each entry at the top of the workspace. A name the sv2
   workspace already has is skipped and listed, never replaced. Run it
   again after a stop halfway and it goes on; after a run that finished it
   moves nothing.
 - It gives what it moved the access `sv2 repair` gives, and lists what it
-  could not repair with what to do: a file with a second hard link, or one
-  that still belongs to sandvault 1's account.
+  could not repair with what to do, such as a file that still belongs to
+  sandvault 1's account.
+- A file with a second hard link (cargo's `target/` and pnpm's
+  `node_modules/` are full of them) cannot be repaired: its other name may
+  be outside the workspace. In a session the sandbox gives each such name a
+  file of its own, an APFS clone, which takes no extra space. A file the
+  sandbox cannot read is left, and listed.
 - In a session of the profile, the sandbox repairs the paths that linked
   git worktrees record (`git worktree repair`), and removes a
   `core.sshCommand` that `sv-clone` set to a key in `_sandvault`.
@@ -396,9 +404,10 @@ tccutil reset SystemPolicySysAdminFiles
 **Files in the workspace that you or the sandbox cannot use.** Files moved
 into a workspace from elsewhere lack the permissions that files created
 there get, and so do files an agent moves in from its own home.
-`sv2 repair PATH` puts them right. It prints how many entries it
-repaired and skipped. When it skips some, it groups them by reason, with
-one example of each, and lists every one in a log that it names:
+`sv2 repair PATH` puts them right. It prints how many entries it checked
+and repaired. When it has to skip some, it lists the reasons, each with how
+many, where most of them are, an example and what to do, and lists every
+one in a log that it names:
 `~/.local/state/sandvault2/logs/repair-PROFILE-DATE-TIME.log`.
 
 **An error message ends in two odd words in brackets**, such as

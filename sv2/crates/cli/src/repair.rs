@@ -52,21 +52,55 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::time::Instant;
 
 use sv2_common::{account_name, valid_host_user, valid_profile, WORKSPACE_ROOT};
 
-use crate::report::{count, grouped, Progress, Report};
+use crate::report::{escaped, grouped, walking, Item, Look, Mark, Progress, Report, Stream, Text};
 
 /// Directories nested deeper than this below PATH are reported, not entered:
 /// each level holds a descriptor open.
 const MAX_DEPTH: usize = 64;
 
-/// Why a file with more than one name is skipped. `sv2 migrate` tells the
-/// user what to do about it.
-pub(crate) const HARD_LINKED: &str =
-    "it has more than one hard link, so it may also exist outside the workspace";
-/// The start of why an entry of another account is skipped.
-pub(crate) const OTHER_ACCOUNT: &str = "it belongs to another account";
+/// Why the repair left an entry as it was.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Skip {
+    /// A file with more than one name: the other may be outside the
+    /// workspace.
+    HardLinked,
+    /// An entry of an account that is neither the host user's nor the
+    /// sandbox's.
+    OtherAccount(u32),
+    Other(String),
+}
+
+impl std::fmt::Display for Skip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Skip::HardLinked => f.write_str(
+                "it has more than one hard link, so it may also exist outside the workspace",
+            ),
+            Skip::OtherAccount(uid) => write!(f, "it belongs to another account (UID {uid})"),
+            Skip::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+/// Directories that hold what package managers and builds make, where
+/// skipped entries tend to gather: the summary says so.
+const GATHER: &[&str] = &[
+    "node_modules",
+    ".git",
+    "target",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".cache",
+    "Pods",
+    "vendor",
+    "build",
+    "dist",
+];
 
 const ACL_HEADER: &str = "!#acl 1";
 /// `ACL_TYPE_EXTENDED` from `<sys/acl.h>`.
@@ -322,7 +356,7 @@ pub struct Stats {
     pub repaired: u64,
     pub unchanged: u64,
     /// Path and reason for everything that was not repaired.
-    pub skipped: Vec<(PathBuf, String)>,
+    pub skipped: Vec<(PathBuf, Skip)>,
     /// How many of the skipped belong to the sandbox account and refused the
     /// host user. Only that account can open them again; see `hand_back`.
     pub held_by_sandbox: u64,
@@ -331,8 +365,25 @@ pub struct Stats {
 /// Told how many entries the walk has looked at so far, after each one.
 pub(crate) type OnEntry<'a> = &'a mut dyn FnMut(u64);
 
+/// Where a repair with a hand-back is, for its line of progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pass {
+    /// The walk, and how many entries it has looked at.
+    First(u64),
+    /// The sandbox account hands back what it holds; this can take as long
+    /// as a walk, and says nothing while it runs.
+    HandBack,
+    /// The walk once more, after the hand-back.
+    Again(u64),
+}
+
 struct Walk<'a> {
     host_uid: u32,
+    /// The host user's primary group, which every entry is given. Access
+    /// comes from the ACLs, which name the two accounts; the group is only
+    /// made the same everywhere, as new entries get it from the workspace
+    /// directory. `None` when the account has none to be found.
+    host_gid: Option<u32>,
     sandbox_uid: Option<u32>,
     dev: libc::dev_t,
     /// `None`: ownership only, ACLs are left alone.
@@ -473,6 +524,48 @@ pub(crate) fn list(dir: RawFd) -> io::Result<Vec<CString>> {
     }
 }
 
+/// Clear the set-user-ID and set-group-ID bits of the open file, if it has
+/// either.
+fn clear_set_id(fd: RawFd) -> Result<(), String> {
+    const SET_ID: libc::mode_t = libc::S_ISUID | libc::S_ISGID;
+    let st = fstat(fd).map_err(|e| e.to_string())?;
+    if st.st_mode & SET_ID == 0 {
+        return Ok(());
+    }
+    // SAFETY: `fd` is an open descriptor.
+    if unsafe { libc::fchmod(fd, st.st_mode & 0o7777 & !SET_ID) } != 0 {
+        return Err(format!(
+            "cannot clear its set-ID bits: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+/// The primary group of the account `uid`.
+pub(crate) fn primary_gid(uid: u32) -> Option<u32> {
+    // SAFETY: getpwuid returns NULL or a pointer to static storage, which
+    // is read before any other passwd call.
+    unsafe {
+        let pw = libc::getpwuid(uid);
+        (!pw.is_null()).then(|| (*pw).pw_gid)
+    }
+}
+
+/// The name of the account `uid`.
+pub(crate) fn account_of(uid: u32) -> Option<String> {
+    // SAFETY: getpwuid returns NULL or a pointer to static storage, which
+    // is copied before any other passwd call.
+    unsafe {
+        let pw = libc::getpwuid(uid);
+        if pw.is_null() {
+            None
+        } else {
+            Some(CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned())
+        }
+    }
+}
+
 fn account_exists(uid: u32) -> bool {
     // SAFETY: getpwuid returns NULL or a pointer to static storage that is
     // not read here.
@@ -495,7 +588,11 @@ pub(crate) fn uid_of(account: &str) -> Option<u32> {
 
 impl Walk<'_> {
     fn skip(&mut self, path: &Path, why: impl Into<String>) {
-        self.stats.skipped.push((path.to_path_buf(), why.into()));
+        self.skip_as(path, Skip::Other(why.into()));
+    }
+
+    fn skip_as(&mut self, path: &Path, why: Skip) {
+        self.stats.skipped.push((path.to_path_buf(), why));
     }
 
     /// Skip an entry of `owner` that the host user was refused.
@@ -540,11 +637,11 @@ impl Walk<'_> {
             return self.skip(path, "it is on another volume");
         }
         if !is_dir && st.st_nlink > 1 {
-            return self.skip(path, HARD_LINKED);
+            return self.skip_as(path, Skip::HardLinked);
         }
         let owner = st.st_uid;
         if owner != self.host_uid && Some(owner) != self.sandbox_uid && account_exists(owner) {
-            return self.skip(path, format!("{OTHER_ACCOUNT} (UID {owner})"));
+            return self.skip_as(path, Skip::OtherAccount(owner));
         }
 
         let mut changed = false;
@@ -553,6 +650,25 @@ impl Walk<'_> {
                 return self.skip_refused(path, owner, why);
             }
             changed = true;
+        }
+        if let Some(gid) = self.host_gid.filter(|g| *g != st.st_gid) {
+            if let Err(why) = self.take_group(fd.as_raw_fd(), gid) {
+                return self.skip(path, why);
+            }
+            changed = true;
+        }
+        // Before the ACL: the sandbox is never given a set-ID file, even
+        // for a moment. Writing one would let it choose what runs with the
+        // rights of the owner (the host user) or the group; nothing in a
+        // workspace needs those bits. Directories keep theirs: on macOS
+        // they mean nothing there.
+        if self.models.is_some() && !is_dir {
+            if let Err(why) = clear_set_id(fd.as_raw_fd()) {
+                return self.skip(path, why);
+            }
+            if fstat(fd.as_raw_fd()).is_ok_and(|now| now.st_mode != st.st_mode) {
+                changed = true;
+            }
         }
         if let Some(models) = &self.models {
             let current = match Acl::of_fd(fd.as_raw_fd()) {
@@ -631,6 +747,31 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// Give the open entry, which is the host user's by now, the group
+    /// `gid`. A set-group-ID file would then run with that group's rights,
+    /// so the bit is cleared first; as the owner the host user may, and
+    /// nobody else can set it again.
+    fn take_group(&self, fd: RawFd, gid: u32) -> Result<(), String> {
+        let st = fstat(fd).map_err(|e| e.to_string())?;
+        if st.st_mode & libc::S_ISGID != 0 && st.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            // SAFETY: `fd` is an open descriptor.
+            if unsafe { libc::fchmod(fd, st.st_mode & 0o7777 & !libc::S_ISGID) } != 0 {
+                return Err(format!(
+                    "cannot clear its set-group-ID bit: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+        }
+        // SAFETY: `fd` is an open descriptor; a UID of -1 leaves the owner.
+        if unsafe { libc::fchown(fd, libc::uid_t::MAX, gid) } != 0 {
+            return Err(format!(
+                "cannot change its group: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
     fn children(&mut self, dir: RawFd, path: &Path, depth: usize) {
         let names = match list(dir) {
             Ok(n) => n,
@@ -664,6 +805,7 @@ pub fn repair_in(
         .st_dev;
     let mut walk = Walk {
         host_uid,
+        host_gid: primary_gid(host_uid),
         sandbox_uid,
         dev,
         models,
@@ -797,7 +939,7 @@ pub(crate) fn repair_with_hand_back(
     host: (u32, &str),
     profile: &str,
     what: What,
-    progress: OnEntry<'_>,
+    progress: &mut dyn FnMut(Pass),
 ) -> Result<Stats, String> {
     let (host_uid, host_user) = host;
     let sandbox_uid = uid_of(&account_name(host_user, profile));
@@ -808,13 +950,22 @@ pub(crate) fn repair_with_hand_back(
         host_uid,
         sandbox_uid,
         what,
-        &mut *progress,
+        &mut |n| progress(Pass::First(n)),
     )?;
     let Some(uid) = sandbox_uid.filter(|_| first.held_by_sandbox > 0) else {
         return Ok(first);
     };
+    progress(Pass::HandBack);
     hand_back(host_user, profile, uid);
-    let mut second = repair_in(root, root_path, rel, host_uid, sandbox_uid, what, progress)?;
+    let mut second = repair_in(
+        root,
+        root_path,
+        rel,
+        host_uid,
+        sandbox_uid,
+        what,
+        &mut |n| progress(Pass::Again(n)),
+    )?;
     // What the first walk repaired, the second found correct.
     second.unchanged = second.unchanged.saturating_sub(first.repaired);
     second.repaired += first.repaired;
@@ -839,6 +990,7 @@ pub fn run(arg: &OsStr) -> Result<bool, String> {
         ));
     }
     let mut progress = Progress::new();
+    let since = Instant::now();
     let stats = repair_with_hand_back(
         &ws,
         &ws_path,
@@ -846,90 +998,249 @@ pub fn run(arg: &OsStr) -> Result<bool, String> {
         (host_uid, &host_user),
         &target.profile,
         What::Everything,
-        &mut |n| progress.show(|| looked_at(n)),
+        &mut |pass| show_pass(&mut progress, "Repairing", pass, since),
     )?;
-    progress.erase();
-    let summary = format!(
-        "repaired {}, already correct {}, skipped {}",
-        grouped(stats.repaired),
-        grouped(stats.unchanged),
-        grouped(stats.skipped.len() as u64)
-    );
+    drop(progress);
     // A log only for a run with something in it to read.
-    if stats.skipped.is_empty() {
-        println!("{summary}");
-        return Ok(true);
+    let mut report = if stats.skipped.is_empty() {
+        Report::terminal(Stream::Out)
+    } else {
+        let home = crate::passwd_home();
+        Report::open_or_terminal(
+            home.as_deref(),
+            &format!("repair-{}", target.profile),
+            Stream::Out,
+        )
+    };
+    let shown: PathBuf = target.rel.iter().fold(ws_path.clone(), |p, c| p.join(c));
+    report.header(
+        Text::new()
+            .bold("sv2 repair")
+            .plain("  ")
+            .path(escaped(shown.as_os_str().as_bytes())),
+    );
+    step(&mut report, &stats, "Repair", &[]);
+    attention_for_skipped(&mut report, &stats, &ws_path, &host_user);
+    report.items("Needs your attention", true);
+    Ok(stats.skipped.is_empty())
+}
+
+/// The line of progress for `pass` of a repair called `what`. A change of
+/// pass is drawn at once.
+pub(crate) fn show_pass(progress: &mut Progress, what: &str, pass: Pass, since: Instant) {
+    match pass {
+        Pass::First(n) => progress.show(|| walking(what, n, since)),
+        Pass::HandBack => progress.now(&format!("{what}  the sandbox hands back what it holds")),
+        // Without a rate: the time since `since` includes the first walk.
+        Pass::Again(1) => progress.now(&format!("{what} again  1 file")),
+        Pass::Again(n) => progress.show(|| format!("{what} again  {} files", grouped(n))),
     }
-    let home = crate::passwd_home();
-    let mut report =
-        Report::open_or_terminal(home.as_deref(), &format!("repair-{}", target.profile));
-    report.say(&summary);
-    report_skipped(&mut report, &stats, &hint);
-    Ok(false)
 }
 
-/// The line of progress of a walk.
-pub(crate) fn looked_at(n: u64) -> String {
-    format!("repairing access: {} entries looked at", grouped(n))
-}
-
-/// What to do about an entry the repair skipped, when that is known.
-pub(crate) fn hint(why: &str) -> Option<&'static str> {
-    (why == HARD_LINKED).then_some(
-        "make it a file of its own (cp it to a new name, then mv that over it), then: sv2 repair PATH",
-    )
-}
-
-/// What the repair skipped: each entry in the log, and on standard error how
-/// many for each reason, with one of them and `hint`'s advice.
-///
-/// Names below the workspace are the sandbox's to choose: {:?} keeps control
-/// characters out.
-pub(crate) fn report_skipped(
-    report: &mut Report,
-    stats: &Stats,
-    hint: &dyn Fn(&str) -> Option<&'static str>,
-) {
-    if stats.skipped.is_empty() {
-        return;
+/// The step line of a repair: how many entries were looked at, and what
+/// became of them; `also`, below it, is what else came of it.
+pub(crate) fn step(report: &mut Report, stats: &Stats, label: &str, also: &[Text]) {
+    let skipped = stats.skipped.len();
+    let checked = stats.repaired + stats.unchanged + skipped as u64;
+    let checked = Text::new().bold(grouped(checked)).plain(if checked == 1 {
+        " entry checked"
+    } else {
+        " entries checked"
+    });
+    let counts = format!(
+        "{} repaired, {} already right",
+        grouped(stats.repaired),
+        grouped(stats.unchanged)
+    );
+    if skipped == 0 {
+        report.step(Mark::Done, label, checked.plain(": ").plain(counts), also);
+    } else {
+        let mut details = vec![Text::new().dim(counts)];
+        details.extend_from_slice(also);
+        report.step(
+            Mark::Warn,
+            label,
+            checked
+                .plain("; ")
+                .add(Look::WarnBold, grouped(skipped as u64))
+                .add(Look::Warn, " could not be repaired"),
+            &details,
+        );
     }
+}
+
+/// `path` below `root`, as the user is shown it. The sandbox chose the
+/// names: control characters are escaped.
+fn below(path: &Path, root: &Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    escaped(rel.as_os_str().as_bytes())
+}
+
+/// The kind of directory of `GATHER` that `path` (below `root`) is in, and
+/// the path of that directory.
+fn place_of(path: &Path, root: &Path) -> Option<(&'static str, PathBuf)> {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let mut place = PathBuf::new();
+    for c in rel.components() {
+        place.push(c);
+        if let Some(name) = GATHER.iter().find(|g| c.as_os_str() == **g) {
+            return Some((name, place));
+        }
+    }
+    None
+}
+
+/// Where most of `paths` (below `root`) are, when most are in one kind of
+/// directory of `GATHER`: how many of them, its name, and how many such
+/// directories hold them.
+fn gathered(paths: &[&PathBuf], root: &Path) -> Option<(&'static str, &'static str, usize)> {
+    let mut found: std::collections::BTreeMap<
+        &'static str,
+        (usize, std::collections::BTreeSet<PathBuf>),
+    > = Default::default();
+    for (name, place) in paths.iter().filter_map(|p| place_of(p, root)) {
+        let entry = found.entry(name).or_default();
+        entry.0 += 1;
+        entry.1.insert(place);
+    }
+    let (name, (n, places)) = found.into_iter().max_by_key(|(_, (n, _))| *n)?;
+    let how = if n == paths.len() {
+        "All"
+    } else if n * 10 >= paths.len() * 9 {
+        "Almost all"
+    } else if n * 2 > paths.len() {
+        "Most"
+    } else {
+        return None;
+    };
+    Some((how, name, places.len()))
+}
+
+/// What to do about files with a second hard link in directories of the
+/// kind `name`, which a build or a package manager makes: make them again,
+/// rather than copy each one.
+fn remake(name: &str) -> String {
+    match name {
+        "node_modules" => "Delete those node_modules/ and install them again from an sv2 session: the sandbox then has files of its own.".to_string(),
+        "target" => "They're build output: delete those target/ directories (or run cargo clean) and build again from an sv2 session.".to_string(),
+        ".git" => "In each of those repositories, run git repack -a -d from an sv2 session: it writes the objects again, as files of their own.".to_string(),
+        ".venv" | "venv" => format!("Delete those {name}/ environments and make them again from an sv2 session."),
+        "Pods" | "vendor" => format!("Delete those {name}/ directories and install them again from an sv2 session."),
+        _ => format!("They're build output or caches: delete those {name}/ directories, and build again from an sv2 session."),
+    }
+}
+
+/// What the repair skipped: each entry in the log, and for each reason an
+/// item of what to do, with how many, where most of them are, and one of
+/// them from there; and one of the rest, when they need something else.
+pub(crate) fn attention_for_skipped(report: &mut Report, stats: &Stats, root: &Path, user: &str) {
     for (path, why) in &stats.skipped {
-        report.log(&format!("skipped {path:?}: {why}"));
+        report.log(&format!("skipped {}: {why}", below(path, root)));
     }
-    let mut by_reason: std::collections::BTreeMap<&str, Vec<&PathBuf>> = Default::default();
+    let mut by_reason: std::collections::BTreeMap<&Skip, Vec<&PathBuf>> = Default::default();
     for (path, why) in &stats.skipped {
         by_reason.entry(why).or_default().push(path);
     }
-    let mut reasons: Vec<(&str, Vec<&PathBuf>)> = by_reason.into_iter().collect();
-    // The commonest first; a stable sort keeps the rest by reason.
+    let mut reasons: Vec<(&Skip, Vec<&PathBuf>)> = by_reason.into_iter().collect();
+    // The commonest first; a stable sort keeps the rest in order.
     reasons.sort_by_key(|(_, paths)| std::cmp::Reverse(paths.len()));
-    let items: Vec<String> = reasons
-        .iter()
-        .map(|(why, paths)| {
-            let mut item = format!(
-                "{}: {why}; such as {:?}",
-                count(paths.len(), "entry", "entries"),
-                paths[0]
-            );
-            if let Some(h) = hint(why) {
-                item.push_str(&format!("\n        for those: {h}"));
+    for (why, paths) in reasons {
+        let n = paths.len();
+        let place = gathered(&paths, root);
+        // Those in the place named, and the rest.
+        let (inside, outside): (Vec<&PathBuf>, Vec<&PathBuf>) = match place {
+            Some((_, name, _)) => paths
+                .iter()
+                .partition(|p| place_of(p, root).is_some_and(|(n, _)| n == name)),
+            None => (Vec::new(), paths.clone()),
+        };
+        let many = |one: &str, more: &str| {
+            Text::new()
+                .bold(grouped(n as u64))
+                .plain(format!(" {}", if n == 1 { one } else { more }))
+        };
+        let them = if n == 1 { "it" } else { "them" };
+        // One is shown as it is; of more, one from where most of them are,
+        // and one of the rest.
+        let examples = |item: Item| -> Item {
+            if n == 1 {
+                return item.path(below(paths[0], root));
+            }
+            let mut item = item;
+            if let (Some((how, name, k)), Some(first)) = (place, inside.first()) {
+                let at = if k == 1 {
+                    format!("{name}/")
+                } else {
+                    format!("{} {name}/ directories", grouped(k as u64))
+                };
+                item = item
+                    .text(format!("{how} are in {at}, for example"))
+                    .path(below(first, root));
             }
             item
-        })
-        .collect();
-    report.list(
-        &format!(
-            "{} could not be repaired, for these reasons{}:",
-            count(stats.skipped.len(), "entry", "entries"),
-            if report.path().is_some() {
-                " (each is listed in the log)"
-            } else {
-                ""
+        };
+        let rest = |item: Item| -> Item {
+            match outside.first() {
+                Some(first) if place.is_some() && outside.len() == 1 => item
+                    .text("The other one is elsewhere:")
+                    .path(below(first, root)),
+                Some(first) if place.is_some() => item
+                    .text(format!(
+                        "The other {} are elsewhere, for example",
+                        grouped(outside.len() as u64)
+                    ))
+                    .path(below(first, root)),
+                Some(first) if n > 1 => item.text("For example").path(below(first, root)),
+                _ => item,
             }
-        ),
-        &items,
-        true,
-    );
+        };
+        let item = match why {
+            Skip::HardLinked => {
+                let mut item = examples(Item::new(many("file has", "files have").plain(format!(
+                    " a second hard link, so sv2 left {them} alone: the other name may be outside the workspace."
+                ))));
+                if let Some((_, name, _)) = place.filter(|_| !inside.is_empty() && n > 1) {
+                    item = item.text(remake(name));
+                }
+                if !outside.is_empty() {
+                    item = rest(item)
+                        .text(if outside.len() == 1 {
+                            "In an sv2 session, give it a file of its own: a clone, which takes no space and gets the workspace's access."
+                        } else {
+                            "In an sv2 session, give each a file of its own: a clone, which takes no space and gets the workspace's access."
+                        })
+                        .command(&["cp -c -p FILE FILE.new && mv FILE.new FILE"]);
+                }
+                item
+            }
+            Skip::OtherAccount(uid) => {
+                let account = account_of(*uid).unwrap_or_else(|| format!("UID {uid}"));
+                rest(examples(Item::new(
+                    many("entry belongs", "entries belong").plain(format!(
+                        " to {account}, not to you or the sandbox, so sv2 left {them} alone."
+                    )),
+                )))
+                .text(if n == 1 {
+                    "Make it yours, then repair it:"
+                } else {
+                    "Make each yours, then repair it:"
+                })
+                .command(&[&format!("sudo chown -h {user} PATH && sv2 repair PATH")])
+            }
+            Skip::Other(reason) => rest(examples(Item::new(
+                many("entry was", "entries were").plain(format!(
+                    " left as {}: {reason}.",
+                    if n == 1 { "it is" } else { "they are" }
+                )),
+            ))),
+        };
+        let item = if n > 1 && report.has_log() {
+            item.text(Text::new().dim("Every one is listed in the log."))
+        } else {
+            item
+        };
+        report.attention(item);
+    }
 }
 
 /// The walk `sv2` runs by itself over a whole workspace, after the helper
@@ -939,7 +1250,7 @@ pub(crate) fn report_skipped(
 /// A problem here does not undo the add or remove, so it is reported and
 /// not returned.
 fn automatic(profile: &str, what: What) {
-    let result = (|| -> Result<Option<(PathBuf, Stats)>, String> {
+    let result = (|| -> Result<Option<(PathBuf, Stats, String)>, String> {
         let (host_uid, host_user) = current_user()?;
         if !valid_host_user(&host_user) || !valid_profile(profile) {
             return Ok(None);
@@ -952,6 +1263,7 @@ fn automatic(profile: &str, what: What) {
         }
         let ws = open_workspace(&host_user, host_uid, profile)?;
         let mut progress = Progress::new();
+        let since = Instant::now();
         let stats = repair_with_hand_back(
             &ws,
             &ws_path,
@@ -959,13 +1271,13 @@ fn automatic(profile: &str, what: What) {
             (host_uid, &host_user),
             profile,
             what,
-            &mut |n| progress.show(|| looked_at(n)),
+            &mut |pass| show_pass(&mut progress, "Checking kept files", pass, since),
         )?;
-        Ok(Some((ws_path, stats)))
+        Ok(Some((ws_path, stats, host_user)))
     })();
     match result {
         Ok(None) => {}
-        Ok(Some((ws_path, stats))) => {
+        Ok(Some((ws_path, stats, host_user))) => {
             if stats.repaired > 0 || !stats.skipped.is_empty() {
                 let did = match what {
                     What::Everything => "made usable by you and the sandbox",
@@ -980,9 +1292,13 @@ fn automatic(profile: &str, what: What) {
             }
             if !stats.skipped.is_empty() {
                 let home = crate::passwd_home();
-                let mut report =
-                    Report::open_or_terminal(home.as_deref(), &format!("repair-{profile}"));
-                report_skipped(&mut report, &stats, &hint);
+                let mut report = Report::open_or_terminal(
+                    home.as_deref(),
+                    &format!("repair-{profile}"),
+                    Stream::Err,
+                );
+                attention_for_skipped(&mut report, &stats, &ws_path, &host_user);
+                report.items("Needs your attention", true);
             }
         }
         Err(e) => eprintln!("sv2: could not check the kept files in the workspace: {e}"),
@@ -1288,6 +1604,120 @@ mod tests {
     /// The attack: a second name, inside the workspace, for a file of the
     /// host's that lives outside it.
     #[test]
+    fn skipped_entries_are_summed_up_by_reason_and_place() {
+        let root = Path::new("/ws");
+        let mut stats = Stats::default();
+        for i in 0..19 {
+            let project = if i < 10 { "app" } else { "web" };
+            stats.skipped.push((
+                root.join(format!("{project}/node_modules/.pnpm/f{i}.js")),
+                Skip::HardLinked,
+            ));
+        }
+        stats
+            .skipped
+            .push((root.join("notes/linked.txt"), Skip::HardLinked));
+        stats.skipped.push((root.join("x"), Skip::OtherAccount(0)));
+        let paths: Vec<&PathBuf> = stats.skipped.iter().take(20).map(|(p, _)| p).collect();
+        assert_eq!(
+            gathered(&paths, root),
+            Some(("Almost all", "node_modules", 2))
+        );
+        assert_eq!(
+            gathered(&paths[..19], root),
+            Some(("All", "node_modules", 2))
+        );
+        assert_eq!(gathered(&paths[18..], root), None);
+
+        let home = std::env::temp_dir().join(format!("sv2-skips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let mut report = Report::open(&home, "repair-t", Stream::Out).unwrap();
+        let log = crate::report::path_of(&report, &home).unwrap();
+        attention_for_skipped(&mut report, &stats, root, "pat");
+        report.items("Needs your attention", true);
+        drop(report);
+        let text = std::fs::read_to_string(&log).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        // Every one in the log, below the workspace.
+        assert!(
+            text.contains("skipped app/node_modules/.pnpm/f0.js: it has more than one hard link"),
+            "{text}"
+        );
+        // The commonest first, with where they are, one of them, and what
+        // to do; then the next.
+        let first = text
+            .find("1. 20 files have a second hard link")
+            .expect(&text);
+        let second = text.find("2. 1 entry belongs to root").expect(&text);
+        assert!(first < second, "{text}");
+        assert!(
+            text.contains("Almost all are in 2 node_modules/ directories, for example"),
+            "{text}"
+        );
+        assert!(text.contains("Delete those node_modules/"), "{text}");
+        // The example of where most are is one of those; the one elsewhere
+        // has its own, with what to do about it.
+        assert!(
+            text.contains("for example\n       app/node_modules/.pnpm/f0.js\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("The other one is elsewhere:\n       notes/linked.txt\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("$ cp -c -p FILE FILE.new && mv FILE.new FILE"),
+            "{text}"
+        );
+        assert!(
+            text.contains("$ sudo chown -h pat PATH && sv2 repair PATH"),
+            "{text}"
+        );
+    }
+
+    /// As a real workspace had it: the first file skipped is not where
+    /// almost all of them are, and those are build output.
+    #[test]
+    fn the_example_comes_from_where_most_of_them_are() {
+        let root = Path::new("/ws");
+        let mut stats = Stats::default();
+        stats
+            .skipped
+            .push((root.join("notes/kobo/server.md"), Skip::HardLinked));
+        for i in 0..60 {
+            stats.skipped.push((
+                root.join(format!("rust/p{}/target/debug/deps/f{i}", i % 6)),
+                Skip::HardLinked,
+            ));
+        }
+        let home = std::env::temp_dir().join(format!("sv2-target-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let mut report = Report::open(&home, "repair-t", Stream::Out).unwrap();
+        let log = crate::report::path_of(&report, &home).unwrap();
+        attention_for_skipped(&mut report, &stats, root, "pat");
+        report.items("Needs your attention", true);
+        drop(report);
+        let text = std::fs::read_to_string(&log).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            text.contains("Almost all are in 6 target/ directories, for example\n       rust/p0/target/debug/deps/f0\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("delete those target/ directories (or run cargo clean)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("The other one is elsewhere:\n       notes/kobo/server.md\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("In an sv2 session, give it a file of its own"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn hard_linked_files_are_skipped() {
         let s = Scratch::new("hardlink");
         let victim = s.dir.join("victim");
@@ -1299,7 +1729,7 @@ mod tests {
         assert_eq!((stats.repaired, stats.unchanged), (0, 0));
         assert_eq!(stats.skipped.len(), 1);
         assert!(
-            stats.skipped[0].1.contains("hard link"),
+            stats.skipped[0].1 == Skip::HardLinked,
             "{:?}",
             stats.skipped
         );
@@ -1315,7 +1745,10 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let stats = s.repair(&[]).unwrap();
         assert_eq!(stats.skipped.len(), 1);
-        assert!(stats.skipped[0].1.contains("not a regular file"));
+        assert!(stats.skipped[0]
+            .1
+            .to_string()
+            .contains("not a regular file"));
         // The descriptor-level check, for a name swapped after the first
         // look: opening the FIFO returns at once and is not a regular file.
         let fd = open_at(libc::AT_FDCWD, &c, false).unwrap();
@@ -1347,6 +1780,92 @@ mod tests {
         assert!(ok);
         assert!(s.ownership_only().is_ok());
         assert!(s.repair(&[]).is_err());
+    }
+
+    /// A group of the current user's other than its primary one, if any.
+    fn another_group() -> Option<u32> {
+        let primary = primary_gid(unsafe { libc::getuid() })?;
+        let mut groups = [0 as libc::gid_t; 64];
+        // SAFETY: getgroups writes at most the given number of IDs.
+        let n = unsafe { libc::getgroups(groups.len() as i32, groups.as_mut_ptr()) };
+        groups[..n.max(0) as usize]
+            .iter()
+            .copied()
+            .find(|g| *g != primary)
+    }
+
+    #[test]
+    fn every_entry_gets_the_host_users_primary_group() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(other) = another_group() else {
+            eprintln!("skipped: the user is in no group but its primary one");
+            return;
+        };
+        let primary = primary_gid(unsafe { libc::getuid() }).unwrap();
+        let s = Scratch::new("group");
+        std::fs::create_dir(s.dir.join("d")).unwrap();
+        std::fs::write(s.dir.join("d/f"), "x").unwrap();
+        std::fs::write(s.dir.join("d/sgid"), "#!/bin/sh\n").unwrap();
+        for p in ["d", "d/f", "d/sgid"] {
+            std::os::unix::fs::chown(s.dir.join(p), None, Some(other)).unwrap();
+        }
+        std::fs::set_permissions(
+            s.dir.join("d/sgid"),
+            std::fs::Permissions::from_mode(0o2755),
+        )
+        .unwrap();
+        // Not where set-ID bits cannot be set (inside a sandbox).
+        let sgid = std::fs::metadata(s.dir.join("d/sgid")).unwrap().mode() & 0o2000 != 0;
+        if !sgid {
+            eprintln!("not checked: set-ID bits cannot be set here");
+        }
+        std::fs::rename(s.dir.join("d"), s.root.join("moved")).unwrap();
+        let stats = s.ownership_only().unwrap();
+        assert!(stats.skipped.is_empty(), "{:?}", stats.skipped);
+        assert_eq!(stats.repaired, 3);
+        for p in ["moved", "moved/f", "moved/sgid"] {
+            assert_eq!(
+                std::fs::metadata(s.root.join(p)).unwrap().gid(),
+                primary,
+                "{p}"
+            );
+        }
+        // A program of that group would run with the new group's rights.
+        let mode = std::fs::metadata(s.root.join("moved/sgid")).unwrap().mode();
+        assert_eq!(mode & 0o7777, 0o755, "{mode:o}");
+        // Again: nothing to change.
+        let again = s.ownership_only().unwrap();
+        assert_eq!((again.repaired, again.unchanged), (0, 3));
+    }
+
+    /// A set-ID program of the host user's that the sandbox could write
+    /// would run what the sandbox chose with the host user's rights.
+    #[test]
+    fn files_the_sandbox_gets_lose_their_set_id_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Scratch::new("setid");
+        std::fs::create_dir(s.dir.join("d")).unwrap();
+        std::fs::write(s.dir.join("d/tool"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(
+            s.dir.join("d/tool"),
+            std::fs::Permissions::from_mode(0o6755),
+        )
+        .unwrap();
+        // A sandboxed process may not set set-ID bits at all (measured), so
+        // this runs only outside one, as scripts/tests-sv2 runs it.
+        let set = std::fs::metadata(s.dir.join("d/tool")).unwrap().mode() & 0o7777;
+        if set != 0o6755 {
+            eprintln!("skipped: set-ID bits cannot be set here ({set:o}); run outside a sandbox");
+            return;
+        }
+        std::fs::rename(s.dir.join("d"), s.root.join("moved")).unwrap();
+        let stats = s.repair(&[]).unwrap();
+        assert!(stats.skipped.is_empty(), "{:?}", stats.skipped);
+        let mode = std::fs::metadata(s.root.join("moved/tool")).unwrap().mode() & 0o7777;
+        assert_eq!(mode, 0o755, "{mode:o}");
+        // The rest of the mode is the file's own: still executable.
+        let again = s.repair(&[]).unwrap();
+        assert_eq!(again.repaired, 0, "{again:?}");
     }
 
     #[test]

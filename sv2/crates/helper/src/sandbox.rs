@@ -153,6 +153,17 @@ mod tests {
         // Each after the allow it cuts a piece out of: later rules win.
         let allow = moved.find("(remote ip))").unwrap();
         assert!(moved.find("localhost:22\"").unwrap() > allow);
+        // And after every other rule: earlier, some ports stayed open (see
+        // the comment above the rules in base.sb).
+        let last_port_rule = moved.rfind("(deny network-outbound (remote tcp").unwrap();
+        let after = &moved[last_port_rule..];
+        let rules_after = after
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with(";;"))
+            .count();
+        assert_eq!(rules_after, 0, "rules after the SSH port rules:\n{after}");
     }
 
     /// No rule on all of the network, and Unix sockets only at these paths:
@@ -244,16 +255,17 @@ mod tests {
     /// A profile with the extra rules loads, and they do what they say: as
     /// the current user, a listener of this test's own is refused under a
     /// profile that closes its port, and reached under one that does not.
+    /// Besides a port the system picks, the ports that a rule in the wrong
+    /// place left open every time (measured on macOS 26.7.3; see base.sb):
+    /// with the rules where they were, this fails each time.
     #[test]
     fn a_closed_port_is_refused_and_another_is_not() {
         use std::net::{TcpListener, TcpStream};
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
         let dir = std::env::temp_dir().join(format!("sv2-port-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let connects = |ports: &[u16]| {
-            let path = dir.join(format!("p{}.sb", ports.len()));
+        let connects = |ports: &[u16], port: u16| {
+            let path = dir.join(format!("p{}-{port}.sb", ports.len()));
             std::fs::write(&path, render("pat", "work", ports).unwrap()).unwrap();
             Command::new("/usr/bin/sandbox-exec")
                 .args(ios_param(false))
@@ -266,13 +278,34 @@ mod tests {
                 .status
                 .success()
         };
-        let open = connects(&[]);
-        let closed = connects(&[port]);
+        let (mut tried, mut reached, mut refused) = (0, Vec::new(), Vec::new());
+        for wanted in [0, 51120, 51142, 51150, 51173, 51249, 51357, 51400] {
+            // A port another program has is skipped; the one the system
+            // picks is always there.
+            let Ok(listener) = TcpListener::bind(("127.0.0.1", wanted)) else {
+                continue;
+            };
+            let port = listener.local_addr().unwrap().port();
+            // Not vacuous: without the sandbox the listener is there.
+            assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+            tried += 1;
+            if !connects(&[], port) {
+                refused.push(port);
+            }
+            if connects(&[port], port) {
+                reached.push(port);
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
-        // Not vacuous: without the sandbox the listener is there.
-        assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
-        assert!(open, "a port the profile does not name was refused");
-        assert!(!closed, "a port the profile closes was reached");
+        assert!(tried > 0);
+        assert!(
+            refused.is_empty(),
+            "ports the profile does not name were refused: {refused:?}"
+        );
+        assert!(
+            reached.is_empty(),
+            "ports the profile closes were reached: {reached:?}"
+        );
     }
 
     /// The profile is default deny, and says so once.
