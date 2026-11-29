@@ -30,7 +30,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The helper itself: bump on any change to its code that an installed
 /// machine must get (a fix, a new check, a new verb or argument). Nothing
 /// can detect a forgotten bump here.
-pub const HELPER_VERSION: u32 = 11;
+pub const HELPER_VERSION: u32 = 12;
 /// `/etc/sudoers.d/sandvault2`.
 pub const SUDOERS_VERSION: u32 = 2;
 /// The sshd drop-in that refuses sandbox accounts.
@@ -181,19 +181,57 @@ pub fn workspace_path(user: &str, profile: &str) -> String {
 /// A directory the account has closed to itself is opened (`u+rx`) before
 /// `find` goes into it; `find` evaluates a directory before it reads it.
 /// Every other entry is passed to `chmod` in batches.
-pub fn hand_back_argv(host_user: &str, profile: &str, sandbox_uid: u32) -> Vec<String> {
-    hand_back_argv_in(&workspace_path(host_user, profile), host_user, sandbox_uid)
+///
+/// With `FileFlags::Clear` the account first clears the immutable and
+/// append-only flags it set (`uchg`, `uappnd`), one entry at a time, before
+/// anything else is done to that entry. Either flag refuses `chmod +a` and
+/// the host user's `chown`, and only the owner or root can clear it: once
+/// the account is deleted, such an entry could be removed by root alone.
+pub fn hand_back_argv(
+    host_user: &str,
+    profile: &str,
+    sandbox_uid: u32,
+    flags: FileFlags,
+) -> Vec<String> {
+    hand_back_argv_in(
+        &workspace_path(host_user, profile),
+        host_user,
+        sandbox_uid,
+        flags,
+    )
 }
 
-fn hand_back_argv_in(dir: &str, host_user: &str, owner_uid: u32) -> Vec<String> {
+/// What the hand-back does with the flags the sandbox account set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileFlags {
+    /// The account stays and can clear them itself: `sv2 repair` reports
+    /// such an entry instead.
+    Keep,
+    /// The account is about to be deleted, and nobody but root could clear
+    /// them afterwards.
+    Clear,
+}
+
+fn hand_back_argv_in(dir: &str, host_user: &str, owner_uid: u32, flags: FileFlags) -> Vec<String> {
     const COMMON: &str = "readattr,readextattr,readsecurity,writesecurity,chown";
     const CHMOD: &str = "/bin/chmod";
     let dir_entry = format!("user:{host_user} allow list,search,{COMMON}");
     let file_entry = format!("user:{host_user} allow read,{COMMON}");
     let uid = owner_uid.to_string();
+    // True whatever chflags does, so that the rest runs on every entry.
+    #[rustfmt::skip]
+    let clear: &[&str] = match flags {
+        FileFlags::Keep => &[],
+        FileFlags::Clear => &[
+            "(", "-flags", "+uchg,uappnd",
+                "-exec", "/usr/bin/chflags", "-h", "nouchg,nouappnd", "{}", ";",
+                "-o", "-true",
+            ")",
+        ],
+    };
+    let head = ["/usr/bin/find", dir, "-user", &uid];
     #[rustfmt::skip]
     let words = [
-        "/usr/bin/find", dir, "-user", &uid,
         "(",
             "(", "-type", "d",
                 "(", "-perm", "-500", "-o", "-exec", CHMOD, "u+rx", "{}", ";", ")",
@@ -203,7 +241,11 @@ fn hand_back_argv_in(dir: &str, host_user: &str, owner_uid: u32) -> Vec<String> 
             "(", "-type", "f", "-exec", CHMOD, "+a", &file_entry, "{}", "+", ")",
         ")",
     ];
-    words.iter().map(|w| (*w).to_string()).collect()
+    head.iter()
+        .chain(clear)
+        .chain(words.iter())
+        .map(|w| (*w).to_string())
+        .collect()
 }
 
 pub fn home_path(account: &str) -> String {
@@ -458,7 +500,7 @@ mod tests {
         mode(&closed, 0o000);
 
         let ws = top.join("ws");
-        let argv = hand_back_argv_in(ws.to_str().unwrap(), &user, uid);
+        let argv = hand_back_argv_in(ws.to_str().unwrap(), &user, uid, FileFlags::Keep);
         let status = Command::new(&argv[0]).args(&argv[1..]).status().unwrap();
         assert!(status.success());
         // Twice: an entry that is there already is not added again.
@@ -485,6 +527,74 @@ mod tests {
 
         mode(&closed, 0o700);
         mode(&inner, 0o700);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// The real `find` and `chflags`, as the current user: only `Clear`
+    /// clears the flags, the ACL entry is added all the same, and what
+    /// was immutable can then be removed.
+    #[test]
+    fn hand_back_clears_flags_only_when_asked() {
+        use std::process::Command;
+        let text = |cmd: &mut Command| {
+            String::from_utf8(cmd.output().expect("run").stdout).expect("utf-8")
+        };
+        let user = text(Command::new("/usr/bin/id").arg("-un"))
+            .trim()
+            .to_string();
+        let uid: u32 = text(Command::new("/usr/bin/id").arg("-u"))
+            .trim()
+            .parse()
+            .unwrap();
+        let top = std::env::temp_dir().join(format!("sv2-hand-back-flags-{}", std::process::id()));
+        let dir = top.join("ws/locked-dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("immutable"), "x").unwrap();
+        std::fs::write(top.join("ws/append-only"), "x").unwrap();
+        let chflags = |flags: &str, p: &std::path::Path| {
+            assert!(Command::new("/usr/bin/chflags")
+                .arg(flags)
+                .arg(p)
+                .status()
+                .unwrap()
+                .success());
+        };
+        chflags("uchg", &dir.join("immutable"));
+        chflags("uappnd", &top.join("ws/append-only"));
+        chflags("uchg", &dir);
+        let flags_of = |p: &std::path::Path| {
+            text(Command::new("/usr/bin/stat").args(["-f", "%Sf"]).arg(p))
+                .trim()
+                .to_string()
+        };
+        let run = |flags| {
+            let argv = hand_back_argv_in(top.join("ws").to_str().unwrap(), &user, uid, flags);
+            Command::new(&argv[0])
+                .args(&argv[1..])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+        };
+
+        // Keep: chmod +a is refused on the flagged entries, which stay so.
+        run(FileFlags::Keep);
+        assert_eq!(flags_of(&dir.join("immutable")), "uchg");
+        assert_eq!(flags_of(&top.join("ws/append-only")), "uappnd");
+        assert_eq!(flags_of(&dir), "uchg");
+
+        assert!(run(FileFlags::Clear).success());
+        for p in [
+            dir.join("immutable"),
+            top.join("ws/append-only"),
+            dir.clone(),
+        ] {
+            assert_eq!(flags_of(&p), "-", "{p:?}");
+            let listed = text(Command::new("/bin/ls").arg("-lde").arg(&p));
+            assert!(
+                listed.contains(&format!(" 0: user:{user} allow ")),
+                "{listed}"
+            );
+        }
         std::fs::remove_dir_all(&top).unwrap();
     }
 
@@ -637,7 +747,7 @@ mod tests {
     #[test]
     fn install_version_is_one_plain_word() {
         let v = install_version();
-        assert_eq!(v, "helper=11,sudoers=2,sshd=1,profile=15");
+        assert_eq!(v, "helper=12,sudoers=2,sshd=1,profile=15");
         assert!(v
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'=' || b == b','));

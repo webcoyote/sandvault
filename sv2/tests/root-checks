@@ -174,19 +174,27 @@ else
     run "$SV2" user allow "$RESERVED"
     if [[ "$RC" -ne 0 && "$OUT" == *"keeps the name"* ]]; then pass "user allow $RESERVED: refused"; else fail "user allow $RESERVED: refused" "rc=$RC: $OUT"; fi
 
-    # A workspace with a file in it keeps the directory, and so the name.
-    /usr/bin/sudo /bin/mkdir "$ROOT/root-checks"
-    /usr/bin/sudo /usr/bin/touch "$ROOT/root-checks/file"
+    # A workspace with a file in it keeps the directory, and so the name; an
+    # empty one, as profile remove keeps and its user then empties, goes.
+    /usr/bin/sudo /bin/mkdir -p "$ROOT/root-checks/kept" "$ROOT/root-checks/emptied"
+    /usr/bin/sudo /usr/bin/touch "$ROOT/root-checks/kept/file"
     run "$SV2" uninstall
     check "uninstall, with files in $ROOT: succeeds" "0" "$RC"
     check "uninstall, with files in $ROOT: the account $RESERVED is kept" "sandvault2 reserved name" "$(attr "$RESERVED" RealName)"
     if [[ "$OUT" == *"kept account $RESERVED"* ]]; then pass "uninstall: says the account is kept"; else fail "uninstall: says the account is kept" "$OUT"; fi
-    /usr/bin/sudo /bin/rm -r "$ROOT/root-checks"
+    if [[ "$OUT" == *"  $ROOT/root-checks/kept"* ]]; then pass "uninstall: names the workspace that keeps it"; else fail "uninstall: names the workspace that keeps it" "$OUT"; fi
+    if [[ -e "$ROOT/root-checks/emptied" ]]; then
+        fail "uninstall: removes an empty workspace"
+    else
+        pass "uninstall: removes an empty workspace"
+    fi
+    # Emptied, as its user can, but the directory is not the user's to remove.
+    /usr/bin/sudo /bin/rm "$ROOT/root-checks/kept/file"
     run "$SV2" uninstall
     if [[ ! -e "$ROOT" ]] && ! user_exists "$RESERVED"; then
-        pass "uninstall, $ROOT empty: it goes, and the account $RESERVED with it"
+        pass "uninstall, workspaces emptied: $ROOT goes, and the account $RESERVED with it"
     else
-        fail "uninstall, $ROOT empty: it goes, and the account $RESERVED with it" "$OUT"
+        fail "uninstall, workspaces emptied: $ROOT goes, and the account $RESERVED with it" "$OUT"
     fi
 fi
 

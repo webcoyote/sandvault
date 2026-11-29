@@ -938,7 +938,8 @@ pub(crate) fn current_user() -> Result<(u32, String), String> {
 /// It says nothing and its result is not looked at: the walk that follows
 /// reports what is still closed.
 fn hand_back(host_user: &str, profile: &str, sandbox_uid: u32) {
-    let argv = sv2_common::hand_back_argv(host_user, profile, sandbox_uid);
+    let argv =
+        sv2_common::hand_back_argv(host_user, profile, sandbox_uid, sv2_common::FileFlags::Keep);
     let status = crate::call_command("launch")
         .arg(profile)
         .arg("--")

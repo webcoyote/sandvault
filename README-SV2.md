@@ -434,9 +434,11 @@ sv2 uninstall                     # asks for your password
 
 `sv2 uninstall` refuses while profiles exist and names them.
 `sv2 uninstall --all-profiles` removes every profile of every user as well.
-Workspaces with files in them stay in `/Users/sandvault`, and so does the hidden
-account `sandvault` that `install` creates: it keeps anybody else from being given
-that folder as a home folder.
+Workspaces with files in them stay in `/Users/sandvault`, and `uninstall`
+names them; empty ones are removed. While any stays, so does the hidden
+account `sandvault` that `install` creates: it keeps anybody else from being
+given that folder as a home folder. Empty the workspaces and run
+`sv2 uninstall` again to remove both.
 
 
 ## Not there yet

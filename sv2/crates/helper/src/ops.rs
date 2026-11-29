@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use sv2_common::{
     hand_back_argv, home_path, local_ports_left_open, ssh_ports, ssh_ports_in_services,
     ssh_ports_in_sshd_config, stamped_version, valid_host_user, valid_profile, workspace_path,
-    workspace_user_dir, Obelus, ALLOWED_GROUP, HELPER_PATH, MODE_CALL, RESERVED_ACCOUNT,
+    workspace_user_dir, FileFlags, Obelus, ALLOWED_GROUP, HELPER_PATH, MODE_CALL, RESERVED_ACCOUNT,
     SANDBOX_GROUP, SANDBOX_PROFILE_STAMP, SANDBOX_PROFILE_VERSION, SERVICES_FILE,
     SSHD_DROPIN_STAMP, SSHD_DROPIN_VERSION, SUDOERS_STAMP, SUDOERS_VERSION, WORKSPACE_ROOT,
 };
@@ -537,17 +537,19 @@ fn run_as_sandbox(id: u32, program: &str, args: &[&str]) -> Res<()> {
 /// but an entry of the sandbox account that has no ACL is closed to the host
 /// user, and once the account is deleted nobody but root could open it.
 ///
-/// Root does not walk the workspace: `find` and `chmod` run as the sandbox
-/// user, and all they do is add an ACL entry for the host user to what that
-/// account owns, which the account could do itself. Every process of the
+/// Root does not walk the workspace: `find`, `chflags` and `chmod` run as
+/// the sandbox user, and all they do is clear the immutable and append-only
+/// flags of what that account owns and add an ACL entry for the host user
+/// to it, which the account could do itself. A flag left in place would
+/// make the entry one that only root can ever remove. Every process of the
 /// account is dead and the caller holds the exclusive lock, so nothing puts
 /// an entry back in that state afterwards. Taking ownership is `sv2`'s part,
 /// as the host user, once the helper has returned.
 ///
-/// Nothing depends on the outcome here: what stays closed (an immutable
-/// flag, a deny entry) is reported by that pass of `sv2`.
+/// Nothing depends on the outcome here: what stays closed (a deny entry)
+/// is reported by that pass of `sv2`.
 fn hand_back_workspace(entry: &Entry) -> Res<()> {
-    let argv = hand_back_argv(&entry.host_user, &entry.profile, entry.id);
+    let argv = hand_back_argv(&entry.host_user, &entry.profile, entry.id, FileFlags::Clear);
     let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
     run_as_sandbox(entry.id, &argv[0], &args)
 }
@@ -1023,6 +1025,51 @@ fn profiles_in_the_way(reg: &Registry) -> Option<String> {
     ))
 }
 
+/// Before uninstall removes `WORKSPACE_ROOT`: remove each workspace in it
+/// that is empty, and each user's directory left empty. `profile remove`
+/// keeps a workspace with files in it; once its user has emptied it, nobody
+/// but root can remove the directory (its parent is root's), and it would
+/// keep `WORKSPACE_ROOT`, and with it the reserved account, for good.
+///
+/// Only rmdir, which removes nothing but an empty directory and follows no
+/// link. Names are listed only in root's directories: `WORKSPACE_ROOT` and
+/// the per-user directories in it, which only root can write; a workspace
+/// is never read. Returns the workspaces that stay, for the user to see.
+fn remove_empty_workspaces(root: &std::os::fd::OwnedFd) -> Vec<String> {
+    let names = |path: &str| -> Vec<String> {
+        std::fs::read_dir(path)
+            .map(|dir| {
+                dir.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut kept = Vec::new();
+    let mut users = names(WORKSPACE_ROOT);
+    users.sort();
+    for user in users {
+        let user_path = format!("{WORKSPACE_ROOT}/{user}");
+        let Ok(user_dir) = sys::open_dir_at(root, &user) else {
+            continue;
+        };
+        if !matches!(sys::fstat(&user_dir), Ok(st) if st.uid == 0) {
+            continue;
+        }
+        let mut profiles = names(&user_path);
+        profiles.sort();
+        for profile in profiles {
+            if !matches!(
+                sys::try_rmdir_at(&user_dir, &profile),
+                Ok(sys::Rmdir::Removed)
+            ) {
+                kept.push(format!("{user_path}/{profile}"));
+            }
+        }
+        let _ = sys::rmdir_at(root, &user);
+    }
+    kept
+}
+
 pub fn uninstall(all_profiles: bool) -> Res<()> {
     if sys::exists(&lock_path()) {
         let _lock = lock(true)?;
@@ -1084,8 +1131,14 @@ pub fn uninstall(all_profiles: bool) -> Res<()> {
     if let Ok(users) = sys::open_dir("/Users") {
         // Only when it is ours; rmdir removes it only when empty.
         if let Ok(root) = sys::open_dir_at(&users, RESERVED_ACCOUNT) {
-            if sys::fstat(&root)?.uid == 0 && !sys::rmdir_at(&users, RESERVED_ACCOUNT)? {
-                say!("kept {WORKSPACE_ROOT}: workspaces with files remain");
+            if sys::fstat(&root)?.uid == 0 {
+                let kept = remove_empty_workspaces(&root);
+                if !sys::rmdir_at(&users, RESERVED_ACCOUNT)? {
+                    say!("kept {WORKSPACE_ROOT}: workspaces with files remain");
+                    for path in kept {
+                        say!("  {path}");
+                    }
+                }
             }
         }
     }

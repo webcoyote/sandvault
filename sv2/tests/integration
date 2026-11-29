@@ -175,17 +175,38 @@ STALL_SECONDS="${SV2_TESTS_STALL_SECONDS:-30}"
 ) &
 WATCHER=$!
 
+# Remove a throwaway profile and its workspace, whichever check the run
+# stopped at. find does not follow links. What the sandbox account owns is
+# the host user's only once the removal has handed it over: then, with the
+# account gone and nobody else to write there, the workspace is opened up
+# and emptied again (chflags -R and chmod -R follow no link either). It is
+# no longer anybody's to remove, so the profile is added again, which reuses
+# the empty directory, and removed again, which takes it away.
+# shellcheck disable=SC2329 # run by cleanup
+discard_profile() {
+    local ws="/Users/sandvault/$HOST_USER/$1"
+    [[ -d "$ws" && ! -L "$ws" ]] && /usr/bin/find "$ws" -mindepth 1 -delete 2>/dev/null
+    "$SV2" profile remove "$1" >/dev/null 2>&1
+    [[ -d "$ws" && ! -L "$ws" ]] || return 0
+    if ! /usr/bin/id "sv2-$HOST_USER-$1" >/dev/null 2>&1; then
+        /usr/bin/chflags -R nouchg,nouappnd "$ws" 2>/dev/null
+        /bin/chmod -R u+rwx "$ws" 2>/dev/null
+        /usr/bin/find "$ws" -mindepth 1 -delete 2>/dev/null
+        if [[ -z "$(/bin/ls -A "$ws" 2>/dev/null)" ]]; then
+            "$SV2" profile add "$1" >/dev/null 2>&1 && "$SV2" profile remove "$1" >/dev/null 2>&1
+        fi
+    fi
+    [[ ! -e "$ws" ]] || echo -e "${RED}cleanup: $ws is left; remove it with: sudo rm -rf '$ws'${NC}" >&2
+}
+
 # shellcheck disable=SC2329 # run by the EXIT trap below
 cleanup() {
     set +e
     # wait: so that bash does not report the watcher as "Terminated".
     kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null
     /bin/rm -rf "$SCRATCH"
-    # Empty the throwaway workspace (find does not follow links), so that the
-    # helper removes the directory too, whichever check the run stopped at.
-    [[ -d "$WS" && ! -L "$WS" ]] && /usr/bin/find "$WS" -mindepth 1 -delete 2>/dev/null
-    "$SV2" profile remove "$P" >/dev/null 2>&1
-    "$SV2" profile remove "$P2" >/dev/null 2>&1
+    discard_profile "$P"
+    discard_profile "$P2"
     /bin/rm -rf "$HOME/.local/state/sandvault2/deploy-keys/$P"
     /bin/rm -f "$HOME/.local/state/sandvault2/migrate/$P"
 }
@@ -1425,6 +1446,9 @@ fi
 sb /bin/sh -c 'umask 077; echo kept > sandbox-kept'
 # And a tree the host has no way into: no ACL, private, closed to its owner.
 sb /bin/sh -c 'umask 077; mkdir -p held-kept/in && echo held > held-kept/in/file && chmod -R -N held-kept && chmod 000 held-kept/in held-kept'
+# Entries the host user could never take over while they are immutable or
+# append-only, and nobody but root could clear once the account is gone.
+sb /bin/sh -c 'mkdir locked-dir && echo x > locked-dir/file && echo y > appending && chflags uchg locked-dir/file locked-dir && chflags uappnd appending'
 # A home laid out to resist deletion: immutable file, unreadable directories.
 sb /bin/sh -c 'mkdir -p ~/deep/tree && echo x > ~/deep/tree/file && chflags uchg ~/deep/tree/file && chmod 000 ~/deep/tree ~/deep'
 
@@ -1487,6 +1511,15 @@ if [[ -e "$WS/held-kept" ]]; then
     fail "remove: and the host user can delete it"
 else
     pass "remove: and the host user can delete it"
+fi
+check "remove: the account cleared the flags it set, and the host user took over" \
+    "$HOST_UID - $HOST_UID - $HOST_UID -" \
+    "$($STAT -f '%u %Sf' "$WS/locked-dir" "$WS/locked-dir/file" "$WS/appending" 2>&1 | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
+/bin/rm -rf "$WS/locked-dir" "$WS/appending" 2>/dev/null
+if [[ -e "$WS/locked-dir" || -e "$WS/appending" ]]; then
+    fail "remove: and the host user can delete what was immutable"
+else
+    pass "remove: and the host user can delete what was immutable"
 fi
 check "remove: no longer listed" "" "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p')"
 refused "remove: no session after removal" "${CALL[@]}" launch "$P" -- /usr/bin/true

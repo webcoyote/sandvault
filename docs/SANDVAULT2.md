@@ -925,11 +925,18 @@ Decisions this milestone made:
     - What the command adds is an entry for the host user on things the
       account owns, which the account could add itself. The whole
       workspace is covered, not only PATH: the helper takes no path.
+  - *Flags (2026-11-29, helper version 12).* An entry with the immutable
+    or append-only flag (`uchg`, `uappnd`) refuses `chmod +a` and the host
+    user's `chown`, and only its owner or root can clear the flag. Before
+    a removal the account clears the flags of what it owns, entry by
+    entry and before the rest of the command, so that the host user can
+    take it over and delete it. `sv2 repair` leaves them: the account is
+    still there to clear them, and the entry is reported.
   - *Limits.* What its owner cannot change either is still reported and
-    left: a file with the immutable flag (measured), and presumably one
-    under a deny entry (not tried). Files that belong to an account
-    removed before helper version 7 are in that state for good and need
-    `sudo rm`.
+    left: in `sv2 repair`, a file with the immutable flag (measured), and
+    presumably one under a deny entry (not tried). Files that belong to an
+    account removed before helper version 7, or flagged ones removed
+    before version 12, are in that state for good and need `sudo rm`.
   - *Cost (measured 2026-11-27, 202,021 entries, development Mac).* With
     every entry already correct the walk took 22 seconds while ACLs were
     compared as text, and 5 to 6 seconds compared in binary form. With
@@ -1308,6 +1315,18 @@ Decisions this milestone made:
     the helper waiting.
   - The helper repeats the whole thing until no process is left, for at
     most 10 seconds; then the removal fails and can be run again.
+- **Removal leaves nothing only root can delete (2026-11-29, helper
+  version 12).** An interrupted integration run left a test profile's
+  immutable file in its workspace: the hand-back's `chmod +a` and the host
+  user's `chown` were refused, and once the account was gone nobody but
+  root could clear the flag. The hand-back at removal now clears `uchg` and
+  `uappnd` first (see "Hand-back"). And `uninstall` removes each empty
+  workspace in `/Users/sandvault`, and each user directory left empty,
+  before it removes the root: `profile remove` keeps a workspace with
+  files, and once its user has emptied it the directory is not theirs to
+  remove, so it kept the root and the reserved account for good. A
+  workspace that still has files is named. Only `rmdir`, by descriptor,
+  in directories only root writes.
 - **The workspace root renamed (2026-11-29, helper version 11, profile
   version 15).** `/Users/sv2` became `/Users/sandvault`, and the hidden
   account that reserves the name is now `sandvault`. Sandbox accounts and
