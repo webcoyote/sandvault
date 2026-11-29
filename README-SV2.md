@@ -297,8 +297,9 @@ and its arguments, and runs it (`sv2/agents/herdr/run.sh` is one).
 files are renamed into `/Users/sv2/YOU/PROFILE`, on the same disk, and
 never copied. sandvault 1 stays installed and is not changed.
 
-1. Stop everything sandvault 1 runs, from the sandvault checkout:
-   `scripts/kill-sandvault` (for a profile, `scripts/kill-sandvault --profile P`).
+1. Quit your sandvault 1 sessions. If any of its processes are still
+   running, `sv2 migrate` asks to stop them (with sudo) before it moves
+   anything.
 2. Make the files yours: `sv --fix-permissions` (for a profile,
    `sv --profile P --fix-permissions`). An `sv` older than this release
    leaves directories its sandbox made as they are; `sv2 migrate` then

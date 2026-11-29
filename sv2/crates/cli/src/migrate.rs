@@ -7,16 +7,17 @@
 //! so they are renamed into place on the same volume and never copied.
 //!
 //! The user prepares the workspace first with sandvault 1 itself:
-//! `scripts/kill-sandvault`, then `sv --fix-permissions`, which leaves the
-//! files the host user's. Then, for the source and for each entry at its
-//! top level:
+//! `sv --fix-permissions`, which leaves the files the host user's. Then,
+//! for the source and for each entry at its top level:
 //!
 //! - **The source** must be a directory of the host user's, named without
 //!   a symbolic link at its last component, on the volume of the sv2
 //!   workspaces. `/Users/Shared` is writable by everybody, so a directory of
 //!   that name could be anybody's.
 //! - **No process of the sandvault 1 account** may be running, so that
-//!   nothing changes the workspace while it moves.
+//!   nothing changes the workspace while it moves. When some are, sv2 asks
+//!   on the terminal and, on yes, stops them with sudo as sandvault 1's
+//!   `scripts/kill-sandvault` does (`stop_v1`).
 //! - **Each entry** is renamed into the workspace with `renameatx_np` and
 //!   `RENAME_EXCL`, between two directories held open: a name that is
 //!   already in the workspace is skipped, never replaced. A link is moved
@@ -280,6 +281,87 @@ fn has_processes(uid: u32) -> Result<bool, String> {
     }
 }
 
+/// Whether an answer to a yes-or-no question is yes. No is the default:
+/// an empty line, or anything else, is no.
+fn is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Stops every process of the sandvault 1 account `account` (`v1_uid`),
+/// once the user says so on the terminal, as sandvault 1's
+/// `scripts/kill-sandvault` does: `launchctl bootout` of the account's
+/// launchd domain, so that nothing is started again, then `pkill -9`. Both
+/// need root, so sudo asks for the user's password. `own_uid` is the host
+/// user's: never stopped, and neither is root.
+fn stop_v1(account: &str, v1_uid: u32, own_uid: u32) -> Result<(), ExitCode> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let fail = |e: String| crate::fail(&e);
+    let by_hand =
+        format!("sudo /bin/launchctl bootout user/{v1_uid}; sudo /usr/bin/pkill -9 -U {v1_uid}");
+    if v1_uid == 0 || v1_uid == own_uid {
+        return Err(fail(format!(
+            "the sandvault 1 account {account} has the user ID {v1_uid}, which is root's or yours; sv2 stops no process of it. {}",
+            Obelus("impostor weathervane")
+        )));
+    }
+    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        return Err(fail(format!(
+            "processes of the sandvault 1 account {account} are running; run sv2 migrate in a terminal and it asks to stop them, or stop them yourself: {by_hand}"
+        )));
+    }
+    eprint!(
+        "sv2: processes of the sandvault 1 account {account} are running, and must stop before the workspace moves. Every sandvault 1 session of this workspace ends, and what is unsaved in it is lost. Stop them? [y/N] "
+    );
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    match std::io::stdin().lock().read_line(&mut answer) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Err(ExitCode::from(130)),
+        Err(e) => return Err(fail(format!("cannot read the answer: {e}"))),
+    }
+    if !is_yes(&answer) {
+        return Err(fail(format!(
+            "nothing moved: the sandvault 1 account {account} still runs. Run sv2 migrate again to stop it, or stop it yourself: {by_hand}"
+        )));
+    }
+    let sudo = |args: &[&str]| {
+        let mut cmd = std::process::Command::new(crate::SUDO);
+        cmd.arg("-p")
+            .arg(format!("Password required to stop {account}: "))
+            .arg("--")
+            .args(args)
+            .current_dir("/")
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::null());
+        cmd
+    };
+    let domain = format!("user/{v1_uid}");
+    let id = v1_uid.to_string();
+    // Fails when the account has no launchd domain, which is common; what
+    // counts is the check after pkill.
+    let _ = sudo(&["/bin/launchctl", "bootout", &domain])
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| fail(format!("cannot run {}: {e}", crate::SUDO)))?;
+    // 0: some were stopped; 1: none were left. sudo also says 1 when it is
+    // refused, which the check below catches.
+    let _ = sudo(&["/usr/bin/pkill", "-9", "-U", &id])
+        .status()
+        .map_err(|e| fail(format!("cannot run {}: {e}", crate::SUDO)))?;
+    // A killed process is gone once its parent reaps it.
+    for _ in 0..50 {
+        if !has_processes(v1_uid).map_err(fail)? {
+            eprintln!("sv2: stopped the processes of {account}");
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(fail(format!(
+        "processes of the sandvault 1 account {account} are still running after sv2 tried to stop them; stop them yourself, then run sv2 migrate again: {by_hand}. {}",
+        Obelus("lingering marmot")
+    )))
+}
+
 /// `tmp.` and ten letters or digits: what `mktemp -d` names a directory
 /// when it is given no template.
 fn is_mktemp_name(name: &[u8]) -> bool {
@@ -514,14 +596,13 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
             let account = v1_account(&user, v1);
             if let Some(v1_uid) = repair::uid_of(&account) {
                 if has_processes(v1_uid).map_err(fail)? {
-                    let opt = v1.as_ref().map(|p| format!(" --profile {p}")).unwrap_or_default();
-                    let msg = format!(
-                        "processes of the sandvault 1 account {account} are running; stop them first, from the sandvault checkout: scripts/kill-sandvault{opt}"
-                    );
-                    if !req.dry_run {
-                        return Err(fail(msg));
+                    if req.dry_run {
+                        eprintln!(
+                            "sv2: processes of the sandvault 1 account {account} are running; sv2 migrate will ask to stop them"
+                        );
+                    } else {
+                        stop_v1(&account, v1_uid, uid)?;
                     }
-                    eprintln!("sv2: {msg}");
                 }
             }
         }
@@ -999,6 +1080,16 @@ mod overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_y_or_yes_stops_sandvault_1() {
+        for yes in ["y", "Y", "yes", "YES", " yes\n", "y\n"] {
+            assert!(is_yes(yes), "{yes:?}");
+        }
+        for no in ["", "\n", "n", "no", "yep", "ye", "y es", "sure"] {
+            assert!(!is_yes(no), "{no:?}");
+        }
+    }
 
     #[test]
     fn workspace_names_of_sandvault_1() {

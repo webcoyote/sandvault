@@ -569,8 +569,8 @@ for the user; this is why the steps are what they are.
   names follow the same rule in both. A sandvault 1 profile itself named
   `default` would land on the same sv2 profile as the default workspace, so
   it needs the sv2 profile named on the command line.
-- *Preparation is sandvault 1's.* `scripts/kill-sandvault` stops the v1
-  sandbox and `sv --fix-permissions` makes the files the host user's, but
+- *Preparation is sandvault 1's.* `sv --fix-permissions` makes the files
+  the host user's, but
   for those with a second hard link. Until 2026-11-28 it left every
   directory alone: its passes selected `! -type l -links 1`, and a
   directory's link count is never 1 (measured on APFS: 2 when empty, more
@@ -579,8 +579,17 @@ for the user; this is why the steps are what they are.
   separately. `sv2 migrate` refuses, before anything moves, while a
   directory that would move is not the host user's, and gives the
   `find -exec chown -h` that fixes it for an `sv` without the fix. sv2 does no root pass over
-  them: sandvault 1 stays installed, so the way back stays open. sv2 refuses
-  while a process of the matching sandvault 1 account runs (`pgrep -U`).
+  them: sandvault 1 stays installed, so the way back stays open. While a
+  process of the matching sandvault 1 account runs (`pgrep -U`), sv2 asks
+  on the terminal to stop the account and, on yes, does what sandvault 1's
+  `scripts/kill-sandvault` does to it with sudo: `launchctl bootout
+  user/UID`, then `pkill -9 -U UID`. That script ships only in the
+  sandvault checkout, so users of a release have no way to run it. Without
+  a terminal sv2 refuses and prints the two commands. sandvault 1 runs its
+  browsers inside the sandbox, as the account, so the `pkill` stops them
+  too; kill-sandvault's pass over host-side browsers and their state in
+  `~/.local/state/sandvault` is not repeated, as nothing of it is in the
+  workspace.
 - *Moved, never copied.* A real workspace holds about a million files. The
   source must be on the volume of `/Users/sv2`. Each top-level entry is
   renamed with `renameatx_np(RENAME_EXCL)` between two directories held open;
