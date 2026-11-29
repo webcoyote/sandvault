@@ -201,14 +201,19 @@ separates user from profile unambiguously.
   `sv2-pat-work`. The `sv2-` prefix keeps v2 accounts distinct from v1's
   `sandvault-<user>-<profile>` accounts, so both versions can be installed
   side by side and v2 never adopts or modifies a v1 account.
-- **Workspace:** `/Users/sv2/<user>/<profile>/`. The directories `sv2/`
-  and `sv2/<user>/` are root-owned and not world-writable, so no sandbox can
-  pre-create the name of a future profile (finding 5). They are in `/Users`,
-  where only root can create a name, and not in `/Users/Shared`, where
-  anybody can (see "The workspace root" under "Milestone 1").
-- **The name `sv2` is reserved** by a hidden account that `install` creates,
-  so that no new account is given `/Users/sv2` as its home folder.
-- **Decided (2026-11-27): `/Users/sv2`, not `/sv2`.** The reason to move at
+- **Workspace:** `/Users/sandvault/<user>/<profile>/`. The directories
+  `sandvault/` and `sandvault/<user>/` are root-owned and not
+  world-writable, so no sandbox can pre-create the name of a future profile
+  (finding 5). They are in `/Users`, where only root can create a name, and
+  not in `/Users/Shared`, where anybody can (see "The workspace root" under "Milestone 1").
+- **The name `sandvault` is reserved** by a hidden account that `install`
+  creates, so that no new account is given `/Users/sandvault` as its home
+  folder. sandvault 1 never uses the bare name: its accounts and homes are
+  `sandvault-<user>[-<profile>]`, which no check here mistakes for the root
+  because paths are compared by component.
+- **Decided (2026-11-29): `/Users/sandvault`, not `/Users/sv2`.** Nothing
+  moves workspaces from `/Users/sv2`: no installation used it.
+- **Decided (2026-11-27): in `/Users`, not `/sv2`.** The reason to move at
   all was `/Users/Shared`: anybody can write it, so another user could take
   the name first. `/Users` solves that with a plain `mkdir` as root. `/sv2`
   would need an `/etc/synthetic.conf` entry, a reboot or `apfs.util -t`, and
@@ -591,7 +596,7 @@ for the user; this is why the steps are what they are.
   `~/.local/state/sandvault` is not repeated, as nothing of it is in the
   workspace.
 - *Moved, never copied.* A real workspace holds about a million files. The
-  source must be on the volume of `/Users/sv2`. Each top-level entry is
+  source must be on the volume of `/Users/sandvault`. Each top-level entry is
   renamed with `renameatx_np(RENAME_EXCL)` between two directories held open;
   a name the workspace has is skipped, and a link moves as a link.
   `_sandvault`, `SANDVAULT-README.md`, `user`, `_tests` and `tmp.XXXXXXXXXX`
@@ -599,7 +604,7 @@ for the user; this is why the steps are what they are.
 - *The source.* `/Users/Shared` is writable by everybody, so a directory of
   the expected name could be anybody's: the source is opened without
   following a link at its last component and must be the host user's. It
-  may not be in `/Users/sv2`, or be the host user's home or hold it, which
+  may not be in `/Users/sandvault`, or be the host user's home or hold it, which
   is decided by device and inode (a disk that ignores case spells a path
   many ways). It must hold `_sandvault` or `SANDVAULT-README.md`, which
   sandvault 1 makes in every workspace, so that `--from ~/Documents` moves
@@ -1303,6 +1308,10 @@ Decisions this milestone made:
     the helper waiting.
   - The helper repeats the whole thing until no process is left, for at
     most 10 seconds; then the removal fails and can be run again.
+- **The workspace root renamed (2026-11-29, helper version 11, profile
+  version 15).** `/Users/sv2` became `/Users/sandvault`, and the hidden
+  account that reserves the name is now `sandvault`. Sandbox accounts and
+  homes keep their `sv2-` names. No migration: there was no installation.
 - **The workspace root (2026-11-27, helper version 9, profile version 8).**
   Until then workspaces were in `/Users/Shared/sv2`. `/Users/Shared` is
   writable by everyone, so another user could create `sv2` there first:

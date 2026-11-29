@@ -1430,18 +1430,18 @@ mod tests {
                 rel: os(rel),
             })
         };
-        assert_eq!(r("/Users/sv2/pat/work", "/"), t("work", &[]));
-        assert_eq!(r("/Users/sv2/pat/work/", "/"), t("work", &[]));
+        assert_eq!(r("/Users/sandvault/pat/work", "/"), t("work", &[]));
+        assert_eq!(r("/Users/sandvault/pat/work/", "/"), t("work", &[]));
         assert_eq!(
-            r("/Users/sv2/pat/work/a/b c", "/"),
+            r("/Users/sandvault/pat/work/a/b c", "/"),
             t("work", &["a", "b c"])
         );
-        assert_eq!(r(".", "/Users/sv2/pat/work/a"), t("work", &["a"]));
+        assert_eq!(r(".", "/Users/sandvault/pat/work/a"), t("work", &["a"]));
         assert_eq!(
-            r("b/./c", "/Users/sv2/pat/work/a"),
+            r("b/./c", "/Users/sandvault/pat/work/a"),
             t("work", &["a", "b", "c"])
         );
-        assert_eq!(r("work/x", "/Users/sv2/pat"), t("work", &["x"]));
+        assert_eq!(r("work/x", "/Users/sandvault/pat"), t("work", &["x"]));
     }
 
     #[test]
@@ -1450,21 +1450,24 @@ mod tests {
         for (arg, cwd) in [
             ("/", "/"),
             ("/Users/pat", "/"),
-            ("/Users/sv2", "/"),
-            ("/Users/sv2/pat", "/"),
-            ("/Users/sv2/sam/work", "/"),
-            ("/Users/sv2/patricia/work", "/"),
-            ("/Users/sv2/pat/Not-A-Profile", "/"),
-            ("/Users/sv2x/pat/work", "/"),
-            // A sandbox home shares the root's first letters, not its path.
+            ("/Users/sandvault", "/"),
+            ("/Users/sandvault/pat", "/"),
+            ("/Users/sandvault/sam/work", "/"),
+            ("/Users/sandvault/patricia/work", "/"),
+            ("/Users/sandvault/pat/Not-A-Profile", "/"),
+            ("/Users/sandvaultx/pat/work", "/"),
+            // sandvault 1's sandbox home shares the root's first letters,
+            // not its path; neither does an sv2 sandbox home.
+            ("/Users/sandvault-pat", "/"),
+            ("/Users/sandvault-pat/pat/work", "/"),
             ("/Users/sv2-pat-work", "/"),
             ("/Users/sv2-pat-work/pat/work", "/"),
             (".", "/Users/pat"),
             ("x", "/tmp"),
             // No lexical "..": what it means depends on links.
-            ("/Users/sv2/pat/work/../work", "/"),
-            ("..", "/Users/sv2/pat/work/a"),
-            ("a/../../../../../etc", "/Users/sv2/pat/work"),
+            ("/Users/sandvault/pat/work/../work", "/"),
+            ("..", "/Users/sandvault/pat/work/a"),
+            ("a/../../../../../etc", "/Users/sandvault/pat/work"),
         ] {
             assert!(r(arg, cwd).is_err(), "{arg:?} in {cwd:?}");
         }

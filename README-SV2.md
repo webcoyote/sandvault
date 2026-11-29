@@ -78,7 +78,7 @@ shortened: `sv2 s` is `sv2 shell`.
   `sv2 profile add NAME`, listed with `sv2 profile list`, and removed with
   `sv2 profile remove NAME`.
 - A session starts in the profile's workspace,
-  `/Users/sv2/YOU/PROFILE`, or in your current directory if that is
+  `/Users/sandvault/YOU/PROFILE`, or in your current directory if that is
   inside it. You and the sandbox can both read and write everything there.
   It is the place to put what the agent should work on.
 - The sandbox account is `sv2-YOU-PROFILE`, with its home in `/Users`.
@@ -294,7 +294,7 @@ and its arguments, and runs it (`sv2/agents/herdr/run.sh` is one).
 ## Moving from sv
 
 `sv2 migrate` moves a sandvault 1 workspace into an sv2 profile. Your
-files are renamed into `/Users/sv2/YOU/PROFILE`, on the same disk, and
+files are renamed into `/Users/sandvault/YOU/PROFILE`, on the same disk, and
 never copied. sandvault 1 stays installed and is not changed.
 
 1. Quit your sandvault 1 sessions. If any of its processes are still
@@ -373,7 +373,7 @@ What does not carry over:
 
 1. `sv2 profile remove P`. It keeps a workspace with files in it, and makes
    them yours.
-2. Move the entries back: `mv /Users/sv2/YOU/P/* /Users/Shared/sv-YOU-P/`
+2. Move the entries back: `mv /Users/sandvault/YOU/P/* /Users/Shared/sv-YOU-P/`
    (`/Users/Shared/sv-YOU` for sv2's `default`), and the same for names
    that start with a dot.
 3. `sv --fix-permissions` (or `sv --profile P --fix-permissions`) gives
@@ -434,8 +434,8 @@ sv2 uninstall                     # asks for your password
 
 `sv2 uninstall` refuses while profiles exist and names them.
 `sv2 uninstall --all-profiles` removes every profile of every user as well.
-Workspaces with files in them stay in `/Users/sv2`, and so does the hidden
-account `sv2` that `install` creates: it keeps anybody else from being given
+Workspaces with files in them stay in `/Users/sandvault`, and so does the hidden
+account `sandvault` that `install` creates: it keeps anybody else from being given
 that folder as a home folder.
 
 

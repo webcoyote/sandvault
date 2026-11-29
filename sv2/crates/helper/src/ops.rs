@@ -386,7 +386,7 @@ fn ensure_workspace_root() -> Res<std::os::fd::OwnedFd> {
     sys::ensure_root_dir_at(&users, RESERVED_ACCOUNT, WORKSPACE_ROOT)
 }
 
-/// `/Users/sv2/<user>/<profile>`. `sv2` and `sv2/<user>` must be root-owned
+/// `/Users/sandvault/<user>/<profile>`. `sandvault` and `sandvault/<user>` must be root-owned
 /// and are refused otherwise; below them nobody but root can create or
 /// replace a name (finding 5).
 fn ensure_workspace(entry: &Entry, account: &str, host_gid: u32) -> Res<()> {
@@ -1167,7 +1167,7 @@ mod tests {
         let pinned = [
             ("sudoers", 2, 2_912_536_391_597_273_097u64),
             ("sshd drop-in", 1, 1_053_182_674_171_491_837),
-            ("sandbox profile", 14, 10_139_454_560_425_294_316),
+            ("sandbox profile", 15, 5_667_869_735_153_987_872),
         ];
         assert_eq!(
             now, pinned,

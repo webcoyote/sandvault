@@ -159,7 +159,7 @@ pub fn forwarded_env(
 
 /// Start in the host's current directory when it is inside the workspace,
 /// otherwise at the workspace root. Compares path components, so
-/// `/Users/sv2/pat/work2` is not "inside" `.../work`.
+/// `/Users/sandvault/pat/work2` is not "inside" `.../work`.
 pub fn initial_dir(cwd: Option<&std::path::Path>, workspace: &str) -> OsString {
     match cwd {
         Some(c) if c.starts_with(workspace) => c.as_os_str().to_owned(),
@@ -272,16 +272,16 @@ mod tests {
 
     #[test]
     fn initial_directory() {
-        let ws = "/Users/sv2/pat/work";
+        let ws = "/Users/sandvault/pat/work";
         let d = |cwd: &str| initial_dir(Some(Path::new(cwd)), ws);
-        assert_eq!(d("/Users/sv2/pat/work"), OsString::from(ws));
+        assert_eq!(d("/Users/sandvault/pat/work"), OsString::from(ws));
         assert_eq!(
-            d("/Users/sv2/pat/work/repo/src"),
-            OsString::from("/Users/sv2/pat/work/repo/src")
+            d("/Users/sandvault/pat/work/repo/src"),
+            OsString::from("/Users/sandvault/pat/work/repo/src")
         );
         assert_eq!(d("/Users/pat/src"), OsString::from(ws));
-        assert_eq!(d("/Users/sv2/pat/work2"), OsString::from(ws));
-        assert_eq!(d("/Users/sv2/pat/default"), OsString::from(ws));
+        assert_eq!(d("/Users/sandvault/pat/work2"), OsString::from(ws));
+        assert_eq!(d("/Users/sandvault/pat/default"), OsString::from(ws));
         assert_eq!(initial_dir(None, ws), OsString::from(ws));
     }
 
@@ -586,7 +586,7 @@ mod tests {
         );
         let out = s
             .command(&v)
-            .env("SV2_WORKSPACE", "/Users/sv2/pat/work")
+            .env("SV2_WORKSPACE", "/Users/sandvault/pat/work")
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -595,8 +595,8 @@ mod tests {
             "GIT_CONFIG_COUNT=2\n\
              GIT_CONFIG_KEY_0=safe.directory\n\
              GIT_CONFIG_KEY_1=safe.directory\n\
-             GIT_CONFIG_VALUE_0=/Users/sv2/pat/work\n\
-             GIT_CONFIG_VALUE_1=/Users/sv2/pat/work/*\n"
+             GIT_CONFIG_VALUE_0=/Users/sandvault/pat/work\n\
+             GIT_CONFIG_VALUE_1=/Users/sandvault/pat/work/*\n"
         );
         assert!(!s.home.join(".gitconfig").exists());
 

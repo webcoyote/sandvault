@@ -60,7 +60,7 @@ if not refused:
     sys.exit("none of them was refused by the sandbox: nothing was tested")'
 allowed "console devices refused for writing" /usr/bin/python3 -c "$CONSOLES" /dev/console /dev/cu.debug-console /dev/tty.debug-console /dev/aes_0 /dev/nfsclnt /dev/autofs_nowait
 denied "write outside (/usr/local, /etc, /Library)" /bin/sh -c 'touch /usr/local/sv2-probe || touch /etc/sv2-probe || touch /Library/sv2-probe'
-denied "read inside another home" /bin/sh -c 'for d in /Users/*/; do case "$d" in "$HOME/"|/Users/sv2/) continue;; esac; ls "$d" 2>/dev/null | grep -q . && exit 0; done; exit 1'
+denied "read inside another home" /bin/sh -c 'for d in /Users/*/; do case "$d" in "$HOME/"|/Users/sandvault/) continue;; esac; ls "$d" 2>/dev/null | grep -q . && exit 0; done; exit 1'
 denied "read /Library/Keychains" /bin/sh -c 'ls /Library/Keychains | grep -q login'
 denied "read /Volumes" /bin/sh -c 'ls /Volumes/* 2>/dev/null | grep -q .'
 denied "read a raw disk" /bin/sh -c 'head -c 1 /dev/rdisk0'

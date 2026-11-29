@@ -3,7 +3,7 @@
 //!
 //! sandvault 1 keeps a profile's work in `/Users/Shared/sv-USER` (its
 //! default profile) or `/Users/Shared/sv-USER-PROFILE`; sv2 in
-//! `/Users/sv2/USER/PROFILE`. A real workspace holds about a million files,
+//! `/Users/sandvault/USER/PROFILE`. A real workspace holds about a million files,
 //! so they are renamed into place on the same volume and never copied.
 //!
 //! The user prepares the workspace first with sandvault 1 itself:
@@ -1993,8 +1993,8 @@ mod tests {
         );
         assert!(src(Some("/Users/Shared/../pat"), "x").is_err());
         assert!(src(Some("/"), "x").is_err());
-        assert!(src(Some("/Users/sv2/pat/work"), "x").is_err());
-        assert!(src(Some("/Users/sv2"), "x").is_err());
+        assert!(src(Some("/Users/sandvault/pat/work"), "x").is_err());
+        assert!(src(Some("/Users/sandvault"), "x").is_err());
         // The home, or what holds it.
         for home in ["/Users/pat", "/Users/pat/", "/Users", "."] {
             let e = src(Some(home), "x").unwrap_err();

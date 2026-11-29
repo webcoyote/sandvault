@@ -100,10 +100,10 @@ mod tests {
             sv2_common::stamped_version(&text, sv2_common::SANDBOX_PROFILE_STAMP),
             Some(SANDBOX_PROFILE_VERSION)
         );
-        assert!(text.contains("(subpath \"/Users/sv2/pat/work\")"));
+        assert!(text.contains("(subpath \"/Users/sandvault/pat/work\")"));
         assert!(text.contains("(subpath \"/Users/sv2-pat-work\")"));
-        assert!(text.contains("(literal \"/Users/sv2\")"));
-        assert!(text.contains("(literal \"/Users/sv2/pat\")"));
+        assert!(text.contains("(literal \"/Users/sandvault\")"));
+        assert!(text.contains("(literal \"/Users/sandvault/pat\")"));
         // Nothing of /Users/Shared, which anybody can write.
         assert!(!text.contains("\"/Users/Shared"));
         // v1's text: nothing of the bash heredoc survives.
@@ -115,8 +115,8 @@ mod tests {
     fn profiles_are_distinct_per_user_and_profile() {
         let a = render("pat", "work", &[]).unwrap();
         let b = render("pat-work", "default", &[]).unwrap();
-        assert!(!a.contains("/Users/sv2/pat-work/"));
-        assert!(!b.contains("\"/Users/sv2/pat/work\""));
+        assert!(!a.contains("/Users/sandvault/pat-work/"));
+        assert!(!b.contains("\"/Users/sandvault/pat/work\""));
         assert!(!b.contains("\"/Users/sv2-pat-work\""));
     }
 
@@ -185,7 +185,7 @@ mod tests {
             rules[own + 1..own + 5],
             [
                 "(subpath \"/Users/sv2-pat-work\")",
-                "(subpath \"/Users/sv2/pat/work\")",
+                "(subpath \"/Users/sandvault/pat/work\")",
                 "(subpath \"/private/tmp\")",
                 "(subpath \"/private/var/folders\"))",
             ]
