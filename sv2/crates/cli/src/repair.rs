@@ -385,6 +385,9 @@ struct Walk<'a> {
     /// directory. `None` when the account has none to be found.
     host_gid: Option<u32>,
     sandbox_uid: Option<u32>,
+    /// Another account whose entries are taken over as the sandbox's are:
+    /// sandvault 1's sandbox account, in `sv2 migrate`.
+    adopt_uid: Option<u32>,
     dev: libc::dev_t,
     /// `None`: ownership only, ACLs are left alone.
     models: Option<Models>,
@@ -640,7 +643,11 @@ impl Walk<'_> {
             return self.skip_as(path, Skip::HardLinked);
         }
         let owner = st.st_uid;
-        if owner != self.host_uid && Some(owner) != self.sandbox_uid && account_exists(owner) {
+        if owner != self.host_uid
+            && Some(owner) != self.sandbox_uid
+            && Some(owner) != self.adopt_uid
+            && account_exists(owner)
+        {
             return self.skip_as(path, Skip::OtherAccount(owner));
         }
 
@@ -784,6 +791,19 @@ impl Walk<'_> {
     }
 }
 
+/// The accounts a repair deals with: the host user, whose entries become
+/// theirs, and the accounts whose entries are taken over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owners {
+    pub host: u32,
+    /// The profile's sandbox account.
+    pub sandbox: Option<u32>,
+    /// Another account whose entries are taken over as well, where the
+    /// kernel allows it: sandvault 1's sandbox account, in `sv2 migrate`.
+    /// Any other account's entries are left alone.
+    pub adopt: Option<u32>,
+}
+
 /// Repair `rel` below the open workspace directory `root` (everything in the
 /// workspace when `rel` is empty). The workspace directory itself is never
 /// changed: its ACL is the helper's, and is the model for everything else.
@@ -791,11 +811,15 @@ pub fn repair_in(
     root: &OwnedFd,
     root_path: &Path,
     rel: &[OsString],
-    host_uid: u32,
-    sandbox_uid: Option<u32>,
+    owners: Owners,
     what: What,
     progress: OnEntry<'_>,
 ) -> Result<Stats, String> {
+    let Owners {
+        host: host_uid,
+        sandbox: sandbox_uid,
+        adopt: adopt_uid,
+    } = owners;
     let models = match what {
         What::Everything => Some(Models::from_root(root.as_raw_fd(), root_path)?),
         What::OwnershipOnly => None,
@@ -807,6 +831,7 @@ pub fn repair_in(
         host_uid,
         host_gid: primary_gid(host_uid),
         sandbox_uid,
+        adopt_uid,
         dev,
         models,
         stats: Stats::default(),
@@ -930,42 +955,50 @@ fn hand_back(host_user: &str, profile: &str, sandbox_uid: u32) {
     }
 }
 
+/// The host user, for a repair with a hand-back.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Host<'a> {
+    pub uid: u32,
+    pub user: &'a str,
+    /// The profile, whose sandbox account hands back what it holds.
+    pub profile: &'a str,
+    /// See `Owners::adopt`.
+    pub adopt: Option<u32>,
+}
+
 /// `repair_in`, and once more after the sandbox account of `profile` has
 /// handed back whatever the first walk found closed.
 pub(crate) fn repair_with_hand_back(
     root: &OwnedFd,
     root_path: &Path,
     rel: &[OsString],
-    host: (u32, &str),
-    profile: &str,
+    host: Host<'_>,
     what: What,
     progress: &mut dyn FnMut(Pass),
 ) -> Result<Stats, String> {
-    let (host_uid, host_user) = host;
+    let Host {
+        uid: host_uid,
+        user: host_user,
+        profile,
+        adopt,
+    } = host;
     let sandbox_uid = uid_of(&account_name(host_user, profile));
-    let first = repair_in(
-        root,
-        root_path,
-        rel,
-        host_uid,
-        sandbox_uid,
-        what,
-        &mut |n| progress(Pass::First(n)),
-    )?;
+    let owners = Owners {
+        host: host_uid,
+        sandbox: sandbox_uid,
+        adopt,
+    };
+    let first = repair_in(root, root_path, rel, owners, what, &mut |n| {
+        progress(Pass::First(n))
+    })?;
     let Some(uid) = sandbox_uid.filter(|_| first.held_by_sandbox > 0) else {
         return Ok(first);
     };
     progress(Pass::HandBack);
     hand_back(host_user, profile, uid);
-    let mut second = repair_in(
-        root,
-        root_path,
-        rel,
-        host_uid,
-        sandbox_uid,
-        what,
-        &mut |n| progress(Pass::Again(n)),
-    )?;
+    let mut second = repair_in(root, root_path, rel, owners, what, &mut |n| {
+        progress(Pass::Again(n))
+    })?;
     // What the first walk repaired, the second found correct.
     second.unchanged = second.unchanged.saturating_sub(first.repaired);
     second.repaired += first.repaired;
@@ -995,8 +1028,12 @@ pub fn run(arg: &OsStr) -> Result<bool, String> {
         &ws,
         &ws_path,
         &target.rel,
-        (host_uid, &host_user),
-        &target.profile,
+        Host {
+            uid: host_uid,
+            user: &host_user,
+            profile: &target.profile,
+            adopt: None,
+        },
         What::Everything,
         &mut |pass| show_pass(&mut progress, "Repairing", pass, since),
     )?;
@@ -1268,8 +1305,12 @@ fn automatic(profile: &str, what: What) {
             &ws,
             &ws_path,
             &[],
-            (host_uid, &host_user),
-            profile,
+            Host {
+                uid: host_uid,
+                user: &host_user,
+                profile,
+                adopt: None,
+            },
             what,
             &mut |pass| show_pass(&mut progress, "Checking kept files", pass, since),
         )?;
@@ -1463,14 +1504,21 @@ mod tests {
             Scratch { dir, root, uid }
         }
 
+        fn owners(&self) -> Owners {
+            Owners {
+                host: self.uid,
+                sandbox: None,
+                adopt: None,
+            }
+        }
+
         fn repair(&self, rel: &[&str]) -> Result<Stats, String> {
             let fd = open_dir_path(self.root.to_str().unwrap()).unwrap();
             repair_in(
                 &fd,
                 &self.root,
                 &os(rel),
-                self.uid,
-                None,
+                self.owners(),
                 What::Everything,
                 &mut |_| {},
             )
@@ -1482,8 +1530,7 @@ mod tests {
                 &fd,
                 &self.root,
                 &[],
-                self.uid,
-                None,
+                self.owners(),
                 What::OwnershipOnly,
                 &mut |_| {},
             )

@@ -829,6 +829,11 @@ $LOGGED"
     check "migrate: a readable hard-linked file gets a file of its own, and the other name is left alone" \
         "1 yes linked $LINKED_BEFORE yes" \
         "$($STAT -f %l "$WS/hard-linked") $([[ "$($STAT -f %i "$WS/hard-linked")" != "$($STAT -f %i "$SCRATCH/linked")" ]] && echo yes || echo no) $(/bin/cat "$SCRATCH/linked") $(security_of "$SCRATCH/linked") $([[ "$OUT" == *"1 hard-linked file given a file of its own"* ]] && echo yes || echo "$OUT")"
+    # And the clone is repaired after the session, like anything moved in:
+    # the host user's, with the workspace's ACL.
+    check "migrate: the clone of a hard-linked file is repaired after the session" \
+        "$HOST_UID $(security_of "$WS/repo/f" | /usr/bin/tail -n +2)" \
+        "$($STAT -f %u "$WS/hard-linked") $(security_of "$WS/hard-linked" | /usr/bin/tail -n +2)"
     # The one it cannot read is reported by the repair, which fails the run:
     # by its reason on the terminal, by its path in the log.
     check "migrate: a hard-linked file the sandbox cannot read fails the run and is named" "1 yes yes" \

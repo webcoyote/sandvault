@@ -622,8 +622,9 @@ for the user; this is why the steps are what they are.
   whole workspace safe, so git in it does not tell apart a repository whose
   directories belong to another account, such as sandvault 1's. git judges
   a repository by the owner of its top directory and of its `.git`
-  directory, and `sv2 migrate` moves no directory of another account (see
-  *Preparation*), so what it moves in is the host user's, as everything
+  directory, and `sv2 migrate` moves no directory of any other account
+  but sandvault 1's sandbox account (see *Preparation*), whose entries the
+  repair takes over, so what it moves in is the host user's, as everything
   else the sandbox is meant to work on is. What sandvault 1's sandbox wrote into a repository is moved in
   as content, like a cloned repository's, and the sv2 agent runs it as it
   runs any build. Not measured: whether a hard-linked file owned by the
@@ -637,6 +638,16 @@ for the user; this is why the steps are what they are.
   changed; that is sandbox data, so `sv2` turns only a GitHub URL whose
   name `sv2 deploy-key` accepts into a suggested command, says where the
   list comes from, and never suggests `--write`.
+- *sandvault 1's sandbox account (2026-11-29).* In `sv2 migrate` the repair
+  takes over what that account still owns, as it does the sv2 sandbox's
+  (set-ID bits cleared, the workspace's ACL), and the check before the move
+  does not count its directories. sandvault 1 never handed over a file with
+  a second name (its ownership pass skips them), so cargo's `target/` is
+  full of such files. No root is needed: the host user is in the account's
+  group, and sandvault 1's ACL entries give that group `chown` and
+  `writesecurity` (measured on a moved file). The account is the one the
+  workspace's name stands for, never root's or the host user's; every other
+  account's entries are still left alone, as a person's would be.
 - *Files with a second hard link (2026-11-28).* The repair leaves each one
   alone: access is a property of the file, not the name, and the other name
   may be a file of the host's (on macOS anybody may hard-link a file they
@@ -657,8 +668,11 @@ for the user; this is why the steps are what they are.
   and `find -x` stays on it. Files are cloned a directory at a time into a
   temporary directory beside them, then renamed back: 0.3 s for 1,000 files,
   against 3.7 s with two programs for each. Afterwards `sv2` looks at each
-  skipped name (`lstat`, which opens nothing) and leaves out of the summary
-  those with one name now; that decides only what is shown. What the
+  skipped name (`lstat`, which opens nothing) and repairs again each that
+  has one name now, by its own walk down from the workspace: the clone,
+  which the sandbox made, and the other name, left the only name of the
+  old file and still of whoever owned it (until 2026-11-29 these were only
+  left out of the summary, unrepaired). What the
   sandbox cannot read stays, and is reported.
 - *`user/`.* The default workspace's `user/` is copied into
   `~/.config/sandvault2/home`. sandvault 1's sandbox could write it, and the

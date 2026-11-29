@@ -235,19 +235,34 @@ fn looks_like_v1(src: RawFd) -> bool {
 /// a directory its sandbox made would stay its own after the move: the
 /// repair cannot take it over, and git in the session would trust what that
 /// other account wrote in it.
+///
+/// `also` is an account whose directories do not count: sandvault 1's
+/// sandbox account, whose entries the repair takes over.
 fn foreign_directories(
     paths: &[PathBuf],
     host_uid: u32,
+    also: Option<u32>,
 ) -> Result<Option<(PathBuf, usize)>, String> {
     use std::io::BufRead;
     use std::os::unix::ffi::OsStringExt;
     if paths.is_empty() {
         return Ok(None);
     }
+    let mut test = vec![
+        "-type".to_string(),
+        "d".into(),
+        "!".into(),
+        "-user".into(),
+        host_uid.to_string(),
+    ];
+    if let Some(also) = also {
+        test.extend(["!".to_string(), "-user".into(), also.to_string()]);
+    }
+    test.push("-print0".into());
     let mut child = std::process::Command::new("/usr/bin/find")
         .arg("-P")
         .args(paths)
-        .args(["-type", "d", "!", "-user", &host_uid.to_string(), "-print0"])
+        .args(&test)
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -484,13 +499,60 @@ fn clones(ws: &OwnedFd) -> bool {
     name.to_bytes() == b"apfs"
 }
 
-/// Whether an entry the repair left for having more than one name has one
-/// now, after the session gave it a file of its own. A look at the name
-/// only, which opens nothing: what it finds decides what is shown, never
-/// what is changed.
-fn has_one_name(why: &repair::Skip, path: &Path) -> bool {
-    *why == repair::Skip::HardLinked
-        && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.nlink() == 1)
+/// Repair the entries the walk left for having more than one name, which
+/// have one now: the session gave one name of each a clone of its own, and
+/// the other name was left the only name of the old file, still of whoever
+/// owned it. Each is repaired as the walk would have, through its own walk
+/// down from the workspace (no link is followed on the way), and what that
+/// finds takes the entry's place in `stats`. Which entries those are is
+/// decided by a look at each name (`lstat`, which opens nothing); the
+/// repair itself, as always, decides on the open file.
+fn repair_cloned(
+    report: &mut Report,
+    ws: &OwnedFd,
+    ws_path: &Path,
+    owners: repair::Owners,
+    stats: &mut repair::Stats,
+) {
+    let (now_one, still): (Vec<_>, Vec<_>) = std::mem::take(&mut stats.skipped)
+        .into_iter()
+        .partition(|(path, why)| {
+            *why == repair::Skip::HardLinked
+                && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.nlink() == 1)
+        });
+    stats.skipped = still;
+    let total = now_one.len();
+    for (i, (path, _)) in now_one.into_iter().enumerate() {
+        report.progress(|| {
+            format!(
+                "Repairing the files cloned  {} of {}",
+                grouped(i as u64 + 1),
+                grouped(total as u64)
+            )
+        });
+        let rel: Vec<OsString> = path
+            .strip_prefix(ws_path)
+            .unwrap_or(&path)
+            .components()
+            .map(|c| c.as_os_str().to_owned())
+            .collect();
+        match repair::repair_in(
+            ws,
+            ws_path,
+            &rel,
+            owners,
+            repair::What::Everything,
+            &mut |_| {},
+        ) {
+            Ok(again) => {
+                stats.repaired += again.repaired;
+                stats.unchanged += again.unchanged;
+                stats.skipped.extend(again.skipped);
+            }
+            Err(e) => stats.skipped.push((path, repair::Skip::Other(e))),
+        }
+    }
+    report.erase();
 }
 
 /// The line of progress for a line `progress PHASE N` from the session, or
@@ -790,6 +852,11 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     );
     report.log(&format!("into {}", ws_path.display()));
     let (v1, user) = (v1.as_ref(), user.as_str());
+    // sandvault 1's sandbox account: what it still owns is taken over by
+    // the repair, as the sv2 sandbox's is. Never root, never the host user.
+    let v1_uid = v1
+        .and_then(|v1| repair::uid_of(&v1_account(user, v1)))
+        .filter(|u| *u != 0 && *u != uid);
 
     let mut stopped = None;
     match v1 {
@@ -896,12 +963,12 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         .map(|(n, _)| old.join(OsStr::from_bytes(n.to_bytes())))
         .collect();
     report.progress(|| "Checking owners".to_string());
-    let foreign = foreign_directories(&move_paths, uid).map_err(|e| report.fail(&e))?;
+    let foreign = foreign_directories(&move_paths, uid, v1_uid).map_err(|e| report.fail(&e))?;
     report.erase();
     if let Some((first, n)) = foreign {
         let these = count(n, "directory does", "directories do");
         let what_to_do = Item::new(
-            "Most likely sandvault 1's sandbox made them: an sv --fix-permissions older than this release skips directories. For example",
+            "They belong to neither you nor sandvault 1's sandbox, whose files sv2 takes over. For example",
         )
         .path(below(&first, &old))
         .text("Make them yours, then run sv2 migrate again:")
@@ -914,7 +981,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
                 Text::new()
                     .add(
                         Look::Bad,
-                        format!("stopped before moving anything: {these} not belong to you"),
+                        format!("stopped before moving anything: {these} not belong to you or sandvault 1's sandbox"),
                     )
                     .obelus(Obelus("stubborn burrow")),
                 Some(what_to_do),
@@ -1091,8 +1158,12 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
             ws,
             &ws_path,
             &[],
-            (uid, user),
-            profile,
+            repair::Host {
+                uid,
+                user,
+                profile,
+                adopt: v1_uid,
+            },
             repair::What::Everything,
             &mut tick,
         );
@@ -1123,7 +1194,12 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         match stats {
             Ok(mut stats) => {
                 if fixed.cloned > 0 {
-                    stats.skipped.retain(|(path, why)| !has_one_name(why, path));
+                    let owners = repair::Owners {
+                        host: uid,
+                        sandbox: repair::uid_of(&sv2_common::account_name(user, profile)),
+                        adopt: v1_uid,
+                    };
+                    repair_cloned(report, ws, &ws_path, owners, &mut stats);
                 }
                 let cloned = match fixed.cloned {
                     0 => Vec::new(),
@@ -2005,20 +2081,31 @@ mod tests {
         let s = Scratch::new("foreign");
         let mine = s.0.join("repo/.git");
         std::fs::create_dir_all(&mine).unwrap();
-        assert_eq!(foreign_directories(&[s.0.join("repo")], me()), Ok(None));
-        assert_eq!(foreign_directories(&[], me()), Ok(None));
+        assert_eq!(
+            foreign_directories(&[s.0.join("repo")], me(), None),
+            Ok(None)
+        );
+        assert_eq!(foreign_directories(&[], me(), None), Ok(None));
         // Under another UID everything here is someone else's: the first,
         // and how many.
         let other = me() + 1;
         assert_eq!(
-            foreign_directories(&[s.0.join("repo")], other),
+            foreign_directories(&[s.0.join("repo")], other, None),
             Ok(Some((s.0.join("repo"), 2)))
+        );
+        // Nor when they are the account whose entries the repair takes over.
+        assert_eq!(
+            foreign_directories(&[s.0.join("repo")], other, Some(me())),
+            Ok(None)
         );
         // A link to a directory is not followed.
         std::os::unix::fs::symlink("/usr", s.0.join("link")).unwrap();
-        assert_eq!(foreign_directories(&[s.0.join("link")], me()), Ok(None));
+        assert_eq!(
+            foreign_directories(&[s.0.join("link")], me(), None),
+            Ok(None)
+        );
         // Root's, as one the sandbox could not have made is: found.
-        let found = foreign_directories(&[PathBuf::from("/usr/share/man")], me()).unwrap();
+        let found = foreign_directories(&[PathBuf::from("/usr/share/man")], me(), None).unwrap();
         assert!(
             found
                 .as_ref()

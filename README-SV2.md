@@ -334,8 +334,9 @@ What `sv2 migrate` does:
   again after a stop halfway and it goes on; after a run that finished it
   moves nothing.
 - It gives what it moved the access `sv2 repair` gives, and lists what it
-  could not repair with what to do, such as a file that still belongs to
-  sandvault 1's account.
+  could not repair with what to do. What sandvault 1's sandbox account
+  still owns (sandvault 1 never handed over files with a second name) is
+  made yours too: sandvault 1's ACL lets you take it, with no sudo.
 - A file with a second hard link (cargo's `target/` and pnpm's
   `node_modules/` are full of them) cannot be repaired: its other name may
   be outside the workspace. In a session the sandbox gives each such name a
