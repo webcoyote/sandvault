@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28T05:30:09Z'
-updated_date: '2026-11-28T21:26:24Z'
+updated_date: '2026-11-30T00:55:48Z'
 labels:
   - sandbox-hardening
   - sv2
@@ -29,9 +29,9 @@ ordinal: 36000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 In a session, opening `/dev/console` and `/dev/cu.debug-console` for writing is refused by the sandbox, and a probe that fails if either opens is kept as a test
+- [x] #1 In a session, opening `/dev/console` and `/dev/cu.debug-console` for writing is refused by the sandbox, and a probe that fails if either opens is kept as a test
 - [ ] #2 Each device that stays writable, and each that stays open to ioctl, names the probe that fails without it, measured as the sandbox user in a real session
-- [ ] #3 An agent that puts the terminal in raw mode, tmux, and a change of window size work in a real session
+- [x] #3 An agent that puts the terminal in raw mode, tmux, and a change of window size work in a real session
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -53,4 +53,8 @@ Implemented (uncommitted, not yet measured):
 - Integration: raw mode, setting the window size, and a resize during the session.
 - Unit test devices_only_where_named; profile version 12 -> 13, pin updated; docs/SANDVAULT2.md decision.
 - Not measured: this session runs inside sandvault v1, where sandbox-exec cannot nest (sandbox_apply: Operation not permitted). profile_probes, the per-entry removal and tests/integration must run on the host.
+
+2026-11-29: in a real sv2 session (sv2-pat-default) writing /dev/console, cu./tty.debug-console, aes_0, nfsclnt, autofs_nowait is refused (operation not permitted); /dev/null and /dev/stdout open. Integration suite (233 passed) runs profile-probes.sh in a real session. User checked by hand in a real terminal: tty is /dev/ttysNNN, writing /dev/tty, stty size across a resize, vim/less raw mode and redraw, tmux new/detach/attach, an agent's keys, Ctrl-C and resize: all work. Still to do for #2: remove each /dev entry of base.sb in turn and record which probe fails.
+
+2026-11-29: added sv2/tests/dev-rule-checks for AC #2: on the host, takes each /dev entry of the allow file-ioctl/file-write* rules out of a copy of base.sb in turn, runs profile_probes, and reports which probes fail (exit 1 if an entry is needed by none). Parsing and the edit checked here on the real base.sb (10 entries found and neutralised); the probe runs themselves need the host. Shellchecked via scripts/tests-sv2.
 <!-- SECTION:NOTES:END -->

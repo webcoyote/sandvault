@@ -1,11 +1,11 @@
 ---
 id: TASK-0031
 title: 'sv2: migrate a profile from sv (v1) to sv2'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28T20:54:44Z'
-updated_date: '2026-11-28T21:25:05Z'
+updated_date: '2026-11-30T00:55:48Z'
 labels:
   - sv2
 dependencies: []
@@ -25,7 +25,19 @@ Users of sv (v1) need an easy way to move a profile to sv2. Their work lives in 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A v1 user can follow one documented sequence (README-SV2.md) to move each v1 profile to sv2, and the sequence back from sv2 to v1 is documented
-- [ ] #2 After migration, git works in migrated repositories and worktrees inside an sv2 session
-- [ ] #3 No step has host or root code read or write inside a workspace or sandbox home beyond what the design rule allows
+- [x] #1 A v1 user can follow one documented sequence (README-SV2.md) to move each v1 profile to sv2, and the sequence back from sv2 to v1 is documented
+- [x] #2 After migration, git works in migrated repositories and worktrees inside an sv2 session
+- [x] #3 No step has host or root code read or write inside a workspace or sandbox home beyond what the design rule allows
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-11-29: subtasks .01-.06 and .08 Done; .07 (agent state from the v1 home) archived, not implemented by decision of the user. Verified: integration suite on the host 233 passed; the user migrated their real v1 workspace with sv2 migrate following README-SV2.md and reports it works; git works in the migrated checkout in a session. AC #3 rests on the design in docs/SANDVAULT2.md (host-side moves and repair are the rule's two exceptions; fixes inside the workspace run as the sandbox account via migrate-fix.sh).
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+sv2 migrate moves a sandvault 1 workspace into an sv2 profile by rename (never copy), repairs access, has the sandbox fix worktree paths and stale v1 core.sshCommand values, and copies the default profile's user/ into the home overlay with safety filters. Supporting changes: safe.directory for the workspace via GIT_CONFIG_*, git identity seeded as v1 did, PATH order without ~/.zprofile. Documented in README-SV2.md (to sv2 and back), docs/SANDVAULT2.md, CHANGELOG. Agent state in the v1 home is not carried over (TASK-0031.07 dropped). Verified by the integration suite (233 passed) and a real migration by the user.
+<!-- SECTION:FINAL_SUMMARY:END -->
