@@ -327,7 +327,7 @@ check "git identity: not left in the session's environment" "" \
 /bin/mv "$SCRATCH/host-repo" "$WS/host-repo"
 check "git: precondition, the repository's files are the host user's" "$HOST_UID" "$($STAT -f '%u' "$WS/host-repo/.git/HEAD")"
 check "git: status works in a host-owned repository in the workspace" "ok" \
-    "$(sb /bin/sh -c 'cd host-repo && git status --porcelain >/dev/null && git log -1 --format=ok' 2>&1)"
+    "$(sb /bin/sh -c 'cd host-repo && git status --porcelain >/dev/null && git log -1 --format=tformat:ok' 2>&1)"
 check "git: only this profile's workspace is marked safe" "$WS|$WS/*|" \
     "$(sb git config --get-all safe.directory 2>&1 | /usr/bin/tr '\n' '|')"
 check "git: nothing is written to ~/.gitconfig for it" "" \
@@ -698,14 +698,23 @@ check "repair: a second run changes nothing after a hand-back" "repaired 0, alre
 /bin/rm -rf "$WS/held-moved" "$WS/held-tree" "$WS/held-closed"
 check "repair: the host can remove what was handed back" "host-file" "$(/bin/ls -A "$WS")"
 
+# The log a run names last, when it skipped something: every skipped entry
+# is there, and an overview on the terminal. Each is removed once read.
+log_of() { /usr/bin/sed -n 's/^sv2: the details are in //p' <<<"$1" | /usr/bin/tail -1; }
 # What even its owner cannot change is reported, and the exit status says so.
 sb /bin/sh -c 'umask 077; echo mine > locked; chmod -N locked; chflags uchg locked'
 rc=0; OUT="$("$SV2" repair "$WS" 2>&1)" || rc=$?
-if [[ "$rc" -ne 0 && "$OUT" == *"skipped 1"* && "$OUT" == *locked* ]]; then
-    pass "repair: an entry it may not change is reported and fails the run"
+LOG="$(log_of "$OUT")"
+LOGGED="$(/bin/cat "$LOG" 2>&1 || true)"
+if [[ "$rc" -ne 0 && "$OUT" == *"skipped 1"* && "$OUT" == *"1 entry: "*locked* \
+    && "$LOG" == "$HOME/.local/state/sandvault2/logs/repair-$P-"*.log \
+    && "$LOGGED" == *'skipped "'*'/locked": '* ]]; then
+    pass "repair: an entry it may not change is reported, in its log, and fails the run"
 else
-    fail "repair: an entry it may not change is reported and fails the run" "rc=$rc $OUT"
+    fail "repair: an entry it may not change is reported, in its log, and fails the run" "rc=$rc $OUT
+$LOGGED"
 fi
+/bin/rm -f "$LOG"
 sb /bin/sh -c 'chflags nouchg locked'
 /bin/rm -f "$WS/locked"
 
@@ -740,13 +749,20 @@ if [[ "$($STAT -f %d "$V1")" != "$($STAT -f %d /Users/sv2)" ]]; then
     fail "migrate: precondition, the scratch directory is on the volume of /Users/sv2" "it is not; the migrate checks need it"
 else
     OUT="$("$SV2" migrate "$P" --from "$V1" --dry-run 2>&1)"
-    if [[ "$OUT" == *'would move "repo"'* && "$OUT" == *'would move "notes dir"'* \
-        && "$OUT" == *'skipped "host-file"'* && "$OUT" == *'left in '*'"_sandvault"'* \
-        && "$OUT" == *'"tmp.AbCdE12345"'* && -d "$V1/repo" && ! -e "$WS/repo" ]]; then
-        pass "migrate: --dry-run lists what it would move and leave, and moves nothing"
+    LOG="$(log_of "$OUT")"
+    LOGGED="$(/bin/cat "$LOG" 2>&1 || true)"
+    if [[ "$OUT" == *'would move 5 entries'* && "$OUT" == *'left in '*': 5 entries'* \
+        && "$LOG" == "$HOME/.local/state/sandvault2/logs/migrate-$P-"*.log \
+        && "$LOGGED" == *'    "repo"'* && "$LOGGED" == *'    "notes dir"'* \
+        && "$LOGGED" == *'already has an entry of that name'*'    "host-file"'* \
+        && "$LOGGED" == *'    "_sandvault" ('* && "$LOGGED" == *'    "tmp.AbCdE12345" ('* \
+        && -d "$V1/repo" && ! -e "$WS/repo" ]]; then
+        pass "migrate: --dry-run lists what it would move and leave in its log, and moves nothing"
     else
-        fail "migrate: --dry-run lists what it would move and leave, and moves nothing" "$OUT"
+        fail "migrate: --dry-run lists what it would move and leave in its log, and moves nothing" "$OUT
+$LOGGED"
     fi
+    /bin/rm -f "$LOG"
     /bin/ln -s "$V1" "$SCRATCH/v1-link"
     refused "migrate: a source that is a symbolic link is refused" "$SV2" migrate "$P" --from "$SCRATCH/v1-link"
     refused "migrate: a source that is not a directory is refused" "$SV2" migrate "$P" --from "$SCRATCH/linked"
@@ -767,9 +783,13 @@ else
     /bin/rmdir "$SCRATCH/sv-$HOST_USER-default"
 
     OUT="$("$SV2" migrate "$P" --from "$V1" 2>&1)" && rc=0 || rc=$?
-    # The hard link is reported by the repair, which fails the run.
-    check "migrate: a run with a hard-linked file fails and names it" "1 yes" \
-        "$rc $([[ "$OUT" == *hard-linked*"more than one hard link"* ]] && echo yes || echo "$OUT")"
+    LOG="$(log_of "$OUT")"
+    LOGGED="$(/bin/cat "$LOG" 2>&1 || true)"
+    /bin/rm -f "$LOG"
+    # The hard link is reported by the repair, which fails the run: by its
+    # reason on the terminal, by its path in the log.
+    check "migrate: a run with a hard-linked file fails and names it" "1 yes yes" \
+        "$rc $([[ "$OUT" == *"1 entry: it has more than one hard link"*hard-linked* ]] && echo yes || echo "$OUT") $([[ "$LOGGED" == *'hard-linked": it has more than one hard link'* ]] && echo yes || echo "$LOGGED")"
     check "migrate: the entries moved, sandvault 1's own stayed, the existing name was not replaced" \
         "yes yes yes yes changed" \
         "$([[ -d "$WS/repo" && ! -e "$V1/repo" ]] && printf 'yes ')$([[ -f "$WS/notes dir/ünï file" ]] && printf 'yes ')$([[ -d "$V1/_sandvault" && -d "$V1/user" && -d "$V1/_tests" && -f "$V1/SANDVAULT-README.md" ]] && printf 'yes ')$([[ -d "$V1/tmp.AbCdE12345" && ! -e "$WS/tmp.AbCdE12345" ]] && printf 'yes ')$(/bin/cat "$WS/host-file" 2>&1)"
@@ -793,6 +813,7 @@ else
     fi
     /bin/mv "$WS/hard-linked" "$SCRATCH/hard-linked-back"
     OUT="$("$SV2" migrate "$P" --from "$V1" 2>&1)" && rc=0 || rc=$?
+    /bin/rm -f "$(log_of "$OUT")"
     check "migrate: a second run moves nothing" "0 yes" \
         "$rc $([[ "$OUT" == *"nothing to move"* && "$OUT" != *moving* ]] && echo yes || echo "$OUT")"
     /bin/rm -rf "$WS/repo" "$WS/wt" "$WS/other" "$WS/notes dir"
@@ -1123,6 +1144,12 @@ section "credentials"
 # user asked for and a file the sandbox cannot write. (No key is added to any
 # repository, and nothing here uses the network.)
 KEY_COPY="$HOME/.local/state/sandvault2/deploy-keys/$P/sv2-test-owner--sv2-test-repo.pub"
+# The user's own git and ssh configuration, as deploy-key finds it: the new
+# home has a ~/.gitconfig with the seeded identity, and no ~/.ssh/config.
+user_config() {
+    sb /bin/sh -c 'for f in ~/.gitconfig ~/.ssh/config; do if test -e "$f"; then printf "%s:" "$f"; cat "$f"; else printf "%s: absent\n" "$f"; fi; done' 2>&1
+}
+USER_CONFIG_BEFORE="$(user_config)"
 OUT="$("$SV2" deploy-key --profile "$P" sv2-test-owner/sv2-test-repo 2>&1)" && RC=0 || RC=$?
 check "deploy-key: succeeds" "0" "$RC"
 if [[ "$OUT" == *"gh repo deploy-key add $KEY_COPY --repo sv2-test-owner/sv2-test-repo --title 'sv2 $ACCOUNT'"* \
@@ -1140,8 +1167,7 @@ check "deploy-key: the private key stays in the sandbox home, for its owner only
 # git and ssh configuration are not written to.
 check "deploy-key: later sessions point git at the key-choosing ssh" \
     "/Users/$ACCOUNT/.ssh/sv2-deploy-keys/ssh" "$(sb /bin/sh -c 'printf %s "$GIT_SSH_COMMAND"')"
-check "deploy-key: ~/.gitconfig and ~/.ssh/config are left alone" "absent absent" \
-    "$(sb /bin/sh -c 'for f in ~/.gitconfig ~/.ssh/config; do test -e "$f" && printf "present " || printf "absent "; done' | /usr/bin/sed 's/ $//')"
+check "deploy-key: ~/.gitconfig and ~/.ssh/config are left alone" "$USER_CONFIG_BEFORE" "$(user_config)"
 # What that ssh would run, for the repository and for one whose name only
 # begins the same way.
 chosen() { sb /bin/sh -c 'SV2_DEPLOY_KEY_DRY_RUN=1 "$GIT_SSH_COMMAND" git@github.com "$1" 2>/dev/null | grep -c "sv2-deploy-keys/sv2-test-owner--sv2-test-repo$"' sh "$1" || true; }

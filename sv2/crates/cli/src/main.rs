@@ -14,6 +14,7 @@ mod home;
 mod identity;
 mod migrate;
 mod repair;
+mod report;
 mod shell;
 
 use std::ffi::{OsStr, OsString};

@@ -654,6 +654,16 @@ for the user; this is why the steps are what they are.
   written before the first rename and removed after the session's fixes, so
   a second run finishes the repair and the fixes; after a run that finished
   it moves nothing.
+- *What it says.* A real workspace yields lists of hundreds of thousands of
+  entries (pnpm stores and `git clone --local` are full of hard links,
+  each skipped by the repair). Every list goes whole into a log made new
+  for each run, `~/.local/state/sandvault2/logs/migrate-P-YYYYMMDD-HHMMSS.log`
+  (mode 0600, created without following a link); the terminal gets counts,
+  the first five items of each list, the repair's skips counted by reason
+  with one example each, and a line of progress while entries move and
+  the repair walks. What the fixing session writes on standard error is
+  data from the sandbox: it is escaped, capped at 16 MB, and goes only to
+  the log, with its last lines on the terminal when the session fails.
 - *Not carried over:* agent logins (each account's Keychain), sandvault 1
   deploy keys (`sv2 deploy-key` makes new ones), and the sandvault 1
   sandbox home, which host code may not read (TASK-0031.07).
@@ -797,6 +807,14 @@ Decisions this milestone made:
     ACLs then name an account that is gone and a UID that is never used
     again). The first-use creation of `default` counts as an add. A problem
     in the automatic pass is reported and does not fail the add or remove.
+  - *What it says.* A count of entries repaired, already correct, and
+    skipped. Skipped entries can number hundreds of thousands (hard links
+    in pnpm stores), so each one goes to a log made new for the run,
+    `~/.local/state/sandvault2/logs/repair-P-YYYYMMDD-HHMMSS.log`, and
+    standard error shows them counted by reason, with one example and what
+    to do. A run that skipped nothing writes no log. On a terminal a line
+    of progress counts the entries walked. The same goes for the automatic
+    pass and for `sv2 migrate` (see "Migration from sandvault 1").
   - *PATH.* Checked as text first (inside `sv2/<caller>/<profile>`, no `..`),
     then opened one component at a time without following links. A link
     named by PATH or on the way to it is an error; links found during the

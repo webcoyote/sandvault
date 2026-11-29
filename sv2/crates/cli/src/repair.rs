@@ -55,6 +55,8 @@ use std::process::Stdio;
 
 use sv2_common::{account_name, valid_host_user, valid_profile, WORKSPACE_ROOT};
 
+use crate::report::{count, grouped, Progress, Report};
+
 /// Directories nested deeper than this below PATH are reported, not entered:
 /// each level holds a descriptor open.
 const MAX_DEPTH: usize = 64;
@@ -326,13 +328,18 @@ pub struct Stats {
     pub held_by_sandbox: u64,
 }
 
-struct Walk {
+/// Told how many entries the walk has looked at so far, after each one.
+pub(crate) type OnEntry<'a> = &'a mut dyn FnMut(u64);
+
+struct Walk<'a> {
     host_uid: u32,
     sandbox_uid: Option<u32>,
     dev: libc::dev_t,
     /// `None`: ownership only, ACLs are left alone.
     models: Option<Models>,
     stats: Stats,
+    progress: OnEntry<'a>,
+    seen: u64,
 }
 
 /// The ACLs to write, with their binary form for comparison.
@@ -486,7 +493,7 @@ pub(crate) fn uid_of(account: &str) -> Option<u32> {
     }
 }
 
-impl Walk {
+impl Walk<'_> {
     fn skip(&mut self, path: &Path, why: impl Into<String>) {
         self.stats.skipped.push((path.to_path_buf(), why.into()));
     }
@@ -502,6 +509,8 @@ impl Walk {
     /// Repair the entry `name` in the open directory `dir`, and what is
     /// below it. `path` is only for messages.
     fn entry(&mut self, dir: RawFd, name: &CStr, path: &Path, depth: usize) {
+        self.seen += 1;
+        (self.progress)(self.seen);
         let st = match lstat_at(dir, name) {
             Ok(st) => st,
             Err(e) => return self.skip(path, e.to_string()),
@@ -644,6 +653,7 @@ pub fn repair_in(
     host_uid: u32,
     sandbox_uid: Option<u32>,
     what: What,
+    progress: OnEntry<'_>,
 ) -> Result<Stats, String> {
     let models = match what {
         What::Everything => Some(Models::from_root(root.as_raw_fd(), root_path)?),
@@ -658,6 +668,8 @@ pub fn repair_in(
         dev,
         models,
         stats: Stats::default(),
+        progress,
+        seen: 0,
     };
 
     let Some((last, parents)) = rel.split_last() else {
@@ -776,24 +788,33 @@ fn hand_back(host_user: &str, profile: &str, sandbox_uid: u32) {
     }
 }
 
-/// `repair_in`, and once more after the sandbox account has handed back
-/// whatever the first walk found closed.
+/// `repair_in`, and once more after the sandbox account of `profile` has
+/// handed back whatever the first walk found closed.
 pub(crate) fn repair_with_hand_back(
     root: &OwnedFd,
     root_path: &Path,
     rel: &[OsString],
     host: (u32, &str),
     profile: &str,
-    sandbox_uid: Option<u32>,
     what: What,
+    progress: OnEntry<'_>,
 ) -> Result<Stats, String> {
     let (host_uid, host_user) = host;
-    let first = repair_in(root, root_path, rel, host_uid, sandbox_uid, what)?;
+    let sandbox_uid = uid_of(&account_name(host_user, profile));
+    let first = repair_in(
+        root,
+        root_path,
+        rel,
+        host_uid,
+        sandbox_uid,
+        what,
+        &mut *progress,
+    )?;
     let Some(uid) = sandbox_uid.filter(|_| first.held_by_sandbox > 0) else {
         return Ok(first);
     };
     hand_back(host_user, profile, uid);
-    let mut second = repair_in(root, root_path, rel, host_uid, sandbox_uid, what)?;
+    let mut second = repair_in(root, root_path, rel, host_uid, sandbox_uid, what, progress)?;
     // What the first walk repaired, the second found correct.
     second.unchanged = second.unchanged.saturating_sub(first.repaired);
     second.repaired += first.repaired;
@@ -817,31 +838,98 @@ pub fn run(arg: &OsStr) -> Result<bool, String> {
             target.profile
         ));
     }
+    let mut progress = Progress::new();
     let stats = repair_with_hand_back(
         &ws,
         &ws_path,
         &target.rel,
         (host_uid, &host_user),
         &target.profile,
-        sandbox_uid,
         What::Everything,
+        &mut |n| progress.show(|| looked_at(n)),
     )?;
-    report_skipped(&stats);
-    println!(
+    progress.erase();
+    let summary = format!(
         "repaired {}, already correct {}, skipped {}",
-        stats.repaired,
-        stats.unchanged,
-        stats.skipped.len()
+        grouped(stats.repaired),
+        grouped(stats.unchanged),
+        grouped(stats.skipped.len() as u64)
     );
-    Ok(stats.skipped.is_empty())
+    // A log only for a run with something in it to read.
+    if stats.skipped.is_empty() {
+        println!("{summary}");
+        return Ok(true);
+    }
+    let home = crate::passwd_home();
+    let mut report =
+        Report::open_or_terminal(home.as_deref(), &format!("repair-{}", target.profile));
+    report.say(&summary);
+    report_skipped(&mut report, &stats, &hint);
+    Ok(false)
 }
 
+/// The line of progress of a walk.
+pub(crate) fn looked_at(n: u64) -> String {
+    format!("repairing access: {} entries looked at", grouped(n))
+}
+
+/// What to do about an entry the repair skipped, when that is known.
+pub(crate) fn hint(why: &str) -> Option<&'static str> {
+    (why == HARD_LINKED).then_some(
+        "make it a file of its own (cp it to a new name, then mv that over it), then: sv2 repair PATH",
+    )
+}
+
+/// What the repair skipped: each entry in the log, and on standard error how
+/// many for each reason, with one of them and `hint`'s advice.
+///
 /// Names below the workspace are the sandbox's to choose: {:?} keeps control
-/// characters out of the terminal.
-pub(crate) fn report_skipped(stats: &Stats) {
-    for (path, why) in &stats.skipped {
-        eprintln!("sv2: skipped {path:?}: {why}");
+/// characters out.
+pub(crate) fn report_skipped(
+    report: &mut Report,
+    stats: &Stats,
+    hint: &dyn Fn(&str) -> Option<&'static str>,
+) {
+    if stats.skipped.is_empty() {
+        return;
     }
+    for (path, why) in &stats.skipped {
+        report.log(&format!("skipped {path:?}: {why}"));
+    }
+    let mut by_reason: std::collections::BTreeMap<&str, Vec<&PathBuf>> = Default::default();
+    for (path, why) in &stats.skipped {
+        by_reason.entry(why).or_default().push(path);
+    }
+    let mut reasons: Vec<(&str, Vec<&PathBuf>)> = by_reason.into_iter().collect();
+    // The commonest first; a stable sort keeps the rest by reason.
+    reasons.sort_by_key(|(_, paths)| std::cmp::Reverse(paths.len()));
+    let items: Vec<String> = reasons
+        .iter()
+        .map(|(why, paths)| {
+            let mut item = format!(
+                "{}: {why}; such as {:?}",
+                count(paths.len(), "entry", "entries"),
+                paths[0]
+            );
+            if let Some(h) = hint(why) {
+                item.push_str(&format!("\n        for those: {h}"));
+            }
+            item
+        })
+        .collect();
+    report.list(
+        &format!(
+            "{} could not be repaired, for these reasons{}:",
+            count(stats.skipped.len(), "entry", "entries"),
+            if report.path().is_some() {
+                " (each is listed in the log)"
+            } else {
+                ""
+            }
+        ),
+        &items,
+        true,
+    );
 }
 
 /// The walk `sv2` runs by itself over a whole workspace, after the helper
@@ -863,22 +951,21 @@ fn automatic(profile: &str, what: What) {
             return Ok(None);
         }
         let ws = open_workspace(&host_user, host_uid, profile)?;
-        let sandbox_uid = uid_of(&account_name(&host_user, profile));
+        let mut progress = Progress::new();
         let stats = repair_with_hand_back(
             &ws,
             &ws_path,
             &[],
             (host_uid, &host_user),
             profile,
-            sandbox_uid,
             what,
+            &mut |n| progress.show(|| looked_at(n)),
         )?;
         Ok(Some((ws_path, stats)))
     })();
     match result {
         Ok(None) => {}
         Ok(Some((ws_path, stats))) => {
-            report_skipped(&stats);
             if stats.repaired > 0 || !stats.skipped.is_empty() {
                 let did = match what {
                     What::Everything => "made usable by you and the sandbox",
@@ -887,9 +974,15 @@ fn automatic(profile: &str, what: What) {
                 eprintln!(
                     "sv2: {}: {} kept files and directories {did}, {} skipped",
                     ws_path.display(),
-                    stats.repaired,
-                    stats.skipped.len()
+                    grouped(stats.repaired),
+                    grouped(stats.skipped.len() as u64)
                 );
+            }
+            if !stats.skipped.is_empty() {
+                let home = crate::passwd_home();
+                let mut report =
+                    Report::open_or_terminal(home.as_deref(), &format!("repair-{profile}"));
+                report_skipped(&mut report, &stats, &hint);
             }
         }
         Err(e) => eprintln!("sv2: could not check the kept files in the workspace: {e}"),
@@ -1056,12 +1149,28 @@ mod tests {
 
         fn repair(&self, rel: &[&str]) -> Result<Stats, String> {
             let fd = open_dir_path(self.root.to_str().unwrap()).unwrap();
-            repair_in(&fd, &self.root, &os(rel), self.uid, None, What::Everything)
+            repair_in(
+                &fd,
+                &self.root,
+                &os(rel),
+                self.uid,
+                None,
+                What::Everything,
+                &mut |_| {},
+            )
         }
 
         fn ownership_only(&self) -> Result<Stats, String> {
             let fd = open_dir_path(self.root.to_str().unwrap()).unwrap();
-            repair_in(&fd, &self.root, &[], self.uid, None, What::OwnershipOnly)
+            repair_in(
+                &fd,
+                &self.root,
+                &[],
+                self.uid,
+                None,
+                What::OwnershipOnly,
+                &mut |_| {},
+            )
         }
     }
 

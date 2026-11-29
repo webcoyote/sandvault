@@ -321,6 +321,10 @@ never copied. sandvault 1 stays installed and is not changed.
 
 What `sv2 migrate` does:
 
+- It prints an overview, with progress while it works, and writes every
+  detail (each entry moved, skipped, repaired or copied) to a log that it
+  names at the start and the end:
+  `~/.local/state/sandvault2/logs/migrate-PROFILE-DATE-TIME.log`.
 - It creates the sv2 profile when there is none.
 - It moves each entry at the top of the workspace. A name the sv2
   workspace already has is skipped and listed, never replaced. Run it
@@ -392,7 +396,10 @@ tccutil reset SystemPolicySysAdminFiles
 **Files in the workspace that you or the sandbox cannot use.** Files moved
 into a workspace from elsewhere lack the permissions that files created
 there get, and so do files an agent moves in from its own home.
-`sv2 repair PATH` puts them right.
+`sv2 repair PATH` puts them right. It prints how many entries it
+repaired and skipped. When it skips some, it groups them by reason, with
+one example of each, and lists every one in a log that it names:
+`~/.local/state/sandvault2/logs/repair-PROFILE-DATE-TIME.log`.
 
 **An error message ends in two odd words in brackets**, such as
 `(loitering pelican)`. They identify the place in the code that raised the

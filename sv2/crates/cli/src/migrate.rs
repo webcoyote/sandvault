@@ -32,6 +32,10 @@
 //! - **`user/`**, the configuration sandvault 1 copied into its sandbox
 //!   home, is copied into `~/.config/sandvault2/home` (see `overlay`).
 //!
+//! What the run finds is listed whole in a log, and in overview on the
+//! terminal (see `report`): a workspace yields lists of hundreds of
+//! thousands of entries.
+//!
 //! A run that stops halfway is finished by running it again: a marker in
 //! `~/.local/state/sandvault2/migrate` says that the repair and the fixes
 //! are still to do. A run after one that finished moves nothing.
@@ -53,6 +57,7 @@ use std::process::{ExitCode, Stdio};
 use sv2_common::{valid_host_user, valid_profile, workspace_path, Obelus, WORKSPACE_ROOT};
 
 use crate::repair;
+use crate::report::{self, count, grouped, Report, SHOWN};
 
 /// Where sandvault 1 keeps its workspaces.
 const V1_ROOT: &str = "/Users/Shared";
@@ -425,14 +430,12 @@ fn shown(name: &CString) -> String {
     format!("{:?}", OsStr::from_bytes(name.to_bytes()))
 }
 
-/// What to do about an entry the repair skipped.
+/// What to do about an entry the repair skipped, after a migration.
 fn hint(why: &str) -> Option<&'static str> {
-    if why == repair::HARD_LINKED {
-        Some("make it a file of its own (cp it to a new name, then mv that over it), then: sv2 repair PATH")
-    } else if why.starts_with(repair::OTHER_ACCOUNT) {
+    if why.starts_with(repair::OTHER_ACCOUNT) {
         Some("sv --fix-permissions does not reach it here any more; make it yours with: sudo chown -h $USER PATH, then: sv2 repair PATH")
     } else {
-        None
+        repair::hint(why)
     }
 }
 
@@ -450,8 +453,16 @@ fn github_repo(url: &str) -> Option<String> {
 /// The sandbox's part: the session that fixes worktrees and
 /// `core.sshCommand`. Returns whether it succeeded, and the repositories
 /// that used a sandvault 1 deploy key.
-fn fix_in_session(p: &crate::ProfileLine, old: &Path) -> (bool, Vec<String>) {
+///
+/// What the session says on standard error goes into the log, escaped and
+/// up to a limit (the sandbox chooses how much), with a count on the
+/// terminal; when the session fails, its last lines are shown as well.
+fn fix_in_session(report: &mut Report, p: &crate::ProfileLine, old: &Path) -> (bool, Vec<String>) {
+    use std::io::BufRead;
     const SCRIPT: &str = include_str!("../../../guest/migrate-fix.sh");
+    /// More than the session needs to say about any workspace.
+    const MAX_SAID: usize = 16 * 1024 * 1024;
+    const MAX_LINE: u64 = 64 * 1024;
     let args: Vec<OsString> = vec![
         "/bin/bash".into(),
         "-c".into(),
@@ -462,31 +473,80 @@ fn fix_in_session(p: &crate::ProfileLine, old: &Path) -> (bool, Vec<String>) {
     let child = crate::session_command(p, &args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::piped())
         .spawn();
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("sv2: cannot run {}: {e}", crate::SUDO);
+            report.note(&format!("cannot run {}: {e}", crate::SUDO));
             return (false, Vec::new());
         }
     };
     // The sandbox writes this: as much as a list of repositories takes, and
-    // the rest is read and dropped, so that the session is not held up.
-    let mut text = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = (&mut stdout).take(64 * 1024).read_to_end(&mut text);
-        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+    // the rest is read and dropped, so that the session is not held up. Read
+    // beside standard error, so that neither fills while the other is read.
+    let stdout = child.stdout.take().map(|mut stdout| {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = (&mut stdout).take(64 * 1024).read_to_end(&mut text);
+            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+            text
+        })
+    });
+    let (mut lines, mut kept, mut dropped) = (0usize, 0usize, 0usize);
+    let mut last: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    if let Some(stderr) = child.stderr.take() {
+        let mut stderr = std::io::BufReader::new(stderr);
+        let mut line = Vec::new();
+        loop {
+            // A line longer than this is taken in pieces: the sandbox could
+            // send one without end.
+            line.clear();
+            match (&mut stderr).take(MAX_LINE).read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if kept + line.len() > MAX_SAID {
+                dropped += line.len();
+                continue;
+            }
+            kept += line.len();
+            lines += 1;
+            let line = report::escaped(line.strip_suffix(b"\n").unwrap_or(&line));
+            report.log(&format!("session: {line}"));
+            report.progress(|| {
+                format!(
+                    "fixing the repositories: {} from the session",
+                    count(lines, "line", "lines")
+                )
+            });
+            if last.len() == SHOWN {
+                last.pop_front();
+            }
+            last.push_back(line);
+        }
     }
+    let text = stdout.and_then(|t| t.join().ok()).unwrap_or_default();
     let status = match child.wait() {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("sv2: the session did not end cleanly: {e}");
+            report.note(&format!("the session did not end cleanly: {e}"));
             return (false, Vec::new());
         }
     };
+    report.erase();
+    if dropped > 0 {
+        report.log(&format!("session: ... and {dropped} more bytes, not kept"));
+    }
     if !status.success() {
+        let last: Vec<String> = last.into_iter().collect();
+        report.list("the session ended with:", &last, true);
         crate::explain_call_failure(status);
+    } else if lines > 0 {
+        report.say(&format!(
+            "the session said {}, which are in the log",
+            count(lines, "line", "lines")
+        ));
     }
     let mut repos: Vec<String> = String::from_utf8_lossy(&text)
         .lines()
@@ -498,36 +558,41 @@ fn fix_in_session(p: &crate::ProfileLine, old: &Path) -> (bool, Vec<String>) {
     (status.success(), repos)
 }
 
-/// Repair the whole workspace, and report what was skipped and what to do.
-fn repair_workspace(ws: &OwnedFd, ws_path: &Path, user: &str, uid: u32, profile: &str) -> bool {
-    let sandbox_uid = repair::uid_of(&sv2_common::account_name(user, profile));
-    let stats = match repair::repair_with_hand_back(
+/// Repair the whole workspace, and report what was skipped and what to do:
+/// each path in the log, and on the terminal how many for each reason.
+fn repair_workspace(
+    report: &mut Report,
+    ws: &OwnedFd,
+    ws_path: &Path,
+    user: &str,
+    uid: u32,
+    profile: &str,
+) -> bool {
+    let mut tick =
+        |n: u64| report.progress(|| format!("repairing access: {} entries looked at", grouped(n)));
+    let stats = repair::repair_with_hand_back(
         ws,
         ws_path,
         &[],
         (uid, user),
         profile,
-        sandbox_uid,
         repair::What::Everything,
-    ) {
+        &mut tick,
+    );
+    let stats = match stats {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("sv2: the moved files were not repaired: {e}");
+            report.note(&format!("the moved files were not repaired: {e}"));
             return false;
         }
     };
-    repair::report_skipped(&stats);
-    let mut hints: Vec<&str> = stats.skipped.iter().filter_map(|(_, w)| hint(w)).collect();
-    hints.dedup();
-    for h in hints {
-        eprintln!("sv2:   for those: {h}");
-    }
-    println!(
+    report.say(&format!(
         "repaired {}, already correct {}, skipped {}",
-        stats.repaired,
-        stats.unchanged,
-        stats.skipped.len()
-    );
+        grouped(stats.repaired),
+        grouped(stats.unchanged),
+        grouped(stats.skipped.len() as u64)
+    ));
+    repair::report_skipped(report, &stats, &hint);
     stats.skipped.is_empty()
 }
 
@@ -591,34 +656,49 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     let old = source
         .canonicalize()
         .map_err(|e| fail(format!("{}: {e}", source.display())))?;
-    match &v1 {
+
+    // Dropped, however the run ends, it says where the log is.
+    let mut report = Report::open(&home, &format!("migrate-{profile}")).map_err(fail)?;
+    if let Some(path) = report.path() {
+        eprintln!("sv2: the details of this run go to {}", path.display());
+    }
+    let ws_path = PathBuf::from(workspace_path(&user, profile));
+    report.log(&format!(
+        "sv2 migrate{}: from {} into the sv2 profile '{profile}' ({})",
+        if req.dry_run { " --dry-run" } else { "" },
+        old.display(),
+        ws_path.display()
+    ));
+    let report = &mut report;
+    let (v1, user) = (v1.as_ref(), user.as_str());
+    match v1 {
         Some(v1) => {
-            let account = v1_account(&user, v1);
+            let account = v1_account(user, v1);
             if let Some(v1_uid) = repair::uid_of(&account) {
-                if has_processes(v1_uid).map_err(fail)? {
+                if has_processes(v1_uid).map_err(|e| report.fail(&e))? {
                     if req.dry_run {
-                        eprintln!(
-                            "sv2: processes of the sandvault 1 account {account} are running; sv2 migrate will ask to stop them"
-                        );
+                        report.note(&format!(
+                            "processes of the sandvault 1 account {account} are running; sv2 migrate will ask to stop them"
+                        ));
                     } else {
                         stop_v1(&account, v1_uid, uid)?;
+                        report.log(&format!("stopped the processes of {account}"));
                     }
                 }
             }
         }
-        None => eprintln!(
-            "sv2: {} is not named like a sandvault 1 workspace (sv-{user} or sv-{user}-PROFILE), so nothing checks that its sandbox is stopped",
-            source.display()
-        ),
+        None => report.note(&format!(
+            "{} is not named like a sandvault 1 workspace (sv-{user} or sv-{user}-PROFILE), so nothing checks that its sandbox is stopped",
+            old.display()
+        )),
     }
 
     let profiles = crate::list_profiles()?;
     let existing = profiles.iter().find(|p| p.name == profile);
-    let ws_path = PathBuf::from(workspace_path(&user, profile));
     if existing.is_none() && req.dry_run {
-        println!("would create the sv2 profile '{profile}'");
+        report.say(&format!("would create the sv2 profile '{profile}'"));
     } else if existing.is_none() {
-        eprintln!("sv2: creating the sv2 profile '{profile}'");
+        report.note(&format!("creating the sv2 profile '{profile}'"));
         crate::call("profile-add", &[profile])?;
         repair::after_profile_add(profile);
     }
@@ -626,9 +706,9 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         let p = crate::list_profiles()?
             .into_iter()
             .find(|p| p.name == profile)
-            .ok_or_else(|| fail("the helper did not list the profile it just created".into()))?;
+            .ok_or_else(|| report.fail("the helper did not list the profile it just created"))?;
         if p.state != "active" {
-            return Err(fail(format!(
+            return Err(report.fail(&format!(
                 "profile '{profile}' is {}; finish with: sv2 profile {} {profile}",
                 p.state,
                 if p.state == "removing" {
@@ -643,29 +723,48 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         None
     };
     let ws = match &p {
-        Some(_) => Some(repair::open_workspace(&user, uid, profile).map_err(fail)?),
+        Some(_) => Some(repair::open_workspace(user, uid, profile).map_err(|e| report.fail(&e))?),
         None => None,
     };
 
-    let entries = plan(src.as_raw_fd(), ws.as_ref().map(AsRawFd::as_raw_fd)).map_err(fail)?;
+    let entries =
+        plan(src.as_raw_fd(), ws.as_ref().map(AsRawFd::as_raw_fd)).map_err(|e| report.fail(&e))?;
     let (src_shown, ws_shown) = (old.display(), ws_path.display());
-    let verb = if req.dry_run { "would move" } else { "moving" };
     let mut moves = Vec::new();
+    let (mut exists, mut left) = (Vec::new(), Vec::new());
     for (name, f) in &entries {
         match f {
-            Fate::Move => {
-                println!("{verb} {}", shown(name));
-                moves.push(name);
-            }
-            Fate::Exists => println!(
-                "skipped {}: {ws_shown} already has an entry of that name; nothing is replaced",
-                shown(name)
-            ),
-            Fate::LeftBehind(why) => {
-                println!("left in {src_shown}: {} ({why})", shown(name))
-            }
+            Fate::Move => moves.push(name),
+            Fate::Exists => exists.push(shown(name)),
+            Fate::LeftBehind(why) => left.push(format!("{} ({why})", shown(name))),
         }
     }
+    let names: Vec<String> = moves.iter().map(|n| shown(n)).collect();
+    report.list(
+        &format!(
+            "{} {} from {src_shown} into {ws_shown}:",
+            if req.dry_run { "would move" } else { "moving" },
+            count(moves.len(), "entry", "entries")
+        ),
+        &names,
+        false,
+    );
+    report.list(
+        &format!(
+            "skipped {}: {ws_shown} already has an entry of that name; nothing is replaced:",
+            count(exists.len(), "entry", "entries")
+        ),
+        &exists,
+        false,
+    );
+    report.list(
+        &format!(
+            "left in {src_shown}: {}",
+            count(left.len(), "entry", "entries")
+        ),
+        &left,
+        false,
+    );
     let marker = home.join(STATE).join(profile);
 
     // Before anything moves: every directory that would move is the host
@@ -674,25 +773,26 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         .iter()
         .map(|n| old.join(OsStr::from_bytes(n.to_bytes())))
         .collect();
-    if let Some(dir) = foreign_directory(&move_paths, uid).map_err(fail)? {
-        let account = v1
-            .as_ref()
-            .map_or_else(|| "sandvault-USER".to_string(), |v1| v1_account(&user, v1));
+    report.progress(|| "checking who owns the directories to move".to_string());
+    let foreign = foreign_directory(&move_paths, uid).map_err(|e| report.fail(&e))?;
+    report.erase();
+    if let Some(dir) = foreign {
+        let account = v1.map_or_else(|| "sandvault-USER".to_string(), |v1| v1_account(user, v1));
         let msg = format!(
             "{dir:?} belongs to another account, and so may other directories: sandvault 1's sandbox made them. sv --fix-permissions from before this release leaves directories alone. Make them yours, with sandvault 1's sandbox stopped: sudo find {} -type d -user {account} -exec /usr/sbin/chown -h {user} {{}} + ; then run this again. {}",
             old.display(),
             Obelus("stubborn burrow")
         );
         if !req.dry_run {
-            return Err(fail(msg));
+            return Err(report.fail(&msg));
         }
-        eprintln!("sv2: {msg}");
+        report.note(&msg);
     }
 
     let mut ok = true;
     if req.dry_run {
         if moves.is_empty() {
-            println!("nothing to move");
+            report.say("nothing to move");
         }
     } else if let (Some(p), Some(ws)) = (&p, &ws) {
         if !moves.is_empty() {
@@ -702,74 +802,88 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
                 std::fs::create_dir_all(home.join(STATE))?;
                 std::fs::write(&marker, format!("{}\n", old.display()))
             };
-            write().map_err(|e| fail(format!("cannot write {}: {e}", marker.display())))?;
+            write().map_err(|e| report.fail(&format!("cannot write {}: {e}", marker.display())))?;
         }
         let (mut moved, attempted) = (0, moves.len());
-        for name in moves {
+        let (mut appeared, mut failed) = (Vec::new(), Vec::new());
+        for (i, name) in moves.into_iter().enumerate() {
+            report.progress(|| format!("moving {} of {attempted}", i + 1));
             match rename_excl(src.as_raw_fd(), ws.as_raw_fd(), name) {
-                Ok(()) => moved += 1,
-                Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
-                    println!(
-                        "skipped {}: it appeared in {ws_shown} meanwhile",
-                        shown(name)
-                    );
+                Ok(()) => {
+                    moved += 1;
+                    report.log(&format!("moved {}", shown(name)));
                 }
-                Err(e) => {
-                    eprintln!(
-                        "sv2: could not move {}: {e}. {}",
-                        shown(name),
-                        Obelus("reluctant porter")
-                    );
-                    ok = false;
-                }
+                Err(e) if e.raw_os_error() == Some(libc::EEXIST) => appeared.push(shown(name)),
+                Err(e) => failed.push(format!("{}: {e}", shown(name))),
             }
         }
+        report.erase();
         if attempted > 0 {
-            println!(
-                "moved {moved} {} from {src_shown} into {ws_shown}",
-                if moved == 1 { "entry" } else { "entries" }
+            report.say(&format!(
+                "moved {} from {src_shown} into {ws_shown}",
+                count(moved, "entry", "entries")
+            ));
+        }
+        report.list(
+            &format!(
+                "skipped {}: it appeared in {ws_shown} meanwhile",
+                count(appeared.len(), "entry", "entries")
+            ),
+            &appeared,
+            false,
+        );
+        if !failed.is_empty() {
+            report.list(
+                &format!(
+                    "could not move {}. {}",
+                    count(failed.len(), "entry", "entries"),
+                    Obelus("reluctant porter")
+                ),
+                &failed,
+                true,
             );
+            ok = false;
         }
         if marker.exists() {
-            println!("repairing access to the files in {ws_shown}");
-            ok &= repair_workspace(ws, &ws_path, &user, uid, profile);
-            println!(
+            report.say(&format!("repairing access to the files in {ws_shown}"));
+            ok &= repair_workspace(report, ws, &ws_path, user, uid, profile);
+            report.say(&format!(
                 "fixing worktrees and sandvault 1 deploy-key settings, in a session of '{profile}'"
-            );
-            let (fixed, repos) = fix_in_session(p, &old);
+            ));
+            let (fixed, repos) = fix_in_session(report, p, &old);
             if !repos.is_empty() {
-                println!(
-                    "These repositories used a sandvault 1 deploy key, which was not moved (this list comes from the sandbox):"
+                report.say(
+                    "These repositories used a sandvault 1 deploy key, which was not moved (this list comes from the sandbox):",
                 );
                 for r in &repos {
-                    println!("    sv2 deploy-key --profile {profile} {r}");
+                    report.say(&format!("    sv2 deploy-key --profile {profile} {r}"));
                 }
-                println!(
-                    "Check each against what you expect before running it; add --write for a key that may push."
+                report.say(
+                    "Check each against what you expect before running it; add --write for a key that may push.",
                 );
             }
             if fixed {
                 if let Err(e) = std::fs::remove_file(&marker) {
-                    eprintln!("sv2: cannot remove {}: {e}", marker.display());
+                    report.note(&format!("cannot remove {}: {e}", marker.display()));
                 }
             } else {
-                eprintln!(
-                    "sv2: the session that fixes the repositories did not finish; run this command again to finish it"
+                report.note(
+                    "the session that fixes the repositories did not finish; run this command again to finish it",
                 );
                 ok = false;
             }
         } else {
-            println!("nothing to move");
+            report.say("nothing to move");
         }
     }
 
     let overlay_home = home.join(crate::home::SOURCE);
-    ok &= overlay::from_v1(&src, &old, &overlay_home, v1.as_ref(), req.dry_run);
-    if let (false, Some(v1)) = (req.dry_run, &v1) {
-        println!(
+    ok &= overlay::from_v1(report, &src, &old, &overlay_home, v1, req.dry_run);
+    if let (false, Some(v1)) = (req.dry_run, v1) {
+        report.say(&format!(
             "Not carried over: agent logins (log in again in a session), sandvault 1 deploy keys, and the sandvault 1 sandbox home (/Users/{}). See \"Moving from sv\" in README-SV2.md.",
-            v1_account(&user, v1)
-        );
+            v1_account(user, v1)
+        ));
     }
     Ok(ok)
 }
@@ -992,6 +1106,7 @@ mod overlay {
     /// sandvault 1 workspace at `old`). `v1` is its sandvault 1 profile.
     /// Returns whether nothing failed.
     pub fn from_v1(
+        report: &mut Report,
         src: &OwnedFd,
         old: &Path,
         overlay: &Path,
@@ -1004,7 +1119,7 @@ mod overlay {
             Ok(fd) => fd,
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return true,
             Err(e) => {
-                println!("{}/user was not looked at: {e}", old.display());
+                report.say(&format!("{}/user was not looked at: {e}", old.display()));
                 return true;
             }
         };
@@ -1012,65 +1127,86 @@ mod overlay {
         let copy = default && !dry_run;
         if copy {
             if let Err(e) = std::fs::create_dir_all(overlay) {
-                eprintln!("sv2: cannot create {}: {e}", overlay.display());
+                report.note(&format!("cannot create {}: {e}", overlay.display()));
                 return false;
             }
         }
         let mut out = Outcome::default();
         walk(fd.as_raw_fd(), overlay, Path::new(""), 0, copy, &mut out);
         let user_dir = old.join("user");
-        let list = |title: &str, items: &[(PathBuf, String)]| {
-            if !items.is_empty() {
-                println!("{title}");
-                for (p, why) in items {
-                    println!("    {p:?}: {why}");
-                }
-            }
+        let why = |items: &[(PathBuf, String)]| -> Vec<String> {
+            items
+                .iter()
+                .map(|(p, why)| format!("{p:?}: {why}"))
+                .collect()
         };
         if default {
-            let verb = if dry_run { "would copy" } else { "copied" };
-            println!(
-                "{verb} {} files from {} into {shown_overlay}{}",
-                out.new.len(),
+            let new: Vec<String> = out.new.iter().map(|p| format!("{p:?}")).collect();
+            let title = format!(
+                "{} {} from {} into {shown_overlay}{}",
+                if dry_run { "would copy" } else { "copied" },
+                count(out.new.len(), "file", "files"),
                 user_dir.display(),
                 if out.same > 0 {
-                    format!(" ({} already there)", out.same)
+                    format!(" ({} already there)", grouped(out.same))
                 } else {
                     String::new()
-                }
+                },
             );
-            for p in &out.new {
-                println!("    {p:?}");
+            if new.is_empty() {
+                report.say(&title);
             }
+            report.list(&format!("{title}:"), &new, false);
             if !out.new.is_empty() {
-                println!(
-                    "sandvault 1's sandbox could write {}: look over what {} before your next sv2 session, which copies {shown_overlay} into the sandbox home of every profile.",
+                report.say(&format!(
+                    "sandvault 1's sandbox could write {}: look over what {} (each file is listed in the log) before your next sv2 session, which copies {shown_overlay} into the sandbox home of every profile.",
                     user_dir.display(),
                     if dry_run { "would be copied" } else { "was copied" }
-                );
+                ));
             }
-            list(
-                &format!("not copied, because {shown_overlay} has its own:"),
-                &out.conflicts,
+            report.list(
+                &format!(
+                    "not copied, because {shown_overlay} has its own: {}",
+                    count(out.conflicts.len(), "file", "files")
+                ),
+                &why(&out.conflicts),
+                false,
             );
         } else {
-            println!(
+            let mut differs: Vec<String> = out
+                .new
+                .iter()
+                .map(|p| format!("{p:?}: only in {}", user_dir.display()))
+                .collect();
+            differs.extend(why(&out.conflicts));
+            let title = format!(
                 "{} was not copied: only sandvault 1's default profile's is, and sv2 has one {shown_overlay} for every profile. How it differs:",
                 user_dir.display()
             );
-            for p in &out.new {
-                println!("    {p:?}: only in {}", user_dir.display());
+            if differs.is_empty() {
+                report.say(&format!("{title} not at all: every file is the same"));
             }
-            list("", &out.conflicts);
-            if out.new.is_empty() && out.conflicts.is_empty() {
-                println!("    nothing: every file is the same");
-            }
+            report.list(&title, &differs, false);
         }
-        list("left out:", &out.skipped);
+        report.list(
+            &format!("left out: {}", count(out.skipped.len(), "entry", "entries")),
+            &why(&out.skipped),
+            false,
+        );
         if !out.failed.is_empty() {
-            for (p, e) in &out.failed {
-                eprintln!("sv2: {}/{}: {e}", user_dir.display(), p.display());
-            }
+            let failed: Vec<String> = out
+                .failed
+                .iter()
+                .map(|(p, e)| format!("{}/{}: {e}", user_dir.display(), p.display()))
+                .collect();
+            report.list(
+                &format!(
+                    "{} could not be read or written:",
+                    count(failed.len(), "entry", "entries")
+                ),
+                &failed,
+                true,
+            );
             return false;
         }
         true
