@@ -1,0 +1,103 @@
+;; core: processes, signals, terminals, shared memory, user names
+;;
+;; Also sysctl reads, scheduling priority, and the names of groups.
+
+;; Starting programs. Probe "fork and exec, pipes".
+(allow process*)
+
+;; /bin/ps is setuid root and does not run under a sandbox: probe "ps shows
+;; this process" fails with "Operation not permitted". It runs without one;
+;; it shows what any user of this Mac can see.
+(allow process-exec
+    (literal "/bin/ps")
+    (with no-sandbox))
+
+;; kill and the shell's job control. Probe "signals to own processes": kill
+;; fails with "Operation not permitted". Whom a signal may go to is the
+;; kernel's ordinary rule: processes of the same user.
+(allow signal)
+
+;; Scheduling priority: nice, renice, and zsh, which lowers the priority of
+;; every background job and says "nice(5) failed" at each one when it may
+;; not. Probe "lower own priority". Whose priority, and that it only goes
+;; down, is the kernel's ordinary rule.
+(allow system-sched)
+
+;; Reading kernel state: the number of processors, the page size, the OS
+;; version. Probe "sysctl reads"; and without it nothing runs at all (every
+;; program fails in sysconf).
+(allow sysctl-read)
+
+;; POSIX shared memory and semaphores. Probe "shared memory and semaphores
+;; (python)": multiprocessing's Lock and Queue fail to be created.
+(allow ipc-posix-shm*)
+(allow ipc-posix-sem*)
+
+;; Terminals: tmux, script, an editor's terminal, an agent's shell tool.
+;; Probes "open a pty" and "tmux server" (forkpty fails without it).
+(allow pseudo-tty)
+;; ioctl on the terminals, and on no other device: their modes (raw mode),
+;; their window size, the foreground process group. The session's own
+;; terminal and the ones it makes are /dev/ttysNNN, probe "terminal: raw
+;; mode and window size (pty)"; /dev/tty, the controlling terminal under
+;; another name, probe "write to the controlling terminal (/dev/tty)", which
+;; turns echo off and on as ssh does for a password (reading the modes alone
+;; needs no rule; changing them does, measured 2026-11-29); /dev/ptmx, where
+;; a pty is made (grantpt, unlockpt, ptsname), probe "open a pty". The
+;; pattern is ttys and a digit, which leaves out /dev/tty.debug-console and
+;; /dev/tty.Bluetooth-Incoming-Port.
+(allow file-ioctl
+    (literal "/dev/tty")
+    (literal "/dev/ptmx")
+    (regex #"^/dev/ttys[0-9]"))
+
+;; /dev: only the devices named here, whatever the permissions of the
+;; others. /dev/console and the debug consoles are open to every user for
+;; writing; probe "console devices refused for writing" checks that they
+;; stay closed. /dev/null: probe "/dev/null, /dev/urandom, /dev/tty
+;; names"; without it nothing can discard output. /dev/fd/N, which reopens
+;; a file the process already has: probe "/dev/stdout, /dev/stderr,
+;; /dev/fd". /dev/stdout and /dev/stderr are links to fd/1 and fd/2, and the
+;; rule is checked against where a link leads, so no probe fails without
+;; their entries (measured 2026-11-29 by tests/dev-rule-checks); they are
+;; named anyway, by choice, so that a program that writes to them by name
+;; does not depend on how the sandbox follows links. The terminals,
+;; as for ioctl above: /dev/ttysNNN and /dev/ptmx, probe "open a pty";
+;; /dev/tty, probe "write to the controlling terminal (/dev/tty)".
+(allow file-write*
+    (literal "/dev/null")
+    (literal "/dev/stdout")
+    (literal "/dev/stderr")
+    (subpath "/dev/fd")
+    (literal "/dev/tty")
+    (literal "/dev/ptmx")
+    (regex #"^/dev/ttys[0-9]"))
+
+;; Mach services: only the ones a session needs, here and in the other
+;; built-in policies. Sessions run in the sandvault user's own launchd domain
+;; (user/<uid>), which sv2-helper enters with "launchctl asuser". So a
+;; per-user agent name allowed here reaches the sandvault user's own agent,
+;; not the host user's; launchctl manageruid in a session prints the
+;; sandvault uid.
+;;
+;; Each name was measured by removing it and running the probes. Removed on
+;; 2026-11-26 because no probe failed without them: com.apple.cfprefsd
+;; (defaults falls back to the file), com.apple.ocspd, com.apple.dnssd,
+;; com.apple.mDNSResponder, com.apple.networkd and
+;; com.apple.SystemConfiguration (names resolve and connections are made
+;; without them).
+(allow mach-lookup
+  ;; opendirectoryd's libinfo, which carries user and group names. Probes
+  ;; "id shows names" (id prints a number) and "ssh-keygen" ("No user exists
+  ;; for uid").
+  ;; This one name, not the com.apple.system. prefix: the prefix also
+  ;; admits com.apple.system.opendirectoryd.api, which dscl talks to, and
+  ;; through it a session could test the password of any account of this
+  ;; Mac (dscl . -authonly) and read its record. Probes "check a password
+  ;; (dscl)" and "read an account's record (dscl)".
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  ;; opendirectoryd's membership service, which answers whether a user is
+  ;; in a group; it checks no password. Probe "defaults write and read":
+  ;; without it defaults write reports nothing and writes nothing, and the
+  ;; read says "The domain/default pair ... does not exist".
+  (global-name "com.apple.system.opendirectoryd.membership"))

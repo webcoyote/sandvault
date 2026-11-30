@@ -1,0 +1,21 @@
+;; chrome: Google Chrome, for "sv2 --chrome"
+
+;; Google Chrome itself, started headless with a debugging port, which is
+;; what "sv2 --chrome" does: the same rendezvous as Chromium's (see the
+;; chromium policy) under its own bundle id, and LaunchServices, which it
+;; checks in with at startup. Probe "Google Chrome with a debugging port
+;; loads a page": without the first it stops at bootstrap_check_in;
+;; without the second it aborts and says nothing. LaunchServices starts
+;; nothing for a session: probe "open an application" still fails with it.
+;;
+;; What no rule here changes (measured in a session on 2026-11-27, also
+;; with (allow default) added): Chrome opens real windows even when
+;; headless, and crashes when one closes, because a sandbox account is not
+;; logged in at the screen and has no window server. Closing a tab of the
+;; first window is fine; closing the last page of a browser context, or
+;; having Playwright launch Chrome itself, ends the browser. See "Full
+;; Chrome" in docs/SANDVAULT2.md.
+(allow mach-lookup mach-register
+  (global-name-prefix "com.google.Chrome.MachPortRendezvousServer."))
+(allow mach-lookup
+  (global-name "com.apple.coreservices.launchservicesd"))

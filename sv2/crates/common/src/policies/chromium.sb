@@ -1,0 +1,16 @@
+;; chromium: Playwright's headless Chromium
+
+;; Chromium run headless, as Playwright runs it: its "headless shell" build,
+;; started with --no-sandbox. (The browser's own sandbox cannot be set up
+;; inside this one, "sandbox initialization failed", and this one is what
+;; confines it.) Probe "Playwright's headless Chromium loads a page".
+;;
+;; The browser process and its children (renderer, GPU, utility) find each
+;; other through a Mach service the browser registers under its bundle id
+;; and process ID. Without the registration, which default deny refuses
+;; like any other, the browser stops at "bootstrap_check_in
+;; org.chromium.Chromium.MachPortRendezvousServer.N: Permission denied
+;; (1100)"; without the lookup its children cannot reach it. The names are
+;; made up per launch and carry no authority of the host user.
+(allow mach-lookup mach-register
+  (global-name-prefix "org.chromium.Chromium.MachPortRendezvousServer."))

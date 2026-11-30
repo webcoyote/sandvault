@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod policy;
+
 /// The application version: what `sv2 --version` prints and a release is
 /// named by. It does not decide whether an installed machine is up to date;
 /// the artifact versions below do.
@@ -32,13 +34,14 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The helper itself: bump on any change to its code that an installed
 /// machine must get (a fix, a new check, a new verb or argument). Nothing
 /// can detect a forgotten bump here.
-pub const HELPER_VERSION: u32 = 14;
+pub const HELPER_VERSION: u32 = 15;
 /// `/etc/sudoers.d/sandvault2`.
 pub const SUDOERS_VERSION: u32 = 2;
 /// The sshd drop-in that refuses sandbox accounts.
 pub const SSHD_DROPIN_VERSION: u32 = 1;
-/// The rendered `sandbox-exec` profile: `base.sb` and how it is filled in.
-pub const SANDBOX_PROFILE_VERSION: u32 = 17;
+/// The rendered `sandbox-exec` profile: the built-in policies, the fixed
+/// parts around a policy (sv2_common::policy), and how it is filled in.
+pub const SANDBOX_PROFILE_VERSION: u32 = 18;
 
 /// The key of the comment line each file carries: `<key>: <number>`.
 pub const SUDOERS_STAMP: &str = "sv2-sudoers-version";
@@ -296,7 +299,8 @@ pub fn home_path(account: &str) -> String {
 // ---------------------------------------------------------------------------
 // This Mac's SSH ports
 //
-// A sandbox profile closes this Mac's SSH port to a session (see base.sb).
+// A sandbox profile closes this Mac's SSH port to a session (see
+// policies/last.sb).
 // Port 22 always; and whatever else this Mac says its sshd listens on. Two
 // places say: /etc/services, where launchd looks up the `ssh` service whose
 // socket it hands to sshd, and sshd's own configuration, which counts for an
@@ -313,6 +317,13 @@ pub const SANDBOX_PROFILES_DIR: &str = "/Library/Application Support/sandvault2/
 
 pub fn sandbox_profile_file(host_user: &str, profile: &str) -> String {
     format!("{SANDBOX_PROFILES_DIR}/{host_user}/{profile}.sb")
+}
+
+/// Beside it, the policy it was rendered from, as `sv2` sent it
+/// (`policy::Kept`). Root's, and readable by everyone: `sv2` compares it
+/// with the user's file.
+pub fn kept_policy_file(host_user: &str, profile: &str) -> String {
+    format!("{SANDBOX_PROFILES_DIR}/{host_user}/{profile}.policy")
 }
 
 pub const DEFAULT_SSH_PORT: u16 = 22;
@@ -788,7 +799,7 @@ mod tests {
     #[test]
     fn install_version_is_one_plain_word() {
         let v = install_version();
-        assert_eq!(v, "helper=14,sudoers=2,sshd=1,profile=17");
+        assert_eq!(v, "helper=15,sudoers=2,sshd=1,profile=18");
         assert!(v
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'=' || b == b','));

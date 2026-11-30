@@ -1,0 +1,15 @@
+;; default: what every profile uses unless another policy is set
+;;
+;; A list of includes, so that it follows the components at every upgrade.
+;; read-all comes before workspace: the second cuts the session's
+;; own places out of the first's deny on /Users.
+(include "core")
+(include "read-all")
+(include "workspace")
+(include "network")
+(include "tls")
+(include "keychain")
+(include "file-watching")
+(include "chromium")
+(include "chrome")
+(include "ios-simulator")

@@ -1,8 +1,11 @@
 # Sandvault 2 policies
 
-Status: decided on 2026-11-27; nothing here is built. The work, and what is
-still to be decided or measured, is tracked in the backlog: TASK-0005 and its
-subtasks.
+Status: decided on 2026-11-27. Built on 2026-11-30, profile version 18 and
+helper version 15: the format, the built-in policies but `read-system`,
+`strict` and `offline`, rendering from a policy, `profile add --policy`,
+`profile set`, and the `sv2 policy` commands with `new` writing a template
+(no wizard yet). What is still to be decided or measured is tracked in the
+backlog: TASK-0005 and its subtasks.
 This answers open item 8 of `docs/SANDVAULT2.md`, which is the design this
 one belongs to: the trust model, the helper and the rule that root never
 opens a host-owned file are described there. Section references such as §1
@@ -19,7 +22,11 @@ with sv2, or write their own.
 
 - A **rule** is one `allow` or `deny`.
 - A **policy** is a named, ordered list of rules and of includes of other
-  policies, and nothing else.
+  policies and components, and nothing else. A profile can have one.
+- A **component** is a built-in piece of a policy, such as `core` or
+  `network`. A policy includes it; it is not a policy alone (`core` without
+  a component that reads files starts no program), so a profile cannot be
+  given one (decided with Pat, 2026-11-30).
 - A **profile** is a sandvault profile only: the account, its home and its
   workspace. A profile has one policy. The file `sandbox-exec` reads is the
   profile's rendered policy.
@@ -62,15 +69,18 @@ A file holds three forms, with `;` comments:
 
 The filters are `literal`, `subpath`, `prefix`, `global-name`,
 `global-name-prefix`, `remote` and `local`. A path may start with `$HOME` or
-`$WORKSPACE`, which the helper fills in as it fills in `base.sb` today.
+`$WORKSPACE`, which the helper fills in for the profile.
 
 The helper refuses everything else:
 
 - `define`, `if`, `import` and `regex`;
 - a modifier such as `with no-sandbox`;
 - the operation `default`;
-- a path that is not absolute;
-- a string with a quote, a backslash or a control character in it.
+- a path that is not absolute, or that has a `.` or `..` component (it
+  never matches a path the sandbox checks, so it is a mistake);
+- a string with a quote, a backslash or a control character in it;
+- an `allow` of an operation narrower than one the last denies name (see
+  "Operations narrower than the last denies").
 
 ### Why not the whole `sandbox-exec` language
 
@@ -137,11 +147,33 @@ matching rule wins.
 - this Mac's SSH ports;
 - `/Library/Keychains`, but for `System.keychain`;
 - raw disks and `bpf`;
-- the four Mach names `base.sb` keeps denied (DiskArbitration, the two
+- the four Mach names that were always denied (DiskArbitration, the two
   NetAuth agents, `appleeventsd`).
 
 A rule of the user's that allows `/Library` whole therefore does not open
 the keychains.
+
+### Operations narrower than the last denies
+
+"The last matching rule wins" holds only between rules that name the same
+operation. Measured (TASK-0005, 2026-11-27): after `(allow file-read-data
+(subpath "/Library"))`, a later `(deny file-read* (subpath
+"/Library/Keychains"))` does not stop a keychain being read; the narrower
+operation wins whatever the order, an allow or a deny. So a policy could
+undo a last deny by naming an operation under the one it names.
+
+**Decided (2026-11-30, with Pat):** the format refuses it. An `allow` may
+not name an operation narrower than one of `file-read*`, `file-write*`,
+`mach-lookup` and `network-outbound`, the operations the last part denies
+(`sv2_common::policy::LAST_DENY_OPERATIONS`; a unit test checks that list
+against the last part). `file-read-data`, `file-write-create` and the like
+are refused with the wider name to write instead. A `deny` may name them.
+The other way, writing each last deny once more for every operation under
+it, was not chosen: the list of operations under a wildcard is not
+published, and one missed would be a way through.
+
+Not measured: whether an operation without the prefix, such as
+`file-test-existence`, falls under `file-read*`.
 
 `/Users` and `/Volumes` are not in this part. Opening a directory of the
 host user's to a sandbox is what a policy is for, and the account's file
@@ -150,37 +182,56 @@ permissions still apply to it.
 ## Order
 
 An include is replaced by the rules it names, where it stands, and the last
-matching rule wins. `(deny network*)` after `(include "default")` closes the
-network; before it, it does nothing.
+matching rule of the same operation wins. `(deny file-write* (subpath
+"$WORKSPACE/vendor"))` after `(include "default")` makes that directory
+read-only; before it, it does nothing.
 
-## Built-in policies
+Between rules of different operations the narrower one wins, whatever the
+order (see above). So `(deny network*)` after `(include "default")` does not
+close the network: `network` allows `network-outbound`, which is narrower.
+Leave the `network` policy out instead, or deny the same operations it
+allows.
 
-`base.sb` is cut into small policies. Each allow still names the probe in
-`tests/profile-probes.sh` that fails without it (§3).
+## Built-in policies and components
 
-| Policy | What it allows |
+The `base.sb` of profile version 17 is cut into components, in
+`sv2/crates/common/src/policies/`. Each allow still names the probe in
+`tests/profile-probes.sh` that fails without it (§3); a unit test checks
+that every allow in them names one that exists, and another that `default`
+renders the rules `base.sb` did (`testdata/base-17.sb`).
+
+| Component | What it allows |
 |---|---|
 | `core` | processes, signals, terminals, `sysctl` reads, shared memory, priority |
-| `home-and-workspace` | reading and writing the sandbox home, the workspace and the temporary directories |
+| `workspace` | reading and writing the sandbox home, the workspace, the temporary directories, and Unix sockets in them |
 | `read-all` | reading files as today: everything but `/Users` and `/Volumes` |
-| `read-system` | the narrower reading; not yet defined |
+| `read-system` | the narrower reading; not yet defined (TASK-0005.06) |
 | `network` | the network |
-| `tls` | the trust services curl, git, python and Go programs verify through |
+| `tls` | TLS certificate checks for curl, git, python and Go |
 | `keychain` | the sandbox account's own keychains |
 | `file-watching` | FSEvents |
 | `chromium` | Playwright's headless Chromium |
 | `chrome` | Google Chrome, for `sv2 --chrome` |
 | `ios-simulator` | CoreSimulator, for `sv2 --ios` |
 
-The ones a user picks are lists of includes:
+The built-in policies are lists of includes of components:
 
 | Policy | What it is |
 |---|---|
-| `default` | renders the rules of today |
-| `offline` | `default` without the network |
-| `strict` | `default` with `read-system` in place of `read-all` |
+| `default` | renders the rules of profile version 17 |
+| `offline` | `default` without the network (not built: TASK-0005.06) |
+| `strict` | `default` with `read-system` in place of `read-all` (not built) |
 
 Three, because each is run through the probes with its own expectations.
+
+**Decided (2026-11-30, with Pat): `default` stays as wide as it is.** It
+keeps `read-all`, and `strict` is the narrower one a user chooses. Most
+users of a sandbox expect to read more than the system's files (for
+example `/opt/homebrew`), and every profile is on `default`: a narrower
+`default` would break, for everyone at once, whatever the probes missed.
+
+The order of the includes in `default` matters: `workspace` comes
+after `read-all`, whose deny on `/Users` its reads cut a piece out of.
 
 The names are an interface. A stored policy that includes a name the helper
 no longer has does not render, and its profile does not start until a
@@ -197,10 +248,18 @@ policy is set again.
 4. `sv2` sends the text and the policy's name on stdin of a new helper
    verb. No path is passed, and root opens no host-owned file.
 5. The helper parses the text and refuses what it does not recognise.
-6. The helper keeps the text as sent in a root-owned file beside the
-   rendered one, renders, load-tests, and renames into place as it does
-   now. The load test runs as an account without privileges and with a
-   time limit, no longer as root.
+6. The helper renders, load-tests, and renames into place as it did
+   before, then keeps the text as sent in a root-owned file beside the
+   rendered one (`<profile>.policy`, mode 444). The load test runs as
+   `nobody`, with a time limit of ten seconds, no longer as root.
+
+The rendered file names the policy and a fingerprint of the kept text
+(`;; sv2-policy: NAME FINGERPRINT`). Before a session the helper compares
+them, so an interrupted `profile set` (which writes the rendered file
+first) leaves a profile that does not start until the same command is run
+again. A kept policy that includes a name the helper does not have does not
+render: `install` removes that profile's file and goes on with the others,
+and `launch` refuses with `sv2 profile set NAME --policy default`.
 
 At `install` the helper renders every profile again from what it kept, so a
 profile on `default` gets the new `default`. A profile from before policies
@@ -229,7 +288,7 @@ form that reads a file when a session starts.
 sv2 profile add NAME [--policy POLICY]  set the profile's policy at creation
 sv2 profile set NAME --policy POLICY    change it later
 sv2 profile list                        also shows each profile's policy
-sv2 policy list                         built-in and yours, and which profiles use each
+sv2 policy list                         built-in and yours
 sv2 policy show NAME [--expanded]       the text, or what the helper would render
 sv2 policy new NAME [--from POLICY]     the wizard: asks, then writes an ordinary file
 sv2 policy edit NAME                    edit a copy, check it, then replace the file
@@ -247,12 +306,22 @@ sv2 policy remove NAME                  yours only; refuses while in use
   Removing one in use would leave a profile on a kept copy with no file to
   edit; renaming one would need a helper call for each profile, which would
   also apply edits not yet applied.
+- **Components are apart from policies.** `policy list` shows the
+  policies, then the components.
+  `profile add` and `profile set` refuse a component, and so does the
+  helper; `policy check` and `policy new --from` refuse one too, and
+  `policy show` shows one. `edit`, `rename` and `remove` refuse a component
+  as they refuse a built-in policy.
 - **`policy edit` works as `visudo` does.** The editor gets a copy, the
   copy is checked, and only a copy that passes replaces the file. It
   changes no profile, and prints the `profile set` command for each profile
   that has the policy. On a built-in policy it is refused, with `sv2 policy
   new NAME --from BUILTIN` as the way.
 - **`policy new --from` writes a list of includes,** not of rules, so the
-  small policies in it still follow the helper.
+  components in it still follow the helper.
 - **`sv2 p` is ambiguous already** (`profile`, `pi`); `policy` adds a
   third.
+- **The user's policies directory is refused** when a sandbox could change
+  it, as the agents' is: a sandbox that could write a policy would choose
+  its own rules. `SV2_POLICIES_DIR` puts it elsewhere, for the integration
+  suite.

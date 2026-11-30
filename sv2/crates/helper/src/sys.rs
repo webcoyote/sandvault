@@ -172,8 +172,43 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    run_command_timed(cmd, program, limit, notice_after, notice)
+}
+
+/// `run_timed`, as the account `uid`:`gid` and with no supplementary
+/// groups, and with nothing to say while it waits.
+pub fn run_timed_as<I, S>(
+    program: &str,
+    args: I,
+    uid: u32,
+    gid: u32,
+    limit: Duration,
+) -> Res<Option<Output>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    use std::os::unix::process::CommandExt;
+    if uid == 0 || gid == 0 {
+        return Err(format!("{program} must not run as root here"));
+    }
+    let mut cmd = Command::new(program);
+    // With a UID set and no groups given, std clears the supplementary
+    // groups before it sets the GID and UID.
+    cmd.args(args).uid(uid).gid(gid);
+    run_command_timed(cmd, program, limit, limit, &|| {})
+}
+
+fn run_command_timed(
+    mut cmd: Command,
+    program: &str,
+    limit: Duration,
+    notice_after: Duration,
+    notice: &dyn Fn(),
+) -> Res<Option<Output>> {
+    let mut child = cmd
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::null())

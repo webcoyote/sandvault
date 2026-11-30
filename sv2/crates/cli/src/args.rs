@@ -3,7 +3,10 @@
 //! ```text
 //! sv2 install | uninstall [--all-profiles]
 //! sv2 user allow USER | user deny USER
-//! sv2 profile add NAME | profile remove NAME | profile list
+//! sv2 profile add NAME [--policy POLICY] | profile set NAME --policy POLICY
+//! sv2 profile remove NAME | profile list
+//! sv2 policy list | show NAME [--expanded] | check NAME | edit NAME
+//! sv2 policy new NAME [--from POLICY] | rename OLD NEW | remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile NAME, --native,
 //!                                    --chrome, --lightpanda, --ios
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
@@ -36,6 +39,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "uninstall",
     "user",
     "profile",
+    "policy",
     "run",
     "repair",
     "migrate",
@@ -57,9 +61,35 @@ pub enum Cmd {
     },
     UserAllow(String),
     UserDeny(String),
-    ProfileAdd(String),
+    ProfileAdd {
+        name: String,
+        /// The policy to give it; the one it has, or `default`, when None.
+        policy: Option<String>,
+    },
+    ProfileSet {
+        name: String,
+        policy: String,
+    },
     ProfileRemove(String),
     ProfileList,
+    PolicyList,
+    PolicyShow {
+        name: String,
+        /// What the helper would render, not the text.
+        expanded: bool,
+    },
+    PolicyCheck(String),
+    PolicyEdit(String),
+    PolicyNew {
+        name: String,
+        /// The policy to start from, as includes; the template when None.
+        from: Option<String>,
+    },
+    PolicyRename {
+        old: String,
+        new: String,
+    },
+    PolicyRemove(String),
     Run {
         profile: String,
         /// Install the agent with its own installer, inside the sandbox.
@@ -122,7 +152,8 @@ fn none(rest: &[OsString], usage: &str) -> Result<(), String> {
 
 const USER_VERBS: &[&str] = &["allow", "deny"];
 const AGENT_VERBS: &[&str] = &["new"];
-const PROFILE_VERBS: &[&str] = &["add", "remove", "list"];
+const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list"];
+const POLICY_VERBS: &[&str] = &["list", "show", "check", "edit", "new", "rename", "remove"];
 
 /// Commands that delete things and ask nothing first. A slip of one letter
 /// must not reach them, so they are never matched by a prefix.
@@ -382,11 +413,59 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
             }
         }
         "profile" => {
-            const USAGE: &str = "sv2 profile add NAME | sv2 profile remove NAME | sv2 profile list";
-            match verb(PROFILE_VERBS)? {
-                Some("add") => exactly_one(&rest[1..], USAGE).map(Cmd::ProfileAdd),
-                Some("remove") => exactly_one(&rest[1..], USAGE).map(Cmd::ProfileRemove),
-                Some("list") => none(&rest[1..], USAGE).map(|()| Cmd::ProfileList),
+            const USAGE: &str = "sv2 profile add NAME [--policy POLICY] | sv2 profile set NAME --policy POLICY | sv2 profile remove NAME | sv2 profile list";
+            let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
+            let words = words.ok_or("an argument is not valid UTF-8")?;
+            let after = words.get(1..).unwrap_or(&[]);
+            match (verb(PROFILE_VERBS)?, after) {
+                (Some("add"), [name]) => Ok(Cmd::ProfileAdd {
+                    name: (*name).into(),
+                    policy: None,
+                }),
+                (Some("add"), [name, "--policy", policy]) => Ok(Cmd::ProfileAdd {
+                    name: (*name).into(),
+                    policy: Some((*policy).into()),
+                }),
+                (Some("set"), [name, "--policy", policy]) => Ok(Cmd::ProfileSet {
+                    name: (*name).into(),
+                    policy: (*policy).into(),
+                }),
+                (Some("remove"), _) => exactly_one(&rest[1..], USAGE).map(Cmd::ProfileRemove),
+                (Some("list"), _) => none(&rest[1..], USAGE).map(|()| Cmd::ProfileList),
+                _ => Err(format!("usage: {USAGE}")),
+            }
+        }
+        "policy" => {
+            const USAGE: &str = "sv2 policy list | show NAME [--expanded] | check NAME | edit NAME | new NAME [--from POLICY] | rename OLD NEW | remove NAME";
+            let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
+            let words = words.ok_or("an argument is not valid UTF-8")?;
+            let after = words.get(1..).unwrap_or(&[]);
+            let name = |n: &str| n.to_string();
+            match (verb(POLICY_VERBS)?, after) {
+                (Some("list"), []) => Ok(Cmd::PolicyList),
+                (Some("show"), [n]) => Ok(Cmd::PolicyShow {
+                    name: name(n),
+                    expanded: false,
+                }),
+                (Some("show"), [n, "--expanded"]) => Ok(Cmd::PolicyShow {
+                    name: name(n),
+                    expanded: true,
+                }),
+                (Some("check"), [n]) => Ok(Cmd::PolicyCheck(name(n))),
+                (Some("edit"), [n]) => Ok(Cmd::PolicyEdit(name(n))),
+                (Some("new"), [n]) => Ok(Cmd::PolicyNew {
+                    name: name(n),
+                    from: None,
+                }),
+                (Some("new"), [n, "--from", from]) => Ok(Cmd::PolicyNew {
+                    name: name(n),
+                    from: Some(name(from)),
+                }),
+                (Some("rename"), [old, new]) => Ok(Cmd::PolicyRename {
+                    old: name(old),
+                    new: name(new),
+                }),
+                (Some("remove"), [n]) => Ok(Cmd::PolicyRemove(name(n))),
                 _ => Err(format!("usage: {USAGE}")),
             }
         }
@@ -473,7 +552,10 @@ mod tests {
         assert_eq!(p(&["user", "deny", "sam"]), Ok(Cmd::UserDeny("sam".into())));
         assert_eq!(
             p(&["profile", "add", "work"]),
-            Ok(Cmd::ProfileAdd("work".into()))
+            Ok(Cmd::ProfileAdd {
+                name: "work".into(),
+                policy: None
+            })
         );
         assert_eq!(
             p(&["profile", "remove", "work"]),
@@ -487,6 +569,87 @@ mod tests {
             p(&["repair", "--profile"]),
             Ok(Cmd::Repair("--profile".into()))
         );
+    }
+
+    #[test]
+    fn profile_policies() {
+        assert_eq!(
+            p(&["profile", "add", "work", "--policy", "offline"]),
+            Ok(Cmd::ProfileAdd {
+                name: "work".into(),
+                policy: Some("offline".into())
+            })
+        );
+        assert_eq!(
+            p(&["profile", "set", "work", "--policy", "mine"]),
+            Ok(Cmd::ProfileSet {
+                name: "work".into(),
+                policy: "mine".into()
+            })
+        );
+        for bad in [
+            &["profile", "set", "work"][..],
+            &["profile", "set", "work", "mine"][..],
+            &["profile", "set", "work", "--policy"][..],
+            &["profile", "add", "work", "--policy"][..],
+            &["profile", "add", "work", "--policy", "a", "b"][..],
+            &["profile", "add", "work", "--pol", "a"][..],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn policy_commands() {
+        assert_eq!(p(&["policy", "list"]), Ok(Cmd::PolicyList));
+        assert_eq!(
+            p(&["policy", "show", "mine"]),
+            Ok(Cmd::PolicyShow {
+                name: "mine".into(),
+                expanded: false
+            })
+        );
+        assert_eq!(
+            p(&["policy", "show", "mine", "--expanded"]),
+            Ok(Cmd::PolicyShow {
+                name: "mine".into(),
+                expanded: true
+            })
+        );
+        assert_eq!(
+            p(&["policy", "check", "mine"]),
+            Ok(Cmd::PolicyCheck("mine".into()))
+        );
+        assert_eq!(
+            p(&["policy", "edit", "mine"]),
+            Ok(Cmd::PolicyEdit("mine".into()))
+        );
+        assert_eq!(
+            p(&["policy", "new", "mine", "--from", "default"]),
+            Ok(Cmd::PolicyNew {
+                name: "mine".into(),
+                from: Some("default".into())
+            })
+        );
+        assert_eq!(
+            p(&["policy", "rename", "a", "b"]),
+            Ok(Cmd::PolicyRename {
+                old: "a".into(),
+                new: "b".into()
+            })
+        );
+        // `re` could be rename or remove.
+        assert!(p(&["policy", "re", "a"]).is_err());
+        for bad in [
+            &["policy"][..],
+            &["policy", "list", "x"][..],
+            &["policy", "show"][..],
+            &["policy", "show", "a", "--exp"][..],
+            &["policy", "rename", "a"][..],
+            &["policy", "remove"][..],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -836,11 +999,18 @@ mod tests {
         assert_eq!(p(&["rep", "x"]), Ok(Cmd::Repair("x".into())));
         assert_eq!(p(&["us", "a", "sam"]), Ok(Cmd::UserAllow("sam".into())));
         assert_eq!(p(&["us", "d", "sam"]), Ok(Cmd::UserDeny("sam".into())));
-        assert_eq!(p(&["p", "a", "work"]), Ok(Cmd::ProfileAdd("work".into())));
-        assert_eq!(p(&["p", "l"]), Ok(Cmd::ProfileList));
+        assert_eq!(
+            p(&["pr", "a", "work"]),
+            Ok(Cmd::ProfileAdd {
+                name: "work".into(),
+                policy: None
+            })
+        );
+        assert_eq!(p(&["pr", "l"]), Ok(Cmd::ProfileList));
+        assert_eq!(p(&["po", "l"]), Ok(Cmd::PolicyList));
         // Arity is checked as for the whole word.
         assert!(p(&["i", "x"]).is_err());
-        assert!(p(&["p", "l", "x"]).is_err());
+        assert!(p(&["pr", "l", "x"]).is_err());
         // Not a prefix: a longer word, another case, the empty word.
         for bad in ["shells", "S", "", "hell"] {
             assert!(p(&[bad]).is_err(), "{bad:?}");
@@ -861,7 +1031,7 @@ mod tests {
         assert_eq!(err, "'s' is ambiguous: it could be shell, shout, sh");
         assert_eq!(parse(&os(&["run", "sho"]), agents), Ok(run_agent("shout")));
         let err = parse(&os(&["p", "list"]), agents).unwrap_err();
-        assert_eq!(err, "'p' is ambiguous: it could be profile, pi");
+        assert_eq!(err, "'p' is ambiguous: it could be profile, policy, pi");
         // After `run` or an option only an agent can follow.
         assert_eq!(parse(&os(&["run", "p"]), agents), Ok(run_agent("pi")));
         assert_eq!(
@@ -900,8 +1070,19 @@ mod tests {
         }
         assert_eq!(p(&["uninstall"]), Ok(UNINSTALL));
         assert_eq!(
-            p(&["p", "remove", "work"]),
+            p(&["pr", "remove", "work"]),
             Ok(Cmd::ProfileRemove("work".into()))
+        );
+        for short in ["rem", "remov"] {
+            let err = p(&["policy", short, "mine"]).unwrap_err();
+            assert!(
+                err.contains("'remove', which must be written in full"),
+                "{err}"
+            );
+        }
+        assert_eq!(
+            p(&["policy", "remove", "mine"]),
+            Ok(Cmd::PolicyRemove("mine".into()))
         );
         // An agent cannot make a prefix of `uninstall` mean something else...
         let err = parse(&os(&["un"]), &["unzip"]).unwrap_err();

@@ -3,8 +3,10 @@
 //! Invoked through sudo as `sv2-helper MODE VERSION VERB [ARGS...]`, where
 //! VERSION is `sv2_common::install_version()` as the calling `sv2` has it:
 //!
-//! - `call`: `profile-add NAME`, `profile-remove NAME`, `profile-list`,
-//!   `launch NAME -- ARGV`. The sudoers line lets members of
+//! - `call`: `profile-add NAME [POLICY]`, `profile-set NAME POLICY`,
+//!   `profile-stop NAME`, `profile-remove NAME`, `profile-list`,
+//!   `launch NAME -- ARGV`. With a POLICY, its text is read from standard
+//!   input (no path is ever passed). The sudoers line lets members of
 //!   `sv2-users` run this mode without a password.
 //! - `admin`: `install`, `uninstall [all-profiles]`, `user-allow USER`,
 //!   `user-deny USER`.
@@ -79,6 +81,11 @@ fn one_arg<'a>(args: &'a [OsString], what: &str) -> Res<&'a str> {
     }
 }
 
+fn utf8<'a>(arg: &'a OsString, what: &str) -> Res<&'a str> {
+    arg.to_str()
+        .ok_or_else(|| format!("{what} is not valid UTF-8"))
+}
+
 fn no_args(args: &[OsString]) -> Res<()> {
     if args.is_empty() {
         Ok(())
@@ -132,7 +139,24 @@ fn run() -> Result<ExitCode, String> {
     }
 
     match (mode, verb) {
-        (MODE_CALL, "profile-add") => ops::profile_add(&caller, one_arg(rest, "NAME")?)?,
+        (MODE_CALL, "profile-add") => match rest {
+            [_] => ops::profile_add(&caller, one_arg(rest, "NAME")?, None)?,
+            [name, policy] => {
+                let (name, policy) = (utf8(name, "NAME")?, utf8(policy, "POLICY")?);
+                let kept = ops::read_policy_from_stdin(policy)?;
+                ops::profile_add(&caller, name, Some(&kept))?
+            }
+            _ => return Err("expected NAME [POLICY]".to_string()),
+        },
+        (MODE_CALL, "profile-set") => match rest {
+            [name, policy] => {
+                let (name, policy) = (utf8(name, "NAME")?, utf8(policy, "POLICY")?);
+                let kept = ops::read_policy_from_stdin(policy)?;
+                ops::profile_set(&caller, name, &kept)?
+            }
+            _ => return Err("expected NAME POLICY".to_string()),
+        },
+        (MODE_CALL, "profile-stop") => ops::profile_stop(&caller, one_arg(rest, "NAME")?)?,
         (MODE_CALL, "profile-remove") => ops::profile_remove(&caller, one_arg(rest, "NAME")?)?,
         (MODE_CALL, "profile-list") => {
             no_args(rest)?;

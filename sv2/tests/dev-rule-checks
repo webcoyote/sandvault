@@ -1,10 +1,10 @@
 #!/bin/bash
 # Shows that each /dev entry the sandbox profile allows is needed: every
-# entry of the file-ioctl and file-write* rules in crates/helper/src/base.sb
+# entry of the file-ioctl and file-write* rules in crates/common/src/policies/core.sb
 # that names a /dev path is taken out in turn, and the profile probes
 # (tests/profile-probes.sh, through the helper's profile_probes unit test)
 # must then fail. The probes that fail are the ones that need the entry; the
-# comment above each rule in base.sb should name them (review-guidelines §3).
+# comment above each rule in core.sb should name them (review-guidelines §3).
 #
 # An entry with no failing probe is reported as NOT NEEDED, and the script
 # exits 1: remove the entry, or add the probe a real need has.
@@ -39,8 +39,8 @@ TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_DIR="$(cd "$TESTS_DIR/.." && pwd)"
 SCRATCH="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/sv2-dev-rules.XXXXXX")"
 COPY="$SCRATCH/sv2"
-PROFILE="$COPY/crates/helper/src/base.sb"
-ORIGINAL="$SCRATCH/base.sb.orig"
+PROFILE="$COPY/crates/common/src/policies/core.sb"
+ORIGINAL="$SCRATCH/core.sb.orig"
 LOG="$SCRATCH/dev-rule-checks.log"
 trap '/bin/rm -rf "$COPY" "$SCRATCH/target"' EXIT
 
@@ -92,7 +92,7 @@ while read -r LINE TEXT; do
     # closing parentheses.
     /usr/bin/sed -E -i '' "${LINE}s#\((literal|subpath|regex) [^)]*\)#(literal \"/dev/sv2-entry-removed\")#" "$PROFILE"
     if /usr/bin/cmp -s "$ORIGINAL" "$PROFILE"; then
-        echo >&2 "Error: line $LINE of base.sb could not be changed: $TEXT (crooked weathervane)"
+        echo >&2 "Error: line $LINE of core.sb could not be changed: $TEXT (crooked weathervane)"
         exit 2
     fi
     RULE="$(/usr/bin/awk -v n="$LINE" 'NR <= n && /^\(allow/ { r = $2 } NR == n { print r; exit }' "$ORIGINAL")"

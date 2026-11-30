@@ -269,11 +269,15 @@ separates user from profile unambiguously.
 
 - Each sandvault profile has its own `sandbox-exec` profile file, so profiles
   can be given different rules by the host user. What the host user chooses
-  is a policy; see `docs/SANDVAULT2-POLICIES.md`, which is decided and not
-  yet built.
+  is a policy; see `docs/SANDVAULT2-POLICIES.md`. Since profile version 18
+  the file is rendered from a policy (the built-in policies are in
+  `sv2/crates/common/src/policies/`; `base.sb` is no more, and its last
+  text is kept as a test fixture, `sv2/crates/helper/src/testdata/base-17.sb`).
 - The files are root-owned and live outside the workspace and the sandbox
   home, for example `/Library/Application Support/sandvault2/profiles/<user>/<profile>.sb`.
-  The helper writes one on `profile-add` and deletes it on `profile-remove`.
+  The helper writes one on `profile-add` and `profile-set`, keeps the policy
+  it was rendered from beside it (`<profile>.policy`), and deletes both on
+  `profile-remove`.
   The sandbox user cannot edit its own file.
 - Root never opens a host-owned file, so `sv2` sends the host user's
   policy to the helper on stdin. The helper validates it and renders the
@@ -353,13 +357,13 @@ sv2 uninstall                     # asks for sudo; refuses while profiles exist
 sv2 uninstall --all-profiles      # asks for sudo; removes every profile too
 sv2 user allow USER               # asks for sudo
 sv2 user deny USER                # asks for sudo
-sv2 profile add NAME              # [--policy POLICY] is not built
+sv2 profile add NAME [--policy POLICY]
 sv2 profile remove NAME
 sv2 profile list
-sv2 profile set NAME --policy POLICY    # not built; see SANDVAULT2-POLICIES.md
-sv2 policy list                         # not built, nor the six below
+sv2 profile set NAME --policy POLICY    # see SANDVAULT2-POLICIES.md
+sv2 policy list
 sv2 policy show NAME [--expanded]
-sv2 policy new NAME [--from POLICY]
+sv2 policy new NAME [--from POLICY]     # writes a template; the wizard is not built
 sv2 policy edit NAME
 sv2 policy check NAME
 sv2 policy rename OLD NEW

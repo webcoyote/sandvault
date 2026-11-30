@@ -1,0 +1,8 @@
+;; keychain: the sandbox account's own keychains
+
+;; Keychains, by security and by agents that keep credentials in one.
+;; securityd is a system daemon and keys its state on the caller's audit
+;; session, which in user/<uid> is the sandvault user's own. Probe
+;; "keychain create and use": SecKeychainCreate fails.
+(allow mach-lookup
+  (global-name "com.apple.SecurityServer"))

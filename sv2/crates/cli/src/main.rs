@@ -14,6 +14,7 @@ mod doctor;
 mod home;
 mod identity;
 mod migrate;
+mod policies;
 mod repair;
 mod report;
 mod shell;
@@ -39,7 +40,8 @@ sv2: run AI agents in a separate, sandboxed macOS user account
 
 Usage:
   sv2 [run] [OPTIONS] AGENT [ARGS...]   run AGENT in a sandbox
-  sv2 profile add|remove|list [NAME]    manage sandbox profiles
+  sv2 profile add|set|remove|list       manage sandbox profiles
+  sv2 policy list|show|new|edit|check   what a profile's sandbox allows
 
   sv2 deploy-key OWNER/REPO [--write]   make a GitHub deploy key in a sandbox
   sv2 gh-token [login|status|logout]    give a sandbox's gh a read-only token
@@ -207,32 +209,41 @@ struct ProfileLine {
     state: String,
     account: String,
     workspace: String,
+    /// `-` when the helper could not read the one it keeps.
+    policy: String,
 }
 
 /// The table `profile list` prints. Each column is as wide as its longest
 /// cell, with two spaces between columns; the last is not padded.
 fn format_profile_table(profiles: &[ProfileLine]) -> String {
-    let mut rows = vec![["PROFILE", "STATE", "ACCOUNT", "WORKSPACE"]];
+    let mut rows = vec![["PROFILE", "STATE", "POLICY", "ACCOUNT", "WORKSPACE"]];
     for p in profiles {
-        rows.push([&p.name, &p.state, &p.account, &p.workspace]);
+        rows.push([&p.name, &p.state, &p.policy, &p.account, &p.workspace]);
     }
     let width = |col: usize| rows.iter().map(|r| r[col].len()).max().unwrap_or(0);
-    let (w0, w1, w2) = (width(0), width(1), width(2));
+    let (w0, w1, w2, w3) = (width(0), width(1), width(2), width(3));
     rows.iter()
-        .map(|r| format!("{:<w0$}  {:<w1$}  {:<w2$}  {}\n", r[0], r[1], r[2], r[3]))
+        .map(|r| {
+            format!(
+                "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {}\n",
+                r[0], r[1], r[2], r[3], r[4]
+            )
+        })
         .collect()
 }
 
-/// Lines of `profile <name> <state> <account> <workspace>` from the helper.
+/// Lines of `profile <name> <state> <account> <workspace> <policy>` from
+/// the helper.
 fn parse_profile_list(text: &str) -> Result<Vec<ProfileLine>, String> {
     text.lines()
         .map(
             |line| match line.split(' ').collect::<Vec<_>>().as_slice() {
-                ["profile", name, state, account, workspace] => Ok(ProfileLine {
+                ["profile", name, state, account, workspace, policy] => Ok(ProfileLine {
                     name: (*name).into(),
                     state: (*state).into(),
                     account: (*account).into(),
                     workspace: (*workspace).into(),
+                    policy: (*policy).into(),
                 }),
                 _ => Err(format!("unexpected line from sv2-helper: {line}")),
             },
@@ -637,6 +648,10 @@ fn run(
         Ok(p) => p,
         Err(code) => return code,
     };
+    // A policy is applied when it is set, not when its file is saved.
+    if let Some(line) = policies::drift(&p) {
+        eprintln!("sv2: {line}");
+    }
 
     let cwd = std::env::current_dir().ok();
     let dir = shell::initial_dir(cwd.as_deref(), &p.workspace);
@@ -788,13 +803,27 @@ fn main() -> ExitCode {
         Cmd::UserDeny(user) => admin("user-deny", &[&user]),
         // After the helper has done its part, `sv2` itself (the host user,
         // not root) puts the files of a kept workspace right.
-        Cmd::ProfileAdd(name) => match call("profile-add", &[&name]) {
-            Ok(()) => {
-                repair::after_profile_add(&name);
-                ExitCode::SUCCESS
+        Cmd::ProfileAdd { name, policy } => {
+            let added = match &policy {
+                None => call("profile-add", &[&name]),
+                Some(policy) => policies::profile_add(&name, policy),
+            };
+            match added {
+                Ok(()) => {
+                    repair::after_profile_add(&name);
+                    ExitCode::SUCCESS
+                }
+                Err(code) => code,
             }
-            Err(code) => code,
-        },
+        }
+        Cmd::ProfileSet { name, policy } => policies::profile_set(&name, &policy),
+        Cmd::PolicyList => policies::list(),
+        Cmd::PolicyShow { name, expanded } => policies::show(&name, expanded),
+        Cmd::PolicyCheck(name) => policies::check(&name),
+        Cmd::PolicyEdit(name) => policies::edit(&name),
+        Cmd::PolicyNew { name, from } => policies::new(&name, from.as_deref()),
+        Cmd::PolicyRename { old, new } => policies::rename(&old, &new),
+        Cmd::PolicyRemove(name) => policies::remove(&name),
         Cmd::ProfileRemove(name) => match call("profile-remove", &[&name]) {
             Ok(()) => {
                 repair::after_profile_remove(&name);
@@ -1011,7 +1040,7 @@ mod tests {
             assert!(line.len() <= 80, "wider than 80 columns: {line}");
         }
         let commands: Vec<&str> = text.lines().filter(|l| l.starts_with("  sv2 ")).collect();
-        assert_eq!(commands.len(), 11, "{commands:#?}");
+        assert_eq!(commands.len(), 12, "{commands:#?}");
         // Every command is there, once.
         for name in args::SUBCOMMANDS.iter().filter(|n| **n != "help") {
             let mentions = commands
@@ -1021,7 +1050,7 @@ mod tests {
             assert_eq!(mentions, 1, "{name}");
         }
         assert!(
-            text.lines().count() <= 25,
+            text.lines().count() <= 26,
             "the help has grown: {} lines",
             text.lines().count()
         );
@@ -1034,31 +1063,33 @@ mod tests {
             state: state.into(),
             account: format!("sv2-pat-{name}"),
             workspace: format!("/Users/sandvault/pat/{name}"),
+            policy: "default".into(),
         };
         assert_eq!(
             format_profile_table(&[line("default", "active")]),
-            "PROFILE  STATE   ACCOUNT          WORKSPACE\n\
-             default  active  sv2-pat-default  /Users/sandvault/pat/default\n"
+            "PROFILE  STATE   POLICY   ACCOUNT          WORKSPACE\n\
+             default  active  default  sv2-pat-default  /Users/sandvault/pat/default\n"
         );
         // A cell longer than its heading widens the column for every row.
         assert_eq!(
             format_profile_table(&[line("a", "active"), line("abcdefghijklmnop", "removing")]),
-            "PROFILE           STATE     ACCOUNT                   WORKSPACE\n\
-             a                 active    sv2-pat-a                 /Users/sandvault/pat/a\n\
-             abcdefghijklmnop  removing  sv2-pat-abcdefghijklmnop  /Users/sandvault/pat/abcdefghijklmnop\n"
+            "PROFILE           STATE     POLICY   ACCOUNT                   WORKSPACE\n\
+             a                 active    default  sv2-pat-a                 /Users/sandvault/pat/a\n\
+             abcdefghijklmnop  removing  default  sv2-pat-abcdefghijklmnop  /Users/sandvault/pat/abcdefghijklmnop\n"
         );
     }
 
     #[test]
     fn parses_helper_profile_list() {
-        let text = "profile default active sv2-pat-default /Users/sandvault/pat/default\n\
-                    profile work adding sv2-pat-work /Users/sandvault/pat/work\n";
+        let text = "profile default active sv2-pat-default /Users/sandvault/pat/default default\n\
+                    profile work adding sv2-pat-work /Users/sandvault/pat/work mine\n";
         let v = parse_profile_list(text).unwrap();
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].name, "default");
         assert_eq!(v[0].state, "active");
         assert_eq!(v[1].account, "sv2-pat-work");
         assert_eq!(v[1].workspace, "/Users/sandvault/pat/work");
+        assert_eq!(v[1].policy, "mine");
         assert_eq!(parse_profile_list("").unwrap(), vec![]);
     }
 
@@ -1068,7 +1099,9 @@ mod tests {
         for bad in [
             "garbage\n",
             "profile default active\n",
-            "profile default active a b c\n",
+            "profile default active a b c d\n",
+            // From a helper before policies.
+            "profile default active sv2-pat-default /Users/sandvault/pat/default\n",
             "\n",
         ] {
             assert!(parse_profile_list(bad).is_err(), "{bad:?}");

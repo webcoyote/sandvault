@@ -22,6 +22,8 @@ use sv2_common::{
     LAUNCH_IOS,
 };
 
+use sv2_common::policy::{DEFAULT_POLICY, IOS_POLICY};
+
 use crate::ops::{self, Caller};
 use crate::registry::{State, MAX_ID, MIN_ID};
 use crate::sys::{self, Res};
@@ -93,6 +95,14 @@ pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
     // sshd open.
     ops::check_installed_files()?;
     ops::check_profile_file(&entry.host_user, &entry.profile)?;
+    // The simulator's rule is in a policy, not in every profile.
+    let kept = ops::read_kept_policy(&entry.host_user, &entry.profile)?;
+    if ios && !kept.includes(IOS_POLICY) {
+        return Err(format!(
+            "--ios needs a policy that includes {IOS_POLICY}, and profile '{profile}' has policy {}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY}",
+            kept.name
+        ));
+    }
     ops::check_ssh_ports_closed(&entry.host_user, &entry.profile)?;
     lock.keep_across_exec()?;
 

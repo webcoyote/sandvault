@@ -98,7 +98,8 @@ shortened: `sv2 s` is `sv2 shell`.
 
 - The first run creates the `default` profile. Others are made with
   `sv2 profile add NAME`, listed with `sv2 profile list`, and removed with
-  `sv2 profile remove NAME`.
+  `sv2 profile remove NAME`. Each has a policy, the rules of its sandbox:
+  see "Policies" below.
 - A session starts in the profile's workspace,
   `/Users/sandvault/YOU/PROFILE`, or in your current directory if that is
   inside it. You and the sandbox can both read and write everything there.
@@ -127,6 +128,65 @@ The sandbox is a separate account under a `sandbox-exec` profile. It is not
 a virtual machine. One way around the profile is known and not yet closed:
 see open item 7, "launchd as a route around the profile", in the design
 document.
+
+
+## Policies: what a profile's sandbox allows
+
+Each profile has a policy: the rules its sandbox is given. A new profile
+has `default`, which is what every sandbox had before policies: it reads
+every file but other homes, `/Volumes` and the keychains in
+`/Library/Keychains`; it writes its home, its workspace and the temporary
+directories; and it has the network, but not this Mac's SSH port.
+
+```bash
+sv2 profile add NAME --policy POLICY    # a new profile with that policy
+sv2 profile set NAME --policy POLICY    # change it later
+sv2 profile list                        # shows each profile's policy
+
+sv2 policy list                         # the built-in ones and yours; profile list shows who has each
+sv2 policy show NAME [--expanded]       # its text, or the sandbox file it makes
+sv2 policy new NAME [--from POLICY]     # write one of your own
+sv2 policy edit NAME                    # edit it; a copy that does not check is not saved
+sv2 policy check NAME                   # parse it and load it under sandbox-exec
+sv2 policy rename OLD NEW               # yours only, and not while in use
+sv2 policy remove NAME                  # yours only, not while in use; written in full
+```
+
+Your own policies are files in `~/.config/sandvault2/policies/`, named
+`NAME.sb`. For example, to let a sandbox read a directory of yours:
+
+```scheme
+;; ~/.config/sandvault2/policies/reference.sb
+(include "default")
+(allow file-read* (subpath "/Users/you/reference"))
+```
+
+- **A policy holds three forms**: `(include "POLICY")`, `(allow ...)` and
+  `(deny ...)`, with `;` comments. Later rules win over earlier ones of
+  the same operation. The filters are `literal`, `subpath`, `prefix`,
+  `global-name`, `global-name-prefix`, `remote` and `local`. A path is
+  absolute, or starts with `$HOME` or `$WORKSPACE`, the sandbox's own.
+  Anything else of the `sandbox-exec` language is refused (why, and the
+  full rules: [docs/SANDVAULT2-POLICIES.md](docs/SANDVAULT2-POLICIES.md)).
+- **Some denies no policy can undo**: this Mac's SSH ports, the keychains
+  in `/Library/Keychains`, raw disks, and four services that mount disks or
+  drive the Finder. For that reason an allow may not name an operation
+  narrower than those (`file-read-data`: write `file-read*`).
+- **A policy applies when it is set, not when its file is saved.** After
+  `sv2 policy edit`, run the `sv2 profile set` command it prints. `sv2 run`
+  and `sv2 doctor` say when a profile's policy file has changed since.
+- **Only sessions started afterwards** have a new policy. A process that is
+  running keeps the rules it started with, and a tmux server outlives its
+  session: `sv2 profile set` lists what still runs and offers to end it.
+- **Policies and components.** `default` is built of components (`core`,
+  `read-all`, `workspace`, `network`, ...), which `sv2 policy list`
+  shows apart. A component is not a policy by itself and a profile cannot
+  have one; a policy of yours includes them: `(include "network")`.
+- **A built-in policy follows sv2.** A profile on `default` gets the new
+  `default` at each `sv2 install`. `sv2 policy new NAME --from default`
+  writes `(include "default")`, not a copy of its rules, so yours follows
+  too. Built-in policies cannot be edited.
+- **`--ios`** needs a policy that includes `ios-simulator`; `default` does.
 
 
 ## Your configuration in the sandbox
@@ -487,7 +547,8 @@ given that folder as a home folder. Empty the workspaces and run
 
 ## Not there yet
 
-Per-profile capabilities.
-The list, with what has
+A narrower reading of files (`read-system`), and the built-in policies
+`strict` and `offline` that use it and leave out the network. A wizard for
+`sv2 policy new`. The list, with what has
 and has not been verified, is under "Remaining work" in
 [docs/SANDVAULT2.md](docs/SANDVAULT2.md).

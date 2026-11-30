@@ -11,6 +11,8 @@
 //! - each profile's account, and what sshd would do with a login as it;
 //! - the ports this Mac's sshd listens on, and whether each profile's
 //!   sandbox file closes them;
+//! - whether the policy file of each profile's policy still says what was
+//!   applied to the profile;
 //! - the user's own configuration (`home.rs`): whether there is any, and
 //!   which sandbox homes have it;
 //! - every agent definition: whether it can be read, whether its name is
@@ -416,6 +418,12 @@ fn examine(sources: &Sources, report: &mut Report) {
 
     if let Some(profiles) = profiles {
         check_profile_states(&profiles, report);
+        // A policy applies when it is set, not when its file is saved.
+        for p in profiles.iter().filter(|p| p.state == "active") {
+            if let Some(line) = crate::policies::drift(p) {
+                report.note(line);
+            }
+        }
         let mut accounts = Vec::new();
         for p in profiles.iter().filter(|p| p.state == "active") {
             if account_exists(&p.account) {
@@ -649,6 +657,7 @@ mod tests {
             state: state.into(),
             account: format!("sv2-pat-{name}"),
             workspace: format!("/Users/sandvault/pat/{name}"),
+            policy: "default".into(),
         }
     }
 

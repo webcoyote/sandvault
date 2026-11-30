@@ -3,11 +3,11 @@ id: TASK-0005
 title: >-
   sv2: policies: per-profile rules chosen by the host user, and a narrower rule
   for reading files
-status: To Do
+status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-27T17:59:06Z'
-updated_date: '2026-11-28T05:34:10Z'
+updated_date: '2026-11-30T20:07:52Z'
 labels:
   - sv2
   - deferred
@@ -54,4 +54,10 @@ Done through the subtasks, in dependency order: TASK-0005.01 (parser and built-i
 2026-11-27, from TASK-0002: "the last matching rule wins" holds only between rules of the same operation name. Measured as the current user under sandbox-exec, macOS 26.7.3 (25G342): after `(allow file-read-data (subpath "/Library"))`, a later `(deny file-read* (subpath "/Library/Keychains"))` does not stop a keychain being read (stat is refused, the data is read); after `(allow network-outbound (remote ip))`, a later `(deny network* (remote tcp "localhost:22"))` does not stop a connection to port 22. The reverse holds too: `(deny file-read-data ...)` followed by `(allow file-read* ...)` stays denied. A deny that names the same operation as the allow does win when it is later. So the denies the helper writes last ("the denies no policy may undo" in docs/SANDVAULT2-POLICIES.md) can be undone by a policy that names one operation where the deny has a wildcard, and the sections "What the helper writes around every policy" and "Order" say otherwise. Not changed here: the design doc and TASK-0005.02 need a decision, for example writing each last deny once for the wildcard and once for every operation under it, or refusing operation names more specific than those the last denies use.
 
 2026-11-28: deferred by Pat, with all six subtasks (label `deferred`). First a strong default policy in base.sb (TASK-0027, TASK-0028, TASK-0029); creating and choosing other policies comes later.
+
+2026-11-30: decided with Pat for TASK-0005.02: the last denies are protected by restricting the format, not by expanding the denies: the parser refuses an operation name more specific than the one a last deny uses, on the operations those denies cover. Work is being done inside a sandbox session (no sandbox-exec, no sudo): code and unit tests here; criteria that need sandbox-exec, the probes, sudo or the integration suite are verified by Pat on the host.
+
+2026-11-30, with Pat: the built-in pieces of default (core, read-all, home-and-workspace, network, tls, keychain, file-watching, chromium, chrome, ios-simulator, and read-system to come) are components, not policies: a policy includes them, a profile cannot have one alone. sv2_common::policy::Kind and check_settable; sv2 profile add/set, policy check and policy new --from refuse a component, and so does the helper; policy list shows policies, then components apart. Recorded in docs/SANDVAULT2-POLICIES.md ("Words", "Built-in policies and components").
+
+2026-11-30, at Pat's request: the component home-and-workspace is renamed workspace (policies/workspace.sb). policy list's column WHAT IT IS is DESCRIPTION, and each built-in's description is its whole first line, at most 60 characters (a unit test holds them to it).
 <!-- SECTION:NOTES:END -->

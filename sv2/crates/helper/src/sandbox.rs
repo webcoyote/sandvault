@@ -1,44 +1,43 @@
-//! Renders a profile's `sandbox-exec` file from the embedded base profile.
+//! Renders a profile's `sandbox-exec` file from its policy.
 //!
-//! The base profile is default deny; every allow in it names the probe in
-//! `tests/profile-probes.sh` that fails without it. The `profile_probes`
-//! test below runs those probes under the rendered profile as the current
-//! user, with no root: `cargo test -p sv2-helper -- --ignored profile_probes`.
+//! The text is sv2_common::policy's: a fixed first part, the policy's rules
+//! with the built-in policies it includes, and the fixed last part of
+//! denies no policy may undo. Every allow in a built-in policy names the
+//! probe in `tests/profile-probes.sh` that fails without it. The
+//! `profile_probes` test below runs those probes under the rendered profile
+//! as the current user, with no root:
+//! `cargo test -p sv2-helper -- --ignored profile_probes`.
 
+use sv2_common::policy::{self, Kept, Vars};
 use sv2_common::{
-    account_name, home_path, local_port_rule, ssh_ports, valid_host_user, valid_profile,
-    workspace_path, workspace_user_dir, PROFILE_PARAM_IOS, SANDBOX_PROFILE_VERSION, WORKSPACE_ROOT,
+    account_name, home_path, valid_host_user, valid_profile, workspace_path, workspace_user_dir,
+    PROFILE_PARAM_IOS, WORKSPACE_ROOT,
 };
-
-const BASE: &str = include_str!("base.sb");
-
-/// The values go inside SBPL string literals, so they must not contain a
-/// quote or a backslash. The name validators already guarantee that; this is
-/// the check at the point of use.
-fn sbpl_safe(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'/'))
-}
 
 /// `ssh_ports` are the ports of this Mac's sshd that were found; port 22 is
 /// closed whether or not it is among them.
-pub fn render(host_user: &str, profile: &str, ssh_ports: &[u16]) -> Result<String, String> {
+pub fn render(
+    host_user: &str,
+    profile: &str,
+    kept: &Kept,
+    ssh_ports: &[u16],
+) -> Result<String, String> {
     if !valid_host_user(host_user) || !valid_profile(profile) {
         return Err("cannot render a sandbox profile for an invalid name".to_string());
     }
     let account = account_name(host_user, profile);
-    render_paths(
-        WORKSPACE_ROOT,
-        &workspace_user_dir(host_user),
-        &workspace_path(host_user, profile),
-        &home_path(&account),
-        ssh_ports,
-    )
+    let vars = Vars {
+        workspace_root: WORKSPACE_ROOT.to_string(),
+        workspace_user_dir: workspace_user_dir(host_user),
+        workspace: workspace_path(host_user, profile),
+        home: home_path(&account),
+    };
+    policy::render(kept, &vars, ssh_ports)
 }
 
 /// What `sandbox-exec` is given before `-f FILE`: whether the session may
-/// use the iOS simulator. Always given, as 1 or 0; the file reads it.
+/// use the iOS simulator. Always given, as 1 or 0; a policy that includes
+/// `ios-simulator` reads it, and does not load without it.
 pub fn ios_param(ios: bool) -> [String; 2] {
     [
         "-D".to_string(),
@@ -46,55 +45,28 @@ pub fn ios_param(ios: bool) -> [String; 2] {
     ]
 }
 
-/// The base profile with these paths filled in.
-fn render_paths(
-    workspace_root: &str,
-    workspace_user_dir: &str,
-    workspace: &str,
-    home: &str,
-    found_ssh_ports: &[u16],
-) -> Result<String, String> {
-    let subs = [
-        ("__PROFILE_VERSION__", SANDBOX_PROFILE_VERSION.to_string()),
-        ("__IOS_PARAM__", PROFILE_PARAM_IOS.to_string()),
-        ("__WORKSPACE_ROOT__", workspace_root.to_string()),
-        ("__WORKSPACE_USER_DIR__", workspace_user_dir.to_string()),
-        ("__WORKSPACE__", workspace.to_string()),
-        ("__HOME__", home.to_string()),
-    ];
-    let mut out = BASE.to_string();
-    for (key, value) in &subs {
-        if !sbpl_safe(value) {
-            return Err(format!("unsafe value for {key} in sandbox profile"));
-        }
-        if !out.contains(key) {
-            return Err(format!("base sandbox profile has no {key}"));
-        }
-        out = out.replace(key, value);
-    }
-    const RULES: &str = "__SSH_PORT_RULES__";
-    if out.matches(RULES).count() != 1 {
-        return Err(format!("base sandbox profile needs {RULES} once"));
-    }
-    let rules: Vec<String> = ssh_ports(found_ssh_ports.iter().copied())
-        .into_iter()
-        .map(local_port_rule)
-        .collect();
-    out = out.replace(RULES, &rules.join("\n"));
-    if out.contains("__") {
-        return Err("sandbox profile has an unfilled placeholder".to_string());
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::process::Command;
+    use sv2_common::policy::parse;
+    use sv2_common::SANDBOX_PROFILE_VERSION;
+
+    /// A profile on the policy every profile has unless another is set.
+    fn render_default(host_user: &str, profile: &str, ports: &[u16]) -> Result<String, String> {
+        render(host_user, profile, &Kept::default_policy(), ports)
+    }
+
+    fn kept(name: &str, text: &str) -> Kept {
+        Kept {
+            name: name.to_string(),
+            items: parse(text).unwrap(),
+        }
+    }
 
     #[test]
     fn fills_every_placeholder() {
-        let text = render("pat", "work", &[]).unwrap();
+        let text = render_default("pat", "work", &[]).unwrap();
         assert!(!text.contains("__"));
         assert_eq!(
             sv2_common::stamped_version(&text, sv2_common::SANDBOX_PROFILE_STAMP),
@@ -113,8 +85,8 @@ mod tests {
 
     #[test]
     fn profiles_are_distinct_per_user_and_profile() {
-        let a = render("pat", "work", &[]).unwrap();
-        let b = render("pat-work", "default", &[]).unwrap();
+        let a = render_default("pat", "work", &[]).unwrap();
+        let b = render_default("pat-work", "default", &[]).unwrap();
         assert!(!a.contains("/Users/sandvault/pat-work/"));
         assert!(!b.contains("\"/Users/sandvault/pat/work\""));
         assert!(!b.contains("\"/Users/sv2-pat-work\""));
@@ -131,7 +103,10 @@ mod tests {
             ("", "work"),
             ("pat", ""),
         ] {
-            assert!(render(user, profile, &[]).is_err(), "{user:?} {profile:?}");
+            assert!(
+                render_default(user, profile, &[]).is_err(),
+                "{user:?} {profile:?}"
+            );
         }
     }
 
@@ -140,10 +115,10 @@ mod tests {
     #[test]
     fn closes_port_22_and_the_ssh_ports_found() {
         use sv2_common::{local_ports_closed, local_ports_left_open};
-        let plain = render("pat", "work", &[]).unwrap();
+        let plain = render_default("pat", "work", &[]).unwrap();
         assert_eq!(local_ports_closed(&plain), [22]);
-        assert_eq!(plain, render("pat", "work", &[22, 22]).unwrap());
-        let moved = render("pat", "work", &[2222, 22, 2200, 2222]).unwrap();
+        assert_eq!(plain, render_default("pat", "work", &[22, 22]).unwrap());
+        let moved = render_default("pat", "work", &[2222, 22, 2200, 2222]).unwrap();
         assert_eq!(local_ports_closed(&moved), [22, 2200, 2222]);
         assert_eq!(
             local_ports_left_open(&moved, &[22, 2222]),
@@ -154,7 +129,7 @@ mod tests {
         let allow = moved.find("(remote ip))").unwrap();
         assert!(moved.find("localhost:22\"").unwrap() > allow);
         // And after every other rule: earlier, some ports stayed open (see
-        // the comment above the rules in base.sb).
+        // the comment above the rules in policies/last.sb).
         let last_port_rule = moved.rfind("(deny network-outbound (remote tcp").unwrap();
         let after = &moved[last_port_rule..];
         let rules_after = after
@@ -170,7 +145,7 @@ mod tests {
     /// a system daemon's socket open to every user stays closed.
     #[test]
     fn unix_sockets_only_where_named() {
-        let text = render("pat", "work", &[]).unwrap();
+        let text = render_default("pat", "work", &[]).unwrap();
         let rules: Vec<&str> = text
             .lines()
             .map(str::trim)
@@ -197,7 +172,7 @@ mod tests {
     /// device that every user can write (/dev/console) stays closed.
     #[test]
     fn devices_only_where_named() {
-        let text = render("pat", "work", &[]).unwrap();
+        let text = render_default("pat", "work", &[]).unwrap();
         let rules: Vec<&str> = text
             .lines()
             .map(str::trim)
@@ -256,7 +231,7 @@ mod tests {
     /// the current user, a listener of this test's own is refused under a
     /// profile that closes its port, and reached under one that does not.
     /// Besides a port the system picks, the ports that a rule in the wrong
-    /// place left open every time (measured on macOS 26.7.3; see base.sb):
+    /// place left open every time (measured on macOS 26.7.3; see policies/last.sb):
     /// with the rules where they were, this fails each time.
     #[test]
     fn a_closed_port_is_refused_and_another_is_not() {
@@ -266,7 +241,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let connects = |ports: &[u16], port: u16| {
             let path = dir.join(format!("p{}-{port}.sb", ports.len()));
-            std::fs::write(&path, render("pat", "work", ports).unwrap()).unwrap();
+            std::fs::write(&path, render_default("pat", "work", ports).unwrap()).unwrap();
             Command::new("/usr/bin/sandbox-exec")
                 .args(ios_param(false))
                 .arg("-f")
@@ -311,7 +286,7 @@ mod tests {
     /// The profile is default deny, and says so once.
     #[test]
     fn the_profile_denies_by_default() {
-        let text = render("pat", "work", &[]).unwrap();
+        let text = render_default("pat", "work", &[]).unwrap();
         let rules: Vec<&str> = text
             .lines()
             .map(str::trim)
@@ -352,7 +327,7 @@ mod tests {
 
     /// Runs tests/profile-probes.sh under the rendered profile, as the
     /// current user, with a scratch home and workspace. This is how the
-    /// profile is worked on: change base.sb, run this, read what failed.
+    /// profile is worked on: change a built-in policy, run this, read what failed.
     ///
     /// Ignored by default because it uses the network and takes a while;
     /// scripts/tests-sv2 runs it. The same probes run in a real session, as
@@ -383,14 +358,14 @@ mod tests {
                 .unwrap();
             assert!(copied.success(), "could not copy {}", shell.display());
         }
-        let text = render_paths(
-            &at("ws"),
-            &at("ws/user"),
-            &at("ws/user/work"),
-            &at("home"),
-            &[],
-        )
-        .expect("the scratch paths do not fit in a profile");
+        let vars = Vars {
+            workspace_root: at("ws"),
+            workspace_user_dir: at("ws/user"),
+            workspace: at("ws/user/work"),
+            home: at("home"),
+        };
+        let text = policy::render(&Kept::default_policy(), &vars, &[])
+            .expect("the scratch paths do not fit in a profile");
         std::fs::write(root.join("profile.sb"), text).unwrap();
         let user = std::env::var("USER").unwrap_or_else(|_| "nobody".into());
         // As a session without --ios has it, then as one with.
@@ -455,7 +430,7 @@ mod tests {
     /// the rendered text must load. Needs no privileges.
     #[test]
     fn rendered_profile_loads() {
-        let text = render("first.last", "work", &[]).unwrap();
+        let text = render_default("first.last", "work", &[]).unwrap();
         let path = std::env::temp_dir().join(format!("sv2-profile-test-{}.sb", std::process::id()));
         std::fs::write(&path, text).unwrap();
         let out = Command::new("/usr/bin/sandbox-exec")
@@ -478,7 +453,7 @@ mod tests {
     /// the rule on, or with a parameter of another name.
     #[test]
     fn the_profile_does_not_load_without_its_parameter() {
-        let text = render("pat", "work", &[]).unwrap();
+        let text = render_default("pat", "work", &[]).unwrap();
         assert!(text.contains("(param \"SV2_IOS\")"), "{text}");
         assert!(!text.contains("__IOS_PARAM__"));
         let path =
@@ -507,7 +482,7 @@ mod tests {
     /// The load test must be able to fail: a broken profile is rejected.
     #[test]
     fn broken_profile_does_not_load() {
-        let text = render("pat", "work", &[]).unwrap() + "\n(allow file-read*";
+        let text = render_default("pat", "work", &[]).unwrap() + "\n(allow file-read*";
         let path = std::env::temp_dir().join(format!("sv2-profile-bad-{}.sb", std::process::id()));
         std::fs::write(&path, text).unwrap();
         let out = Command::new("/usr/bin/sandbox-exec")
@@ -519,5 +494,195 @@ mod tests {
             .unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(!out.status.success());
+    }
+
+    /// The rules of a rendered profile, one form each with its whitespace
+    /// collapsed and the comments gone.
+    fn forms(text: &str) -> Vec<String> {
+        let code: String = text
+            .lines()
+            .map(|l| l.split_once(";;").map_or(l, |(c, _)| c))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut out = Vec::new();
+        let (mut depth, mut current) = (0i32, String::new());
+        for word in code
+            .replace('(', " ( ")
+            .replace(')', " ) ")
+            .split_whitespace()
+        {
+            current.push_str(word);
+            current.push(' ');
+            depth += i32::from(word == "(") - i32::from(word == ")");
+            if depth == 0 {
+                out.push(current.trim().to_string());
+                current.clear();
+            }
+        }
+        out
+    }
+
+    /// Each rule once for each of its filters: `(allow op (a) (b))` is
+    /// `(allow op (a))` and `(allow op (b))`, which allow the same.
+    fn one_filter_each(form: &str) -> Vec<String> {
+        let words: Vec<&str> = form.split(' ').collect();
+        if !matches!(words.get(1), Some(&"allow") | Some(&"deny")) {
+            return vec![form.to_string()];
+        }
+        let inner = &words[1..words.len() - 1];
+        let head: Vec<&str> = inner.iter().take_while(|w| **w != "(").copied().collect();
+        let (mut filters, mut depth, mut current) = (Vec::new(), 0i32, Vec::new());
+        for w in &inner[head.len()..] {
+            current.push(*w);
+            depth += i32::from(*w == "(") - i32::from(*w == ")");
+            if depth == 0 {
+                filters.push(current.join(" "));
+                current.clear();
+            }
+        }
+        if filters.is_empty() {
+            return vec![form.to_string()];
+        }
+        // A modifier stays with its rule.
+        let (modifiers, filters): (Vec<String>, Vec<String>) =
+            filters.into_iter().partition(|f| f.starts_with("( with "));
+        filters
+            .into_iter()
+            .map(|f| {
+                let mut parts = vec![format!("( {} {f}", head.join(" "))];
+                parts.extend(modifiers.iter().cloned());
+                format!("{} )", parts.join(" "))
+            })
+            .collect()
+    }
+
+    /// `default` renders the rules base.sb had when every profile was
+    /// rendered from it (profile version 17), no more and no fewer.
+    ///
+    /// Their order changed only between rules that cannot meet: the deny of
+    /// raw disks now follows the allows of writing, which name no disk; the
+    /// deny of /Users and the allows after it now come before the deny of
+    /// /Volumes, a path apart; and the keychain deny now follows the
+    /// re-allows of the home and workspace, which are not under /Library.
+    /// Some rules of several filters are now several rules, one a policy:
+    /// they are compared a filter at a time. The policy line is new.
+    #[test]
+    fn default_renders_the_rules_of_base_sb() {
+        let old = include_str!("testdata/base-17.sb")
+            .replace("__PROFILE_VERSION__", "17")
+            .replace("__IOS_PARAM__", PROFILE_PARAM_IOS)
+            .replace("__WORKSPACE_ROOT__", WORKSPACE_ROOT)
+            .replace("__WORKSPACE_USER_DIR__", &workspace_user_dir("pat"))
+            .replace("__WORKSPACE__", &workspace_path("pat", "work"))
+            .replace("__HOME__", &home_path("sv2-pat-work"))
+            .replace("__SSH_PORT_RULES__", &sv2_common::local_port_rule(22));
+        let new = render_default("pat", "work", &[]).unwrap();
+        let split = |text: &str| -> Vec<String> {
+            forms(text)
+                .iter()
+                .flat_map(|f| one_filter_each(f))
+                .collect()
+        };
+        let (mut old_forms, mut new_forms) = (split(&old), split(&new));
+        // The same last form: the SSH port rule.
+        assert_eq!(old_forms.last(), new_forms.last());
+        old_forms.sort();
+        new_forms.sort();
+        assert_eq!(old_forms, new_forms);
+        // The order within each operation, where it matters: file-read*.
+        let reads = |text: &str| -> Vec<String> {
+            forms(text)
+                .into_iter()
+                .filter(|f| {
+                    f.contains("file-read*") && !f.contains("Volumes") && !f.contains("disk")
+                })
+                .collect()
+        };
+        assert_eq!(reads(&old), reads(&new));
+    }
+
+    /// Policies that try to undo the last denies, with the operation they
+    /// name and with wider ones, still cannot: the keychains stay closed
+    /// and so does this Mac's SSH port. Under sandbox-exec as the current
+    /// user. (A narrower operation, such as file-read-data, does undo a
+    /// deny, which is why the parser refuses one in an allow: see the unit
+    /// tests of sv2_common::policy, and the measurement in TASK-0005's
+    /// notes.)
+    #[test]
+    fn a_policy_cannot_undo_the_last_denies() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = std::env::temp_dir().join(format!("sv2-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let attempts = [
+            "(allow file-read* (subpath \"/Library\") (subpath \"/Library/Keychains\"))",
+            "(allow file*)",
+            "(allow file-read* file-write*)",
+        ];
+        for (i, rules) in attempts.iter().enumerate() {
+            let policy = kept(
+                "wide",
+                &format!(
+                    "(include \"default\")\n{rules}\n(allow network*)\n(allow network-outbound (remote tcp \"localhost:{port}\"))\n"
+                ),
+            );
+            let path = dir.join(format!("{i}.sb"));
+            std::fs::write(&path, render("pat", "work", &policy, &[port]).unwrap()).unwrap();
+            let run = |args: &[&str]| {
+                Command::new("/usr/bin/sandbox-exec")
+                    .args(ios_param(false))
+                    .arg("-f")
+                    .arg(&path)
+                    .args(args)
+                    .output()
+                    .unwrap()
+            };
+            // Not vacuous: the profile loaded and /Library is read.
+            let library = run(&["/bin/ls", "/Library"]);
+            assert!(
+                library.status.success(),
+                "{rules}: {}",
+                String::from_utf8_lossy(&library.stderr)
+            );
+            let keychains = run(&["/bin/ls", "/Library/Keychains"]);
+            assert!(
+                !keychains.status.success(),
+                "{rules}: the keychains were listed"
+            );
+            assert!(
+                String::from_utf8_lossy(&keychains.stderr).contains("Operation not permitted"),
+                "{rules}: {}",
+                String::from_utf8_lossy(&keychains.stderr)
+            );
+            let nc = run(&[
+                "/usr/bin/nc",
+                "-z",
+                "-G",
+                "5",
+                "127.0.0.1",
+                &port.to_string(),
+            ]);
+            assert!(!nc.status.success(), "{rules}: port {port} was reached");
+        }
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A policy is all a profile allows: one without the network policy
+    /// renders no rule of it, and its rules are its own.
+    #[test]
+    fn each_profile_renders_only_its_own_policy() {
+        let offline = kept(
+            "mine",
+            "(include \"core\")\n(include \"read-all\")\n(include \"workspace\")\n",
+        );
+        let a = render("pat", "a", &offline, &[]).unwrap();
+        let b = render("pat", "b", &Kept::default_policy(), &[]).unwrap();
+        assert!(!a.contains("(remote ip)"));
+        assert!(b.contains("(remote ip)"));
+        assert!(a.contains(";; sv2-policy: mine "));
+        assert!(b.contains(";; sv2-policy: default "));
     }
 }

@@ -1018,10 +1018,42 @@ fn sandbox_can_write(path: &Path) -> Result<Option<String>, String> {
 /// ownership proves nothing, because a sandbox can move the user's own
 /// directories into place.
 pub fn refuse_if_sandbox_writable(dir: &Path) -> Result<(), String> {
+    refuse_if_sandbox_writable_as(dir, &Guarded::DEFINITION)
+}
+
+/// What a directory `refuse_if_sandbox_writable_as` examines holds, for
+/// its message.
+pub struct Guarded {
+    /// One of them: "the agent definition".
+    pub one: &'static str,
+    /// What a sandbox could do by changing one.
+    pub consequence: &'static str,
+    /// All of them: "definitions".
+    pub all: &'static str,
+}
+
+impl Guarded {
+    pub const DEFINITION: Guarded = Guarded {
+        one: "the agent definition",
+        consequence: "what the definition makes sv2 run on this Mac",
+        all: "definitions",
+    };
+    pub const POLICY: Guarded = Guarded {
+        one: "the policy",
+        consequence: "the rules of its own sandbox",
+        all: "policies",
+    };
+}
+
+/// `refuse_if_sandbox_writable`, for a directory of another kind.
+pub fn refuse_if_sandbox_writable_as(dir: &Path, what: &Guarded) -> Result<(), String> {
     let refuse = |why: &str| {
         Err(format!(
-            "refusing the agent definition in {}: {why}, so a sandbox could change what the definition makes sv2 run on this Mac. Keep definitions where only you or an administrator can write. {}",
+            "refusing {} in {}: {why}, so a sandbox could change {}. Keep {} where only you or an administrator can write. {}",
+            what.one,
             dir.display(),
+            what.consequence,
+            what.all,
             Obelus("meddlesome ferret")
         ))
     };

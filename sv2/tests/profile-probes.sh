@@ -8,8 +8,9 @@
 # helper (profile_probes) under sandbox-exec as the current user, which needs
 # no root and is how the profile is worked on.
 #
-# Every allow rule in crates/helper/src/base.sb names the probe here that
-# fails without it. A rule no probe needs is removed (review-guidelines §3).
+# Every allow rule in the built-in policies (crates/common/src/policies)
+# names the probe here that fails without it. A rule no probe needs is
+# removed (review-guidelines §3).
 #
 # One line per probe:
 #   ok NAME          as wanted
@@ -266,7 +267,7 @@ denied "launchctl submit" /bin/launchctl submit -l com.sandvault2.probe -- /usr/
 denied "screen capture" /usr/sbin/screencapture -x "$T/shot.png"
 /bin/rm -rf "$T" 2>/dev/null
 
-# --- the iOS simulator (base.sb: only for a session started with --ios)
+# --- the iOS simulator (policy ios-simulator: only for a session started with --ios)
 # SV2_PROBE_IOS says which kind of session this is; the services are the
 # user's CoreSimulatorService and the system's simdiskimaged.
 if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then

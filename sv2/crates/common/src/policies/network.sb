@@ -1,0 +1,14 @@
+;; network: IP networking and host names
+
+;; IP networking, unrestricted but for the SSH ports closed at the end of
+;; every profile: connecting out, and listening. Probes "https with curl
+;; (TLS trust)", "git over https", "listen on localhost", "own listener on
+;; localhost".
+(allow network-outbound
+    (remote ip))
+(allow network-bind network-inbound
+    (local ip))
+
+;; mDNSResponder, which answers host names. Probe "DNS".
+(allow network-outbound
+    (literal "/private/var/run/mDNSResponder"))

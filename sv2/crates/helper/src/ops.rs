@@ -22,6 +22,8 @@ use sv2_common::{
     SSHD_DROPIN_STAMP, SSHD_DROPIN_VERSION, SUDOERS_STAMP, SUDOERS_VERSION, WORKSPACE_ROOT,
 };
 
+use sv2_common::policy::{self, Kept, DEFAULT_POLICY, MAX_POLICY_BYTES};
+
 use crate::registry::{Entry, Registry, State, MAX_PROFILES_PER_USER};
 use crate::sys::{self, Lock, Res};
 use crate::{ds, sandbox};
@@ -71,6 +73,35 @@ pub fn profile_file(host_user: &str, profile: &str) -> String {
     format!("{}/{profile}.sb", profiles_user_dir(host_user))
 }
 
+/// Beside the rendered file: the policy it was rendered from, as `sv2` sent
+/// it. Root never opens a file of the host user's, so this copy is what
+/// `install` renders from again.
+pub fn kept_policy_file(host_user: &str, profile: &str) -> String {
+    format!(
+        "{}/{profile}.{KEPT_POLICY_EXTENSION}",
+        profiles_user_dir(host_user)
+    )
+}
+
+const KEPT_POLICY_EXTENSION: &str = "policy";
+
+/// The policy kept for a profile; `default` for one from before policies,
+/// which has none kept.
+pub fn read_kept_policy(host_user: &str, profile: &str) -> Res<Kept> {
+    let path = kept_policy_file(host_user, profile);
+    match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Kept::default_policy()),
+        Err(e) => return Err(format!("read {path}: {e}")),
+        // Root's own file, but no unbounded read for all that.
+        Ok(m) if m.len() > (MAX_POLICY_BYTES + 128) as u64 => {
+            return Err(format!("{path} is larger than a policy may be"))
+        }
+        Ok(_) => {}
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?;
+    Kept::parse(&text).map_err(|e| format!("{path}: {e}"))
+}
+
 fn sshd_dropin_path() -> String {
     format!("{SSHD_DROPIN_DIR}/{SSHD_DROPIN_NAME}")
 }
@@ -117,14 +148,40 @@ pub fn check_installed_files() -> Res<()> {
 
 /// The same for one profile's sandbox file, which `profile add` rewrites
 /// without a password. There is no unsandboxed fallback: without a current
-/// file, no session.
+/// file, no session. And it must have been rendered from the policy kept
+/// beside it: an interrupted `profile set` can leave one of the two new.
 pub fn check_profile_file(host_user: &str, profile: &str) -> Res<()> {
+    let kept = read_kept_policy(host_user, profile)?;
+    // A policy this helper cannot render: say so, and not "run profile add",
+    // which would fail the same way.
+    if let Err(e) = sandbox::render(host_user, profile, &kept, &[]) {
+        return Err(format!(
+            "the policy of profile '{profile}' ({}) does not render: {e}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY}",
+            kept.name
+        ));
+    }
+    let path = profile_file(host_user, profile);
     check_stamp(
-        &profile_file(host_user, profile),
+        &path,
         SANDBOX_PROFILE_STAMP,
         SANDBOX_PROFILE_VERSION,
         &format!("run: sv2 profile add {profile}"),
-    )
+    )?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?;
+    policy_matches(profile, &text, &kept)
+}
+
+/// The rendered file says it was rendered from the kept policy.
+fn policy_matches(profile: &str, rendered: &str, kept: &Kept) -> Res<()> {
+    match policy::rendered_policy(rendered) {
+        Some((name, print)) if name == kept.name && print == kept.fingerprint() => Ok(()),
+        Some((name, _)) => Err(format!(
+            "the sandbox file of profile '{profile}' was not rendered from the policy kept for it; run: sv2 profile set {profile} --policy {name}"
+        )),
+        None => Err(format!(
+            "the sandbox file of profile '{profile}' does not say which policy it has; run: sv2 profile add {profile}"
+        )),
+    }
 }
 
 /// What this Mac says its sshd listens on, besides port 22.
@@ -227,7 +284,43 @@ pub fn reject_sandbox_caller(reg: &Registry, caller: &Caller) -> Res<()> {
 // profile-add
 // ---------------------------------------------------------------------------
 
-pub fn profile_add(caller: &Caller, profile: &str) -> Res<()> {
+/// The text of a policy, from standard input: what `sv2` read from the
+/// host user's file, with includes of the user's own policies replaced
+/// (sv2_common::policy::expand_user_includes). Root never opens the file.
+///
+/// Read before the registry lock is taken: the caller decides when its
+/// standard input ends, and must not hold up anyone else meanwhile. At most
+/// `MAX_POLICY_BYTES`; more is refused, not cut.
+pub fn read_policy_from_stdin(name: &str) -> Res<Kept> {
+    use std::io::Read;
+    // A component alone is no policy: refused here too, whatever sv2 did.
+    policy::check_settable(name)?;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_POLICY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read the policy from standard input: {e}"))?;
+    if bytes.len() > MAX_POLICY_BYTES {
+        return Err(format!(
+            "the policy is larger than {} KiB",
+            MAX_POLICY_BYTES / 1024
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "the policy is not valid UTF-8")?;
+    let items = policy::parse(&text).map_err(|e| format!("policy {name}: {e}"))?;
+    let kept = Kept {
+        name: name.to_string(),
+        items,
+    };
+    // An include of a name this helper does not have: refused before any
+    // change, not found when the profile is rendered.
+    sandbox::render("check", "check", &kept, &[])
+        .map(|_| kept)
+        .map_err(|e| format!("policy {name}: {e}"))
+}
+
+pub fn profile_add(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res<()> {
     if !valid_profile(profile) {
         return Err(format!(
             "invalid profile name '{profile}': use 1-16 characters from a-z and 0-9"
@@ -282,19 +375,78 @@ pub fn profile_add(caller: &Caller, profile: &str) -> Res<()> {
         .find(caller.uid, profile)
         .cloned()
         .ok_or("internal error: entry vanished")?;
-    build_profile(&entry, caller.gid)?;
+    // The policy asked for; otherwise the one it has, so that `add` run
+    // again to repair a profile keeps its policy.
+    let kept = match policy {
+        Some(k) => k.clone(),
+        None => read_kept_policy(&entry.host_user, &entry.profile)?,
+    };
+    build_profile(&entry, caller.gid, &kept)?;
     reg.set_state(caller.uid, profile, State::Active);
     save_registry(&reg)?;
     say!(
-        "profile {} ready: account {}, workspace {}",
+        "profile {} ready: account {}, workspace {}, policy {}",
         entry.profile,
         entry.account(),
-        workspace_path(&entry.host_user, &entry.profile)
+        workspace_path(&entry.host_user, &entry.profile),
+        kept.name
     );
     Ok(())
 }
 
-fn build_profile(entry: &Entry, host_gid: u32) -> Res<()> {
+// ---------------------------------------------------------------------------
+// profile-set, profile-stop
+// ---------------------------------------------------------------------------
+
+/// The caller's active profile `profile`, under a lock it holds.
+fn active_entry(caller: &Caller, profile: &str, exclusive: bool) -> Res<(Lock, Entry)> {
+    if !valid_profile(profile) {
+        return Err(format!("invalid profile name '{profile}'"));
+    }
+    let lock = lock(exclusive)?;
+    let reg = load_registry()?;
+    reject_sandbox_caller(&reg, caller)?;
+    let entry = reg
+        .find(caller.uid, profile)
+        .cloned()
+        .ok_or_else(|| format!("no profile named '{profile}'; run: sv2 profile add {profile}"))?;
+    if entry.state != State::Active {
+        return Err(format!(
+            "profile '{profile}' is {}; run: sv2 profile {} {profile}",
+            entry.state.as_str(),
+            if entry.state == State::Adding {
+                "add"
+            } else {
+                "remove"
+            }
+        ));
+    }
+    Ok((lock, entry))
+}
+
+/// Give a profile another policy. Sessions started afterwards have it; a
+/// process that is running keeps the rules it started under (`sv2` names
+/// them and offers `profile-stop`). The exclusive lock waits for any launch
+/// that is between its checks and its `sandbox-exec`.
+pub fn profile_set(caller: &Caller, profile: &str, kept: &Kept) -> Res<()> {
+    let (_lock, entry) = active_entry(caller, profile, true)?;
+    check_installed_files()?;
+    let found = find_ssh_ports();
+    write_profile_file(&entry, kept, &found.ports)?;
+    say!("profile {} now has policy {}", entry.profile, kept.name);
+    Ok(())
+}
+
+/// End every process of a profile's account: what still runs under the
+/// policy it had before. As `profile remove` does, without removing.
+pub fn profile_stop(caller: &Caller, profile: &str) -> Res<()> {
+    let (_lock, entry) = active_entry(caller, profile, true)?;
+    kill_sandbox_processes(entry.id)?;
+    say!("ended every process of {}", entry.account());
+    Ok(())
+}
+
+fn build_profile(entry: &Entry, host_gid: u32, kept: &Kept) -> Res<()> {
     let account = entry.account();
     let home = home_path(&account);
 
@@ -316,7 +468,7 @@ fn build_profile(entry: &Entry, host_gid: u32) -> Res<()> {
             if found.ports.len() == 1 { "is" } else { "are" },
         );
     }
-    write_profile_file(entry, &found.ports)
+    write_profile_file(entry, kept, &found.ports)
 }
 
 /// Put a sandbox account in the group the sshd drop-in refuses. Only a group
@@ -418,14 +570,37 @@ fn ensure_workspace(entry: &Entry, account: &str, host_gid: u32) -> Res<()> {
     sys::fchmod(&ws, 0o700)
 }
 
+/// The account the load test runs as: it has no privileges, and is nobody
+/// whose files a profile could reach.
+const LOAD_TEST_ACCOUNT: &str = "nobody";
+
+/// `sandbox-exec` loads a profile in well under a second.
+const LOAD_TEST_LIMIT: Duration = Duration::from_secs(10);
+
+/// The rendered text holds rules of the host user's, so it is loaded as an
+/// account without privileges, and for a bounded time: never as root.
 fn validate_sandbox_profile(path: &str) -> Res<()> {
+    let nobody = sys::passwd_by_name(LOAD_TEST_ACCOUNT)
+        .filter(|pw| pw.uid != 0 && pw.gid != 0)
+        .ok_or_else(|| {
+            format!("no unprivileged account named {LOAD_TEST_ACCOUNT} to test the profile as")
+        })?;
     // Both ways a session can be started: without the simulator and with.
     for ios in [false, true] {
         let [d, param] = sandbox::ios_param(ios);
-        let out = sys::run(
+        let out = sys::run_timed_as(
             "/usr/bin/sandbox-exec",
             [d.as_str(), param.as_str(), "-f", path, "/usr/bin/true"],
-        )?;
+            nobody.uid,
+            nobody.gid,
+            LOAD_TEST_LIMIT,
+        )?
+        .ok_or_else(|| {
+            format!(
+                "rendered sandbox profile did not load within {} seconds",
+                LOAD_TEST_LIMIT.as_secs()
+            )
+        })?;
         if !out.status.success() {
             return Err(format!(
                 "rendered sandbox profile does not load: {}",
@@ -439,8 +614,13 @@ fn validate_sandbox_profile(path: &str) -> Res<()> {
 /// Root-owned, outside the workspace and the sandbox home, world-readable
 /// (the sandbox user's `sandbox-exec` reads it). A profile that does not load
 /// is never renamed into place.
-fn write_profile_file(entry: &Entry, ssh_ports: &[u16]) -> Res<()> {
-    let text = sandbox::render(&entry.host_user, &entry.profile, ssh_ports)?;
+///
+/// The rendered file is written first, then the kept policy: interrupted
+/// between the two, the rendered file names a policy that is not the kept
+/// one, and `check_profile_file` refuses a session until the same command
+/// is run again.
+fn write_profile_file(entry: &Entry, kept: &Kept, ssh_ports: &[u16]) -> Res<()> {
+    let text = sandbox::render(&entry.host_user, &entry.profile, kept, ssh_ports)?;
     sys::ensure_root_dir(&format!("{STATE_DIR}/{PROFILES_DIR_NAME}"))?;
     let dir = profiles_user_dir(&entry.host_user);
     sys::ensure_root_dir(&dir)?;
@@ -450,7 +630,21 @@ fn write_profile_file(entry: &Entry, ssh_ports: &[u16]) -> Res<()> {
         text.as_bytes(),
         0o444,
         validate_sandbox_profile,
-    )
+    )?;
+    let kept_text = kept.text();
+    let kept_path = kept_policy_file(&entry.host_user, &entry.profile);
+    // A profile from before policies, on default, gets its kept copy here
+    // too: then every profile has one.
+    if std::fs::read_to_string(&kept_path).ok().as_deref() != Some(kept_text.as_str()) {
+        sys::write_atomic(
+            &dir,
+            &format!("{}.{KEPT_POLICY_EXTENSION}", entry.profile),
+            kept_text.as_bytes(),
+            0o444,
+            |_| Ok(()),
+        )?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -626,6 +820,7 @@ fn remove_entry(reg: &mut Registry, host_uid: u32, profile: &str) -> Res<()> {
     kill_sandbox_processes(entry.id)?;
     hand_back_workspace(&entry)?;
     sys::remove_file(&profile_file(&entry.host_user, &entry.profile))?;
+    sys::remove_file(&kept_policy_file(&entry.host_user, &entry.profile))?;
     // The account record goes before its home: macOS refuses, even to root,
     // to remove the home directory of an account that still exists (EPERM).
     // v1 used the same order. Everything after this works from the numeric
@@ -675,14 +870,16 @@ fn remove_entry(reg: &mut Registry, host_uid: u32, profile: &str) -> Res<()> {
 // ---------------------------------------------------------------------------
 
 /// One line per profile of the caller:
-/// `profile <name> <state> <account> <workspace>`. No field contains a space.
+/// `profile <name> <state> <account> <workspace> <policy>`. No field
+/// contains a space. The policy is `-` when the kept one cannot be read.
 pub fn profile_list(caller: &Caller) -> Res<()> {
     let _lock = lock(false)?;
     let reg = load_registry()?;
     reject_sandbox_caller(&reg, caller)?;
     for e in reg.for_user(caller.uid) {
+        let policy = read_kept_policy(&e.host_user, &e.profile).map_or("-".to_string(), |k| k.name);
         say!(
-            "profile {} {} {} {}",
+            "profile {} {} {} {} {policy}",
             e.profile,
             e.state.as_str(),
             e.account(),
@@ -968,12 +1165,27 @@ pub fn install(caller: &Caller) -> Res<()> {
     }
     install_sshd_dropin()?;
 
-    // Upgrade path for the base sandbox profile: re-render every profile the
-    // registry lists. sshd's configuration parses here: installing the
-    // drop-in has just required it.
+    // Upgrade path for the sandbox profiles: re-render every profile the
+    // registry lists from the policy kept for it, so that a profile on a
+    // built-in policy gets this version's. sshd's configuration parses here:
+    // installing the drop-in has just required it.
+    //
+    // A kept policy that includes a built-in policy this helper no longer
+    // has does not render. Its old file goes, so that no session starts on
+    // it, and the others are rendered all the same: `launch` names the fix.
     let found = find_ssh_ports();
     for e in reg.entries.iter().filter(|e| e.state == State::Active) {
-        write_profile_file(e, &found.ports)?;
+        let kept = read_kept_policy(&e.host_user, &e.profile)?;
+        if let Err(err) = sandbox::render(&e.host_user, &e.profile, &kept, &found.ports) {
+            sys::remove_file(&profile_file(&e.host_user, &e.profile))?;
+            say!(
+                "profile {} of {} has no sandbox file until its policy is set again: {err}",
+                e.profile,
+                e.host_user
+            );
+            continue;
+        }
+        write_profile_file(e, &kept, &found.ports)?;
     }
 
     // Last: the sudoers line makes the rest reachable.
@@ -1213,14 +1425,14 @@ mod tests {
             (
                 "sandbox profile",
                 SANDBOX_PROFILE_VERSION,
-                sandbox::render("pat", "work", &[]).unwrap(),
+                sandbox::render("pat", "work", &Kept::default_policy(), &[]).unwrap(),
             ),
         ]
         .map(|(name, version, text)| (name, version, sys::fingerprint(&text)));
         let pinned = [
             ("sudoers", 2, 2_912_536_391_597_273_097u64),
             ("sshd drop-in", 1, 1_053_182_674_171_491_837),
-            ("sandbox profile", 17, 4_178_591_064_098_266_692),
+            ("sandbox profile", 18, 17_916_579_820_544_957_533),
         ];
         assert_eq!(
             now, pinned,
@@ -1228,12 +1440,17 @@ mod tests {
         );
     }
 
-    /// `sv2 doctor` reads the sandbox files where the helper writes them.
+    /// `sv2 doctor` reads the sandbox files where the helper writes them,
+    /// and `sv2` the kept policies.
     #[test]
     fn the_sandbox_file_is_where_sv2_looks_for_it() {
         assert_eq!(
             profile_file("pat", "work"),
             sv2_common::sandbox_profile_file("pat", "work")
+        );
+        assert_eq!(
+            kept_policy_file("pat", "work"),
+            sv2_common::kept_policy_file("pat", "work")
         );
     }
 
@@ -1272,8 +1489,8 @@ mod tests {
 
     #[test]
     fn a_session_needs_every_ssh_port_closed() {
-        let plain = sandbox::render("pat", "work", &[]).unwrap();
-        let moved = sandbox::render("pat", "work", &[2222]).unwrap();
+        let plain = sandbox::render("pat", "work", &Kept::default_policy(), &[]).unwrap();
+        let moved = sandbox::render("pat", "work", &Kept::default_policy(), &[2222]).unwrap();
         assert_eq!(ports_left_open_error("work", &plain, &[22]), Ok(()));
         // More closed than found now is accepted.
         assert_eq!(ports_left_open_error("work", &moved, &[22]), Ok(()));
