@@ -17,6 +17,59 @@ exec </dev/null
 # so that what is running, and what was slow, can be seen while it runs.
 step() { printf '[%4ss] %s\n' "$SECONDS" "$1"; }
 
+# source_const NAME: the value of `pub const NAME: TYPE = VALUE;` in the
+# common crate, which holds the versions and exit codes sv2 and its helper
+# share. Read from the source because nothing is built yet when it is asked.
+source_const() {
+    /usr/bin/sed -n "s/^pub const $1: u[0-9]* = \([0-9][0-9]*\);\$/\1/p" \
+        "$SV2_DIR/crates/common/src/lib.rs"
+}
+
+# The artifact versions this checkout's sv2 passes the helper: the same word
+# as sv2_common::install_version(), whose unit test pins its form. Nothing
+# when one of them cannot be read.
+source_install_version() {
+    local part value version=""
+    for part in helper:HELPER sudoers:SUDOERS sshd:SSHD_DROPIN profile:SANDBOX_PROFILE; do
+        value="$(source_const "${part#*:}_VERSION")"
+        [[ -n "$value" ]] || return 0
+        version+="${version:+,}${part%%:*}=$value"
+    done
+    printf '%s\n' "$version"
+}
+
+# The integration suite runs last, against the installed helper, and skips
+# when that is not this checkout's. A helper whose versions differ is known
+# to be out of date now, so say so before the minutes the other steps take.
+# A helper that cannot be asked is what the suite would skip for: said here
+# too, and a failure under SV_TESTS_FAIL_ON_SKIP=1 as it would be there.
+check_installed_helper() {
+    local helper=/Library/PrivilegedHelperTools/sv2-helper version mismatch why st
+    version="$(source_install_version)"
+    mismatch="$(source_const EXIT_VERSION_MISMATCH)"
+    if [[ -z "$version" || -z "$mismatch" ]]; then
+        echo >&2 "sv2 tests: cannot read the artifact versions from sv2/crates/common/src/lib.rs"
+        exit 1
+    fi
+    if [[ ! -f "$helper" ]]; then
+        why="sv2 is not installed"
+    else
+        # Only the helper's standard error is kept: it says what differs.
+        why="$(trap - ERR; /usr/bin/sudo -n -- "$helper" call "$version" profile-list 2>&1 >/dev/null)" && st=0 || st=$?
+        if [[ "$st" -eq 0 ]]; then
+            return 0
+        fi
+        if [[ "$st" -eq "$mismatch" ]]; then
+            echo >&2 "sv2 tests: ${why:-the installed helper does not match this checkout}"
+            echo >&2 "sv2 tests: build and install this checkout first: scripts/build && sv2/target/release/sv2 install"
+            exit 1
+        fi
+        why="the installed helper cannot be asked (sudo -n exit $st${why:+: $why})"
+    fi
+    echo >&2 "sv2 tests: $why; the integration suite will be SKIPPED"
+    [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || exit 1
+}
+
 # Everything is in a function, called from the last line: bash reads a script
 # as it runs it, so a script that is saved while it runs would go on from
 # the same offset in other text. A function is read whole before it starts.
@@ -48,6 +101,8 @@ main() {
         echo >&2 "sv2 tests: shellcheck not found; the guest scripts were NOT LINTED"
         [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || exit 1
     fi
+    step "installed helper version"
+    check_installed_helper
     step "cargo fmt --check"
     cargo fmt --all --check
     step "cargo clippy"
