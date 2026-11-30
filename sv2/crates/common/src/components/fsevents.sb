@@ -1,4 +1,4 @@
-;; file-watching: file change notifications (FSEvents)
+;; fsevents: file change notifications (FSEvents)
 
 ;; File system change notifications. fseventsd is a root system daemon,
 ;; not a per-user host service. Probe "file watcher sees a change

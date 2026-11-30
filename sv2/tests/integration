@@ -948,18 +948,21 @@ fi
 # policies
 ###############################################################################
 section "policies"
-# The suite's own policies directory: not the configuration of whoever runs
-# it. sv2 refuses one a sandbox could write; this is in the host's scratch.
-export SV2_POLICIES_DIR="$SCRATCH/policies"
-/bin/mkdir -p "$SV2_POLICIES_DIR"
+# The suite's own policies/ and components/: not the configuration of
+# whoever runs it. sv2 refuses one a sandbox could write; this is in the
+# host's scratch.
+export SV2_POLICY_ROOT="$SCRATCH/policy-root"
+POLICIES="$SV2_POLICY_ROOT/policies"
+COMPONENTS="$SV2_POLICY_ROOT/components"
+/bin/mkdir -p "$POLICIES" "$COMPONENTS"
 POLICY_DIR_IN_WS="$WS/sv2-policy-test"
 # write_there: what a session gets when it writes in that directory.
 write_there() { sb /bin/sh -c 'echo x > "$SV2_WORKSPACE/sv2-policy-test/f" 2>/dev/null && echo wrote || echo refused'; }
 sb /bin/mkdir -p "$POLICY_DIR_IN_WS"
 # One rule, on and off, in a real session: a deny on writing one directory
 # of the workspace, after everything default allows.
-/usr/bin/printf '(include "default")\n(deny file-write* (subpath "$WORKSPACE/sv2-policy-test"))\n' \
-    > "$SV2_POLICIES_DIR/svtest.sb"
+/usr/bin/printf '(include "sv2/default")\n(deny file-write* (subpath "$WORKSPACE/sv2-policy-test"))\n' \
+    > "$POLICIES/svtest.sb"
 check "policy: on default, a session writes in the directory" "wrote" "$(write_there)"
 # Standard input carries the policy to the helper through sudo, which has
 # use_pty set: this set is what shows it arrives.
@@ -976,7 +979,7 @@ check "policy: the rendered file says which policy" "svtest" \
     "$(/usr/bin/sed -n 's/^;; sv2-policy: \([^ ]*\) .*/\1/p' "$SB")"
 # A save is not applied: the rule holds until the policy is set again, and
 # sv2 run and doctor say that the file differs.
-/usr/bin/printf '(include "default")\n' > "$SV2_POLICIES_DIR/svtest.sb"
+/usr/bin/printf '(include "sv2/default")\n' > "$POLICIES/svtest.sb"
 check "policy: saving the file does not apply it" "refused" "$(write_there)"
 OUT="$("$SV2" doctor 2>&1 || true)"
 check "policy: doctor says the file differs, and how to apply it" "yes" \
@@ -993,39 +996,53 @@ check "helper: refuses a policy with (allow default)" "yes" \
 OUT="$(/usr/bin/printf '(import "/tmp/x.sb")\n' | "${CALL[@]}" profile-set "$P" bad 2>&1 || true)"
 check "helper: refuses a policy with import" "yes" \
     "$([[ "$OUT" == *"import is not part"* ]] && echo yes || echo "$OUT")"
-OUT="$(/usr/bin/printf '(include "no-such-builtin")\n' | "${CALL[@]}" profile-set "$P" bad 2>&1 || true)"
+OUT="$(/usr/bin/printf '(include "sv2/component/no-such")\n' | "${CALL[@]}" profile-set "$P" bad 2>&1 || true)"
 check "helper: refuses an include it does not have" "yes" \
     "$([[ "$OUT" == *"does not have"* ]] && echo yes || echo "$OUT")"
-OUT="$(/usr/bin/printf '(include "core")\n' | "${CALL[@]}" profile-set "$P" core 2>&1 || true)"
+OUT="$(/usr/bin/printf '(include "sv2/component/core")\n' | "${CALL[@]}" profile-set "$P" sv2/component/core 2>&1 || true)"
 check "helper: refuses a component as a profile's policy" "yes" \
-    "$([[ "$OUT" == *"is a component of policies"* ]] && echo yes || echo "$OUT")"
-OUT="$("$SV2" profile set "$P" --policy network </dev/null 2>&1 || true)"
+    "$([[ "$OUT" == *"is a component, not a policy"* ]] && echo yes || echo "$OUT")"
+OUT="$(/usr/bin/printf '(include "component/mine")\n' | "${CALL[@]}" profile-set "$P" mine 2>&1 || true)"
+check "helper: refuses an include of the user's it was sent" "yes" \
+    "$([[ "$OUT" == *"one of the user's"* ]] && echo yes || echo "$OUT")"
+OUT="$("$SV2" profile set "$P" --policy sv2/component/network </dev/null 2>&1 || true)"
 check "policy: profile set refuses a component" "yes" \
-    "$([[ "$OUT" == *"is a component of policies"* ]] && echo yes || echo "$OUT")"
+    "$([[ "$OUT" == *"is a component, not a policy"* ]] && echo yes || echo "$OUT")"
+# A name of the user's is never a built-in: without its sv2/, it is refused,
+# naming the built-in.
+OUT="$("$SV2" profile set "$P" --policy default </dev/null 2>&1 || true)"
+check "policy: default without sv2/ is not sv2's" "yes" \
+    "$([[ "$OUT" == *"you have no policy default"*"sv2's is sv2/default"* ]] && echo yes || echo "$OUT")"
 check "helper: a refused policy changes nothing" "svtest" \
     "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $3}')"
-# A policy without the simulator's rule: launch refuses --ios.
-/usr/bin/printf '(include "core")\n(include "read-all")\n(include "workspace")\n' \
-    > "$SV2_POLICIES_DIR/svnoios.sb"
+# A policy without the simulator's rule, from a component of the user's:
+# launch refuses --ios.
+/usr/bin/printf '(include "sv2/component/core")\n(include "sv2/component/basic-read")\n(include "sv2/component/workspace")\n' \
+    > "$COMPONENTS/svbase.sb"
+/usr/bin/printf '(include "component/svbase")\n' > "$POLICIES/svnoios.sb"
 "$SV2" profile set "$P" --policy svnoios </dev/null >/dev/null 2>&1
 OUT="$("${CALL[@]}" launch "$P" ios -- /usr/bin/true 2>&1 || true)"
-check "launch: refuses --ios on a policy without ios-simulator" "yes" \
-    "$([[ "$OUT" == *"needs a policy that includes ios-simulator"* ]] && echo yes || echo "$OUT")"
-check "policy: without the network policy, no network" "refused" \
+check "launch: refuses --ios on a policy without sv2/component/ios" "yes" \
+    "$([[ "$OUT" == *"needs a policy that includes sv2/component/ios"* ]] && echo yes || echo "$OUT")"
+check "policy: without the network component, no network" "refused" \
     "$(sb /usr/bin/python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 5)' >/dev/null 2>&1 && echo reached || echo refused)"
-# In use: neither removed nor renamed.
+# In use: neither removed nor renamed, the policy nor the component in it.
 OUT="$("$SV2" policy remove svnoios 2>&1 || true)"
 check "policy remove: refuses one a profile has" "yes" \
     "$([[ "$OUT" == *"profile $P has it"* ]] && echo yes || echo "$OUT")"
-"$SV2" profile set "$P" --policy default </dev/null >/dev/null 2>&1
+OUT="$("$SV2" policy remove component/svbase 2>&1 || true)"
+check "policy remove: refuses a component a profile's policy includes" "yes" \
+    "$([[ "$OUT" == *"profile $P has it"*"svnoios includes it"* ]] && echo yes || echo "$OUT")"
+"$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
 check "policy: back on default, writes again" "wrote" "$(write_there)"
 check "policy: back on default, the network" "reached" \
     "$(sb /usr/bin/python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 10)' >/dev/null 2>&1 && echo reached || echo refused)"
 "$SV2" policy remove svnoios >/dev/null 2>&1
-check "policy remove: removes one no profile has" "gone" \
-    "$([[ -e "$SV2_POLICIES_DIR/svnoios.sb" ]] && echo there || echo gone)"
+"$SV2" policy remove component/svbase >/dev/null 2>&1
+check "policy remove: removes what no profile has" "gone gone" \
+    "$([[ -e "$POLICIES/svnoios.sb" ]] && echo there || echo gone) $([[ -e "$COMPONENTS/svbase.sb" ]] && echo there || echo gone)"
 sb /bin/rm -rf "$POLICY_DIR_IN_WS" "$WS/sv2-policy-other"
-unset SV2_POLICIES_DIR
+unset SV2_POLICY_ROOT
 
 ###############################################################################
 # agents

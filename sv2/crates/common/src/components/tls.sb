@@ -1,4 +1,4 @@
-;; tls: TLS certificate checks for curl, git, python and Go
+;; tls: TLS checks for curl, git, python and Go
 ;;
 ;; The services that curl, git, python and Go programs use to check TLS
 ;; certificates.

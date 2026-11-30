@@ -1,4 +1,4 @@
-;; core: processes, signals, terminals, shared memory, user names
+;; core: processes, signals, terminals, user names
 ;;
 ;; Also sysctl reads, scheduling priority, and the names of groups.
 

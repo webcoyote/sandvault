@@ -37,7 +37,7 @@ pub fn render(
 
 /// What `sandbox-exec` is given before `-f FILE`: whether the session may
 /// use the iOS simulator. Always given, as 1 or 0; a policy that includes
-/// `ios-simulator` reads it, and does not load without it.
+/// `sv2/component/ios` reads it, and does not load without it.
 pub fn ios_param(ios: bool) -> [String; 2] {
     [
         "-D".to_string(),
@@ -129,7 +129,7 @@ mod tests {
         let allow = moved.find("(remote ip))").unwrap();
         assert!(moved.find("localhost:22\"").unwrap() > allow);
         // And after every other rule: earlier, some ports stayed open (see
-        // the comment above the rules in policies/last.sb).
+        // the comment above the rules in crates/common/src/last.sb).
         let last_port_rule = moved.rfind("(deny network-outbound (remote tcp").unwrap();
         let after = &moved[last_port_rule..];
         let rules_after = after
@@ -231,7 +231,7 @@ mod tests {
     /// the current user, a listener of this test's own is refused under a
     /// profile that closes its port, and reached under one that does not.
     /// Besides a port the system picks, the ports that a rule in the wrong
-    /// place left open every time (measured on macOS 26.7.3; see policies/last.sb):
+    /// place left open every time (measured on macOS 26.7.3; see crates/common/src/last.sb):
     /// with the rules where they were, this fails each time.
     #[test]
     fn a_closed_port_is_refused_and_another_is_not() {
@@ -625,7 +625,7 @@ mod tests {
             let policy = kept(
                 "wide",
                 &format!(
-                    "(include \"default\")\n{rules}\n(allow network*)\n(allow network-outbound (remote tcp \"localhost:{port}\"))\n"
+                    "(include \"sv2/default\")\n{rules}\n(allow network*)\n(allow network-outbound (remote tcp \"localhost:{port}\"))\n"
                 ),
             );
             let path = dir.join(format!("{i}.sb"));
@@ -676,13 +676,13 @@ mod tests {
     fn each_profile_renders_only_its_own_policy() {
         let offline = kept(
             "mine",
-            "(include \"core\")\n(include \"read-all\")\n(include \"workspace\")\n",
+            "(include \"sv2/component/core\")\n(include \"sv2/component/basic-read\")\n(include \"sv2/component/workspace\")\n",
         );
         let a = render("pat", "a", &offline, &[]).unwrap();
         let b = render("pat", "b", &Kept::default_policy(), &[]).unwrap();
         assert!(!a.contains("(remote ip)"));
         assert!(b.contains("(remote ip)"));
         assert!(a.contains(";; sv2-policy: mine "));
-        assert!(b.contains(";; sv2-policy: default "));
+        assert!(b.contains(";; sv2-policy: sv2/default "));
     }
 }

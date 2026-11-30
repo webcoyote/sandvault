@@ -1,17 +1,24 @@
 use super::*;
 
-/// A scratch policies directory, removed at the end.
+/// A scratch root with `policies/` and `components/`, removed at the end.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!("sv2-policies-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("policies")).unwrap();
+        std::fs::create_dir_all(dir.join("components")).unwrap();
         Scratch(dir)
     }
-    fn put(&self, name: &str, text: &str) {
-        std::fs::write(file_in(&self.0, name), text).unwrap();
+    /// Write the file of a reference of the user's.
+    fn put(&self, reference: &str, text: &str) {
+        let r = Ref::parse(reference).unwrap();
+        let path = self.0.join(dir_name(r.kind)).join(format!("{}.sb", r.name));
+        std::fs::write(path, text).unwrap();
+    }
+    fn store(&self) -> Store {
+        Store::at(&self.0)
     }
 }
 
@@ -21,126 +28,195 @@ impl Drop for Scratch {
     }
 }
 
-#[test]
-fn reads_only_plain_files_of_a_bounded_size() {
-    let s = Scratch::new("read");
-    assert_eq!(read_in(&s.0, "none").unwrap(), None);
-    s.put("mine", "(allow signal)\n");
-    assert_eq!(
-        read_in(&s.0, "mine").unwrap().as_deref(),
-        Some("(allow signal)\n")
-    );
-    std::os::unix::fs::symlink(file_in(&s.0, "mine"), file_in(&s.0, "link")).unwrap();
-    assert!(read_in(&s.0, "link")
-        .unwrap_err()
-        .contains("not a plain file"));
-    s.put("big", &";".repeat(MAX_POLICY_BYTES + 1));
-    assert!(read_in(&s.0, "big").unwrap_err().contains("larger than"));
+fn r(s: &str) -> Ref {
+    Ref::parse(s).unwrap()
 }
 
 #[test]
-fn lists_the_users_policies_by_name() {
+fn reads_only_plain_files_of_a_bounded_size() {
+    let s = Scratch::new("read");
+    let store = s.store();
+    assert_eq!(store.read(&r("none")).unwrap(), None);
+    s.put("mine", "(allow signal)\n");
+    assert_eq!(
+        store.read(&r("mine")).unwrap().as_deref(),
+        Some("(allow signal)\n")
+    );
+    // Policies and components are apart: the same name is two files.
+    assert_eq!(store.read(&r("component/mine")).unwrap(), None);
+    std::os::unix::fs::symlink(s.0.join("policies/mine.sb"), s.0.join("policies/link.sb")).unwrap();
+    assert!(store
+        .read(&r("link"))
+        .unwrap_err()
+        .contains("not a plain file"));
+    s.put("big", &";".repeat(MAX_POLICY_BYTES + 1));
+    assert!(store.read(&r("big")).unwrap_err().contains("larger than"));
+}
+
+#[test]
+fn lists_the_users_references_by_kind() {
     let s = Scratch::new("names");
     for name in ["b", "a", "with-dash"] {
         s.put(name, "");
     }
-    // Not policies: another extension, a name it may not have, an edit's copy.
-    std::fs::write(s.0.join("notes.txt"), "").unwrap();
-    std::fs::write(s.0.join("Upper.sb"), "").unwrap();
-    std::fs::write(s.0.join(".a.sb.edit-123"), "").unwrap();
-    assert_eq!(user_names(&s.0), ["a", "b", "with-dash"]);
+    s.put("component/tools", "");
+    // Not policies: another extension, a name it may not have, a reserved
+    // word, an edit's copy.
+    for odd in [
+        "notes.txt",
+        "Upper.sb",
+        "sv2.sb",
+        "component.sb",
+        ".a.sb.edit-123",
+    ] {
+        std::fs::write(s.0.join("policies").join(odd), "").unwrap();
+    }
+    let store = s.store();
+    let names =
+        |kind| -> Vec<String> { store.refs(kind).iter().map(ToString::to_string).collect() };
+    assert_eq!(names(Kind::Policy), ["a", "b", "with-dash"]);
+    assert_eq!(names(Kind::Component), ["component/tools"]);
 }
 
 #[test]
 fn expands_with_an_edited_text_in_place_of_the_file() {
     let s = Scratch::new("expand");
-    s.put("base", "(allow file-read* (subpath \"/b\"))\n");
-    s.put("mine", "(include \"base\")\n");
-    let kept = expand(&s.0, "mine", None).unwrap();
-    assert_eq!(kept.name, "mine");
-    assert_eq!(
-        policy::to_text(&kept.items),
-        "(allow file-read* (subpath \"/b\"))\n"
+    s.put("component/base", "(allow file-read* (subpath \"/b\"))\n");
+    s.put(
+        "mine",
+        "(include \"component/base\")\n(include \"sv2/component/core\")\n",
     );
-    let edited = expand(&s.0, "mine", Some(("mine", "(include \"core\")"))).unwrap();
-    assert_eq!(policy::to_text(&edited.items), "(include \"core\")\n");
-    // A mistake names the policy and the line.
-    let e = expand(&s.0, "mine", Some(("mine", "\n(allow default)"))).unwrap_err();
+    let store = s.store();
+    assert_eq!(
+        policy::to_text(&store.expand(&r("mine"), None).unwrap()),
+        "(allow file-read* (subpath \"/b\"))\n(include \"sv2/component/core\")\n"
+    );
+    let edited = store
+        .expand(&r("mine"), Some("(include \"sv2/default\")"))
+        .unwrap();
+    assert_eq!(policy::to_text(&edited), "(include \"sv2/default\")\n");
+    // A mistake names the reference and the line.
+    let e = store
+        .expand(&r("mine"), Some("\n(allow default)"))
+        .unwrap_err();
     assert!(e.starts_with("policy mine, line 2: "), "{e}");
 }
 
+/// A file of the user's never stands for a built-in of the same name, and
+/// an include without its sv2/ names the built-in it may have meant.
 #[test]
-fn finds_what_includes_a_policy() {
-    let s = Scratch::new("includes");
-    s.put("a", "(include \"b\")\n");
-    s.put("b", "(include \"c\")\n(include \"core\")\n");
-    s.put("c", "(allow signal)\n");
-    s.put("d", "(allow signal)\n");
-    s.put("broken", "(include \"c\"");
-    assert!(includes(&s.0, "a", "c"));
-    assert!(includes(&s.0, "b", "c"));
-    assert!(!includes(&s.0, "c", "c"));
-    assert!(!includes(&s.0, "d", "c"));
-    // A built-in policy includes none of the user's.
-    assert!(!includes(&s.0, "default", "c"));
-    assert_eq!(includers(&s.0, "c"), ["b"]);
-    assert_eq!(includers(&s.0, "b"), ["a"]);
-    assert_eq!(includers(&s.0, "d"), Vec::<String>::new());
-    // A cycle ends.
-    s.put("x", "(include \"y\")");
-    s.put("y", "(include \"x\")");
-    assert!(!includes(&s.0, "x", "c"));
+fn a_users_name_is_never_a_builtin() {
+    let s = Scratch::new("shadow");
+    s.put("default", "(allow signal)\n");
+    s.put(
+        "mine",
+        "(include \"default\")\n(include \"component/network\")\n",
+    );
+    let e = s.store().expand(&r("mine"), None).unwrap_err();
+    assert!(e.contains("sv2's is \"sv2/component/network\""), "{e}");
+    s.put("component/network", "(allow sysctl-read)\n");
+    assert_eq!(
+        policy::to_text(&s.store().expand(&r("mine"), None).unwrap()),
+        "(allow signal)\n(allow sysctl-read)\n"
+    );
+    // On the command line too.
+    let e = not_found(&r("offline"));
+    assert!(e.contains("you have no policy offline"), "{e}");
+    let e = not_found(&r("component/core"));
+    assert!(e.contains("sv2's is sv2/component/core"), "{e}");
 }
 
 #[test]
-fn a_builtin_is_kept_as_an_include_of_its_name() {
+fn finds_what_includes_what() {
+    let s = Scratch::new("includes");
+    s.put("a", "(include \"b\")\n");
+    s.put(
+        "b",
+        "(include \"component/c\")\n(include \"sv2/component/core\")\n",
+    );
+    s.put("component/c", "(allow signal)\n");
+    s.put("d", "(allow signal)\n");
+    s.put("broken", "(include \"component/c\"");
+    let store = s.store();
+    let c = r("component/c");
+    assert!(includes(&store, &r("a"), &c));
+    assert!(includes(&store, &r("b"), &c));
+    assert!(!includes(&store, &c, &c));
+    assert!(!includes(&store, &r("d"), &c));
+    assert!(!includes(&store, &r("sv2/default"), &c));
+    assert_eq!(includers(&store, &c), ["b"]);
+    assert_eq!(includers(&store, &r("b")), ["a"]);
+    assert_eq!(includers(&store, &r("d")), Vec::<String>::new());
+    // A cycle ends.
+    s.put("x", "(include \"y\")");
+    s.put("y", "(include \"x\")");
+    assert!(!includes(&store, &r("x"), &c));
+}
+
+#[test]
+fn a_builtin_policy_is_kept_as_an_include_of_itself() {
+    let s = Scratch::new("builtin");
     for b in BUILTINS.iter().filter(|b| !b.is_component()) {
-        let kept = resolve(b.name).unwrap();
-        assert_eq!(kept.name, b.name);
+        let items = items_of(&s.store(), &r(b.reference)).unwrap();
         assert_eq!(
-            policy::to_text(&kept.items),
-            format!("(include \"{}\")\n", b.name)
+            policy::to_text(&items),
+            format!("(include \"{}\")\n", b.reference)
         );
     }
-    assert!(resolve("Bad").unwrap_err().contains("invalid policy name"));
+    assert!(items_of(&s.store(), &r("sv2/nope")).is_err());
+}
+
+/// A component is no policy: not given to a profile, not made into one by
+/// `new --from`; it can still be shown and checked.
+#[test]
+fn components_are_not_policies() {
+    for reference in ["sv2/component/core", "component/tools"] {
+        let e = resolve(reference).unwrap_err();
+        assert!(e.contains("is a component, not a policy"), "{e}");
+    }
+    let s = Scratch::new("components");
+    for b in BUILTINS.iter().filter(|b| b.is_component()) {
+        assert!(items_of(&s.store(), &r(b.reference)).is_ok());
+    }
 }
 
 #[test]
 fn builtins_cannot_be_edited_renamed_or_removed() {
     for verb in ["edited", "renamed", "removed"] {
-        let e = refuse_builtin("default", verb).unwrap_err();
+        let e = refuse_builtin(&r("sv2/default"), verb).unwrap_err();
         assert!(e.contains(&format!("cannot be {verb}")), "{e}");
-        assert!(e.contains("sv2 policy new NAME --from default"), "{e}");
+        assert!(e.contains("sv2 policy new NAME --from sv2/default"), "{e}");
+        let e = refuse_builtin(&r("sv2/component/core"), verb).unwrap_err();
+        assert!(e.contains("(include \"sv2/component/core\")"), "{e}");
+        assert!(!e.contains("--from"), "{e}");
     }
-    let e = refuse_builtin("core", "edited").unwrap_err();
-    assert!(e.contains("built-in component"), "{e}");
-    assert!(!e.contains("--from"), "{e}");
-    assert!(refuse_builtin("mine", "edited").is_ok());
+    assert!(refuse_builtin(&r("mine"), "edited").is_ok());
+    assert!(refuse_builtin(&r("component/mine"), "edited").is_ok());
 }
 
-/// What `policy new` writes passes the parser and the expansion, and every
-/// rule or include in it has a comment above it.
+/// What `policy new` writes parses and expands, says what it is in its
+/// first line, and has a comment above every form.
 #[test]
-fn new_policies_parse_and_explain_themselves() {
+fn new_files_parse_and_explain_themselves() {
     let s = Scratch::new("new");
-    s.put("theirs", "(include \"core\")\n(allow signal)\n");
-    let texts = [
-        new_text("mine", None, None),
-        new_text(
-            "mine",
-            Some("default"),
-            Some(&from_items(Some(&s.0), "default").unwrap()),
-        ),
-        new_text(
-            "mine",
-            Some("theirs"),
-            Some(&from_items(Some(&s.0), "theirs").unwrap()),
-        ),
+    s.put(
+        "theirs",
+        "(include \"sv2/component/core\")\n(allow signal)\n",
+    );
+    let cases = [
+        (r("mine"), None),
+        (r("mine"), Some(r("sv2/default"))),
+        (r("mine"), Some(r("theirs"))),
+        (r("component/mine"), None),
     ];
-    for text in &texts {
-        let kept =
-            expand(&s.0, "mine", Some(("mine", text))).unwrap_or_else(|e| panic!("{e}\n{text}"));
-        assert!(!kept.items.is_empty(), "{text}");
+    let store = s.store();
+    for (target, from) in &cases {
+        let text = new_text(target, from.as_ref());
+        store
+            .expand(target, Some(&text))
+            .unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert!(text.starts_with(";; mine: "), "{text}");
+        assert!(!summary("mine", &text).is_empty(), "{text}");
         let lines: Vec<&str> = text.lines().collect();
         for (i, l) in lines.iter().enumerate() {
             if l.starts_with('(') {
@@ -151,28 +227,23 @@ fn new_policies_parse_and_explain_themselves() {
                 );
             }
         }
-        assert!(text.starts_with(";; mine: "), "{text}");
     }
-    // --from writes includes, not the rules.
-    assert!(texts[1].contains("(include \"default\")"));
-    assert!(!texts[1].contains("(allow"));
-    assert!(texts[2].contains("(include \"theirs\")"));
-    assert!(!texts[2].contains("(allow signal)"));
-    assert!(from_items(Some(&s.0), "nowhere").is_err());
+    // --from writes an include, not the rules.
+    let text = new_text(&r("mine"), Some(&r("theirs")));
+    assert!(text.contains("(include \"theirs\")"));
+    assert!(!text.contains("(allow signal)"));
+    // A component starts with no rule and says how to include it.
+    let text = new_text(&r("component/mine"), None);
+    assert!(policy::parse(&text).unwrap().is_empty(), "{text}");
+    assert!(text.contains("(include \"component/mine\")"), "{text}");
 }
 
 #[test]
 fn every_builtin_says_what_it_is() {
     for b in BUILTINS {
-        let d = summary(b.text);
+        let d = summary(b.name, b.text);
         assert!(!d.is_empty(), "{}", b.name);
-        // It fits policy list's column, and is all on its first line.
-        assert!(
-            d.chars().count() <= 60,
-            "{}: {} characters: {d}",
-            b.name,
-            d.chars().count()
-        );
+        // All on its first line.
         let second = b.text.lines().nth(1).unwrap_or("");
         assert!(
             second.trim_end() == ";;" || !second.starts_with(";;"),
@@ -180,7 +251,36 @@ fn every_builtin_says_what_it_is() {
             b.name
         );
     }
-    assert_eq!(summary(";; x: the network.\n"), "the network");
+    assert_eq!(summary("x", ";; x: the network.\n"), "the network");
+    // Only when the first line names the file.
+    assert_eq!(summary("y", ";; x: the network.\n"), "");
+}
+
+#[test]
+fn policy_list_has_two_tables() {
+    let row = |a: &str, b: &str, c: &str| [a.to_string(), b.to_string(), c.to_string()];
+    let text = format_list(
+        &[
+            row("POLICY", "FROM", "DESCRIPTION"),
+            row("sv2/default", "built-in", "every profile's"),
+            row("reference", "yours", ""),
+        ],
+        &[
+            row("COMPONENT", "FROM", "DESCRIPTION"),
+            row("sv2/component/network", "built-in", "IP networking"),
+            row("component/tools", "yours", "my tools"),
+        ],
+    );
+    assert_eq!(
+        text,
+        "POLICY       FROM      DESCRIPTION\n\
+         sv2/default  built-in  every profile's\n\
+         reference    yours\n\
+         \n\
+         COMPONENT              FROM      DESCRIPTION\n\
+         sv2/component/network  built-in  IP networking\n\
+         component/tools        yours     my tools\n"
+    );
 }
 
 #[test]
@@ -190,7 +290,7 @@ fn the_host_user_of_a_profile() {
         state: "active".into(),
         account: "sv2-first.last-work".into(),
         workspace: String::new(),
-        policy: "default".into(),
+        policy: "sv2/default".into(),
     };
     assert_eq!(host_user_of(&p).as_deref(), Some("first.last"));
     let odd = ProfileLine {
@@ -200,40 +300,24 @@ fn the_host_user_of_a_profile() {
     assert_eq!(host_user_of(&odd), None);
 }
 
-/// A component is no policy: not given to a profile, not made into one by
-/// `new --from`; its rendering can still be shown.
+/// sv2's own lines of `policy list` fit a terminal of 80 columns.
 #[test]
-fn components_are_not_policies() {
-    for b in BUILTINS.iter().filter(|b| b.is_component()) {
-        let e = resolve(b.name).unwrap_err();
-        assert!(e.contains("is a component of policies"), "{e}");
-        assert!(from_items(None, b.name).is_err(), "{}", b.name);
-        assert!(resolve_any(b.name).is_ok(), "{}", b.name);
-    }
-}
-
-#[test]
-fn policy_list_puts_components_apart() {
-    let row3 = |a: &str, b: &str, c: &str| [a.to_string(), b.to_string(), c.to_string()];
-    let row2 = |a: &str, b: &str| [a.to_string(), b.to_string()];
+fn policy_list_fits_80_columns() {
+    let s = Scratch::new("width");
+    let store = s.store();
     let text = format_list(
-        &[
-            row3("POLICY", "FROM", "DESCRIPTION"),
-            row3("default", "built-in", "every profile's"),
-            row3("reference", "yours", ""),
-        ],
-        &[
-            row2("COMPONENT", "DESCRIPTION"),
-            row2("network", "IP networking"),
-        ],
+        &table(&store, Kind::Policy, "POLICY"),
+        &table(&store, Kind::Component, "COMPONENT"),
     );
-    assert_eq!(
-        text,
-        "POLICY     FROM      DESCRIPTION\n\
-         default    built-in  every profile's\n\
-         reference  yours\n\
-         \n\
-         COMPONENT  DESCRIPTION\n\
-         network    IP networking\n"
-    );
+    for line in text.lines() {
+        assert!(
+            line.chars().count() <= 80,
+            "{} columns: {line}",
+            line.chars().count()
+        );
+    }
+    // Not vacuous: every built-in is in it.
+    for b in BUILTINS {
+        assert!(text.contains(b.reference), "{}", b.reference);
+    }
 }

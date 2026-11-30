@@ -1,4 +1,4 @@
-;; read-all: read files except other home directories and /Volumes
+;; basic-read: read files except /Volumes and other homes
 ;;
 ;; Reading files as sandvault has always allowed it: everything but /Users
 ;; and /Volumes (and /Library/Keychains, which every profile denies at its

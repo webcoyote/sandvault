@@ -34,7 +34,7 @@ fn vars() -> Vars {
 fn parses_every_form_and_filter() {
     let text = r#"
 ;; A comment, and one after a form.
-(include "default") ; mine
+(include "sv2/default") ; mine
 (allow file-read* (subpath "/Users/pat/reference"))
 (allow file-read* file-write*
     (literal "$HOME/x")
@@ -50,7 +50,7 @@ fn parses_every_form_and_filter() {
     assert_eq!(
         items[0],
         Item::Include {
-            name: "default".into(),
+            name: "sv2/default".into(),
             line: 3
         }
     );
@@ -94,7 +94,7 @@ fn parses_every_form_and_filter() {
 
 #[test]
 fn writes_back_what_it_parsed() {
-    let text = "(include \"core\")\n(allow file-read* (subpath \"$HOME/a b\") (literal \"/é\"))\n(deny network-outbound (remote tcp \"*:443\") (local ip))\n";
+    let text = "(include \"sv2/component/core\")\n(allow file-read* (subpath \"$HOME/a b\") (literal \"/é\"))\n(deny network-outbound (remote tcp \"*:443\") (local ip))\n";
     let items = parse(text).unwrap();
     assert_eq!(to_text(&items), text);
     // Comments and layout go; the rules stay.
@@ -193,7 +193,23 @@ fn refuses_other_mistakes_with_their_line() {
     refused_at("(allow file.read)", 1, "not an operation");
     refused_at("(allow *)", 1, "not an operation");
     refused_at("(include default)", 1, "in quotes");
-    refused_at("(include \"../x\")", 1, "not a policy name");
+    refused_at(
+        "(include \"../x\")",
+        1,
+        "does not name a policy or component",
+    );
+    for bad in [
+        "sv2",
+        "sv2/",
+        "component/",
+        "sv2/sv2/x",
+        "component/component/x",
+        "other/x",
+        "sv2/Default",
+        "/x",
+    ] {
+        refused_at(&format!("(include \"{bad}\")"), 1, "does not name");
+    }
     refused_at("(include \"a\" \"b\")", 1, "more in it");
     refused_at(")", 1, "closes nothing");
     refused_at("allow", 1, "starts with (");
@@ -389,7 +405,7 @@ fn replaces_includes_of_the_users_policies_in_place() {
     let read = files(&[
         (
             "mine",
-            "(allow signal)\n(include \"reference\")\n(include \"core\")\n(deny network*)\n",
+            "(allow signal)\n(include \"reference\")\n(include \"sv2/component/core\")\n(deny network*)\n",
         ),
         (
             "reference",
@@ -400,13 +416,16 @@ fn replaces_includes_of_the_users_policies_in_place() {
     let items = expand_user_includes("mine", &read).unwrap();
     assert_eq!(
         to_text(&items),
-        "(allow signal)\n(allow file-read* (subpath \"/t\"))\n(allow file-read* (subpath \"/r\"))\n(include \"core\")\n(deny network*)\n"
+        "(allow signal)\n(allow file-read* (subpath \"/t\"))\n(allow file-read* (subpath \"/r\"))\n(include \"sv2/component/core\")\n(deny network*)\n"
     );
     // A built-in name wins over a file of that name.
-    let read = files(&[("mine", "(include \"core\")"), ("core", "(allow signal)")]);
+    let read = files(&[
+        ("mine", "(include \"sv2/component/core\")"),
+        ("sv2/component/core", "(allow signal)"),
+    ]);
     assert_eq!(
         to_text(&expand_user_includes("mine", &read).unwrap()),
-        "(include \"core\")\n"
+        "(include \"sv2/component/core\")\n"
     );
 }
 
@@ -430,10 +449,10 @@ fn include_errors_name_the_policy() {
 
     let e = expand_user_includes("c", &read).unwrap_err();
     assert_eq!((e.policy.as_str(), e.error.line), ("c", 1));
-    assert!(e
-        .error
-        .message
-        .contains("neither a built-in policy nor one of yours"));
+    assert_eq!(
+        e.error.message,
+        "includes \"nowhere\", and you have no policy of that name"
+    );
 
     // A mistake in an included policy is reported in that policy.
     let e = expand_user_includes("d", &read).unwrap_err();
@@ -526,7 +545,7 @@ fn builtin_policies_are_includes_of_components() {
     unique.sort_unstable();
     unique.dedup();
     assert_eq!(unique.len(), names.len());
-    assert_eq!(BUILTINS[0].name, DEFAULT_POLICY);
+    assert_eq!(BUILTINS[0].reference, DEFAULT_POLICY);
 }
 
 /// The probe names in tests/profile-probes.sh: the first argument of each
@@ -612,7 +631,7 @@ fn every_builtin_allow_names_its_probe() {
 #[test]
 fn renders_first_policy_last() {
     let items = parse(
-        "(include \"core\")\n(allow file-read* (subpath \"$HOME/r\") (literal \"$WORKSPACE\"))\n",
+        "(include \"sv2/component/core\")\n(allow file-read* (subpath \"$HOME/r\") (literal \"$WORKSPACE\"))\n",
     )
     .unwrap();
     let text = render(&kept("mine", items), &vars(), &[2222]).unwrap();
@@ -628,7 +647,7 @@ fn renders_first_policy_last() {
     );
     let (name, print) = rendered_policy(&text).unwrap();
     assert_eq!(name, "mine");
-    assert_eq!(print, kept("mine", parse("(include \"core\")\n(allow file-read* (subpath \"$HOME/r\") (literal \"$WORKSPACE\"))\n").unwrap()).fingerprint());
+    assert_eq!(print, kept("mine", parse("(include \"sv2/component/core\")\n(allow file-read* (subpath \"$HOME/r\") (literal \"$WORKSPACE\"))\n").unwrap()).fingerprint());
     assert!(text.contains(
         "(allow file-read* (subpath \"/Users/sv2-pat-work/r\") (literal \"/Users/sandvault/pat/work\"))"
     ));
@@ -668,9 +687,15 @@ fn a_policy_cannot_get_past_the_last_part() {
 
 #[test]
 fn render_refuses_what_the_helper_does_not_have() {
-    let items = parse("(include \"no-such-builtin\")").unwrap();
+    let items = parse("(include \"sv2/component/no-such\")").unwrap();
     let e = render(&kept("mine", items), &vars(), &[]).unwrap_err();
     assert!(e.contains("does not have"), "{e}");
+    // One of the user's is replaced by sv2 before the helper sees it.
+    let items = parse("(include \"component/tools\")").unwrap();
+    let e = render(&kept("mine", items), &vars(), &[]).unwrap_err();
+    assert!(e.contains("one of the user's"), "{e}");
+    // A component is no profile's policy.
+    assert!(render(&kept("sv2/component/core", vec![]), &vars(), &[]).is_err());
     assert!(render(&kept("Bad Name", vec![]), &vars(), &[]).is_err());
     let mut v = vars();
     v.home = "/Users/a\"b".into();
@@ -680,8 +705,8 @@ fn render_refuses_what_the_helper_does_not_have() {
 #[test]
 fn every_builtin_renders() {
     for b in BUILTINS {
-        let items = parse(&format!("(include \"{}\")", b.name)).unwrap();
-        let text = render(&kept(b.name, items), &vars(), &[])
+        let items = parse(&format!("(include \"{}\")", b.reference)).unwrap();
+        let text = render(&kept("sv2/default", items), &vars(), &[])
             .unwrap_or_else(|e| panic!("{}: {e}", b.name));
         assert!(!text.contains("__"), "{}", b.name);
     }
@@ -689,22 +714,25 @@ fn every_builtin_renders() {
 
 #[test]
 fn lists_the_builtins_a_policy_includes() {
-    let items = parse("(include \"default\")\n(allow signal)").unwrap();
+    let items = parse("(include \"sv2/default\")\n(allow signal)").unwrap();
     let found = builtins_included(&items);
-    assert!(found.contains(&"default"));
-    assert!(found.contains(&"ios-simulator"));
-    assert!(found.contains(&"core"));
-    let items = parse("(include \"core\")").unwrap();
-    assert_eq!(builtins_included(&items), ["core"]);
+    assert!(found.contains(&"sv2/default"));
+    assert!(found.contains(&"sv2/component/ios"));
+    assert!(found.contains(&"sv2/component/core"));
+    let items = parse("(include \"sv2/component/core\")").unwrap();
+    assert_eq!(builtins_included(&items), ["sv2/component/core"]);
 }
 
 #[test]
 fn the_kept_policy_reads_back() {
-    let k = kept("mine", parse("(include \"core\")\n(allow signal)").unwrap());
+    let k = kept(
+        "mine",
+        parse("(include \"sv2/component/core\")\n(allow signal)").unwrap(),
+    );
     let text = k.text();
     assert_eq!(
         text,
-        ";; sv2-policy-name: mine\n(include \"core\")\n(allow signal)\n"
+        ";; sv2-policy-name: mine\n(include \"sv2/component/core\")\n(allow signal)\n"
     );
     let back = Kept::parse(&text).unwrap();
     assert_eq!(back.name, "mine");
@@ -721,14 +749,14 @@ fn the_kept_policy_reads_back() {
         assert!(Kept::parse(bad).is_err(), "{bad:?}");
     }
     // Another text, another fingerprint.
-    let other = kept("mine", parse("(include \"core\")").unwrap());
+    let other = kept("mine", parse("(include \"sv2/component/core\")").unwrap());
     assert_ne!(other.fingerprint(), k.fingerprint());
     assert_eq!(
         Kept::default_policy().text(),
-        ";; sv2-policy-name: default\n(include \"default\")\n"
+        ";; sv2-policy-name: sv2/default\n(include \"sv2/default\")\n"
     );
-    assert!(Kept::default_policy().includes("ios-simulator"));
-    assert!(!other.includes("ios-simulator"));
+    assert!(Kept::default_policy().includes(IOS_COMPONENT));
+    assert!(!other.includes(IOS_COMPONENT));
 }
 
 #[test]
@@ -751,20 +779,165 @@ fn reads_the_policy_line_of_a_rendered_file() {
 /// A component is not given to a profile alone; a policy is.
 #[test]
 fn only_policies_can_be_set() {
-    assert!(check_settable("default").is_ok());
+    assert!(check_settable("sv2/default").is_ok());
     assert!(check_settable("mine").is_ok());
-    let e = check_settable("core").unwrap_err();
-    assert!(e.contains("core is a component of policies"), "{e}");
-    assert!(e.contains("(default)"), "{e}");
+    let e = check_settable("sv2/component/core").unwrap_err();
+    assert!(
+        e.contains("sv2/component/core is a component, not a policy"),
+        "{e}"
+    );
+    assert!(e.contains("(sv2/default)"), "{e}");
     for b in BUILTINS.iter().filter(|b| b.is_component()) {
-        assert!(check_settable(b.name).is_err(), "{}", b.name);
+        assert!(check_settable(b.reference).is_err(), "{}", b.reference);
     }
-    assert!(check_settable("Bad")
-        .unwrap_err()
-        .contains("invalid policy name"));
+    assert!(check_settable("Bad").unwrap_err().contains("does not name"));
     // The ones a user picks come first.
     let first_component = BUILTINS.iter().position(Builtin::is_component).unwrap();
     assert!(BUILTINS[first_component..]
         .iter()
         .all(Builtin::is_component));
+}
+
+/// The four forms of a reference, and nothing else.
+#[test]
+fn references_say_whose_and_what() {
+    for (text, origin, kind, name) in [
+        ("sv2/default", Origin::Builtin, Kind::Policy, "default"),
+        (
+            "sv2/component/network",
+            Origin::Builtin,
+            Kind::Component,
+            "network",
+        ),
+        ("reference", Origin::User, Kind::Policy, "reference"),
+        ("component/tools", Origin::User, Kind::Component, "tools"),
+    ] {
+        let r = Ref::parse(text).unwrap();
+        assert_eq!(
+            (r.origin, r.kind, r.name.as_str()),
+            (origin, kind, name),
+            "{text}"
+        );
+        assert_eq!(r.to_string(), text);
+    }
+    for bad in [
+        "",
+        "sv2",
+        "sv2/",
+        "component",
+        "component/",
+        "sv2/sv2/x",
+        "x/y",
+        "Default",
+        "sv2/component/",
+    ] {
+        assert!(Ref::parse(bad).is_none(), "{bad:?}");
+    }
+    // The words of the forms are no names.
+    for reserved in [
+        "sv2",
+        "component",
+        "component/sv2",
+        "sv2/component/component",
+        "component/component",
+    ] {
+        assert!(Ref::parse(reserved).is_none(), "{reserved:?}");
+    }
+}
+
+/// A name of the user's that is also a built-in's is still the user's:
+/// only sv2/ names a built-in, so one added later changes nothing.
+#[test]
+fn a_users_name_never_means_a_builtin() {
+    let read = files(&[
+        (
+            "mine",
+            "(include \"default\")\n(include \"component/network\")",
+        ),
+        ("default", "(allow signal)"),
+        ("component/network", "(allow sysctl-read)"),
+    ]);
+    assert_eq!(
+        to_text(&expand_user_includes("mine", &read).unwrap()),
+        "(allow signal)\n(allow sysctl-read)\n"
+    );
+    // Without a file of that name, the built-in is named as the likely meaning.
+    let read = files(&[("mine", "(include \"component/network\")")]);
+    let e = expand_user_includes("mine", &read).unwrap_err();
+    assert!(
+        e.error
+            .message
+            .contains("sv2's is \"sv2/component/network\""),
+        "{e}"
+    );
+    let read = files(&[("mine", "(include \"sv2/component/nope\")")]);
+    let e = expand_user_includes("mine", &read).unwrap_err();
+    assert!(e.error.message.contains("which sv2 does not have"), "{e}");
+}
+
+/// The built-ins' kinds are their directories: every file is listed, with
+/// the kind of the directory it is in.
+#[test]
+fn every_builtin_file_is_listed_with_its_directorys_kind() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for (dir, kind) in [("policies", Kind::Policy), ("components", Kind::Component)] {
+        let mut files: Vec<String> = std::fs::read_dir(src.join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        let mut listed: Vec<String> = BUILTINS
+            .iter()
+            .filter(|b| b.kind == kind)
+            .map(|b| format!("{}.sb", b.name))
+            .collect();
+        listed.sort();
+        assert_eq!(files, listed, "{dir}");
+    }
+}
+
+#[test]
+fn warns_of_rules_that_do_not_do_what_they_seem_to() {
+    let warn = |text: &str| warnings(&parse(text).unwrap());
+    assert_eq!(
+        warn("(include \"sv2/default\")\n(deny file-write* (subpath \"/x\"))"),
+        Vec::<String>::new()
+    );
+    // (deny network*) after default: network-outbound is narrower.
+    let w = warn("(include \"sv2/default\")\n(deny network*)");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].starts_with("(deny network*) does not undo"), "{w:?}");
+    // The network's, and the workspace's Unix sockets, are both missed.
+    assert!(
+        w[0].contains("network-outbound (allowed by sv2/component/workspace)"),
+        "{w:?}"
+    );
+    assert!(
+        w[0].contains("network-inbound (allowed by sv2/component/network)"),
+        "{w:?}"
+    );
+    // Before the allow, or naming the same operation, it is not a trap.
+    assert_eq!(
+        warn("(deny network*)\n(include \"sv2/component/network\")"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        warn("(include \"sv2/component/network\")\n(deny network-outbound)"),
+        Vec::<String>::new()
+    );
+    // A rule of the user's counts too.
+    let w = warn("(allow ipc-posix-shm-read-data)\n(deny ipc-posix-shm*)");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(
+        w[0].contains("ipc-posix-shm-read-data (allowed by the policy)"),
+        "{w:?}"
+    );
+    // workspace before basic-read.
+    let w = warn("(include \"sv2/component/core\")\n(include \"sv2/component/workspace\")\n(include \"sv2/component/basic-read\")");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("include basic-read first"), "{w:?}");
+    assert_eq!(
+        warn("(include \"sv2/component/basic-read\")\n(include \"sv2/component/workspace\")"),
+        Vec::<String>::new()
+    );
 }

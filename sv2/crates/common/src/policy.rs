@@ -1,14 +1,17 @@
 //! Policies: the rules of a sandbox profile, chosen by the host user.
 //!
 //! See docs/SANDVAULT2-POLICIES.md. A policy is a named list of rules
-//! (`allow`, `deny`) and of includes of other policies, in a format that is
-//! rules only: the whole `sandbox-exec` language cannot be checked (a file
-//! can redefine `deny`). This parser is shared: `sv2` uses it to report the
-//! line of a mistake, the helper, as root, to decide. It does no I/O.
+//! (`allow`, `deny`) and of includes of policies and components, in a
+//! format that is rules only: the whole `sandbox-exec` language cannot be
+//! checked (a file can redefine `deny`). This parser is shared: `sv2` uses
+//! it to report the line of a mistake, the helper, as root, to decide. It
+//! does no I/O.
 //!
-//! The built-in policies are the helper's own text and are not held to the
-//! format: they keep a pattern for raw disks, the condition on `--ios`, and
-//! `/bin/ps` outside the sandbox.
+//! Every policy and component is named by a reference that says what it is
+//! and whose (`Ref`): `sv2/default`, `sv2/component/network`, `reference`,
+//! `component/tools`. The built-in components are the helper's own text and
+//! are not held to the format: they keep a pattern for raw disks, the
+//! condition on `--ios`, and `/bin/ps` outside the sandbox.
 
 use crate::{local_port_rule, ssh_ports, PROFILE_PARAM_IOS, SANDBOX_PROFILE_VERSION};
 
@@ -21,11 +24,11 @@ pub const MAX_INCLUDE_DEPTH: usize = 8;
 
 /// The policy a profile has when none is set, and the one a profile from
 /// before policies is on.
-pub const DEFAULT_POLICY: &str = "default";
+pub const DEFAULT_POLICY: &str = "sv2/default";
 
-/// The built-in policy that holds the iOS simulator's rule: `launch`
+/// The built-in component that holds the iOS simulator's rule: `launch`
 /// refuses `--ios` on a profile whose policy does not include it.
-pub const IOS_POLICY: &str = "ios-simulator";
+pub const IOS_COMPONENT: &str = "sv2/component/ios";
 
 /// The operations the fixed last part of every profile denies. A rule wins
 /// over one of a wider operation whatever their order (measured on macOS
@@ -63,9 +66,10 @@ pub const PATH_VARIABLES: &[&str] = &["$HOME", "$WORKSPACE"];
 // Names
 // ---------------------------------------------------------------------------
 
-/// Policy names: 1-32 characters from a-z, 0-9 and `-`, starting with a
-/// letter or digit. They are file names in `~/.config/sandvault2/policies/`
-/// and words on the helper's command line.
+/// One name: 1-32 characters from a-z, 0-9 and `-`, starting with a letter
+/// or digit. A file name in `~/.config/sandvault2/policies/` or
+/// `.../components/`, without `.sb`. It has no `/`, so a name of the user's
+/// can never be a reference to a built-in, whatever sv2 adds later.
 pub fn valid_policy_name(s: &str) -> bool {
     let b = s.as_bytes();
     (1..=32).contains(&b.len())
@@ -74,25 +78,102 @@ pub fn valid_policy_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
-// ---------------------------------------------------------------------------
-// Built-in policies
-// ---------------------------------------------------------------------------
-
-/// What a built-in is.
+/// A policy, which a profile can have, or a component, which a policy
+/// includes and which is not a policy alone: `core` without a component
+/// that reads files starts no program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A policy a profile can have: a list of includes of components, in the
-    /// user's format, so that it follows them at every upgrade.
     Policy,
-    /// A piece of a policy, which is included in one and is not one alone:
-    /// `core` without a component that reads files starts no program. The
-    /// helper's own rules, with `__NAME__` placeholders, not held to the
-    /// user's format.
     Component,
 }
 
-/// A built-in policy or component, compiled in.
+/// Whose: the ones that ship with sv2, or the user's own files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Builtin,
+    User,
+}
+
+/// What an include and `--policy` name: kind and origin are part of it.
+///
+/// | | policy | component |
+/// |---|---|---|
+/// | built in | `sv2/NAME` | `sv2/component/NAME` |
+/// | the user's | `NAME` | `component/NAME` |
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ref {
+    pub origin: Origin,
+    pub kind: Kind,
+    pub name: String,
+}
+
+const BUILTIN_PREFIX: &str = "sv2/";
+const COMPONENT_PREFIX: &str = "component/";
+
+impl Ref {
+    /// None for anything that is not one of the four forms.
+    pub fn parse(s: &str) -> Option<Ref> {
+        let (origin, rest) = match s.strip_prefix(BUILTIN_PREFIX) {
+            Some(rest) => (Origin::Builtin, rest),
+            None => (Origin::User, s),
+        };
+        let (kind, name) = match rest.strip_prefix(COMPONENT_PREFIX) {
+            Some(name) => (Kind::Component, name),
+            None => (Kind::Policy, rest),
+        };
+        // The two words of the forms are not names, so that no name reads
+        // like a prefix that was left off.
+        let reserved = matches!(name, "sv2" | "component");
+        (valid_policy_name(name) && !reserved).then(|| Ref {
+            origin,
+            kind,
+            name: name.to_string(),
+        })
+    }
+
+    pub fn is_component(&self) -> bool {
+        self.kind == Kind::Component
+    }
+
+    pub fn is_builtin(&self) -> bool {
+        self.origin == Origin::Builtin
+    }
+}
+
+impl std::fmt::Display for Ref {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.is_builtin() {
+            f.write_str(BUILTIN_PREFIX)?;
+        }
+        if self.is_component() {
+            f.write_str(COMPONENT_PREFIX)?;
+        }
+        f.write_str(&self.name)
+    }
+}
+
+/// What a reference must look like, for messages.
+pub const REF_FORMS: &str =
+    "NAME or component/NAME for yours, sv2/NAME or sv2/component/NAME for sv2's (NAME not sv2 or component)";
+
+fn invalid_ref(s: &str) -> String {
+    format!(
+        "\"{s}\" does not name a policy or component: write {REF_FORMS}, NAME being 1-32 characters from a-z, 0-9 and -"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Built-in policies and components
+// ---------------------------------------------------------------------------
+
+/// A built-in policy or component, compiled in. Its kind is the directory
+/// its file is in: `src/policies/` (lists of includes in the user's format,
+/// so that they follow the components at every upgrade) or
+/// `src/components/` (the helper's own rules, with `__NAME__` placeholders).
 pub struct Builtin {
+    /// The reference: `sv2/NAME` or `sv2/component/NAME`.
+    pub reference: &'static str,
+    /// NAME alone, as the file's first line names it.
     pub name: &'static str,
     pub text: &'static str,
     pub kind: Kind,
@@ -105,61 +186,68 @@ impl Builtin {
 }
 
 macro_rules! builtin {
-    ($name:literal, $kind:ident) => {
+    (policy $name:literal) => {
         Builtin {
+            reference: concat!("sv2/", $name),
             name: $name,
             text: include_str!(concat!("policies/", $name, ".sb")),
-            kind: Kind::$kind,
+            kind: Kind::Policy,
+        }
+    };
+    (component $name:literal) => {
+        Builtin {
+            reference: concat!("sv2/component/", $name),
+            name: $name,
+            text: include_str!(concat!("components/", $name, ".sb")),
+            kind: Kind::Component,
         }
     };
 }
 
 /// Every built-in, in the order `sv2 policy list` shows them: the policies,
-/// then the components.
+/// then the components. A unit test checks this against the two
+/// directories.
 pub const BUILTINS: &[Builtin] = &[
-    builtin!("default", Policy),
-    builtin!("core", Component),
-    builtin!("read-all", Component),
-    builtin!("workspace", Component),
-    builtin!("network", Component),
-    builtin!("tls", Component),
-    builtin!("keychain", Component),
-    builtin!("file-watching", Component),
-    builtin!("chromium", Component),
-    builtin!("chrome", Component),
-    builtin!("ios-simulator", Component),
+    builtin!(policy "default"),
+    builtin!(component "core"),
+    builtin!(component "basic-read"),
+    builtin!(component "workspace"),
+    builtin!(component "network"),
+    builtin!(component "tls"),
+    builtin!(component "keychain"),
+    builtin!(component "fsevents"),
+    builtin!(component "chromium"),
+    builtin!(component "chrome"),
+    builtin!(component "ios"),
 ];
 
 /// Written before the policy's rules.
-const FIRST: &str = include_str!("policies/first.sb");
+const FIRST: &str = include_str!("first.sb");
 /// Written after them: the denies no policy may undo.
-const LAST: &str = include_str!("policies/last.sb");
+const LAST: &str = include_str!("last.sb");
 
-pub fn builtin(name: &str) -> Option<&'static Builtin> {
-    BUILTINS.iter().find(|b| b.name == name)
+/// The built-in a reference names.
+pub fn builtin(reference: &str) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|b| b.reference == reference)
 }
 
-/// Whether a profile can be given the policy `name`: a valid name, and not
-/// a built-in component, which is a piece of a policy and not one alone.
+/// Whether a profile can be given `reference`: a valid reference to a
+/// policy, not a component, which is a piece of a policy and not one alone.
 /// `sv2` and the helper both ask.
-pub fn check_settable(name: &str) -> Result<(), String> {
-    if !valid_policy_name(name) {
+pub fn check_settable(reference: &str) -> Result<Ref, String> {
+    let r = Ref::parse(reference).ok_or_else(|| invalid_ref(reference))?;
+    if r.is_component() {
         return Err(format!(
-            "invalid policy name '{name}': use 1-32 characters from a-z, 0-9 and -, starting with a letter or digit"
-        ));
-    }
-    match builtin(name) {
-        Some(b) if b.is_component() => Err(format!(
-            "{name} is a component of policies, not a policy: a profile with it alone could not run anything. Give the profile a policy ({}), or include {name} in one of your own",
+            "{reference} is a component, not a policy: a profile with it alone could not run anything. Give the profile a policy ({}), or include {reference} in one of your own",
             BUILTINS
                 .iter()
                 .filter(|b| !b.is_component())
-                .map(|b| b.name)
+                .map(|b| b.reference)
                 .collect::<Vec<_>>()
                 .join(", ")
-        )),
-        _ => Ok(()),
+        ));
     }
+    Ok(r)
 }
 
 // ---------------------------------------------------------------------------
@@ -368,17 +456,12 @@ impl Parser {
         };
         match head.as_str() {
             "include" => {
-                let (t, l) = self.next(line, "the name of a policy")?;
+                let (t, l) = self.next(line, "a policy or component")?;
                 let Tok::Str(name) = t else {
-                    return err(l, "include takes the name of a policy in quotes");
+                    return err(l, "include takes a policy or component in quotes");
                 };
-                if !valid_policy_name(&name) {
-                    return err(
-                        l,
-                        format!(
-                            "\"{name}\" is not a policy name: 1-32 characters from a-z, 0-9 and -"
-                        ),
-                    );
+                if Ref::parse(&name).is_none() {
+                    return err(l, invalid_ref(&name));
                 }
                 self.close(line, "include")?;
                 Ok(Item::Include { name, line })
@@ -672,9 +755,9 @@ impl std::fmt::Display for ExpandError {
 
 /// The policy `name` of the user's, with every include of another of the
 /// user's policies replaced in place by its items, to `MAX_INCLUDE_DEPTH`.
-/// Includes of built-in policies stay as names: the helper has its own
-/// copy, which follows it at every upgrade. `read` gives the text of a
-/// policy of the user's, or None when there is no such policy.
+/// Includes of built-ins stay as references: the helper has its own copy,
+/// which follows it at every upgrade. `read` gives the text of the user's
+/// policy or component a reference names, or None when there is none.
 pub fn expand_user_includes(
     name: &str,
     read: &dyn Fn(&str) -> Result<Option<String>, String>,
@@ -717,7 +800,16 @@ fn expand_one(
     let mut out = Vec::new();
     for item in items {
         match item {
-            Item::Include { name: inc, line } if builtin(&inc).is_none() => {
+            Item::Include { name: inc, line } if inc.starts_with(BUILTIN_PREFIX) => {
+                if builtin(&inc).is_none() {
+                    return Err(fail(
+                        line,
+                        format!("includes \"{inc}\", which sv2 does not have"),
+                    ));
+                }
+                out.push(Item::Include { name: inc, line });
+            }
+            Item::Include { name: inc, line } => {
                 if stack.contains(&inc) {
                     return Err(fail(
                         line,
@@ -735,14 +827,7 @@ fn expand_one(
                 }
                 match read(&inc) {
                     Ok(Some(_)) => {}
-                    Ok(None) => {
-                        return Err(fail(
-                            line,
-                            format!(
-                                "includes \"{inc}\", which is neither a built-in policy nor one of yours"
-                            ),
-                        ))
-                    }
+                    Ok(None) => return Err(fail(line, missing_include(&inc))),
                     Err(e) => return Err(fail(line, e)),
                 }
                 out.extend(expand_one(&inc, read, stack)?);
@@ -752,6 +837,23 @@ fn expand_one(
     }
     stack.pop();
     Ok(out)
+}
+
+/// Why an include of one of the user's names finds nothing, and the
+/// built-in of that name, if sv2 has one: the likeliest meaning.
+fn missing_include(inc: &str) -> String {
+    let what = if inc.starts_with(COMPONENT_PREFIX) {
+        "component"
+    } else {
+        "policy"
+    };
+    let builtin_ref = format!("{BUILTIN_PREFIX}{inc}");
+    match builtin(&builtin_ref) {
+        Some(_) => format!(
+            "includes \"{inc}\", and you have no {what} of that name; sv2's is \"{builtin_ref}\""
+        ),
+        None => format!("includes \"{inc}\", and you have no {what} of that name"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -849,7 +951,7 @@ impl Kept {
         let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
         let name = first
             .strip_prefix(KEPT_HEADER)
-            .filter(|n| valid_policy_name(n))
+            .filter(|n| Ref::parse(n).is_some_and(|r| !r.is_component()))
             .ok_or("the kept policy does not start with its name")?;
         let items = parse(rest).map_err(|e| format!("the kept policy: {e}"))?;
         Ok(Kept {
@@ -862,9 +964,10 @@ impl Kept {
         fingerprint(&self.text())
     }
 
-    /// The built-in policies it includes, directly or through another.
-    pub fn includes(&self, builtin_name: &str) -> bool {
-        builtins_included(&self.items).contains(&builtin_name)
+    /// Whether it includes the built-in `reference`, directly or through a
+    /// built-in policy.
+    pub fn includes(&self, reference: &str) -> bool {
+        builtins_included(&self.items).contains(&reference)
     }
 }
 
@@ -885,7 +988,7 @@ fn policy_line(name: &str, fingerprint: u64) -> String {
 pub fn rendered_policy(profile_text: &str) -> Option<(String, u64)> {
     profile_text.lines().find_map(|line| {
         let (name, hex) = line.strip_prefix(RENDERED_POLICY_KEY)?.split_once(' ')?;
-        if !valid_policy_name(name) || hex.len() != 16 {
+        if Ref::parse(name).is_none() || hex.len() != 16 {
             return None;
         }
         Some((name.to_string(), u64::from_str_radix(hex, 16).ok()?))
@@ -897,12 +1000,11 @@ pub fn rendered_policy(profile_text: &str) -> Option<(String, u64)> {
 /// fixed last part with one rule for each SSH port of this Mac.
 ///
 /// The policy's items are as the helper keeps them: includes of the user's
-/// own policies already replaced (`expand_user_includes`). An include of a
-/// name that is not a built-in policy is an error: the helper has no such
-/// policy.
+/// own already replaced (`expand_user_includes`). An include of anything but
+/// a built-in the helper has is an error.
 pub fn render(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<String, String> {
     let items = &kept.items;
-    if !valid_policy_name(&kept.name) {
+    if Ref::parse(&kept.name).is_none_or(|r| r.is_component()) {
         return Err("cannot render a policy with an invalid name".to_string());
     }
     for (key, value) in [
@@ -956,17 +1058,21 @@ fn render_items(
                 out.push('\n');
             }
             Item::Include { name, .. } => {
+                if !name.starts_with(BUILTIN_PREFIX) {
+                    return Err(format!(
+                        "the policy includes \"{name}\", one of the user's, which sv2 replaces with its rules before it sends a policy"
+                    ));
+                }
                 let b = builtin(name).ok_or_else(|| {
                     format!("the policy includes \"{name}\", which this helper does not have")
                 })?;
-                if stack.contains(&b.name) || stack.len() >= MAX_INCLUDE_DEPTH {
-                    return Err(format!("built-in policy {} includes itself", b.name));
+                if stack.contains(&b.reference) || stack.len() >= MAX_INCLUDE_DEPTH {
+                    return Err(format!("{} includes itself", b.reference));
                 }
                 out.push('\n');
                 if !b.is_component() {
-                    let inner =
-                        parse(b.text).map_err(|e| format!("built-in policy {}: {e}", b.name))?;
-                    stack.push(b.name);
+                    let inner = parse(b.text).map_err(|e| format!("{}: {e}", b.reference))?;
+                    stack.push(b.reference);
                     render_items(&inner, vars, subs, stack, out)?;
                     stack.pop();
                 } else {
@@ -978,16 +1084,16 @@ fn render_items(
     Ok(())
 }
 
-/// The names of built-in policies a policy includes, directly or through
-/// another built-in one.
+/// The references of the built-ins a policy includes, directly or through
+/// a built-in policy.
 pub fn builtins_included(items: &[Item]) -> Vec<&'static str> {
     let mut found = Vec::new();
     fn walk(items: &[Item], found: &mut Vec<&'static str>, depth: usize) {
         for item in items {
             if let Item::Include { name, .. } = item {
                 if let Some(b) = builtin(name) {
-                    if !found.contains(&b.name) {
-                        found.push(b.name);
+                    if !found.contains(&b.reference) {
+                        found.push(b.reference);
                         if !b.is_component() && depth < MAX_INCLUDE_DEPTH {
                             if let Ok(inner) = parse(b.text) {
                                 walk(&inner, found, depth + 1);
@@ -1000,6 +1106,135 @@ pub fn builtins_included(items: &[Item]) -> Vec<&'static str> {
     }
     walk(items, &mut found, 0);
     found
+}
+
+// ---------------------------------------------------------------------------
+// Warnings
+// ---------------------------------------------------------------------------
+
+/// One rule as `warnings` sees it, in the order the profile will have it.
+struct Seen {
+    allow: bool,
+    operations: Vec<String>,
+    /// The rule, for a rule of the user's; None for a component's.
+    text: Option<String>,
+    /// Where it comes from: the user's policy, or a built-in component.
+    from: String,
+}
+
+/// The operations each `(allow` or `(deny` of a component's text names:
+/// enough to warn by, not a parser of the helper's own language.
+fn component_rules(text: &str, from: &str, out: &mut Vec<Seen>) {
+    let code: String = text
+        .lines()
+        .map(|l| l.split(';').next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for (word, allow) in [("(allow ", true), ("(deny ", false)] {
+        for (at, _) in code.match_indices(word) {
+            let operations = code[at + word.len()..]
+                .split_whitespace()
+                .take_while(|w| !w.starts_with('(') && !w.starts_with(')'))
+                .map(|w| w.trim_end_matches(')').to_string())
+                .collect();
+            out.push(Seen {
+                allow,
+                operations,
+                text: None,
+                from: from.to_string(),
+            });
+        }
+    }
+}
+
+fn flatten(
+    items: &[Item],
+    from: &str,
+    out: &mut Vec<Seen>,
+    order: &mut Vec<&'static str>,
+    depth: usize,
+) {
+    for item in items {
+        match item {
+            Item::Rule(r) => out.push(Seen {
+                allow: r.allow,
+                operations: r.operations.clone(),
+                text: Some(r.sbpl(None)),
+                from: from.to_string(),
+            }),
+            Item::Include { name, .. } => {
+                let Some(b) = builtin(name) else { continue };
+                order.push(b.reference);
+                if b.is_component() {
+                    component_rules(b.text, b.reference, out);
+                } else if depth < MAX_INCLUDE_DEPTH {
+                    if let Ok(inner) = parse(b.text) {
+                        flatten(&inner, b.reference, out, order, depth + 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Rules that parse and load and do not do what they seem to, for
+/// `sv2 policy check` to say. `items` are a policy with the user's includes
+/// replaced (`expand_user_includes`).
+///
+/// - `sv2/component/workspace` before `sv2/component/basic-read`: the deny on
+///   /Users in basic-read comes later and closes the sandbox's own home and
+///   workspace to reading.
+/// - A deny of a wildcard operation after an allow of a narrower one under
+///   it: the narrower operation wins whatever the order, so the deny does
+///   not undo the allow. `(deny network*)` after `sv2/default` leaves the
+///   network open.
+pub fn warnings(items: &[Item]) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut order = Vec::new();
+    flatten(items, "the policy", &mut seen, &mut order, 0);
+    let mut out = Vec::new();
+
+    let at = |r: &str| order.iter().position(|o| *o == r);
+    if let (Some(w), Some(r)) = (
+        at("sv2/component/workspace"),
+        at("sv2/component/basic-read"),
+    ) {
+        if w < r {
+            out.push(
+                "sv2/component/workspace comes before sv2/component/basic-read, whose deny on /Users then closes the sandbox's own home and workspace to reading: include basic-read first".to_string(),
+            );
+        }
+    }
+
+    for (i, deny) in seen.iter().enumerate() {
+        let Some(text) = deny.text.as_ref().filter(|_| !deny.allow) else {
+            continue;
+        };
+        for wide in deny.operations.iter().filter(|o| o.ends_with('*')) {
+            let stem = wide.trim_end_matches('*');
+            let mut narrower: Vec<(String, String)> = Vec::new();
+            for allow in seen[..i].iter().filter(|s| s.allow) {
+                for op in &allow.operations {
+                    if op != wide && op.starts_with(stem) && !narrower.iter().any(|(o, _)| o == op)
+                    {
+                        narrower.push((op.clone(), allow.from.clone()));
+                    }
+                }
+            }
+            if narrower.is_empty() {
+                continue;
+            }
+            let list: Vec<String> = narrower
+                .iter()
+                .map(|(op, from)| format!("{op} (allowed by {from})"))
+                .collect();
+            out.push(format!(
+                "{text} does not undo the earlier allows of {}: a narrower operation wins whatever the order. Deny those operations by name, or leave out what allows them",
+                list.join(", ")
+            ));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

@@ -1,15 +1,15 @@
 ;; default: what every profile uses unless another policy is set
 ;;
 ;; A list of includes, so that it follows the components at every upgrade.
-;; read-all comes before workspace: the second cuts the session's
+;; basic-read comes before workspace: the second cuts the session's
 ;; own places out of the first's deny on /Users.
-(include "core")
-(include "read-all")
-(include "workspace")
-(include "network")
-(include "tls")
-(include "keychain")
-(include "file-watching")
-(include "chromium")
-(include "chrome")
-(include "ios-simulator")
+(include "sv2/component/core")
+(include "sv2/component/basic-read")
+(include "sv2/component/workspace")
+(include "sv2/component/network")
+(include "sv2/component/tls")
+(include "sv2/component/keychain")
+(include "sv2/component/fsevents")
+(include "sv2/component/chromium")
+(include "sv2/component/chrome")
+(include "sv2/component/ios")

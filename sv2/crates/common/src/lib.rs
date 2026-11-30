@@ -34,14 +34,14 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The helper itself: bump on any change to its code that an installed
 /// machine must get (a fix, a new check, a new verb or argument). Nothing
 /// can detect a forgotten bump here.
-pub const HELPER_VERSION: u32 = 15;
+pub const HELPER_VERSION: u32 = 18;
 /// `/etc/sudoers.d/sandvault2`.
 pub const SUDOERS_VERSION: u32 = 2;
 /// The sshd drop-in that refuses sandbox accounts.
 pub const SSHD_DROPIN_VERSION: u32 = 1;
 /// The rendered `sandbox-exec` profile: the built-in policies, the fixed
 /// parts around a policy (sv2_common::policy), and how it is filled in.
-pub const SANDBOX_PROFILE_VERSION: u32 = 18;
+pub const SANDBOX_PROFILE_VERSION: u32 = 21;
 
 /// The key of the comment line each file carries: `<key>: <number>`.
 pub const SUDOERS_STAMP: &str = "sv2-sudoers-version";
@@ -300,7 +300,7 @@ pub fn home_path(account: &str) -> String {
 // This Mac's SSH ports
 //
 // A sandbox profile closes this Mac's SSH port to a session (see
-// policies/last.sb).
+// last.sb).
 // Port 22 always; and whatever else this Mac says its sshd listens on. Two
 // places say: /etc/services, where launchd looks up the `ssh` service whose
 // socket it hands to sshd, and sshd's own configuration, which counts for an
@@ -799,7 +799,7 @@ mod tests {
     #[test]
     fn install_version_is_one_plain_word() {
         let v = install_version();
-        assert_eq!(v, "helper=15,sudoers=2,sshd=1,profile=18");
+        assert_eq!(v, "helper=18,sudoers=2,sshd=1,profile=21");
         assert!(v
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'=' || b == b','));

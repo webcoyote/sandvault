@@ -1,12 +1,24 @@
-//! Policies, as the host user has them: the files in
-//! `~/.config/sandvault2/policies/`, the built-in ones, and the commands
+//! Policies and components, as the host user has them, and the commands
 //! that set a profile's policy and manage the files
 //! (docs/SANDVAULT2-POLICIES.md).
+//!
+//! Every one is named by a reference that says whose it is and what
+//! (sv2_common::policy::Ref):
+//!
+//! | | policy | component |
+//! |---|---|---|
+//! | built in | `sv2/NAME` | `sv2/component/NAME` |
+//! | yours | `NAME` | `component/NAME` |
+//!
+//! The user's are files in `~/.config/sandvault2/policies/NAME.sb` and
+//! `~/.config/sandvault2/components/NAME.sb`. A name of the user's has no
+//! `/`, so it never means a built-in, whatever sv2 adds later; and the kind
+//! is in the name wherever it is written.
 //!
 //! The parser is sv2_common::policy, which the helper uses too: here it
 //! reports the line of a mistake, there it decides. The helper never opens
 //! a file of the host user's: `sv2` reads the policy, replaces includes of
-//! the user's own policies, and sends the text on standard input.
+//! the user's own, and sends the text on standard input.
 
 use std::io::{IsTerminal, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -15,8 +27,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use sv2_common::policy::{
-    self, builtin, expand_user_includes, valid_policy_name, Item, Kept, Vars, BUILTINS,
-    MAX_POLICY_BYTES,
+    self, builtin, expand_user_includes, Item, Kept, Kind, Ref, Vars, BUILTINS, DEFAULT_POLICY,
+    MAX_POLICY_BYTES, REF_FORMS,
 };
 use sv2_common::{
     account_name, home_path, kept_policy_file, workspace_path, workspace_user_dir, Obelus,
@@ -26,138 +38,245 @@ use sv2_common::{
 use crate::agent::{refuse_if_sandbox_writable_as, Guarded};
 use crate::{call_command, explain_call_failure, fail, list_profiles, ProfileLine, SUDO};
 
-/// Where the user's policies are. `SV2_POLICIES_DIR` puts them elsewhere,
-/// for the integration suite, which must not touch the configuration of
-/// whoever runs it.
-pub fn dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("SV2_POLICIES_DIR") {
+// ---------------------------------------------------------------------------
+// The user's files
+// ---------------------------------------------------------------------------
+
+/// The directory that holds `policies/` and `components/`.
+/// `SV2_POLICY_ROOT` puts it elsewhere, for the integration suite, which
+/// must not touch the configuration of whoever runs it.
+fn root() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("SV2_POLICY_ROOT") {
         let d = PathBuf::from(d);
         return d.is_absolute().then_some(d);
     }
-    crate::passwd_home().map(|h| h.join(".config/sandvault2/policies"))
+    crate::passwd_home().map(|h| h.join(".config/sandvault2"))
 }
 
-const SHOWN_DIR: &str = "~/.config/sandvault2/policies";
-
-fn file_in(dir: &Path, name: &str) -> PathBuf {
-    dir.join(format!("{name}.sb"))
-}
-
-fn check_name(name: &str) -> Result<(), String> {
-    if valid_policy_name(name) {
-        Ok(())
-    } else {
-        Err(format!(
-            "invalid policy name '{name}': use 1-32 characters from a-z, 0-9 and -, starting with a letter or digit"
-        ))
+fn dir_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Policy => "policies",
+        Kind::Component => "components",
     }
 }
 
-/// The policies directory, resolved, once it is known that no sandbox can
-/// change it or anything in it. None when there is no such directory.
-fn trusted_dir() -> Result<Option<PathBuf>, String> {
-    let Some(dir) = dir() else {
-        return Ok(None);
-    };
-    match dir.canonicalize() {
-        Ok(resolved) => {
-            refuse_if_sandbox_writable_as(&resolved, &Guarded::POLICY)?;
-            Ok(Some(resolved))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", dir.display())),
-    }
+/// Where a reference of the user's is, as the user would write it.
+fn shown(r: &Ref) -> String {
+    format!("~/.config/sandvault2/{}/{}.sb", dir_name(r.kind), r.name)
 }
 
-/// The text of the user's policy `name` in `dir`; None when there is none.
-/// A file over the size a policy may be is refused unread.
-fn read_in(dir: &Path, name: &str) -> Result<Option<String>, String> {
-    let path = file_in(dir, name);
-    let meta = match path.symlink_metadata() {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    if !meta.file_type().is_file() {
-        return Err(format!("{} is not a plain file", path.display()));
-    }
-    if meta.len() > MAX_POLICY_BYTES as u64 {
-        return Err(format!(
-            "{} is larger than a policy may be ({} KiB)",
-            path.display(),
-            MAX_POLICY_BYTES / 1024
-        ));
-    }
-    std::fs::read_to_string(&path)
-        .map(Some)
-        .map_err(|e| format!("{}: {e}", path.display()))
+/// The user's two directories, each resolved and examined once: no sandbox
+/// can change it or anything in it. A directory that does not exist is
+/// None.
+struct Store {
+    root: Option<PathBuf>,
+    policies: Option<PathBuf>,
+    components: Option<PathBuf>,
 }
 
-/// The names of the user's policies, sorted.
-fn user_names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            let stem = name.strip_suffix(".sb")?;
-            valid_policy_name(stem).then(|| stem.to_string())
+impl Store {
+    fn open() -> Result<Store, String> {
+        let root = root();
+        let trusted = |kind| -> Result<Option<PathBuf>, String> {
+            let Some(dir) = root.as_ref().map(|r| r.join(dir_name(kind))) else {
+                return Ok(None);
+            };
+            match dir.canonicalize() {
+                Ok(resolved) => {
+                    refuse_if_sandbox_writable_as(&resolved, &Guarded::POLICY)?;
+                    Ok(Some(resolved))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(format!("{}: {e}", dir.display())),
+            }
+        };
+        Ok(Store {
+            policies: trusted(Kind::Policy)?,
+            components: trusted(Kind::Component)?,
+            root,
         })
-        .collect();
-    names.sort();
-    names
-}
-
-/// A policy as the helper is to keep it: a built-in one as an include of
-/// its name, so that it follows the helper at every upgrade; one of the
-/// user's with includes of the user's other policies replaced.
-pub fn resolve(name: &str) -> Result<Kept, String> {
-    policy::check_settable(name)?;
-    resolve_any(name)
-}
-
-/// `resolve`, also for a built-in component: for showing what it renders.
-fn resolve_any(name: &str) -> Result<Kept, String> {
-    check_name(name)?;
-    if builtin(name).is_some() {
-        return Ok(Kept {
-            name: name.to_string(),
-            items: vec![Item::Include {
-                name: name.to_string(),
-                line: 1,
-            }],
-        });
     }
-    let Some(dir) = trusted_dir()? else {
-        return Err(no_such_policy(name));
-    };
-    if read_in(&dir, name)?.is_none() {
-        return Err(no_such_policy(name));
-    }
-    expand(&dir, name, None)
-}
 
-/// `expand_user_includes` over the files in `dir`, with `replacing` (a
-/// name and a text) read in place of that policy's file.
-fn expand(dir: &Path, name: &str, replacing: Option<(&str, &str)>) -> Result<Kept, String> {
-    let read = |n: &str| -> Result<Option<String>, String> {
-        match replacing {
-            Some((r, text)) if r == n => Ok(Some(text.to_string())),
-            _ => read_in(dir, n),
+    /// A store of two directories as they are, for tests.
+    #[cfg(test)]
+    fn at(root: &Path) -> Store {
+        let dir = |kind| Some(root.join(dir_name(kind))).filter(|d| d.is_dir());
+        Store {
+            policies: dir(Kind::Policy),
+            components: dir(Kind::Component),
+            root: Some(root.to_path_buf()),
         }
+    }
+
+    fn dir(&self, kind: Kind) -> Option<&PathBuf> {
+        match kind {
+            Kind::Policy => self.policies.as_ref(),
+            Kind::Component => self.components.as_ref(),
+        }
+    }
+
+    /// The file of a reference of the user's, when its directory exists.
+    fn path(&self, r: &Ref) -> Option<PathBuf> {
+        self.dir(r.kind).map(|d| d.join(format!("{}.sb", r.name)))
+    }
+
+    /// The directory for `kind`, made if need be, then examined as `open`
+    /// does.
+    fn ensure_dir(&mut self, kind: Kind) -> Result<PathBuf, String> {
+        if let Some(d) = self.dir(kind) {
+            return Ok(d.clone());
+        }
+        let root = self.root.clone().ok_or("cannot find your home directory")?;
+        let dir = root.join(dir_name(kind));
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        let resolved = dir
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        refuse_if_sandbox_writable_as(&resolved, &Guarded::POLICY)?;
+        match kind {
+            Kind::Policy => self.policies = Some(resolved.clone()),
+            Kind::Component => self.components = Some(resolved.clone()),
+        }
+        Ok(resolved)
+    }
+
+    /// The text of a reference of the user's; None when there is none. A
+    /// file over the size a policy may be is refused unread.
+    fn read(&self, r: &Ref) -> Result<Option<String>, String> {
+        let Some(path) = self.path(r) else {
+            return Ok(None);
+        };
+        let meta = match path.symlink_metadata() {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if !meta.file_type().is_file() {
+            return Err(format!("{} is not a plain file", path.display()));
+        }
+        if meta.len() > MAX_POLICY_BYTES as u64 {
+            return Err(format!(
+                "{} is larger than a policy may be ({} KiB)",
+                path.display(),
+                MAX_POLICY_BYTES / 1024
+            ));
+        }
+        std::fs::read_to_string(&path)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The user's references of one kind, sorted.
+    fn refs(&self, kind: Kind) -> Vec<Ref> {
+        let Some(dir) = self.dir(kind) else {
+            return Vec::new();
+        };
+        let mut refs: Vec<Ref> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let file = e.file_name().into_string().ok()?;
+                let name = file.strip_suffix(".sb")?;
+                let r = Ref::parse(&match kind {
+                    Kind::Policy => name.to_string(),
+                    Kind::Component => format!("component/{name}"),
+                })?;
+                (!r.is_builtin()).then_some(r)
+            })
+            .collect();
+        refs.sort_by(|a, b| a.name.cmp(&b.name));
+        refs
+    }
+
+    /// Every reference of the user's: policies, then components.
+    fn all_refs(&self) -> Vec<Ref> {
+        let mut all = self.refs(Kind::Policy);
+        all.extend(self.refs(Kind::Component));
+        all
+    }
+
+    /// `expand_user_includes` over the files, with `replacing` (a reference
+    /// and a text) read in place of that file.
+    fn expand(&self, r: &Ref, replacing: Option<&str>) -> Result<Vec<Item>, String> {
+        let me = r.to_string();
+        let read = |s: &str| -> Result<Option<String>, String> {
+            if s == me {
+                if let Some(text) = replacing {
+                    return Ok(Some(text.to_string()));
+                }
+            }
+            match Ref::parse(s) {
+                Some(other) => self.read(&other),
+                None => Ok(None),
+            }
+        };
+        expand_user_includes(&me, &read).map_err(|e| e.to_string())
+    }
+}
+
+/// A reference, as written on the command line.
+fn parse_ref(s: &str) -> Result<Ref, String> {
+    Ref::parse(s)
+        .ok_or_else(|| format!("'{s}' does not name a policy or component: write {REF_FORMS}"))
+}
+
+/// Why a reference finds nothing, with the built-in the user may have meant.
+fn not_found(r: &Ref) -> String {
+    let what = if r.is_component() {
+        "component"
+    } else {
+        "policy"
     };
-    let items = expand_user_includes(name, &read).map_err(|e| e.to_string())?;
+    if r.is_builtin() {
+        return format!("sv2 has no {what} {r}; see: sv2 policy list");
+    }
+    let builtin_ref = format!("sv2/{r}");
+    match builtin(&builtin_ref) {
+        Some(_) => format!(
+            "you have no {what} {r} ({}); sv2's is {builtin_ref}",
+            shown(r)
+        ),
+        None => format!(
+            "you have no {what} {r} ({}); see: sv2 policy list",
+            shown(r)
+        ),
+    }
+}
+
+/// A reference as the helper is to keep it, with its items: a built-in as
+/// an include of itself, so that it follows the helper at every upgrade;
+/// one of the user's with includes of the user's others replaced.
+fn items_of(store: &Store, r: &Ref) -> Result<Vec<Item>, String> {
+    let me = r.to_string();
+    if r.is_builtin() {
+        builtin(&me).ok_or_else(|| not_found(r))?;
+        return Ok(vec![Item::Include { name: me, line: 1 }]);
+    }
+    if store.read(r)?.is_none() {
+        return Err(not_found(r));
+    }
+    store.expand(r, None)
+}
+
+/// A policy, ready to send to the helper: one a profile can have.
+pub fn resolve(reference: &str) -> Result<Kept, String> {
+    let r = policy::check_settable(reference)?;
     Ok(Kept {
-        name: name.to_string(),
-        items,
+        name: r.to_string(),
+        items: items_of(&Store::open()?, &r)?,
     })
 }
 
-fn no_such_policy(name: &str) -> String {
-    format!(
-        "no policy named '{name}': it is not built in, and there is no {SHOWN_DIR}/{name}.sb; see: sv2 policy list"
-    )
+/// Say what `policy::warnings` finds, on standard error.
+fn warn(items: &[Item]) {
+    for w in policy::warnings(items) {
+        eprintln!("sv2: warning: {w}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -190,18 +309,20 @@ fn call_with_policy(verb: &str, args: &[&str], kept: &Kept) -> Result<(), ExitCo
 }
 
 /// `sv2 profile add NAME --policy POLICY`.
-pub fn profile_add(profile: &str, policy_name: &str) -> Result<(), ExitCode> {
-    let kept = resolve(policy_name).map_err(|e| fail(&e))?;
+pub fn profile_add(profile: &str, reference: &str) -> Result<(), ExitCode> {
+    let kept = resolve(reference).map_err(|e| fail(&e))?;
+    warn(&kept.items);
     call_with_policy("profile-add", &[profile], &kept)
 }
 
 /// `sv2 profile set NAME --policy POLICY`, and then what still runs under
 /// the policy the profile had.
-pub fn profile_set(profile: &str, policy_name: &str) -> ExitCode {
-    let kept = match resolve(policy_name) {
+pub fn profile_set(profile: &str, reference: &str) -> ExitCode {
+    let kept = match resolve(reference) {
         Ok(k) => k,
         Err(e) => return fail(&e),
     };
+    warn(&kept.items);
     if let Err(code) = call_with_policy("profile-set", &[profile], &kept) {
         return code;
     }
@@ -285,8 +406,8 @@ fn ask(question: &str) -> bool {
 // Whether a profile has what the file says
 // ---------------------------------------------------------------------------
 
-/// The policy the helper keeps for a profile: `default` for one from before
-/// policies.
+/// The policy the helper keeps for a profile: `sv2/default` for one from
+/// before policies.
 fn kept_for(p: &ProfileLine) -> Result<Kept, String> {
     let user = host_user_of(p).ok_or("its account has an unexpected name")?;
     let path = kept_policy_file(&user, &p.name);
@@ -305,9 +426,9 @@ fn host_user_of(p: &ProfileLine) -> Option<String> {
         .map(str::to_string)
 }
 
-/// When the policy file of a profile's policy no longer says what was
-/// applied to the profile: what to say, with the command that applies it.
-/// None when they agree, or the policy is a built-in one.
+/// When the file of a profile's policy no longer says what was applied to
+/// the profile: what to say, with the command that applies it. None when
+/// they agree, or the policy is a built-in one.
 pub fn drift(p: &ProfileLine) -> Option<String> {
     let kept = match kept_for(p) {
         Ok(k) => k,
@@ -318,7 +439,7 @@ pub fn drift(p: &ProfileLine) -> Option<String> {
             ))
         }
     };
-    if builtin(&kept.name).is_some() {
+    if Ref::parse(&kept.name).is_some_and(|r| r.is_builtin()) {
         return None;
     }
     match resolve(&kept.name) {
@@ -338,43 +459,43 @@ pub fn drift(p: &ProfileLine) -> Option<String> {
 // sv2 policy ...
 // ---------------------------------------------------------------------------
 
-/// The profiles that have `name`, or a policy that includes it.
-fn users_of(name: &str, profiles: &[ProfileLine], dir: Option<&Path>) -> Vec<String> {
-    profiles
-        .iter()
-        .filter(|p| {
-            let Ok(kept) = kept_for(p) else {
-                return false;
-            };
-            kept.name == name || dir.is_some_and(|d| includes(d, &kept.name, name))
+/// The user's references that `r`'s file includes directly.
+fn direct_includes(store: &Store, r: &Ref) -> Vec<String> {
+    store
+        .read(r)
+        .ok()
+        .flatten()
+        .and_then(|t| policy::parse(&t).ok())
+        .map(|items| {
+            items
+                .into_iter()
+                .filter_map(|i| match i {
+                    Item::Include { name, .. } => Some(name),
+                    Item::Rule(_) => None,
+                })
+                .collect()
         })
-        .map(|p| p.name.clone())
-        .collect()
+        .unwrap_or_default()
 }
 
-/// Whether the user's policy `from` includes `name`, directly or through
-/// another of the user's policies, as its file says now.
-fn includes(dir: &Path, from: &str, name: &str) -> bool {
-    if builtin(from).is_some() {
+/// Whether the user's `from` includes `target`, directly or through others
+/// of the user's, as the files say now.
+fn includes(store: &Store, from: &Ref, target: &Ref) -> bool {
+    if from.is_builtin() {
         return false;
     }
+    let target = target.to_string();
     let mut seen = vec![from.to_string()];
-    let mut queue = vec![from.to_string()];
+    let mut queue = vec![from.clone()];
     while let Some(next) = queue.pop() {
-        let Ok(Some(text)) = read_in(dir, &next) else {
-            continue;
-        };
-        let Ok(items) = policy::parse(&text) else {
-            continue;
-        };
-        for item in items {
-            if let Item::Include { name: inc, .. } = item {
-                if inc == name {
-                    return true;
-                }
-                if !seen.contains(&inc) && builtin(&inc).is_none() {
-                    seen.push(inc.clone());
-                    queue.push(inc);
+        for inc in direct_includes(store, &next) {
+            if inc == target {
+                return true;
+            }
+            if let Some(r) = Ref::parse(&inc).filter(|r| !r.is_builtin()) {
+                if !seen.contains(&inc) {
+                    seen.push(inc);
+                    queue.push(r);
                 }
             }
         }
@@ -382,22 +503,14 @@ fn includes(dir: &Path, from: &str, name: &str) -> bool {
     false
 }
 
-/// The user's policies that include `name` directly.
-fn includers(dir: &Path, name: &str) -> Vec<String> {
-    user_names(dir)
+/// The user's policies and components that include `target` directly.
+fn includers(store: &Store, target: &Ref) -> Vec<String> {
+    let t = target.to_string();
+    store
+        .all_refs()
         .into_iter()
-        .filter(|n| n != name)
-        .filter(|n| {
-            read_in(dir, n)
-                .ok()
-                .flatten()
-                .and_then(|t| policy::parse(&t).ok())
-                .is_some_and(|items| {
-                    items
-                        .iter()
-                        .any(|i| matches!(i, Item::Include { name: inc, .. } if inc == name))
-                })
-        })
+        .filter(|r| r != target && direct_includes(store, r).contains(&t))
+        .map(|r| r.to_string())
         .collect()
 }
 
@@ -410,64 +523,69 @@ fn profiles_or_none() -> Option<Vec<ProfileLine>> {
     list_profiles().ok()
 }
 
-/// The description of a built-in: its first line, `;; NAME: DESCRIPTION`,
-/// at most 60 characters (a unit test holds every built-in to that).
-fn summary(text: &str) -> String {
+/// The description of a built-in or a file: its first line,
+/// `;; NAME: DESCRIPTION`. A unit test holds sv2's to what fits
+/// `policy list` in 80 columns.
+fn summary(name: &str, text: &str) -> String {
     text.lines()
         .next()
-        .and_then(|l| l.trim_start_matches(';').trim().split_once(": "))
-        .map(|(_, what)| what.trim_end_matches(['.', ',']).to_string())
+        .and_then(|l| l.strip_prefix(";; "))
+        .and_then(|l| l.strip_prefix(name))
+        .and_then(|l| l.strip_prefix(": "))
+        .map(|d| d.trim_end_matches(['.', ',']).to_string())
         .unwrap_or_default()
 }
 
 /// `sv2 policy list`.
 pub fn list() -> ExitCode {
-    let dir = match trusted_dir() {
-        Ok(d) => d,
+    let store = match Store::open() {
+        Ok(s) => s,
         Err(e) => return fail(&e),
     };
-    let mut policies = vec![[
-        "POLICY".to_string(),
-        "FROM".to_string(),
-        "DESCRIPTION".to_string(),
-    ]];
-    for b in BUILTINS.iter().filter(|b| !b.is_component()) {
-        policies.push([b.name.to_string(), "built-in".to_string(), summary(b.text)]);
-    }
-    if let Some(dir) = &dir {
-        for name in user_names(dir) {
-            if builtin(&name).is_some() {
-                continue;
-            }
-            policies.push([name.clone(), "yours".to_string(), String::new()]);
-        }
-    }
-    let mut components = vec![["COMPONENT".to_string(), "DESCRIPTION".to_string()]];
-    for b in BUILTINS.iter().filter(|b| b.is_component()) {
-        components.push([b.name.to_string(), summary(b.text)]);
-    }
-    print!("{}", format_list(&policies, &components));
+    print!(
+        "{}",
+        format_list(
+            &table(&store, Kind::Policy, "POLICY"),
+            &table(&store, Kind::Component, "COMPONENT")
+        )
+    );
     ExitCode::SUCCESS
 }
 
-/// The two tables of `policy list`: the policies a profile can have, and
-/// the components a policy of the user's can include.
-fn format_list(policies: &[[String; 3]], components: &[[String; 2]]) -> String {
-    let width = |cells: Vec<&String>| cells.iter().map(|c| c.len()).max().unwrap_or(0);
-    let w0 = width(policies.iter().map(|r| &r[0]).collect());
-    let w1 = width(policies.iter().map(|r| &r[1]).collect());
-    let c0 = width(components.iter().map(|r| &r[0]).collect());
-    let mut out = String::new();
-    for r in policies {
-        out.push_str(format!("{:<w0$}  {:<w1$}  {}", r[0], r[1], r[2]).trim_end());
-        out.push('\n');
+/// One table of `policy list`: sv2's of one kind, then the user's.
+fn table(store: &Store, kind: Kind, heading: &str) -> Vec<[String; 3]> {
+    let mut rows = vec![[
+        heading.to_string(),
+        "FROM".to_string(),
+        "DESCRIPTION".to_string(),
+    ]];
+    for b in BUILTINS.iter().filter(|b| b.kind == kind) {
+        rows.push([
+            b.reference.to_string(),
+            "built-in".to_string(),
+            summary(b.name, b.text),
+        ]);
     }
-    out.push('\n');
-    for r in components {
-        out.push_str(format!("{:<c0$}  {}", r[0], r[1]).trim_end());
-        out.push('\n');
+    for r in store.refs(kind) {
+        let text = store.read(&r).ok().flatten().unwrap_or_default();
+        rows.push([r.to_string(), "yours".to_string(), summary(&r.name, &text)]);
     }
-    out
+    rows
+}
+
+/// The two tables of `policy list`, with a blank line between.
+fn format_list(policies: &[[String; 3]], components: &[[String; 3]]) -> String {
+    let format = |rows: &[[String; 3]]| {
+        let width = |col: usize| rows.iter().map(|r| r[col].len()).max().unwrap_or(0);
+        let (w0, w1) = (width(0), width(1));
+        rows.iter()
+            .map(|r| {
+                let line = format!("{:<w0$}  {:<w1$}  {}", r[0], r[1], r[2]);
+                format!("{}\n", line.trim_end())
+            })
+            .collect::<String>()
+    };
+    format!("{}\n{}", format(policies), format(components))
 }
 
 /// The paths a policy is filled in with for one of this user's profiles.
@@ -482,51 +600,56 @@ fn vars_for(profile: &str) -> Result<Vars, String> {
     })
 }
 
+/// What the helper would render for `items` as the user's default
+/// profile's policy. A component is rendered alone, as if it were one.
+fn render_for_user(r: &Ref, items: &[Item]) -> Result<String, String> {
+    let kept = Kept {
+        // The name in the file's policy line: a component has none of its
+        // own there.
+        name: if r.is_component() {
+            DEFAULT_POLICY.to_string()
+        } else {
+            r.to_string()
+        },
+        items: items.to_vec(),
+    };
+    policy::render(&kept, &vars_for(sv2_common::DEFAULT_PROFILE)?, &[])
+}
+
 /// `sv2 policy show NAME [--expanded]`.
-pub fn show(name: &str, expanded: bool) -> ExitCode {
-    if let Err(e) = check_name(name) {
-        return fail(&e);
-    }
-    if expanded {
-        let rendered = resolve_any(name)
-            .and_then(|kept| policy::render(&kept, &vars_for(sv2_common::DEFAULT_PROFILE)?, &[]));
-        return match rendered {
-            Ok(text) => {
-                print!("{text}");
-                eprintln!(
-                    "sv2: as for profile '{}'; the helper also closes every SSH port it finds this Mac's sshd to have",
-                    sv2_common::DEFAULT_PROFILE
-                );
-                ExitCode::SUCCESS
-            }
-            Err(e) => fail(&e),
-        };
-    }
-    if let Some(b) = builtin(name) {
-        print!("{}", b.text);
-        return ExitCode::SUCCESS;
-    }
-    let text = trusted_dir().and_then(|d| match d {
-        Some(d) => read_in(&d, name),
-        None => Ok(None),
-    });
-    match text {
-        Ok(Some(t)) => {
-            print!("{t}");
-            ExitCode::SUCCESS
+pub fn show(reference: &str, expanded: bool) -> ExitCode {
+    let result = (|| -> Result<(), String> {
+        let r = parse_ref(reference)?;
+        let store = Store::open()?;
+        if expanded {
+            let text = render_for_user(&r, &items_of(&store, &r)?)?;
+            print!("{text}");
+            eprintln!(
+                "sv2: as for profile '{}'; the helper also closes every SSH port it finds this Mac's sshd to have",
+                sv2_common::DEFAULT_PROFILE
+            );
+            return Ok(());
         }
-        Ok(None) => fail(&no_such_policy(name)),
-        Err(e) => fail(&e),
-    }
+        let text = if r.is_builtin() {
+            builtin(reference)
+                .map(|b| b.text.to_string())
+                .ok_or_else(|| not_found(&r))?
+        } else {
+            store.read(&r)?.ok_or_else(|| not_found(&r))?
+        };
+        print!("{text}");
+        Ok(())
+    })();
+    result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
 }
 
 /// `sandbox-exec` loads a profile in well under a second.
 const LOAD_LIMIT: Duration = Duration::from_secs(10);
 
-/// Parse and expand a policy, render it for this user's default profile,
-/// and load it under `sandbox-exec` as this user, as the helper will.
-fn check_kept(kept: &Kept) -> Result<(), String> {
-    let text = policy::render(kept, &vars_for(sv2_common::DEFAULT_PROFILE)?, &[])?;
+/// Render `items` for this user's default profile, and load it under
+/// `sandbox-exec` as this user, as the helper will.
+fn check_items(r: &Ref, items: &[Item]) -> Result<(), String> {
+    let text = render_for_user(r, items)?;
     let scratch = tempdir("sv2-policy-check")?;
     let path = scratch.join("profile.sb");
     let result = (|| {
@@ -598,47 +721,66 @@ fn tempdir(prefix: &str) -> Result<PathBuf, String> {
     Err(format!("cannot make a directory in {}", base.display()))
 }
 
-/// `sv2 policy check NAME`.
-pub fn check(name: &str) -> ExitCode {
-    match resolve(name).and_then(|k| check_kept(&k)) {
+/// `sv2 policy check NAME`: a policy or a component. Parse it, replace the
+/// includes of yours, load it under sandbox-exec, and say what
+/// `policy::warnings` finds.
+pub fn check(reference: &str) -> ExitCode {
+    let result = (|| -> Result<(), String> {
+        let r = parse_ref(reference)?;
+        let items = items_of(&Store::open()?, &r)?;
+        check_items(&r, &items)?;
+        warn(&items);
+        Ok(())
+    })();
+    match result {
         Ok(()) => {
-            println!("policy {name} parses and loads");
+            println!("{reference} parses and loads");
             ExitCode::SUCCESS
         }
         Err(e) => fail(&e),
     }
 }
 
-/// Refuse a built-in policy where only the user's own will do.
-fn refuse_builtin(name: &str, verb: &str) -> Result<(), String> {
-    match builtin(name) {
-        Some(b) if b.is_component() => Err(format!(
-            "{name} is a built-in component and cannot be {verb}; a policy of your own can include it, and add rules after it: sv2 policy new NAME, then (include \"{name}\")"
-        )),
-        Some(_) => Err(format!(
-            "policy {name} is built in and cannot be {verb}; to start one of your own from it: sv2 policy new NAME --from {name}"
-        )),
-        None => Ok(()),
+/// Refuse a built-in where only the user's own will do.
+fn refuse_builtin(r: &Ref, verb: &str) -> Result<(), String> {
+    if !r.is_builtin() {
+        return Ok(());
+    }
+    if r.is_component() {
+        Err(format!(
+            "{r} is built in and cannot be {verb}; a policy or component of yours can include it, and add rules after it: (include \"{r}\")"
+        ))
+    } else {
+        Err(format!(
+            "{r} is built in and cannot be {verb}; to start a policy of your own from it: sv2 policy new NAME --from {r}"
+        ))
     }
 }
 
 /// `sv2 policy edit NAME`: as `visudo`. The editor gets a copy, the copy is
 /// checked, and only a copy that passes replaces the file. No profile
-/// changes: the `profile set` command is printed for each that has it.
-pub fn edit(name: &str) -> ExitCode {
-    match edit_inner(name) {
+/// changes: the `profile set` command is printed for each that has it, or a
+/// policy that includes it.
+pub fn edit(reference: &str) -> ExitCode {
+    match edit_inner(reference) {
         Ok(code) => code,
         Err(e) => fail(&e),
     }
 }
 
-fn edit_inner(name: &str) -> Result<ExitCode, String> {
-    check_name(name)?;
-    refuse_builtin(name, "edited")?;
-    let dir = trusted_dir()?.ok_or_else(|| no_such_policy(name))?;
-    let original = read_in(&dir, name)?
-        .ok_or_else(|| format!("no policy named '{name}'; to write one: sv2 policy new {name}"))?;
-    let copy = dir.join(format!(".{name}.sb.edit-{}", std::process::id()));
+fn edit_inner(reference: &str) -> Result<ExitCode, String> {
+    let r = parse_ref(reference)?;
+    refuse_builtin(&r, "edited")?;
+    let store = Store::open()?;
+    let original = store
+        .read(&r)?
+        .ok_or_else(|| format!("{}; to write it: sv2 policy new {r}", not_found(&r)))?;
+    let file = store.path(&r).ok_or_else(|| not_found(&r))?;
+    let dir = file
+        .parent()
+        .ok_or("a file with no directory")?
+        .to_path_buf();
+    let copy = dir.join(format!(".{}.sb.edit-{}", r.name, std::process::id()));
     write_new(&copy, &original)?;
     let result = (|| -> Result<ExitCode, String> {
         loop {
@@ -646,10 +788,7 @@ fn edit_inner(name: &str) -> Result<ExitCode, String> {
             let text =
                 std::fs::read_to_string(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
             if text == original {
-                eprintln!(
-                    "sv2: no change; {} is as it was",
-                    file_in(&dir, name).display()
-                );
+                eprintln!("sv2: no change; {} is as it was", file.display());
                 return Ok(ExitCode::SUCCESS);
             }
             let checked = if text.len() > MAX_POLICY_BYTES {
@@ -658,26 +797,30 @@ fn edit_inner(name: &str) -> Result<ExitCode, String> {
                     MAX_POLICY_BYTES / 1024
                 ))
             } else {
-                expand(&dir, name, Some((name, &text))).and_then(|k| check_kept(&k))
+                store
+                    .expand(&r, Some(&text))
+                    .and_then(|items| check_items(&r, &items).map(|()| items))
             };
             match checked {
-                Ok(()) => {
-                    std::fs::rename(&copy, file_in(&dir, name)).map_err(|e| {
+                Ok(items) => {
+                    std::fs::rename(&copy, &file).map_err(|e| {
                         format!(
-                            "cannot replace {name}.sb with the edited copy: {e} {}",
+                            "cannot replace {} with the edited copy: {e} {}",
+                            file.display(),
                             Obelus("quizzical marmot")
                         )
                     })?;
-                    eprintln!("sv2: policy {name} saved; no profile has changed");
-                    print_set_commands(name, &dir);
+                    eprintln!("sv2: {r} saved; no profile has changed");
+                    warn(&items);
+                    print_set_commands(&store, &r);
                     return Ok(ExitCode::SUCCESS);
                 }
                 Err(e) => {
-                    eprintln!("sv2: the edited policy was not saved: {e}");
+                    eprintln!("sv2: the edited copy was not saved: {e}");
                     let interactive =
                         std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
                     if !(interactive && ask("Edit it again? [y/N] ")) {
-                        eprintln!("sv2: {} is as it was", file_in(&dir, name).display());
+                        eprintln!("sv2: {} is as it was", file.display());
                         return Ok(ExitCode::FAILURE);
                     }
                 }
@@ -718,16 +861,19 @@ fn run_editor(path: &Path) -> Result<(), String> {
     }
 }
 
-/// The command that applies a changed policy, for each profile that has it
-/// or a policy that includes it.
-fn print_set_commands(name: &str, dir: &Path) {
+/// The command that applies a changed file, for each profile whose policy
+/// is it or includes it.
+fn print_set_commands(store: &Store, changed: &Ref) {
     let Some(profiles) = profiles_or_none() else {
-        eprintln!("sv2: to apply it to a profile: sv2 profile set PROFILE --policy {name}");
+        eprintln!("sv2: to apply it to a profile: sv2 profile set PROFILE --policy POLICY");
         return;
     };
     for p in &profiles {
         let Ok(kept) = kept_for(p) else { continue };
-        if kept.name == name || includes(dir, &kept.name, name) {
+        let Some(has) = Ref::parse(&kept.name) else {
+            continue;
+        };
+        if has == *changed || includes(store, &has, changed) {
             eprintln!(
                 "sv2: profile '{}' has it as it was; to apply it: sv2 profile set {} --policy {}",
                 p.name, p.name, kept.name
@@ -736,14 +882,22 @@ fn print_set_commands(name: &str, dir: &Path) {
     }
 }
 
-/// Why `name` cannot be removed or renamed: what uses it.
-fn in_use(name: &str, dir: &Path) -> Result<(), String> {
-    let profiles = profiles_or_none().ok_or_else(|| {
-        format!("cannot tell which profiles have policy {name}, so it is left as it is")
-    })?;
-    let profiles = users_of(name, &profiles, Some(dir));
-    let policies = includers(dir, name);
-    if profiles.is_empty() && policies.is_empty() {
+/// Why `r` cannot be removed or renamed: what uses it.
+fn in_use(store: &Store, r: &Ref) -> Result<(), String> {
+    let profiles = profiles_or_none()
+        .ok_or_else(|| format!("cannot tell which profiles use {r}, so it is left as it is"))?;
+    let profiles: Vec<String> = profiles
+        .iter()
+        .filter(|p| {
+            kept_for(p)
+                .ok()
+                .and_then(|k| Ref::parse(&k.name))
+                .is_some_and(|has| has == *r || includes(store, &has, r))
+        })
+        .map(|p| p.name.clone())
+        .collect();
+    let others = includers(store, r);
+    if profiles.is_empty() && others.is_empty() {
         return Ok(());
     }
     let mut what = Vec::new();
@@ -755,69 +909,75 @@ fn in_use(name: &str, dir: &Path) -> Result<(), String> {
             if profiles.len() == 1 { "s" } else { "ve" }
         ));
     }
-    if !policies.is_empty() {
+    if !others.is_empty() {
         what.push(format!(
-            "polic{} {} include{} it",
-            if policies.len() == 1 { "y" } else { "ies" },
-            policies.join(", "),
-            if policies.len() == 1 { "s" } else { "" }
+            "{} include{} it",
+            others.join(", "),
+            if others.len() == 1 { "s" } else { "" }
         ));
     }
     Err(format!(
-        "policy {name} is in use: {}. Give {} another policy first",
+        "{r} is in use: {}. Change {} first",
         what.join("; and "),
         if profiles.is_empty() {
-            "those policies"
+            "what includes it"
         } else {
-            "those profiles"
+            "those profiles' policies"
         }
     ))
 }
 
-/// `sv2 policy rename OLD NEW`.
+/// `sv2 policy rename OLD NEW`: yours, and to the same kind.
 pub fn rename(old: &str, new: &str) -> ExitCode {
     let result = (|| -> Result<(), String> {
-        check_name(old)?;
-        check_name(new)?;
-        refuse_builtin(old, "renamed")?;
-        if builtin(new).is_some() {
-            return Err(format!("{new} is the name of a built-in policy"));
+        let (from, to) = (parse_ref(old)?, parse_ref(new)?);
+        refuse_builtin(&from, "renamed")?;
+        if to.is_builtin() {
+            return Err(format!("{to} is a name sv2 keeps for its own"));
         }
-        let dir = trusted_dir()?.ok_or_else(|| no_such_policy(old))?;
-        if read_in(&dir, old)?.is_none() {
-            return Err(no_such_policy(old));
+        if from.kind != to.kind {
+            return Err(format!(
+                "{from} and {to} are not the same kind: a rename keeps a policy a policy and a component a component"
+            ));
         }
-        in_use(old, &dir)?;
+        let store = Store::open()?;
+        if store.read(&from)?.is_none() {
+            return Err(not_found(&from));
+        }
+        in_use(&store, &from)?;
+        let (src, dst) = (
+            store.path(&from).ok_or_else(|| not_found(&from))?,
+            store.path(&to).ok_or_else(|| not_found(&to))?,
+        );
         // link refuses a name that exists, so nothing is overwritten.
-        let (from, to) = (file_in(&dir, old), file_in(&dir, new));
-        std::fs::hard_link(&from, &to).map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => format!("there is a policy named {new} already"),
+        std::fs::hard_link(&src, &dst).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("there is a {to} already"),
             _ => format!(
                 "cannot rename {}: {e} {}",
-                from.display(),
+                src.display(),
                 Obelus("wandering lectern")
             ),
         })?;
-        std::fs::remove_file(&from).map_err(|e| format!("{}: {e}", from.display()))?;
-        println!("policy {old} is now {new}");
+        std::fs::remove_file(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+        println!("{from} is now {to}");
         Ok(())
     })();
     result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
 }
 
-/// `sv2 policy remove NAME`.
-pub fn remove(name: &str) -> ExitCode {
+/// `sv2 policy remove NAME`: yours, and not while in use.
+pub fn remove(reference: &str) -> ExitCode {
     let result = (|| -> Result<(), String> {
-        check_name(name)?;
-        refuse_builtin(name, "removed")?;
-        let dir = trusted_dir()?.ok_or_else(|| no_such_policy(name))?;
-        if read_in(&dir, name)?.is_none() {
-            return Err(no_such_policy(name));
+        let r = parse_ref(reference)?;
+        refuse_builtin(&r, "removed")?;
+        let store = Store::open()?;
+        if store.read(&r)?.is_none() {
+            return Err(not_found(&r));
         }
-        in_use(name, &dir)?;
-        let path = file_in(&dir, name);
+        in_use(&store, &r)?;
+        let path = store.path(&r).ok_or_else(|| not_found(&r))?;
         std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        println!("removed policy {name}");
+        println!("removed {r}");
         Ok(())
     })();
     result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
@@ -827,23 +987,24 @@ pub fn remove(name: &str) -> ExitCode {
 // sv2 policy new
 // ---------------------------------------------------------------------------
 
-/// What `policy new NAME` writes without `--from`: `default`, with a
+/// What `policy new NAME` writes without `--from`: `sv2/default`, with a
 /// comment on each line and examples of what can follow.
-const TEMPLATE: &str = r#";; NAME: a policy of your own (docs/SANDVAULT2-POLICIES.md).
+const POLICY_TEMPLATE: &str = r#";; NAME: a policy of your own
 ;;
-;; A policy holds three forms, and later rules win over earlier ones:
-;;   (include "POLICY")            the rules of another policy, here
+;; A policy holds three forms, and later rules win over earlier ones of the
+;; same operation (docs/SANDVAULT2-POLICIES.md):
+;;   (include "POLICY-OR-COMPONENT")   its rules, here
 ;;   (allow OPERATION... FILTER...)
 ;;   (deny OPERATION... FILTER...)
-;; Filters: literal, subpath, prefix (paths), global-name,
-;; global-name-prefix (Mach services), remote, local (the network).
+;; sv2's are sv2/NAME and sv2/component/NAME; yours are NAME and
+;; component/NAME. See them all with: sv2 policy list
 ;; A path is absolute, or starts with $HOME or $WORKSPACE (the sandbox's).
 ;;
 ;; Check it with: sv2 policy check NAME
 ;; Give it to a profile with: sv2 profile set PROFILE --policy NAME
 
-;; Everything a profile has by default; see: sv2 policy show default
-(include "default")
+;; Everything a profile has by default; see: sv2 policy show sv2/default
+(include "sv2/default")
 
 ;; For example, let the sandbox read a directory of yours:
 ;; (allow file-read* (subpath "/Users/you/reference"))
@@ -852,72 +1013,84 @@ const TEMPLATE: &str = r#";; NAME: a policy of your own (docs/SANDVAULT2-POLICIE
 ;; (deny file-write* (subpath "$WORKSPACE/vendor"))
 "#;
 
-/// The text `policy new` writes.
-fn new_text(name: &str, from: Option<&str>, from_items: Option<&[Item]>) -> String {
-    match (from, from_items) {
-        (Some(from), Some(items)) => {
-            let mut text = format!(
-                ";; {name}: made from {from} by sv2 policy new, as includes, so that\n\
-                 ;; the built-in policies in it follow sv2 at every upgrade.\n\
-                 ;; Check it with: sv2 policy check {name}\n"
-            );
-            text.push_str(&policy::to_text(items));
-            text
-        }
-        _ => TEMPLATE.replace("NAME", name),
+/// What `policy new component/NAME` writes: nothing but comments.
+const COMPONENT_TEMPLATE: &str = r#";; NAME: a component of your own
+;;
+;; A component is a piece of a policy: a policy includes it with
+;; (include "component/NAME"), where its rules are to go. It is not a
+;; policy alone, and no profile is given it. The forms are a policy's:
+;; include, allow and deny (docs/SANDVAULT2-POLICIES.md).
+;;
+;; Check it with: sv2 policy check component/NAME
+
+;; For example, let the sandbox read a directory of yours:
+;; (allow file-read* (subpath "/Users/you/reference"))
+"#;
+
+/// The text `policy new` writes. `from` is a policy, written as an include
+/// so that it is followed and not copied.
+fn new_text(r: &Ref, from: Option<&Ref>) -> String {
+    match from {
+        Some(from) => format!(
+            ";; {name}: made from {from}\n\
+             ;;\n\
+             ;; By sv2 policy new, as an include, so that {from} is followed\n\
+             ;; and not copied. Check it with: sv2 policy check {name}\n\
+             (include \"{from}\")\n",
+            name = r.name
+        ),
+        None if r.is_component() => COMPONENT_TEMPLATE
+            .replace("component/NAME", &r.to_string())
+            .replace("NAME", &r.name),
+        None => POLICY_TEMPLATE.replace("NAME", &r.name),
     }
 }
 
-/// The includes a policy made `--from` another starts with: a built-in one
-/// as an include of its name; one of the user's as its own includes and
-/// rules, which are already includes where they name a built-in policy.
-fn from_items(dir: Option<&Path>, from: &str) -> Result<Vec<Item>, String> {
-    // From a component alone would be no policy; include it in one instead.
-    policy::check_settable(from)?;
-    if builtin(from).is_some() {
-        return Ok(vec![Item::Include {
-            name: from.to_string(),
-            line: 1,
-        }]);
-    }
-    let text = dir
-        .map(|d| read_in(d, from))
-        .transpose()?
-        .flatten()
-        .ok_or_else(|| no_such_policy(from))?;
-    let _ = policy::parse(&text).map_err(|e| format!("policy {from}, {e}"))?;
-    // An include of the user's own policy, so that it too is followed.
-    Ok(vec![Item::Include {
-        name: from.to_string(),
-        line: 1,
-    }])
-}
-
-/// `sv2 policy new NAME [--from POLICY]`.
-pub fn new(name: &str, from: Option<&str>) -> ExitCode {
+/// `sv2 policy new NAME [--from POLICY]`: NAME is `NAME` for a policy or
+/// `component/NAME` for a component; `--from` only for a policy, from a
+/// policy.
+pub fn new(reference: &str, from: Option<&str>) -> ExitCode {
     let result = (|| -> Result<PathBuf, String> {
-        check_name(name)?;
-        if builtin(name).is_some() {
+        let r = parse_ref(reference)?;
+        if r.is_builtin() {
             return Err(format!(
-                "{name} is the name of a built-in policy; choose another name"
+                "{r} is a name sv2 keeps for its own; yours have no sv2/: {}",
+                if r.is_component() {
+                    format!("component/{}", r.name)
+                } else {
+                    r.name.clone()
+                }
             ));
         }
-        let dir = dir().ok_or("cannot find your home directory")?;
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let dir = trusted_dir()?.ok_or("the policies directory vanished")?;
-        if read_in(&dir, name)?.is_some() {
+        let mut store = Store::open()?;
+        let from = match from {
+            None => None,
+            Some(_) if r.is_component() => {
+                return Err(
+                    "--from makes a policy from a policy; a component starts from the template"
+                        .to_string(),
+                )
+            }
+            Some(f) => {
+                let f = policy::check_settable(f)?;
+                // It must be there, as a file of yours or one of sv2's.
+                items_of(&store, &f)?;
+                Some(f)
+            }
+        };
+        store.ensure_dir(r.kind)?;
+        if store.read(&r)?.is_some() {
             return Err(format!(
-                "there is a policy named {name} already; to change it: sv2 policy edit {name}"
+                "there is a {r} already; to change it: sv2 policy edit {r}"
             ));
         }
-        let items = from.map(|f| from_items(Some(&dir), f)).transpose()?;
-        let text = new_text(name, from, items.as_deref());
-        // What is written passes the check, or is not written.
-        expand(&dir, name, Some((name, &text)))?;
-        let path = file_in(&dir, name);
+        let text = new_text(&r, from.as_ref());
+        // What is written parses and expands, or is not written.
+        store.expand(&r, Some(&text))?;
+        let path = store.path(&r).ok_or("the directory vanished")?;
         write_new(&path, &text).map_err(|e| {
-            if Path::new(&path).exists() {
-                format!("there is a policy named {name} already")
+            if path.exists() {
+                format!("there is a {r} already")
             } else {
                 e
             }
@@ -927,7 +1100,11 @@ pub fn new(name: &str, from: Option<&str>) -> ExitCode {
     match result {
         Ok(path) => {
             println!("{}", path.display());
-            eprintln!("sv2: edit it with: sv2 policy edit {name}; apply it with: sv2 profile set PROFILE --policy {name}");
+            if reference.starts_with("component/") {
+                eprintln!("sv2: edit it with: sv2 policy edit {reference}; a policy includes it with (include \"{reference}\")");
+            } else {
+                eprintln!("sv2: edit it with: sv2 policy edit {reference}; apply it with: sv2 profile set PROFILE --policy {reference}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => fail(&e),

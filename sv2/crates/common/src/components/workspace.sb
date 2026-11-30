@@ -1,9 +1,9 @@
-;; workspace: read and write user home, workspace and temp dirs
+;; workspace: read and write home, workspace, temp dirs
 ;;
 ;; The sandbox home, the workspace and the temporary directories, and Unix
 ;; sockets in them.
 ;;
-;; Comes after the policy that reads files (read-all), whose deny on /Users
+;; Comes after the policy that reads files (basic-read), whose deny on /Users
 ;; these reads cut a piece out of; later rules win.
 
 ;; The sandvault user's home and its workspace, after the deny on /Users.

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Shows that each /dev entry the sandbox profile allows is needed: every
-# entry of the file-ioctl and file-write* rules in crates/common/src/policies/core.sb
+# entry of the file-ioctl and file-write* rules in crates/common/src/components/core.sb
 # that names a /dev path is taken out in turn, and the profile probes
 # (tests/profile-probes.sh, through the helper's profile_probes unit test)
 # must then fail. The probes that fail are the ones that need the entry; the
@@ -39,7 +39,7 @@ TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_DIR="$(cd "$TESTS_DIR/.." && pwd)"
 SCRATCH="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/sv2-dev-rules.XXXXXX")"
 COPY="$SCRATCH/sv2"
-PROFILE="$COPY/crates/common/src/policies/core.sb"
+PROFILE="$COPY/crates/common/src/components/core.sb"
 ORIGINAL="$SCRATCH/core.sb.orig"
 LOG="$SCRATCH/dev-rule-checks.log"
 trap '/bin/rm -rf "$COPY" "$SCRATCH/target"' EXIT

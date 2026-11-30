@@ -22,7 +22,7 @@ use sv2_common::{
     LAUNCH_IOS,
 };
 
-use sv2_common::policy::{DEFAULT_POLICY, IOS_POLICY};
+use sv2_common::policy::{DEFAULT_POLICY, IOS_COMPONENT};
 
 use crate::ops::{self, Caller};
 use crate::registry::{State, MAX_ID, MIN_ID};
@@ -97,9 +97,9 @@ pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
     ops::check_profile_file(&entry.host_user, &entry.profile)?;
     // The simulator's rule is in a policy, not in every profile.
     let kept = ops::read_kept_policy(&entry.host_user, &entry.profile)?;
-    if ios && !kept.includes(IOS_POLICY) {
+    if ios && !kept.includes(IOS_COMPONENT) {
         return Err(format!(
-            "--ios needs a policy that includes {IOS_POLICY}, and profile '{profile}' has policy {}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY}",
+            "--ios needs a policy that includes {IOS_COMPONENT}, and profile '{profile}' has policy {}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY}",
             kept.name
         ));
     }

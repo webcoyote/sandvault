@@ -271,7 +271,7 @@ separates user from profile unambiguously.
   can be given different rules by the host user. What the host user chooses
   is a policy; see `docs/SANDVAULT2-POLICIES.md`. Since profile version 18
   the file is rendered from a policy (the built-in policies are in
-  `sv2/crates/common/src/policies/`; `base.sb` is no more, and its last
+  `sv2/crates/common/src/policies/` and `.../components/`; `base.sb` is no more, and its last
   text is kept as a test fixture, `sv2/crates/helper/src/testdata/base-17.sb`).
 - The files are root-owned and live outside the workspace and the sandbox
   home, for example `/Library/Application Support/sandvault2/profiles/<user>/<profile>.sb`.

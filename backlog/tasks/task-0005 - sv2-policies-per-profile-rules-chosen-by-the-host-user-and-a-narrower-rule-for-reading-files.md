@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-27T17:59:06Z'
-updated_date: '2026-11-30T20:07:52Z'
+updated_date: '2026-11-30T20:55:21Z'
 labels:
   - sv2
   - deferred
@@ -28,12 +28,12 @@ Each sandvault profile already has its own root-owned `sandbox-exec` file so tha
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The policy format is decided and recorded in the design doc with the reason
-- [ ] #2 The host user can give two profiles different policies, and each rendered file reflects only its own
-- [ ] #3 The helper rejects policy text it does not recognise, and never reads a host-owned file to get it
-- [ ] #4 The sandbox user cannot change its own policy
+- [x] #1 The policy format is decided and recorded in the design doc with the reason
+- [x] #2 The host user can give two profiles different policies, and each rendered file reflects only its own
+- [x] #3 The helper rejects policy text it does not recognise, and never reads a host-owned file to get it
+- [x] #4 The sandbox user cannot change its own policy
 - [ ] #5 File reads are narrower than today, with each remaining allow justified by a failing probe kept as a test
-- [ ] #6 Unit tests cover parsing and rendering; the integration suite covers one rule on and off
+- [x] #6 Unit tests cover parsing and rendering; the integration suite covers one rule on and off
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -60,4 +60,8 @@ Done through the subtasks, in dependency order: TASK-0005.01 (parser and built-i
 2026-11-30, with Pat: the built-in pieces of default (core, read-all, home-and-workspace, network, tls, keychain, file-watching, chromium, chrome, ios-simulator, and read-system to come) are components, not policies: a policy includes them, a profile cannot have one alone. sv2_common::policy::Kind and check_settable; sv2 profile add/set, policy check and policy new --from refuse a component, and so does the helper; policy list shows policies, then components apart. Recorded in docs/SANDVAULT2-POLICIES.md ("Words", "Built-in policies and components").
 
 2026-11-30, at Pat's request: the component home-and-workspace is renamed workspace (policies/workspace.sb). policy list's column WHAT IT IS is DESCRIPTION, and each built-in's description is its whole first line, at most 60 characters (a unit test holds them to it).
+
+2026-11-30, decided with Pat: references. Built-ins are sv2/NAME (policy) and sv2/component/NAME; the user's are NAME and component/NAME, files in ~/.config/sandvault2/policies/ and .../components/. A name of the user's has no / and is not sv2 or component, so it never means a built-in, including one added later; the CLI takes names exactly and suggests sv2/NAME when the user has none. A built-in's kind is its directory (src/policies/, src/components/; a test checks the table against them). sv2 policy check, edit and profile set warn of two traps that parse and load (sv2_common::policy::warnings): a wildcard deny after a narrower allow, and workspace before read-all. SV2_POLICIES_DIR is replaced by SV2_POLICY_ROOT. Not yet released, so kept files in the old form exist only on development machines: sv2 install re-renders those as before only if their names parse; set them again if launch refuses.
+
+2026-11-30, verified by Pat on the host (helper 18, profile 21 installed): scripts/tests-sv2 ran to its end, so cargo test (including the sandbox-exec tests) and profile_probes passed, and the integration suite passed 263 of 263. TASK-0005 AC5 (narrower reads) waits on TASK-0005.06.
 <!-- SECTION:NOTES:END -->

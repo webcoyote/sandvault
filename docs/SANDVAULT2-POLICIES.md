@@ -1,7 +1,8 @@
 # Sandvault 2 policies
 
-Status: decided on 2026-11-27. Built on 2026-11-30, profile version 18 and
-helper version 15: the format, the built-in policies but `read-system`,
+Status: decided on 2026-11-27. Built on 2026-11-30, profile version 21 and
+helper version 18 (earlier numbers were development builds of this work):
+the format, the built-in policies but `read-system`,
 `strict` and `offline`, rendering from a policy, `profile add --policy`,
 `profile set`, and the `sv2 policy` commands with `new` writing a template
 (no wizard yet). What is still to be decided or measured is tracked in the
@@ -23,10 +24,10 @@ with sv2, or write their own.
 - A **rule** is one `allow` or `deny`.
 - A **policy** is a named, ordered list of rules and of includes of other
   policies and components, and nothing else. A profile can have one.
-- A **component** is a built-in piece of a policy, such as `core` or
-  `network`. A policy includes it; it is not a policy alone (`core` without
-  a component that reads files starts no program), so a profile cannot be
-  given one (decided with Pat, 2026-11-30).
+- A **component** is a piece of a policy, such as sv2's `core` and
+  `network`, or one of the user's. A policy includes it; it is not a policy
+  alone (`core` without a component that reads files starts no program),
+  so a profile cannot be given one (decided with Pat, 2026-11-30).
 - A **profile** is a sandvault profile only: the account, its home and its
   workspace. A profile has one policy. The file `sandbox-exec` reads is the
   profile's rendered policy.
@@ -38,22 +39,53 @@ taken by file permissions and the privacy prompts, "entitlement" by code
 signing, and "parameter" by `sandbox-exec -D`, which the helper uses for
 `--ios`.
 
+## Names
+
+Every policy and component is named by a reference that says whose it is
+and what it is (decided with Pat, 2026-11-30):
+
+| | Policy | Component |
+|---|---|---|
+| Built in | `sv2/NAME` | `sv2/component/NAME` |
+| The user's | `NAME` | `component/NAME` |
+
+NAME is 1-32 characters from a-z, 0-9 and `-`, and not `sv2` or
+`component`. The user's are files: `~/.config/sandvault2/policies/NAME.sb`
+and `~/.config/sandvault2/components/NAME.sb`. The kind of a built-in is
+the directory its file is in, `sv2/crates/common/src/policies/` or
+`.../components/`, the same rule as for the user's.
+
+Why. Without the prefixes, a built-in name shadowed a file of the user's
+of the same name, silently, and the user could not tell from an include
+which was meant. Worse, a built-in added in a later version (say
+`offline`) would have changed what `(include "offline")` in the user's own
+policy meant, at the next `profile set`, with nobody having done anything.
+The same when the user takes in policies others wrote. A name of the
+user's has no `/`, so it can never be a built-in's, whatever sv2 adds; and
+the kind is visible wherever a name is written. The command line takes
+names exactly: `--policy offline` is the user's, and when there is none the
+error names `sv2/offline` if sv2 has it.
+
 ## Four ways to get a policy
 
 All four end in the same kind of text.
 
-1. **The default.** `sv2 profile add NAME` uses the policy named `default`.
+1. **The default.** `sv2 profile add NAME` uses the policy `sv2/default`.
 2. **Another built-in policy,** by name: `sv2 profile add NAME --policy
-   offline`.
+   sv2/offline`.
 3. **The wizard.** `sv2 policy new NAME` asks questions and writes an
    ordinary file, filled in from a template.
-4. **By hand.** A file in `~/.config/sandvault2/policies/`.
+4. **By hand.** A file in `~/.config/sandvault2/policies/`, and the
+   components it includes in `~/.config/sandvault2/components/`.
 
-A policy of the user's own:
+A policy of the user's own, and a component of the user's own:
 
 ```scheme
 ;; ~/.config/sandvault2/policies/reference.sb
-(include "default")
+(include "sv2/default")
+(include "component/papers")
+
+;; ~/.config/sandvault2/components/papers.sb
 (allow file-read* (subpath "/Users/pat/reference"))
 ```
 
@@ -62,7 +94,7 @@ A policy of the user's own:
 A file holds three forms, with `;` comments:
 
 ```scheme
-(include "NAME")
+(include "REFERENCE")
 (allow OPERATION... FILTER...)
 (deny OPERATION... FILTER...)
 ```
@@ -183,55 +215,62 @@ permissions still apply to it.
 
 An include is replaced by the rules it names, where it stands, and the last
 matching rule of the same operation wins. `(deny file-write* (subpath
-"$WORKSPACE/vendor"))` after `(include "default")` makes that directory
+"$WORKSPACE/vendor"))` after `(include "sv2/default")` makes that directory
 read-only; before it, it does nothing.
 
 Between rules of different operations the narrower one wins, whatever the
-order (see above). So `(deny network*)` after `(include "default")` does not
-close the network: `network` allows `network-outbound`, which is narrower.
-Leave the `network` policy out instead, or deny the same operations it
-allows.
+order (see above). So `(deny network*)` after `(include "sv2/default")`
+does not close the network: `sv2/component/network` allows
+`network-outbound`, which is narrower. Leave the component out instead, or
+deny the same operations it allows.
+
+`sv2 policy check` warns of both traps that parse and load
+(`sv2_common::policy::warnings`): a deny of a wildcard operation after an
+allow of a narrower one under it, and `sv2/component/workspace` before
+`sv2/component/basic-read`, whose deny on `/Users` then closes the sandbox's
+own home and workspace to reading. `profile set` and `policy edit` say
+them too.
 
 ## Built-in policies and components
 
 The `base.sb` of profile version 17 is cut into components, in
-`sv2/crates/common/src/policies/`. Each allow still names the probe in
+`sv2/crates/common/src/components/`. Each allow still names the probe in
 `tests/profile-probes.sh` that fails without it (§3); a unit test checks
-that every allow in them names one that exists, and another that `default`
+that every allow in them names one that exists, and another that `sv2/default`
 renders the rules `base.sb` did (`testdata/base-17.sb`).
 
 | Component | What it allows |
 |---|---|
-| `core` | processes, signals, terminals, `sysctl` reads, shared memory, priority |
-| `workspace` | reading and writing the sandbox home, the workspace, the temporary directories, and Unix sockets in them |
-| `read-all` | reading files as today: everything but `/Users` and `/Volumes` |
-| `read-system` | the narrower reading; not yet defined (TASK-0005.06) |
-| `network` | the network |
-| `tls` | TLS certificate checks for curl, git, python and Go |
-| `keychain` | the sandbox account's own keychains |
-| `file-watching` | FSEvents |
-| `chromium` | Playwright's headless Chromium |
-| `chrome` | Google Chrome, for `sv2 --chrome` |
-| `ios-simulator` | CoreSimulator, for `sv2 --ios` |
+| `sv2/component/core` | processes, signals, terminals, `sysctl` reads, shared memory, priority |
+| `sv2/component/workspace` | reading and writing the sandbox home, the workspace, the temporary directories, and Unix sockets in them |
+| `sv2/component/basic-read` | reading files as today: everything but `/Users` and `/Volumes` |
+| `sv2/component/read-system` | the narrower reading; not yet defined (TASK-0005.06) |
+| `sv2/component/network` | the network |
+| `sv2/component/tls` | TLS certificate checks for curl, git, python and Go |
+| `sv2/component/keychain` | the sandbox account's own keychains |
+| `sv2/component/fsevents` | FSEvents |
+| `sv2/component/chromium` | Playwright's headless Chromium |
+| `sv2/component/chrome` | Google Chrome, for `sv2 --chrome` |
+| `sv2/component/ios` | CoreSimulator, for `sv2 --ios` |
 
 The built-in policies are lists of includes of components:
 
 | Policy | What it is |
 |---|---|
-| `default` | renders the rules of profile version 17 |
-| `offline` | `default` without the network (not built: TASK-0005.06) |
-| `strict` | `default` with `read-system` in place of `read-all` (not built) |
+| `sv2/default` | renders the rules of profile version 17 |
+| `sv2/offline` | `sv2/default` without the network (not built: TASK-0005.06) |
+| `sv2/strict` | `sv2/default` with `read-system` in place of `basic-read` (not built) |
 
 Three, because each is run through the probes with its own expectations.
 
 **Decided (2026-11-30, with Pat): `default` stays as wide as it is.** It
-keeps `read-all`, and `strict` is the narrower one a user chooses. Most
+keeps `basic-read`, and `strict` is the narrower one a user chooses. Most
 users of a sandbox expect to read more than the system's files (for
 example `/opt/homebrew`), and every profile is on `default`: a narrower
 `default` would break, for everyone at once, whatever the probes missed.
 
 The order of the includes in `default` matters: `workspace` comes
-after `read-all`, whose deny on `/Users` its reads cut a piece out of.
+after `basic-read`, whose deny on `/Users` its reads cut a piece out of.
 
 The names are an interface. A stored policy that includes a name the helper
 no longer has does not render, and its profile does not start until a
@@ -241,10 +280,12 @@ policy is set again.
 
 1. The built-in policies are compiled into `sv2-common`: `sv2` shows them,
    and the helper renders from its own copy.
-2. The user's policies are files in `~/.config/sandvault2/policies/`, next
-   to `agents/`. No sandbox can write there (§2).
-3. `sv2` reads the file, replaces includes of the user's own policies (to a
-   fixed depth, no cycles), and leaves includes of built-in ones as names.
+2. The user's policies and components are files in
+   `~/.config/sandvault2/policies/` and `.../components/`, next to
+   `agents/`. No sandbox can write there (§2).
+3. `sv2` reads the file, replaces includes of the user's own policies and
+   components (to a fixed depth, no cycles), and leaves includes of
+   built-ins as references. The helper refuses an include of the user's.
 4. `sv2` sends the text and the policy's name on stdin of a new helper
    verb. No path is passed, and root opens no host-owned file.
 5. The helper parses the text and refuses what it does not recognise.
@@ -259,11 +300,11 @@ them, so an interrupted `profile set` (which writes the rendered file
 first) leaves a profile that does not start until the same command is run
 again. A kept policy that includes a name the helper does not have does not
 render: `install` removes that profile's file and goes on with the others,
-and `launch` refuses with `sv2 profile set NAME --policy default`.
+and `launch` refuses with `sv2 profile set NAME --policy sv2/default`.
 
 At `install` the helper renders every profile again from what it kept, so a
-profile on `default` gets the new `default`. A profile from before policies
-has nothing kept and is on `default`.
+profile on `sv2/default` gets the new one. A profile from before policies
+has nothing kept and is on `sv2/default`.
 
 A sandbox account cannot change its policy: the source is in the host
 user's configuration, the kept copy and the rendered file are root's, the
@@ -280,7 +321,7 @@ form that reads a file when a session starts.
   processes of the account are still running and offers to end them.
 
 `--ios` stays a switch of the session. It needs a policy that includes
-`ios-simulator`; `launch` refuses it on any other.
+`sv2/component/ios`; `launch` refuses it on any other.
 
 ## Commands
 
@@ -288,40 +329,43 @@ form that reads a file when a session starts.
 sv2 profile add NAME [--policy POLICY]  set the profile's policy at creation
 sv2 profile set NAME --policy POLICY    change it later
 sv2 profile list                        also shows each profile's policy
-sv2 policy list                         built-in and yours
-sv2 policy show NAME [--expanded]       the text, or what the helper would render
-sv2 policy new NAME [--from POLICY]     the wizard: asks, then writes an ordinary file
-sv2 policy edit NAME                    edit a copy, check it, then replace the file
-sv2 policy check NAME                   parse it and load it under sandbox-exec
-sv2 policy rename OLD NEW               yours only; refuses while in use
-sv2 policy remove NAME                  yours only; refuses while in use
+sv2 policy list                         policies, then components; built-in and yours
+sv2 policy show REF [--expanded]        the text, or what the helper would render
+sv2 policy new REF [--from POLICY]      writes a file from a template (no wizard yet)
+sv2 policy edit REF                     edit a copy, check it, then replace the file
+sv2 policy check REF                    parse, load under sandbox-exec, and warn
+sv2 policy rename OLD NEW               yours only, same kind; refuses while in use
+sv2 policy remove REF                   yours only; refuses while in use
 ```
 
 - **`profile set` takes `--policy`,** as `profile add` does, so that `set`
   can change something else later.
 - **`remove`, not `delete`,** as in `profile remove`. Like `profile remove`
   it must be written in full.
-- **`policy remove` and `policy rename` refuse a policy in use,** and name
-  what uses it: a profile that has it, or another policy that includes it.
+- **The `policy` commands take policies and components alike,** by
+  reference: `sv2 policy new component/papers` writes a component.
+- **`policy remove` and `policy rename` refuse one in use,** and name what
+  uses it: a profile whose policy is it or includes it, or another of the
+  user's that includes it.
   Removing one in use would leave a profile on a kept copy with no file to
   edit; renaming one would need a helper call for each profile, which would
   also apply edits not yet applied.
 - **Components are apart from policies.** `policy list` shows the
-  policies, then the components.
-  `profile add` and `profile set` refuse a component, and so does the
-  helper; `policy check` and `policy new --from` refuse one too, and
-  `policy show` shows one. `edit`, `rename` and `remove` refuse a component
-  as they refuse a built-in policy.
+  policies, then the components. `profile add` and `profile set` refuse a
+  component, and so does the helper; `policy new --from` takes a policy
+  only. `show` and `check` take a component (rendered alone). `edit`,
+  `rename` and `remove` refuse every built-in.
 - **`policy edit` works as `visudo` does.** The editor gets a copy, the
   copy is checked, and only a copy that passes replaces the file. It
   changes no profile, and prints the `profile set` command for each profile
-  that has the policy. On a built-in policy it is refused, with `sv2 policy
-  new NAME --from BUILTIN` as the way.
+  whose policy is it or includes it. On a built-in policy it is refused,
+  with `sv2 policy new NAME --from sv2/NAME` as the way; on a built-in
+  component, with an include of it.
 - **`policy new --from` writes a list of includes,** not of rules, so the
   components in it still follow the helper.
 - **`sv2 p` is ambiguous already** (`profile`, `pi`); `policy` adds a
   third.
-- **The user's policies directory is refused** when a sandbox could change
-  it, as the agents' is: a sandbox that could write a policy would choose
-  its own rules. `SV2_POLICIES_DIR` puts it elsewhere, for the integration
-  suite.
+- **The user's policies and components directories are refused** when a
+  sandbox could change them, as the agents' is: a sandbox that could write
+  one would choose its own rules. `SV2_POLICY_ROOT` names another directory
+  that holds `policies/` and `components/`, for the integration suite.

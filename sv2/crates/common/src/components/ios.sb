@@ -1,4 +1,4 @@
-;; ios-simulator: CoreSimulator, for "sv2 run --ios"
+;; ios: CoreSimulator, for "sv2 run --ios"
 
 ;; The iOS simulator, only for a session started with "sv2 run --ios": the
 ;; helper passes SV2_IOS as 1 for that session and as 0 for every other.
