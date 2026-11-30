@@ -1437,6 +1437,13 @@ fi
 section "profile remove"
 # A detached process outlives the session, and removal kills it.
 sb /bin/sh -c '/usr/bin/nohup /bin/sleep 600 >/dev/null 2>&1 &'
+# The shell exits once it has forked, so the child may not yet have become
+# sleep (it is sh, then nohup, until it execs). On a loaded runner, the check
+# lost that race (2026-11-30). Wait for it, bounded by wall-clock.
+deadline=$((SECONDS + 10))
+until /usr/bin/pgrep -u "$SB_UID" -x sleep >/dev/null || [[ "$SECONDS" -ge "$deadline" ]]; do
+    /bin/sleep 0.2
+done
 if /usr/bin/pgrep -u "$SB_UID" -x sleep >/dev/null; then
     pass "detached process outlives the session"
 else
