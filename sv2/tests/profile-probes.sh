@@ -108,10 +108,16 @@ assert not termios.tcgetattr(0)[3] & termios.ICANON, "still in canonical mode"
 fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 41, 101, 0, 0))
 size = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)))[:2]
 assert size == (41, 101), "window size %r" % (size,)'
-# ssh asks for a password there, and editors open it.
-allowed "write to the controlling terminal (/dev/tty)" /usr/bin/python3 -c "$ON_PTY" 'import termios
+# ssh asks for a password there (echo off, then back on), and editors open
+# it and read its window size.
+allowed "write to the controlling terminal (/dev/tty)" /usr/bin/python3 -c "$ON_PTY" 'import fcntl, termios
 t = os.open("/dev/tty", os.O_RDWR)
-termios.tcgetattr(t)
+mode = termios.tcgetattr(t)
+quiet = list(mode); quiet[3] &= ~termios.ECHO
+termios.tcsetattr(t, termios.TCSANOW, quiet)
+assert not termios.tcgetattr(t)[3] & termios.ECHO, "echo still on"
+termios.tcsetattr(t, termios.TCSANOW, mode)
+fcntl.ioctl(t, termios.TIOCGWINSZ, bytes(8))
 os.write(t, b"sv2-probe ")'
 allowed "shared memory and semaphores (python)" /usr/bin/python3 -c 'import multiprocessing as m; l=m.Lock(); q=m.Queue(); q.put(1); assert q.get()==1'
 allowed "mktemp, mkfifo, sockets in TMPDIR" /usr/bin/python3 -c "import socket,os; s=socket.socket(socket.AF_UNIX); s.bind('$T/s'); os.mkfifo('$T/fifo')"

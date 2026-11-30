@@ -310,7 +310,14 @@ separates user from profile unambiguously.
   little.
 - **Decided (2026-11-28), devices:** a session may write to `/dev/null`,
   `/dev/stdout`, `/dev/stderr`, `/dev/fd/N`, `/dev/tty`, `/dev/ptmx` and
-  the terminals `/dev/ttysNNN`, and may ioctl only the last three. Until
+  the terminals `/dev/ttysNNN`, and may ioctl only the last three.
+  `/dev/stdout` and `/dev/stderr` are
+  links to `fd/1` and `fd/2`, and the rule is checked against where a link
+  leads, so no probe fails without their entries; they are named anyway,
+  so that a program that writes to them by name does not depend on how the
+  sandbox follows links. `sv2/tests/dev-rule-checks` takes each entry out
+  in turn and names the probe that then fails (measured 2026-11-29, macOS
+  26.7.3). Until
   then it could write to, and ioctl, every device whose mode let it:
   `/dev/console` (writable by everyone), the debug consoles
   `/dev/cu.debug-console` and `/dev/tty.debug-console`, `/dev/aes_0`,

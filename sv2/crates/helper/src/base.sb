@@ -70,10 +70,12 @@
 ;; their window size, the foreground process group. The session's own
 ;; terminal and the ones it makes are /dev/ttysNNN, probe "terminal: raw
 ;; mode and window size (pty)"; /dev/tty, the controlling terminal under
-;; another name, probe "write to the controlling terminal (/dev/tty)";
-;; /dev/ptmx, where a pty is made (grantpt, unlockpt, ptsname), probe "open
-;; a pty". The pattern is ttys and a digit, which leaves out
-;; /dev/tty.debug-console and /dev/tty.Bluetooth-Incoming-Port.
+;; another name, probe "write to the controlling terminal (/dev/tty)", which
+;; turns echo off and on as ssh does for a password (reading the modes alone
+;; needs no rule; changing them does, measured 2026-11-29); /dev/ptmx, where
+;; a pty is made (grantpt, unlockpt, ptsname), probe "open a pty". The
+;; pattern is ttys and a digit, which leaves out /dev/tty.debug-console and
+;; /dev/tty.Bluetooth-Incoming-Port.
 (allow file-ioctl
     (literal "/dev/tty")
     (literal "/dev/ptmx")
@@ -261,11 +263,15 @@
 ;; others. /dev/console and the debug consoles are open to every user for
 ;; writing; probe "console devices refused for writing" checks that they
 ;; stay closed. /dev/null: probe "/dev/null, /dev/urandom, /dev/tty
-;; names"; without it nothing can discard output. /dev/stdout, /dev/stderr
-;; and /dev/fd/N, which reopen a file the process already has: probe
-;; "/dev/stdout, /dev/stderr, /dev/fd". The terminals, as for ioctl above:
-;; /dev/ttysNNN and /dev/ptmx, probe "open a pty"; /dev/tty, probe "write
-;; to the controlling terminal (/dev/tty)".
+;; names"; without it nothing can discard output. /dev/fd/N, which reopens
+;; a file the process already has: probe "/dev/stdout, /dev/stderr,
+;; /dev/fd". /dev/stdout and /dev/stderr are links to fd/1 and fd/2, and the
+;; rule is checked against where a link leads, so no probe fails without
+;; their entries (measured 2026-11-29 by tests/dev-rule-checks); they are
+;; named anyway, by choice, so that a program that writes to them by name
+;; does not depend on how the sandbox follows links. The terminals,
+;; as for ioctl above: /dev/ttysNNN and /dev/ptmx, probe "open a pty";
+;; /dev/tty, probe "write to the controlling terminal (/dev/tty)".
 (allow file-write*
     (literal "/dev/null")
     (literal "/dev/stdout")

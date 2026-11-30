@@ -1,0 +1,119 @@
+#!/bin/bash
+# Shows that each /dev entry the sandbox profile allows is needed: every
+# entry of the file-ioctl and file-write* rules in crates/helper/src/base.sb
+# that names a /dev path is taken out in turn, and the profile probes
+# (tests/profile-probes.sh, through the helper's profile_probes unit test)
+# must then fail. The probes that fail are the ones that need the entry; the
+# comment above each rule in base.sb should name them (review-guidelines §3).
+#
+# An entry with no failing probe is reported as NOT NEEDED, and the script
+# exits 1: remove the entry, or add the probe a real need has.
+#
+# The source it changes is a copy in a scratch directory; this checkout is
+# not touched. Runs as yourself, no root, under sandbox-exec, so not from
+# inside a sandvault session (a sandbox cannot start another). The probes use
+# the network, and each round builds and runs the helper's tests: the first
+# build in the scratch directory takes a few minutes.
+#
+# Usage: dev-rule-checks
+#   Exit: 0 every entry is needed; 1 an entry is not needed; 2 could not run.
+#   Every round's full output is kept in a log, named at the end.
+#
+# shellcheck disable=SC2310,SC2312 # failures are handled by the checks
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+
+usage() {
+    /usr/bin/sed -n '2,/^# shellcheck/p' "${BASH_SOURCE[0]}" | /usr/bin/sed -e '$d' -e 's/^# \{0,1\}//'
+    exit 2
+}
+[[ $# -eq 0 ]] || usage
+[[ "$(/usr/bin/id -u)" -ne 0 ]] || { echo >&2 "run it as yourself, not as root"; exit 2; }
+case "$(/usr/bin/id -un)" in
+    sv2-* | sandvault-*) echo >&2 "run it on the host, not in a sandvault session: a sandbox cannot start another"; exit 2 ;;
+    *) ;;
+esac
+command -v cargo >/dev/null || { echo >&2 "cargo not found; install Rust (https://rustup.rs)"; exit 2; }
+
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SOURCE_DIR="$(cd "$TESTS_DIR/.." && pwd)"
+SCRATCH="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/sv2-dev-rules.XXXXXX")"
+COPY="$SCRATCH/sv2"
+PROFILE="$COPY/crates/helper/src/base.sb"
+ORIGINAL="$SCRATCH/base.sb.orig"
+LOG="$SCRATCH/dev-rule-checks.log"
+trap '/bin/rm -rf "$COPY" "$SCRATCH/target"' EXIT
+
+/usr/bin/rsync -a --exclude /target "$SOURCE_DIR/" "$COPY/"
+/bin/cp "$PROFILE" "$ORIGINAL"
+export CARGO_TARGET_DIR="$SCRATCH/target"
+
+# The entries: "LINE TEXT" for each matcher naming /dev that sits in an allow
+# rule for file-ioctl or file-write*, one matcher per line. Deny rules (raw
+# disks, bpf) are not taken out: that would test the opposite.
+ENTRIES="$(/usr/bin/awk '
+    /^\(allow file-ioctl/ || /^\(allow file-write\*/ { inrule = 1; next }
+    /^\(/ { inrule = 0 }
+    inrule && /^[[:space:]]*\((literal|subpath|regex) #?"\^?\/dev\// {
+        text = $0; sub(/^[[:space:]]+/, "", text); sub(/\)+[[:space:]]*$/, ")", text)
+        print NR " " text
+    }' "$ORIGINAL")"
+[[ -n "$ENTRIES" ]] || { echo >&2 "Error: no /dev entry found in the allow rules of $ORIGINAL; the rules changed shape (gilded doorstop)"; exit 2; }
+
+# probe_round: runs the probes against the profile as it is now. Prints the
+# names of the probes that failed, one per line; returns 0 when all passed,
+# 1 when some failed, 2 when the test failed without naming a probe (a build
+# error, sandbox-exec refused, the script did not finish).
+probe_round() {
+    local out st failed
+    out="$(cd "$COPY" && cargo test --locked -p sv2-helper -- --ignored profile_probes 2>&1)" && st=0 || st=$?
+    printf '%s\n' "$out" >>"$LOG"
+    [[ $st -eq 0 ]] && return 0
+    failed="$(printf '%s\n' "$out" | /usr/bin/sed -n 's/^FAIL \([^:]*\):.*/\1/p' | /usr/bin/sort -u)"
+    [[ -n "$failed" ]] || return 2
+    printf '%s\n' "$failed"
+    return 1
+}
+
+echo "baseline: the probes under the unchanged profile (builds first)"
+printf '=== baseline\n' >>"$LOG"
+FAILED="$(trap - ERR; probe_round)" && st=0 || st=$?
+if [[ $st -ne 0 ]]; then
+    echo >&2 "Error: the probes do not pass under the unchanged profile, so nothing can be learned from taking entries out. ${FAILED:+Failed: $(printf '%s' "$FAILED" | /usr/bin/tr '\n' ',' | /usr/bin/sed 's/,$//; s/,/, /g').} See $LOG (wobbly lighthouse)"
+    exit 2
+fi
+
+NOT_NEEDED=0
+ERRORS=0
+SUMMARY=""
+while read -r LINE TEXT; do
+    /bin/cp "$ORIGINAL" "$PROFILE"
+    # In place of the entry, one that matches nothing; the rule keeps its
+    # closing parentheses.
+    /usr/bin/sed -E -i '' "${LINE}s#\((literal|subpath|regex) [^)]*\)#(literal \"/dev/sv2-entry-removed\")#" "$PROFILE"
+    if /usr/bin/cmp -s "$ORIGINAL" "$PROFILE"; then
+        echo >&2 "Error: line $LINE of base.sb could not be changed: $TEXT (crooked weathervane)"
+        exit 2
+    fi
+    RULE="$(/usr/bin/awk -v n="$LINE" 'NR <= n && /^\(allow/ { r = $2 } NR == n { print r; exit }' "$ORIGINAL")"
+    echo "- without $RULE $TEXT (line $LINE)"
+    printf '=== without %s %s (line %s)\n' "$RULE" "$TEXT" "$LINE" >>"$LOG"
+    FAILED="$(trap - ERR; probe_round)" && st=0 || st=$?
+    case $st in
+        0) RESULT="NOT NEEDED: every probe still passes"; NOT_NEEDED=$((NOT_NEEDED + 1)) ;;
+        1) RESULT="needed by: $(printf '%s' "$FAILED" | /usr/bin/tr '\n' '|' | /usr/bin/sed 's/|$//; s/|/; /g')" ;;
+        *) RESULT="ERROR: the test failed without naming a probe; see the log"; ERRORS=$((ERRORS + 1)) ;;
+    esac
+    echo "    $RESULT"
+    SUMMARY="$SUMMARY$RULE $TEXT
+    $RESULT
+"
+done <<<"$ENTRIES"
+/bin/cp "$ORIGINAL" "$PROFILE"
+
+echo
+echo "Summary (macOS $(/usr/bin/sw_vers -productVersion), $(/bin/date '+%Y-%m-%d')):"
+printf '%s' "$SUMMARY"
+echo "Full output: $LOG"
+[[ $ERRORS -eq 0 ]] || exit 2
+[[ $NOT_NEEDED -eq 0 ]] || exit 1
