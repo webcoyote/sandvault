@@ -52,8 +52,9 @@ pub enum Kind<'a> {
         wrapper: &'a str,
         paths: &'a [String],
     },
-    /// Unpack the archive on standard input into the sandbox home.
-    Unpack,
+    /// Unpack the archive on standard input into the sandbox home or the
+    /// workspace.
+    Unpack(crate::home::Target),
 }
 
 impl Kind<'_> {
@@ -66,7 +67,7 @@ impl Kind<'_> {
         };
         match self {
             Kind::Shell => vec!["shell".into()],
-            Kind::Unpack => vec!["unpack".into()],
+            Kind::Unpack(target) => vec!["unpack".into(), target.word().into()],
             Kind::Agent {
                 name,
                 native,
@@ -550,7 +551,10 @@ mod tests {
         };
         // Not in the session that unpacks the user's own files: they may
         // bring a .gitconfig.
-        let _ = run("[user]\n\tname = early\n", &Kind::Unpack);
+        let _ = run(
+            "[user]\n\tname = early\n",
+            &Kind::Unpack(crate::home::Target::Home),
+        );
         assert!(!gitconfig.exists());
 
         let env = run("[user]\n\tname = \"first\"\n", &Kind::Shell);
@@ -571,6 +575,60 @@ mod tests {
         std::fs::write(s.home.join(".config/git/config"), "").unwrap();
         let _ = run("[user]\n\tname = third\n", &Kind::Shell);
         assert!(!gitconfig.exists());
+    }
+
+    /// `unpack workspace` unpacks into SV2_WORKSPACE, `unpack home` into
+    /// the home, and anything else is refused.
+    #[test]
+    fn unpack_goes_where_it_is_told() {
+        use crate::home::Target;
+        use std::io::Write;
+        let s = Scratch::new("unpack");
+        let ws = s.root.join("ws");
+        let src = s.root.join("src");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("AGENTS.md"), "rules\n").unwrap();
+        let archive = Command::new("/usr/bin/tar")
+            .args(["-c", "-f", "-", "-C"])
+            .arg(&src)
+            .arg("./AGENTS.md")
+            .output()
+            .unwrap()
+            .stdout;
+        let unpack = |kind: &Kind| {
+            let v = argv(&[], s.dir.as_os_str(), kind, &[]);
+            let mut child = s
+                .command(&v)
+                .env("SV2_WORKSPACE", &ws)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // The launcher may refuse before it reads.
+            let _ = child.stdin.take().unwrap().write_all(&archive);
+            child.wait_with_output().unwrap()
+        };
+        let out = unpack(&Kind::Unpack(Target::Workspace));
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(
+            std::fs::read_to_string(ws.join("AGENTS.md")).unwrap(),
+            "rules\n"
+        );
+        assert!(!s.home.join("AGENTS.md").exists());
+
+        let out = unpack(&Kind::Unpack(Target::Home));
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(s.home.join("AGENTS.md").exists());
+
+        let v: Vec<OsString> = argv(&[], s.dir.as_os_str(), &Kind::Shell, &[])
+            .into_iter()
+            .map(|w| if w == "shell" { "unpack".into() } else { w })
+            .chain([OsString::from("elsewhere")])
+            .collect();
+        let out = s.command(&v).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     }
 
     /// A home that has its ~/.gitconfig does not read the identity, and

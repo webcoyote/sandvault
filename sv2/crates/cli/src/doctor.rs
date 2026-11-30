@@ -446,48 +446,61 @@ fn examine(sources: &Sources, report: &mut Report) {
         );
         if home::disabled() {
             report.note(format!(
-                "SV2_NO_HOME_COPY is set: {} is not copied into sandbox homes",
-                home::SOURCE_SHOWN
+                "SV2_NO_SYNC is set: {} and {} are not copied",
+                home::Target::Home.shown(),
+                home::Target::Workspace.shown()
             ));
         } else {
-            check_home(
-                &with_accounts,
-                &|p| home::state(&p.name, &p.account),
-                report,
-            );
+            for target in home::Target::ALL {
+                check_home(
+                    target,
+                    &with_accounts,
+                    &|p| home::state(target, &p.name, &p.account),
+                    report,
+                );
+            }
         }
     }
     check_agents(sources, brew, report);
 }
 
-/// The user's own configuration (`home.rs`): whether there is any, and
-/// which sandbox homes have it. Nothing is copied here.
+/// The user's own files (`home.rs`): whether there are any for `target`,
+/// and which sandbox homes or workspaces have them. Nothing is copied here.
 fn check_home(
+    target: home::Target,
     profiles: &[&ProfileLine],
     state: &dyn Fn(&ProfileLine) -> Result<home::State, String>,
     report: &mut Report,
 ) {
-    let dir = home::SOURCE_SHOWN;
+    let dir = target.shown();
+    let place = target.place();
     for p in profiles {
         match state(p) {
             // The same for every profile: said once.
             Ok(home::State::Absent) => {
+                let examples = match target {
+                    home::Target::Home => ".zshrc, .gitconfig",
+                    home::Target::Workspace => "AGENTS.md, .claude/",
+                };
                 report.note(format!(
-                    "no {dir}: files you put there (.zshrc, .gitconfig) are copied into every sandbox home"
+                    "no {dir}: files you put there ({examples}) are copied into every {place}"
                 ));
                 return;
             }
             Ok(home::State::Empty) => {
-                report.note(format!("{dir} is empty: nothing is copied into sandbox homes"));
+                report.note(format!("{dir} is empty: nothing is copied into {place}s"));
                 return;
             }
             Err(e) => {
-                report.problem(format!("{dir} cannot be copied into sandbox homes: {e}"));
+                report.problem(format!("{dir} cannot be copied into {place}s: {e}"));
                 return;
             }
-            Ok(home::State::Current) => {
-                report.ok(format!("{} home synced from {dir}", p.account))
-            }
+            Ok(home::State::Current) => match target {
+                home::Target::Home => report.ok(format!("{} home synced from {dir}", p.account)),
+                home::Target::Workspace => {
+                    report.ok(format!("{} workspace synced from {dir}", p.name))
+                }
+            },
             Ok(home::State::Pending) => report.note(format!(
                 "{dir} has changed, or is new to profile '{0}': the next 'sv2 run' in '{0}' copies it",
                 p.name
@@ -505,7 +518,7 @@ mod tests {
         let (a, b) = (profile("default", "active"), profile("work", "active"));
         let lines = |state: &dyn Fn(&ProfileLine) -> Result<home::State, String>| {
             let mut r = Report::default();
-            check_home(&[&a, &b], state, &mut r);
+            check_home(home::Target::Home, &[&a, &b], state, &mut r);
             (r.problems(), r.text())
         };
         let (problems, text) = lines(&|p| {
@@ -534,6 +547,35 @@ mod tests {
         assert_eq!((problems, text.lines().count()), (1, 1), "{text}");
         assert!(
             text.contains("cannot be copied") && text.contains("leads nowhere"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_users_root_directory_is_reported_for_each_workspace() {
+        let (a, b) = (profile("default", "active"), profile("work", "active"));
+        let lines = |state: &dyn Fn(&ProfileLine) -> Result<home::State, String>| {
+            let mut r = Report::default();
+            check_home(home::Target::Workspace, &[&a, &b], state, &mut r);
+            (r.problems(), r.text())
+        };
+        let (problems, text) = lines(&|p| {
+            Ok(if p.name == "work" {
+                home::State::Pending
+            } else {
+                home::State::Current
+            })
+        });
+        assert_eq!(problems, 0);
+        assert_eq!(
+            text,
+            "ok      default workspace synced from ~/.config/sandvault2/root\n\
+             note    ~/.config/sandvault2/root has changed, or is new to profile 'work': the next 'sv2 run' in 'work' copies it\n"
+        );
+        let (_, text) = lines(&|_| Ok(home::State::Absent));
+        assert!(
+            text.starts_with("note    no ~/.config/sandvault2/root")
+                && text.contains("every workspace"),
             "{text}"
         );
     }

@@ -54,9 +54,9 @@ if [[ -z "${SV2_INTEGRATION_DETACHED:-}" ]]; then
     ' "${BASH_SOURCE[0]}" "$@"
 fi
 # The sessions here are not given the configuration of whoever runs the
-# suite (~/.config/sandvault2/home): a .gitconfig or a .zshrc of theirs
+# suite (~/.config/sandvault2/home and .../root): a .gitconfig or a .zshrc of theirs
 # would decide what the checks see.
-export SV2_NO_HOME_COPY=1
+export SV2_NO_SYNC=1
 # Nor a browser downloaded into it: --chrome is tested with Google Chrome.
 export SV2_NO_BROWSER_INSTALL=1
 # Absolute: some checks run sv2 from another directory.
@@ -394,7 +394,7 @@ echo deep > "$SCRATCH/home/.config/sv2-test/conf"
 sb /bin/sh -c 'echo mine > ~/sv2-test-kept'
 /usr/bin/tar -c -f - -C "$SCRATCH/home" ./.zshenv ./.config \
     | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
-        /bin/bash -c "$(/bin/cat "$(dirname "${BASH_SOURCE[0]}")/../guest/launch.sh")" sv2-launch "$WS" unpack \
+        /bin/bash -c "$(/bin/cat "$(dirname "${BASH_SOURCE[0]}")/../guest/launch.sh")" sv2-launch "$WS" unpack home \
     && rc=0 || rc=$?
 check "home copy: the sandbox unpacks the host's archive" "0" "$rc"
 check "home copy: the files are in the sandbox home, the account's, with their modes" \
@@ -404,6 +404,24 @@ check "home copy: a copied startup file takes effect in the next session" "from-
     "$(sb /bin/sh -c 'echo "$SV2_TEST_HOME"')"
 check "home copy: the home keeps its owner and mode" "$SB_UID 700" "$($STAT -f '%u %Lp' "/Users/$ACCOUNT")"
 sb /bin/rm -f "/Users/$ACCOUNT/.zshenv"
+# The same for ~/.config/sandvault2/root: unpacked into SV2_WORKSPACE, which
+# the helper sets, and nowhere else.
+WS_MODE="$($STAT -f '%u %Lp' "$WS")"
+/bin/mkdir -p "$SCRATCH/root/.sv2-test"
+echo rules > "$SCRATCH/root/sv2-test-AGENTS.md"
+echo deep > "$SCRATCH/root/.sv2-test/conf"
+/usr/bin/tar -c -f - -C "$SCRATCH/root" ./sv2-test-AGENTS.md ./.sv2-test \
+    | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
+        /bin/bash -c "$(/bin/cat "$(dirname "${BASH_SOURCE[0]}")/../guest/launch.sh")" sv2-launch "$WS" unpack workspace \
+    && rc=0 || rc=$?
+check "root copy: the sandbox unpacks the host's archive" "0" "$rc"
+check "root copy: the files are in the workspace, the account's" \
+    "rules|deep|$ACCOUNT" \
+    "$(sb /bin/sh -c "cat '$WS/sv2-test-AGENTS.md' '$WS/.sv2-test/conf'; stat -f %Su '$WS/sv2-test-AGENTS.md'" 2>&1 | /usr/bin/tr '\n' '|' | /usr/bin/sed 's/|$//')"
+check "root copy: nothing goes to the sandbox home" "absent" \
+    "$(sb /bin/sh -c 'test -e ~/sv2-test-AGENTS.md && echo present || echo absent')"
+check "root copy: the workspace keeps its owner and mode" "$WS_MODE" "$($STAT -f '%u %Lp' "$WS")"
+sb /bin/rm -rf "$WS/sv2-test-AGENTS.md" "$WS/.sv2-test"
 # The helper ignores the terminal's stop signals so that ^Z cannot park it
 # with the registry lock held. An ignored signal stays ignored across exec,
 # and a session in which ^Z did nothing would be no use.

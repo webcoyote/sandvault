@@ -662,7 +662,7 @@ fn run(
         // for the one before it that unpacks the user's configuration:
         // that one runs under the profile as every other session has it.
         let (browser, ios) = match kind {
-            shell::Kind::Unpack => (None, false),
+            shell::Kind::Unpack(_) => (None, false),
             _ => (browser.as_ref().map(|(b, path)| (*b, path.as_str())), ios),
         };
         let mut cmd = call_command("launch");
@@ -681,8 +681,11 @@ fn run(
             ));
         cmd
     };
-    // Before the session, in one of its own: the user's configuration.
-    home::sync(profile, &p.account, &|| launch(&shell::Kind::Unpack, &[]));
+    // Before the session, in sessions of their own: the user's files, for
+    // the sandbox home and for the workspace.
+    home::sync(profile, &p.account, &|target| {
+        launch(&shell::Kind::Unpack(target), &[])
+    });
     let ios_trust = ios_trust_line(&p.account);
     let Some(def) = def else {
         if ios {

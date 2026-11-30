@@ -162,6 +162,23 @@ when it copies, and `sv2 doctor` shows which profiles are up to date.
   (so that macOS does not reorder `PATH` again): define those in `.zshrc`.
 
 
+### Files for the workspace
+
+Files you want at the top of every profile's workspace
+(`/Users/sandvault/$USER/PROFILE`), such as an `AGENTS.md` or a `.claude`
+directory, go into:
+
+```
+~/.config/sandvault2/root/
+```
+
+They are copied the same way, and under the same rules, as
+`~/.config/sandvault2/home`: when `sv2` next runs in a profile and again
+whenever the directory has changed, links followed, files of the same name
+replaced, nothing deleted. The sandbox account does the copying, so the
+copies belong to it, and every sandbox of yours gets what is in it.
+`SV2_NO_SYNC` turns off both copies.
+
 ## Git and GitHub from a sandbox
 
 A sandbox has none of your credentials. Two commands give it some:

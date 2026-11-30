@@ -1,21 +1,24 @@
-//! Copies the user's own configuration into a sandbox home.
+//! Copies the user's own files into a sandbox home and a workspace.
 //!
 //! What is in `~/.config/sandvault2/home` (shell startup files, a
 //! `.gitconfig`, anything else) is copied into the home of a profile's
-//! sandbox account when a session starts, if it has changed since it was
-//! last copied there.
+//! sandbox account, and what is in `~/.config/sandvault2/root` into the
+//! profile's workspace (`/Users/sandvault/USER/PROFILE`), when a session
+//! starts, if it has changed since it was last copied there. The two are
+//! [`Target`]s, copied the same way, one after the other.
 //!
 //! - **Who writes.** The host user reads its own directory with `tar` and
 //!   pipes the archive to a short session, in which the sandbox account
-//!   unpacks it into its own home, under the sandbox profile. `sv2` writes
-//!   nothing in a sandbox home (review guidelines, section 1).
+//!   unpacks it into its own home or its workspace, under the sandbox
+//!   profile. `sv2` writes nothing in either (review guidelines, section 1).
 //! - **What is copied.** Everything in the directory, with symbolic links
 //!   followed, so that a link to a file kept elsewhere arrives as the file.
-//!   A file of the same name in the sandbox home is replaced. Nothing is
-//!   ever deleted there: what is removed from the directory stays in the
-//!   homes it was copied to.
+//!   A file of the same name in the destination is replaced. Nothing is
+//!   ever deleted there: what is removed from the directory stays where it
+//!   was copied to.
 //! - **When.** A listing of the directory (names, kinds, modes, sizes,
-//!   times) is kept for each profile in `~/.local/state/sandvault2/home`,
+//!   times) is kept for each profile in `~/.local/state/sandvault2/home`
+//!   (or `.../root`),
 //!   beside the ID of the account it was copied to. A session copies only
 //!   when the listing or the account differs. So a change made inside the
 //!   sandbox to a copied file lasts until the user's own copy changes.
@@ -23,8 +26,8 @@
 //!   agent can send it anywhere. It is no place for a secret.
 //!
 //! A copy that fails is reported and does not stop the session. With
-//! `SV2_NO_HOME_COPY` set to anything in sv2's environment nothing is
-//! copied: the tests run sessions that must not be given the configuration
+//! `SV2_NO_SYNC` set to anything in sv2's environment nothing is
+//! copied, to the home or the workspace: the tests run sessions that must not be given the configuration
 //! of whoever runs them.
 
 use std::os::unix::fs::MetadataExt;
@@ -35,10 +38,63 @@ use sv2_common::Obelus;
 
 const TAR: &str = "/usr/bin/tar";
 /// Set, to anything but nothing: copy nothing.
-const DISABLE: &str = "SV2_NO_HOME_COPY";
-/// Under the user's home.
+const DISABLE: &str = "SV2_NO_SYNC";
+/// Under the user's home: the directory copied into sandbox homes.
 pub(crate) const SOURCE: &str = ".config/sandvault2/home";
-const STATE: &str = ".local/state/sandvault2/home";
+
+/// Where a directory of the user's is copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// `~/.config/sandvault2/home`, into the sandbox home.
+    Home,
+    /// `~/.config/sandvault2/root`, into the profile's workspace.
+    Workspace,
+}
+
+impl Target {
+    /// In the order a session copies them.
+    pub const ALL: [Target; 2] = [Target::Home, Target::Workspace];
+
+    /// The directory, under the user's home.
+    fn source(self) -> &'static str {
+        match self {
+            Target::Home => SOURCE,
+            Target::Workspace => ".config/sandvault2/root",
+        }
+    }
+
+    /// Where the stamps are kept, under the user's home.
+    fn state(self) -> &'static str {
+        match self {
+            Target::Home => ".local/state/sandvault2/home",
+            Target::Workspace => ".local/state/sandvault2/root",
+        }
+    }
+
+    /// The directory as the user would write it.
+    pub fn shown(self) -> &'static str {
+        match self {
+            Target::Home => "~/.config/sandvault2/home",
+            Target::Workspace => "~/.config/sandvault2/root",
+        }
+    }
+
+    /// What it is copied into, for messages.
+    pub fn place(self) -> &'static str {
+        match self {
+            Target::Home => "sandbox home",
+            Target::Workspace => "workspace",
+        }
+    }
+
+    /// The launcher's word for it (`unpack WORD`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Target::Home => "home",
+            Target::Workspace => "workspace",
+        }
+    }
+}
 /// Deeper than any configuration; a link that leads back up ends here. Under
 /// the 32 links the kernel follows in one path, so that this is what is said.
 const MAX_DEPTH: usize = 24;
@@ -119,8 +175,8 @@ fn stamp_text(sandbox_uid: u32, listing: &str) -> String {
 /// The user's directory, resolved, if there is one. It has to be in the
 /// user's own home, where no sandbox can write: what is in it goes to every
 /// profile, so one sandbox must not be able to fill it for the others.
-fn source(home: &Path) -> Result<Option<PathBuf>, String> {
-    let dir = home.join(SOURCE);
+fn source(home: &Path, target: Target) -> Result<Option<PathBuf>, String> {
+    let dir = home.join(target.source());
     if dir.symlink_metadata().is_err() {
         return Ok(None);
     }
@@ -143,7 +199,7 @@ fn source(home: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(resolved))
 }
 
-fn copy(dir: &Path, names: &[String], mut unpack: Command) -> Result<(), String> {
+fn copy(dir: &Path, names: &[String], target: Target, mut unpack: Command) -> Result<(), String> {
     // From `/`, and told not to add what only macOS understands.
     let mut tar = Command::new(TAR)
         .args(["-c", "-f", "-", "-L"])
@@ -167,14 +223,16 @@ fn copy(dir: &Path, names: &[String], mut unpack: Command) -> Result<(), String>
         (Ok(p), Ok(u)) if p.success() && u.success() => Ok(()),
         (Ok(p), Ok(u)) if u.success() => Err(format!("tar could not read {} ({p})", dir.display())),
         (Ok(_), Ok(u)) => Err(format!(
-            "the sandbox could not unpack it into its home ({u}). {}",
+            "the sandbox could not unpack it into its {} ({u}). {}",
+            target.place(),
             Obelus("stubborn satchel")
         )),
         (Err(e), _) | (_, Err(e)) => Err(format!("cannot run the copy: {e}")),
     }
 }
 
-/// How a profile's sandbox home stands against the user's directory.
+/// How a profile's sandbox home or workspace stands against the user's
+/// directory.
 #[derive(Debug, PartialEq, Eq)]
 pub enum State {
     /// There is no directory.
@@ -197,10 +255,11 @@ struct Due {
 
 fn examine(
     home: &Path,
+    target: Target,
     profile: &str,
     sandbox_home: &Path,
 ) -> Result<(State, Option<Due>), String> {
-    let Some(dir) = source(home)? else {
+    let Some(dir) = source(home, target)? else {
         return Ok((State::Absent, None));
     };
     let listing = listing(&dir)?;
@@ -208,13 +267,14 @@ fn examine(
     if names.is_empty() {
         return Ok((State::Empty, None));
     }
-    // Only the directory's owner is asked for, by path: nothing in a
-    // sandbox home is opened. A profile made again has a new ID.
+    // Only the sandbox home's owner is asked for, by path: nothing in a
+    // sandbox home is opened. A profile made again has a new ID, and gets
+    // a copy in its workspace too, which may have been kept.
     let uid = std::fs::metadata(sandbox_home)
         .map_err(|e| format!("{}: {e}", sandbox_home.display()))?
         .uid();
     let wanted = stamp_text(uid, &listing);
-    let stamp = home.join(STATE).join(profile);
+    let stamp = home.join(target.state()).join(profile);
     if std::fs::read_to_string(&stamp).is_ok_and(|have| have == wanted) {
         return Ok((State::Current, None));
     }
@@ -229,14 +289,15 @@ fn examine(
 
 fn sync_from(
     home: &Path,
+    target: Target,
     profile: &str,
     sandbox_home: &Path,
-    unpack: &dyn Fn() -> Command,
+    unpack: &dyn Fn(Target) -> Command,
 ) -> Result<bool, String> {
-    let (_, Some(due)) = examine(home, profile, sandbox_home)? else {
+    let (_, Some(due)) = examine(home, target, profile, sandbox_home)? else {
         return Ok(false);
     };
-    copy(&due.dir, &due.names, unpack())?;
+    copy(&due.dir, &due.names, target, unpack(target))?;
     // After the copy: a stamp that could not be written means another copy
     // next time, never a copy that is skipped.
     let write = || -> std::io::Result<()> {
@@ -253,13 +314,13 @@ fn sync_from(
 
 /// For `sv2 doctor`: how `profile` stands, without copying anything. An
 /// error is a directory that cannot be copied as it is.
-pub fn state(profile: &str, account: &str) -> Result<State, String> {
+pub fn state(target: Target, profile: &str, account: &str) -> Result<State, String> {
     let home = crate::passwd_home().ok_or("cannot find your home directory")?;
     let sandbox_home = PathBuf::from(sv2_common::home_path(account));
-    examine(&home, profile, &sandbox_home).map(|(state, _)| state)
+    examine(&home, target, profile, &sandbox_home).map(|(state, _)| state)
 }
 
-/// The directory as the user would write it.
+/// The home directory as the user would write it.
 pub const SOURCE_SHOWN: &str = "~/.config/sandvault2/home";
 
 /// Whether the environment says to copy nothing.
@@ -267,10 +328,12 @@ pub fn disabled() -> bool {
     std::env::var_os(DISABLE).is_some_and(|v| !v.is_empty())
 }
 
-/// Bring the sandbox home of `profile` up to date with the user's
-/// directory. `unpack` builds the session that unpacks an archive from its
-/// standard input. Never fails the caller: a session starts either way.
-pub fn sync(profile: &str, account: &str, unpack: &dyn Fn() -> Command) {
+/// Bring the sandbox home and the workspace of `profile` up to date with
+/// the user's directories. `unpack` builds the session that unpacks an
+/// archive from its standard input into the target. Never fails the
+/// caller: a session starts either way, and one target's failure does not
+/// keep the other from being copied.
+pub fn sync(profile: &str, account: &str, unpack: &dyn Fn(Target) -> Command) {
     if !sv2_common::valid_profile(profile) || disabled() {
         return;
     }
@@ -278,13 +341,19 @@ pub fn sync(profile: &str, account: &str, unpack: &dyn Fn() -> Command) {
         return;
     };
     let sandbox_home = PathBuf::from(sv2_common::home_path(account));
-    match sync_from(&home, profile, &sandbox_home, unpack) {
-        Ok(false) => {}
-        Ok(true) => eprintln!(
-            "sv2: copied {} into the sandbox home of profile '{profile}'",
-            home.join(SOURCE).display()
-        ),
-        Err(e) => eprintln!("sv2: your configuration was not copied into the sandbox home: {e}"),
+    for target in Target::ALL {
+        let place = target.place();
+        match sync_from(&home, target, profile, &sandbox_home, unpack) {
+            Ok(false) => {}
+            Ok(true) => eprintln!(
+                "sv2: copied {} into the {place} of profile '{profile}'",
+                home.join(target.source()).display()
+            ),
+            Err(e) => eprintln!(
+                "sv2: {} was not copied into the {place}: {e}",
+                target.shown()
+            ),
+        }
     }
 }
 
@@ -294,7 +363,9 @@ pub fn forget_profile(profile: &str) {
         return;
     }
     if let Some(home) = crate::passwd_home() {
-        let _ = std::fs::remove_file(home.join(STATE).join(profile));
+        for target in Target::ALL {
+            let _ = std::fs::remove_file(home.join(target.state()).join(profile));
+        }
     }
 }
 
@@ -313,7 +384,12 @@ mod tests {
             let root =
                 std::env::temp_dir().join(format!("sv2-home-test-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
-            for dir in ["host/.config/sandvault2/home", "sandbox"] {
+            for dir in [
+                "host/.config/sandvault2/home",
+                "host/.config/sandvault2/root",
+                "sandbox",
+                "workspace",
+            ] {
                 std::fs::create_dir_all(root.join(dir)).unwrap();
             }
             Fixture {
@@ -329,20 +405,38 @@ mod tests {
         fn sandbox(&self) -> PathBuf {
             self.root.join("sandbox")
         }
+        fn workspace(&self) -> PathBuf {
+            self.root.join("workspace")
+        }
         /// Stands in for the session: tar, unpacking into the stand-in for
-        /// the sandbox home, as the launcher does.
-        fn unpack(&self) -> impl Fn() -> Command + '_ {
-            move || {
+        /// the sandbox home or the workspace, as the launcher does.
+        fn unpack(&self) -> impl Fn(Target) -> Command + '_ {
+            move |target| {
                 let mut cmd = Command::new(TAR);
-                cmd.args(["-x", "-f", "-", "-C"]).arg(self.sandbox());
+                cmd.args(["-x", "-f", "-", "-C"]).arg(match target {
+                    Target::Home => self.sandbox(),
+                    Target::Workspace => self.workspace(),
+                });
                 cmd
             }
         }
+        fn state_of(&self, target: Target) -> Result<State, String> {
+            examine(&self.host(), target, "work", &self.sandbox()).map(|(state, _)| state)
+        }
+        fn sync_of(&self, target: Target) -> Result<bool, String> {
+            sync_from(
+                &self.host(),
+                target,
+                "work",
+                &self.sandbox(),
+                &self.unpack(),
+            )
+        }
         fn state(&self) -> Result<State, String> {
-            examine(&self.host(), "work", &self.sandbox()).map(|(state, _)| state)
+            self.state_of(Target::Home)
         }
         fn sync(&self) -> Result<bool, String> {
-            sync_from(&self.host(), "work", &self.sandbox(), &self.unpack())
+            self.sync_of(Target::Home)
         }
     }
 
@@ -360,7 +454,7 @@ mod tests {
         std::fs::remove_dir_all(f.source()).unwrap();
         assert_eq!(f.sync(), Ok(false));
         assert_eq!(f.state(), Ok(State::Absent));
-        assert!(!f.host().join(STATE).exists());
+        assert!(!f.host().join(Target::Home.state()).exists());
     }
 
     #[test]
@@ -437,8 +531,8 @@ mod tests {
     fn a_failed_copy_is_tried_again() {
         let f = Fixture::new("failed");
         std::fs::write(f.source().join("a"), "a\n").unwrap();
-        let failing = || Command::new("/usr/bin/false");
-        let r = sync_from(&f.host(), "work", &f.sandbox(), &failing);
+        let failing = |_| Command::new("/usr/bin/false");
+        let r = sync_from(&f.host(), Target::Home, "work", &f.sandbox(), &failing);
         assert!(r.is_err(), "{r:?}");
         assert_eq!(f.sync(), Ok(true));
     }
@@ -467,6 +561,54 @@ mod tests {
         let err = f.sync().unwrap_err();
         assert!(err.contains("not in your home directory"), "{err}");
         assert!(!f.sandbox().join("planted").exists());
+    }
+
+    #[test]
+    fn the_root_directory_goes_to_the_workspace_on_its_own() {
+        let f = Fixture::new("root");
+        let root = f.host().join(Target::Workspace.source());
+        std::fs::write(root.join("AGENTS.md"), "rules\n").unwrap();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::fs::write(root.join(".claude/settings.json"), "{}\n").unwrap();
+        std::fs::write(f.source().join(".zshrc"), "z\n").unwrap();
+
+        assert_eq!(f.state_of(Target::Workspace), Ok(State::Pending));
+        assert_eq!(f.sync_of(Target::Workspace), Ok(true));
+        let ws = |name: &str| std::fs::read_to_string(f.workspace().join(name)).unwrap();
+        assert_eq!(ws("AGENTS.md"), "rules\n");
+        assert_eq!(ws(".claude/settings.json"), "{}\n");
+        // Neither directory's files go to the other's place, and each has
+        // a stamp of its own.
+        assert!(!f.workspace().join(".zshrc").exists());
+        assert!(!f.sandbox().join("AGENTS.md").exists());
+        assert_eq!(f.state_of(Target::Workspace), Ok(State::Current));
+        assert_eq!(f.state(), Ok(State::Pending));
+        assert_eq!(f.sync(), Ok(true));
+        assert!(!f.workspace().join(".zshrc").exists());
+        assert_eq!(f.sync_of(Target::Workspace), Ok(false));
+
+        // The workspace keeps its own mode, as the home does.
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o777;
+        std::fs::set_permissions(f.workspace(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(root.join("AGENTS.md"), "more rules\n").unwrap();
+        assert_eq!(f.sync_of(Target::Workspace), Ok(true));
+        assert_eq!(ws("AGENTS.md"), "more rules\n");
+        assert_eq!(mode(&f.workspace()), 0o700);
+    }
+
+    #[test]
+    fn the_root_directory_has_to_be_in_the_users_home() {
+        let f = Fixture::new("root-outside");
+        let outside = f.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("planted"), "x\n").unwrap();
+        let root = f.host().join(Target::Workspace.source());
+        std::fs::remove_dir(&root).unwrap();
+        std::os::unix::fs::symlink(&outside, &root).unwrap();
+        let err = f.sync_of(Target::Workspace).unwrap_err();
+        assert!(err.contains("not in your home directory"), "{err}");
+        assert!(!f.workspace().join("planted").exists());
     }
 
     #[test]

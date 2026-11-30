@@ -19,8 +19,9 @@
 #          run first. When WRAPPER (the text of the definition's wrapper) is
 #          not empty, it runs instead, given the program and ARGS, and is
 #          expected to run them.
-#          unpack: the tar archive on standard input, into the home. sv2
-#          sends the user's own configuration this way.
+#          unpack WHERE: the tar archive on standard input, into the home
+#          (WHERE is home) or into SV2_WORKSPACE (WHERE is workspace). sv2
+#          sends the user's own files this way.
 #          browser NAME PROGRAM KIND...: start the browser PROGRAM (NAME is
 #          chrome or lightpanda) in the sandbox, put where it listens in
 #          SV_BROWSER_ENDPOINT, and go on as KIND. The browser is stopped
@@ -461,7 +462,19 @@ case "$KIND" in
         ;;
     unpack)
         # No login shell: the startup files may be what is being replaced.
-        exec /usr/bin/tar -x -f - -C "$HOME"
+        case "${1:-}" in
+            home) into="$HOME" ;;
+            workspace) into="${SV2_WORKSPACE:-}" ;;
+            *)
+                warn "launcher: unpack: expected home or workspace, not '${1:-}'"
+                exit 2
+                ;;
+        esac
+        if [[ "$into" != /* || ! -d "$into" ]]; then
+            warn "launcher: unpack: '$into' is not a directory"
+            exit 2
+        fi
+        exec /usr/bin/tar -x -f - -C "$into"
         ;;
     *)
         warn "launcher: unknown kind '$KIND'"

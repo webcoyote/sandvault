@@ -1653,8 +1653,9 @@ Decisions this milestone made:
   - *A `.zprofile` of the user's own* no longer changes the order of `PATH`
     (see *Startup files* above). An agent is started by its full path in
     any case.
-  - *`SV2_NO_HOME_COPY`*, set to anything in `sv2`'s environment, copies
-    nothing. The integration suite and root-checks set it. Without it the
+  - *`SV2_NO_SYNC`*, set to anything in `sv2`'s environment, copies
+    nothing, into the sandbox home (`~/.config/sandvault2/home`) or the
+    workspace (`~/.config/sandvault2/root`). The integration suite and root-checks set it. Without it the
     suite's throwaway profile was given the configuration of whoever ran
     the suite, and three checks failed on the first such run: a
     `.gitconfig` that names a hooks directory the sandbox cannot execute,
