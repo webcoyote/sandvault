@@ -769,6 +769,20 @@ versions" under "Milestone 1") and has an upgrade path, and each is written
 to a temporary file, validated, then renamed into place (§2, §5). Upgrading the base profile means re-rendering every profile
 file listed in the registry.
 
+**Homebrew (2026-11-29).** sv2 ships, pre-release, in homebrew-core's
+`sandvault` formula next to `sv`, Apple silicon only. The formula builds
+from source (`cargo fetch` in its `fetch` phase, so the build itself has no
+network) and installs `bin/sv2`, `libexec/sv2-helper` and
+`share/sandvault2/agents`; `sv2` finds the helper and the agents from its
+own resolved path. `brew upgrade` replaces those and nothing else: the root
+artifacts change only with `sv2 install`, and the artifact versions decide
+whether it is needed. The helper names each part that differs
+(`helper 12 (this sv2 needs 13)`) and `sv2` says to run `sv2 install`;
+a release that bumps no artifact version needs no step. `brew uninstall`
+cannot remove the root artifacts, so the formula's caveats say to run
+`sv2 uninstall` first. sv2's version (`sv2/Cargo.toml`) is its own, not
+sv's.
+
 There are no generated root scripts (finding 10) and no per-launch setup as
 root. The guest side has no installed copy to upgrade: the launcher travels
 on the command line of every session (see "Guest launcher" under
@@ -1005,7 +1019,9 @@ Decisions this milestone made:
   - *Comparison.* `sv2` passes all four as one word
     (`helper=5,sudoers=2,sshd=1,profile=3`) where it used to pass the
     application version, and the helper refuses a word that is not its own,
-    with exit status 3. `sv2 --version` prints the word on a second line.
+    with exit status 3, naming each part that differs
+    (`helper 12 (this sv2 needs 13)`); `sv2` then says to run
+    `sv2 install`. `sv2 --version` prints the word on a second line.
     The numbers reach a machine only inside a new helper, because the
     helper holds the text of every file, so one comparison covers them all.
   - *In the files.* Each file carries its number in a comment line

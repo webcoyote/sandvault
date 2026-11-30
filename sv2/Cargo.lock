@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "sv2"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde",
@@ -77,11 +77,11 @@ dependencies = [
 
 [[package]]
 name = "sv2-common"
-version = "0.1.1"
+version = "0.2.0"
 
 [[package]]
 name = "sv2-helper"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "libc",
  "sv2-common",

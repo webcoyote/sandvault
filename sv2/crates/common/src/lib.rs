@@ -30,7 +30,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The helper itself: bump on any change to its code that an installed
 /// machine must get (a fix, a new check, a new verb or argument). Nothing
 /// can detect a forgotten bump here.
-pub const HELPER_VERSION: u32 = 12;
+pub const HELPER_VERSION: u32 = 13;
 /// `/etc/sudoers.d/sandvault2`.
 pub const SUDOERS_VERSION: u32 = 2;
 /// The sshd drop-in that refuses sandbox accounts.
@@ -49,6 +49,45 @@ pub fn install_version() -> String {
     format!(
         "helper={HELPER_VERSION},sudoers={SUDOERS_VERSION},sshd={SSHD_DROPIN_VERSION},profile={SANDBOX_PROFILE_VERSION}"
     )
+}
+
+/// What differs between the installed helper's `install_version()` and the
+/// one a caller passed, for the line the helper prints when it refuses the
+/// caller: `helper 12 (this sv2 needs 13), profile 17 (this sv2 needs 18)`.
+/// A part only one side has reads `none`. When `theirs` is not in the
+/// `name=number,...` form, it is shown whole, so a mismatch always says
+/// something.
+pub fn install_version_differences(mine: &str, theirs: &str) -> String {
+    fn parts(v: &str) -> Option<Vec<(&str, &str)>> {
+        v.split(',').map(|p| p.split_once('=')).collect()
+    }
+    let (Some(mine_parts), Some(their_parts)) = (parts(mine), parts(theirs)) else {
+        return format!("the installed helper is {mine}, this sv2 needs {theirs}");
+    };
+    let lookup = |list: &[(&str, &str)], name: &str| {
+        list.iter()
+            .find(|(n, _)| *n == name)
+            .map_or("none".to_string(), |(_, v)| (*v).to_string())
+    };
+    let mut names: Vec<&str> = mine_parts.iter().map(|(n, _)| *n).collect();
+    for (n, _) in &their_parts {
+        if !names.contains(n) {
+            names.push(n);
+        }
+    }
+    let differences: Vec<String> = names
+        .into_iter()
+        .filter_map(|name| {
+            let (have, need) = (lookup(&mine_parts, name), lookup(&their_parts, name));
+            (have != need).then(|| format!("{name} {have} (this sv2 needs {need})"))
+        })
+        .collect();
+    if differences.is_empty() {
+        // Same parts in another order or spelling: say what was compared.
+        format!("the installed helper is {mine}, this sv2 needs {theirs}")
+    } else {
+        differences.join(", ")
+    }
 }
 
 /// The number a file carries for `key`: the first line that, after its
@@ -747,10 +786,40 @@ mod tests {
     #[test]
     fn install_version_is_one_plain_word() {
         let v = install_version();
-        assert_eq!(v, "helper=12,sudoers=2,sshd=1,profile=17");
+        assert_eq!(v, "helper=13,sudoers=2,sshd=1,profile=17");
         assert!(v
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'=' || b == b','));
+    }
+
+    #[test]
+    fn a_version_mismatch_names_only_what_differs() {
+        let mine = "helper=12,sudoers=2,sshd=1,profile=17";
+        assert_eq!(
+            install_version_differences(mine, "helper=13,sudoers=2,sshd=1,profile=18"),
+            "helper 12 (this sv2 needs 13), profile 17 (this sv2 needs 18)"
+        );
+        // An older sv2 against a newer helper reads the same way round.
+        assert_eq!(
+            install_version_differences(mine, "helper=11,sudoers=2,sshd=1,profile=17"),
+            "helper 12 (this sv2 needs 11)"
+        );
+        // A part only one side knows.
+        assert_eq!(
+            install_version_differences(mine, "helper=12,sudoers=2,sshd=1,profile=17,pf=1"),
+            "pf none (this sv2 needs 1)"
+        );
+        assert_eq!(
+            install_version_differences(mine, "helper=12,sudoers=2,sshd=1"),
+            "profile 17 (this sv2 needs none)"
+        );
+        // Not in the expected form, or equal but spelled differently: whole.
+        for theirs in ["garbage", "profile=17,sshd=1,sudoers=2,helper=12"] {
+            assert_eq!(
+                install_version_differences(mine, theirs),
+                format!("the installed helper is {mine}, this sv2 needs {theirs}")
+            );
+        }
     }
 
     #[test]

@@ -56,6 +56,10 @@ Install via Homebrew:
 brew install sandvault
 ```
 
+The package also has `sv2`, a pre-release of sandvault 2 (a rewrite in
+Rust) on Apple silicon Macs. It is separate from `sv`; see
+[README-SV2.md](README-SV2.md).
+
 Install via git:
 
 ```bash

@@ -32,8 +32,8 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use sv2_common::{
-    install_version, valid_host_user, EXIT_VERSION_MISMATCH, MODE_ADMIN, MODE_CALL,
-    UNINSTALL_ALL_PROFILES,
+    install_version, install_version_differences, valid_host_user, EXIT_VERSION_MISMATCH,
+    MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES,
 };
 
 use ops::Caller;
@@ -112,8 +112,11 @@ fn run() -> Result<ExitCode, String> {
     // installed files are unchanged needs no reinstall.
     let mine = install_version();
     if version != mine {
+        // sv2 adds what to run (`explain_call_failure`): this line is what
+        // differs, so an upgrade says which part is out of date.
         eprintln!(
-            "sv2-helper: the installed helper ({mine}) is not the one this sv2 ships ({version}); run: sv2 install"
+            "sv2-helper: the installed helper does not match this sv2: {}",
+            install_version_differences(&mine, version)
         );
         return Ok(ExitCode::from(EXIT_VERSION_MISMATCH));
     }

@@ -3,10 +3,11 @@
 `sv2` runs AI agents in a separate, sandboxed macOS user account. It is the
 rewrite of sandvault (`sv`, described in [README.md](README.md)) in Rust.
 
-**Status: in development.** It is built from this repository and is not yet
-packaged for Homebrew. `sv` and `sv2` can be installed side by side; they
-share nothing. The design, and what is and is not finished, is in
-[docs/SANDVAULT2.md](docs/SANDVAULT2.md).
+**Status: pre-release.** `sv2` ships in the `sandvault` Homebrew package
+next to `sv`, for trying out; expect changes, including ones that need
+`sv2 install` again. `sv` remains the released tool. `sv` and `sv2` can be
+installed side by side; they share nothing. The design, and what is and is
+not finished, is in [docs/SANDVAULT2.md](docs/SANDVAULT2.md).
 
 
 ## What is different from `sv`
@@ -16,35 +17,56 @@ share nothing. The design, and what is and is not finished, is in
   sandboxes needs none, and works for users who are not administrators.
 - **Profiles.** Each profile is a sandbox of its own: its own macOS account,
   home directory and workspace.
-- **`sv2` does not work inside the sandbox's directories.** Neither `sv2` nor
-  its root helper reads, writes or runs tools in a workspace or a sandbox
+- **`sv2` does not perform work inside the sandbox's directories.** Neither `sv2`
+  nor its root helper reads, writes or runs tools in a workspace or a sandbox
   home; the sandbox account does that itself. Most of the ways out of the
   `sv` sandbox that were found and fixed were of that kind.
-- **The sandbox profile denies by default**, and every session has it. There
-  is no `--no-sandbox`.
-- **Agents are definitions, not code.** An agent is added with a small file,
+- **The sandbox-exec ("seatbelt-exec") configuration is "default deny" to
+  minimize attack surface.
+- **Agents are definitions, not code.** An AI agent is added with a small file,
   without changing `sv2`.
 - **Removed:** SSH mode, `sv-clone` and the `/sv` skill, the agentsview
   setup, nested `sv`, and `SANDVAULT_ARGS`. See "Features removed" in the
   design document for what replaces each.
 
 
-## Build and install
+## Install
 
-You need Rust ([rustup.rs](https://rustup.rs)) and macOS.
+You need a Mac with Apple silicon.
 
 ```bash
-scripts/build                     # builds sv2/target/release/sv2 and sv2-helper
-sv2/target/release/sv2 install    # asks for your password, once
+brew install sandvault            # installs sv and sv2
+sv2 install                       # asks for your password, once
 ```
 
 `install` copies the helper to `/Library/PrivilegedHelperTools`, writes a
 sudoers file that lets members of the `sv2-users` group call it, adds you to
-that group, and keeps sandbox accounts from logging in over SSH. Run it
-again after you build a newer `sv2`: `sv2` says so when the installed helper
-is out of date.
+that group, and keeps sandbox accounts from logging in over SSH.
 
 To let another user of the Mac have sandboxes: `sv2 user allow USER`.
+
+### Upgrade
+
+```bash
+brew upgrade sandvault
+```
+
+Most upgrades need nothing more. When one changes the helper or a file it
+installed, `sv2` refuses to start a session, names what is out of date, and
+says to run `sv2 install` again, which brings everything up to date
+(including each profile's sandbox file) and asks for your password.
+
+### Build from source
+
+You need Rust ([rustup.rs](https://rustup.rs); `scripts/setup` installs it).
+
+```bash
+scripts/build                     # builds sv2/target/release/sv2 and sv2-helper
+sv2/target/release/sv2 install    # asks for your password
+```
+
+Run `install` again after you build a newer `sv2` when it says the installed
+helper is out of date.
 
 A build from a checkout does not find the agent definitions on its own if
 the checkout is somewhere a sandbox can write (such as `/Users/Shared`).
@@ -430,7 +452,12 @@ symptoms and causes.
 ```bash
 sv2 profile remove NAME           # for each profile; keeps a workspace with files in it
 sv2 uninstall                     # asks for your password
+brew uninstall sandvault          # if installed with Homebrew
 ```
+
+Run `sv2 uninstall` before `brew uninstall`: the helper, the sudoers file
+and the accounts are outside the Homebrew prefix, and removing them needs
+`sv2`.
 
 `sv2 uninstall` refuses while profiles exist and names them.
 `sv2 uninstall --all-profiles` removes every profile of every user as well.
@@ -443,7 +470,7 @@ given that folder as a home folder. Empty the workspaces and run
 
 ## Not there yet
 
-Homebrew packaging; per-profile capabilities.
+Per-profile capabilities.
 The list, with what has
 and has not been verified, is under "Remaining work" in
 [docs/SANDVAULT2.md](docs/SANDVAULT2.md).
