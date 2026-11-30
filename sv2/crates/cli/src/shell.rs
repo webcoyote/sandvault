@@ -573,6 +573,32 @@ mod tests {
         assert!(!gitconfig.exists());
     }
 
+    /// A home that has its ~/.gitconfig does not read the identity, and
+    /// that does not end the session. When the launcher piped it in, the
+    /// writer could die of SIGPIPE and the session with it, 141 in place of
+    /// the command's status (CI, 2026-11-30). More than a pipe holds makes
+    /// that certain rather than a race.
+    #[test]
+    fn an_identity_left_unread_does_not_end_the_session() {
+        let s = Scratch::new("gitconfig-unread");
+        std::fs::write(s.home.join(".gitconfig"), "mine\n").unwrap();
+        let big = format!("[user]\n\tname = {}\n", "x".repeat(256 * 1024));
+        let env = [OsString::from(format!("SV2_SEED_GITCONFIG={big}"))];
+        let v = argv(
+            &env,
+            s.dir.as_os_str(),
+            &Kind::Shell,
+            &os(&["/bin/sh", "-c", "echo ran; exit 7"]),
+        );
+        let out = s.command(&v).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n");
+        assert_eq!(
+            std::fs::read_to_string(s.home.join(".gitconfig")).unwrap(),
+            "mine\n"
+        );
+    }
+
     /// git is told that the workspace, and what is in it, is safe; nothing
     /// else, and only through the environment.
     #[test]

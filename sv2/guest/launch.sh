@@ -125,7 +125,11 @@ ZSHRC
     # and would win.
     if [[ -n "$SEED_GITCONFIG" && ! -e "$HOME/.config/git/config" \
         && ! -L "$HOME/.config/git/config" ]]; then
-        printf '%s' "$SEED_GITCONFIG" | seed .gitconfig
+        # Not a pipe: when ~/.gitconfig exists, seed reads nothing, printf
+        # can die of SIGPIPE, and pipefail with set -e would end the session
+        # with 141 (seen in CI, 2026-11-30). A process substitution's status
+        # is not this script's.
+        seed .gitconfig < <(printf '%s' "$SEED_GITCONFIG")
     fi
 fi
 
