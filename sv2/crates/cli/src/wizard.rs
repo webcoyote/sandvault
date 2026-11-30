@@ -12,17 +12,17 @@
 //! to `sv2/default` reaches it too; it refuses once the rest was edited by
 //! hand, which it would undo.
 
-use std::io::{BufRead, Write};
 use std::path::Path;
 
 use sv2_common::policy::{self, builtin, fingerprint, DEFAULT_POLICY};
 
-/// The yes-or-no questions, by the key `sv2/default` marks them with.
-pub const ASKED: &[(&str, &str)] = &[
-    ("network", "Network: IP networking and host names?"),
-    ("chromium", "Playwright's headless Chromium?"),
-    ("chrome", "Google Chrome, for sv2 --chrome?"),
-    ("ios", "The iOS simulator, for sv2 run --ios?"),
+/// The yes-or-no questions, by the key `sv2/default` marks them with: a
+/// label and a description each.
+pub const ASKED: &[(&str, &str, &str)] = &[
+    ("network", "Network", "IP networking and host names"),
+    ("chromium", "Chromium", "Playwright's headless Chromium"),
+    ("chrome", "Google Chrome", "for sv2 --chrome"),
+    ("ios", "iOS simulator", "for sv2 run --ios"),
 ];
 
 const ANSWER: &str = ";; sv2-answer: ";
@@ -30,32 +30,34 @@ const MADE: &str = ";; sv2-made: ";
 const SLOT: &str = ";; sv2-slot: folders";
 const ASK: &str = "; sv2-ask: ";
 
-/// Whether, and how, the sandbox shares a clipboard with the host user.
-/// Asked and recorded; nothing applies it yet: sv2 has no clipboard bridge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Clipboard {
-    /// As today: none.
-    None,
-    /// The sandbox may write to the host user's clipboard.
-    ToHost,
-    /// And read it.
-    BothWays,
-}
-
-impl Clipboard {
-    fn word(self) -> &'static str {
-        match self {
-            Clipboard::None => "none",
-            Clipboard::ToHost => "to-host",
-            Clipboard::BothWays => "both-ways",
-        }
-    }
-    fn from_word(w: &str) -> Option<Clipboard> {
-        [Clipboard::None, Clipboard::ToHost, Clipboard::BothWays]
-            .into_iter()
-            .find(|c| c.word() == w)
-    }
-}
+// Clipboard: commented out until sv2 has a clipboard bridge; to be used
+// later (TASK-0005.05).
+// /// Whether, and how, the sandbox shares a clipboard with the host user.
+// /// Asked and recorded; nothing applies it yet: sv2 has no clipboard bridge.
+// #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// pub enum Clipboard {
+// /// As today: none.
+// None,
+// /// The sandbox may write to the host user's clipboard.
+// ToHost,
+// /// And read it.
+// BothWays,
+// }
+//
+// impl Clipboard {
+// fn word(self) -> &'static str {
+// match self {
+// Clipboard::None => "none",
+// Clipboard::ToHost => "to-host",
+// Clipboard::BothWays => "both-ways",
+// }
+// }
+// fn from_word(w: &str) -> Option<Clipboard> {
+// [Clipboard::None, Clipboard::ToHost, Clipboard::BothWays]
+// .into_iter()
+// .find(|c| c.word() == w)
+// }
+// }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answers {
@@ -65,7 +67,9 @@ pub struct Answers {
     pub read: Vec<String>,
     /// And read and write.
     pub write: Vec<String>,
-    pub clipboard: Clipboard,
+    // Clipboard: commented out until sv2 has a clipboard bridge; to be used
+    // later (TASK-0005.05).
+    // pub clipboard: Clipboard,
 }
 
 impl Default for Answers {
@@ -74,11 +78,13 @@ impl Default for Answers {
         Answers {
             yes: ASKED
                 .iter()
-                .map(|(k, _)| ((*k).to_string(), true))
+                .map(|(k, _, _)| ((*k).to_string(), true))
                 .collect(),
             read: Vec::new(),
             write: Vec::new(),
-            clipboard: Clipboard::None,
+            // Clipboard: commented out until sv2 has a clipboard bridge; to be used
+            // later (TASK-0005.05).
+            // clipboard: Clipboard::None,
         }
     }
 }
@@ -165,7 +171,7 @@ pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<Strin
             .map(|b| crate::policies::summary(b.name, b.text))
             .unwrap_or_default();
         match key {
-            Some(key) if !ASKED.iter().any(|(k, _)| *k == key) => {
+            Some(key) if !ASKED.iter().any(|(k, _, _)| *k == key) => {
                 return Err(format!(
                     "{DEFAULT_POLICY} asks {key}, which this sv2 does not know"
                 ))
@@ -181,10 +187,12 @@ pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<Strin
             "{DEFAULT_POLICY} has {slots} places for folders, not one"
         ));
     }
-    body.push_str(&format!(
-        ";;\n;; Clipboard: {}. Recorded only: sv2 has no clipboard bridge yet, so\n;; the sandbox has no clipboard whatever the answer.\n",
-        answers.clipboard.word()
-    ));
+    // Clipboard: commented out until sv2 has a clipboard bridge; to be used
+    // later (TASK-0005.05).
+    // body.push_str(&format!(
+    // ";;\n;; Clipboard: {}. Recorded only: sv2 has no clipboard bridge yet, so\n;; the sandbox has no clipboard whatever the answer.\n",
+    // answers.clipboard.word()
+    // ));
 
     let mut head = format!(
         ";; {name}: made by sv2 policy new from {DEFAULT_POLICY}\n\
@@ -200,7 +208,9 @@ pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<Strin
             if *yes { "yes" } else { "no" }
         ));
     }
-    head.push_str(&format!("{ANSWER}clipboard {}\n", answers.clipboard.word()));
+    // Clipboard: commented out until sv2 has a clipboard bridge; to be used
+    // later (TASK-0005.05).
+    // head.push_str(&format!("{ANSWER}clipboard {}\n", answers.clipboard.word()));
     for p in &answers.read {
         head.push_str(&format!("{ANSWER}read {p}\n"));
     }
@@ -264,12 +274,14 @@ pub fn read_back(text: &str) -> Result<Made, String> {
         match (key, value) {
             ("read", p) => answers.read.push(folder(p, None)?),
             ("write", p) => answers.write.push(folder(p, None)?),
-            ("clipboard", w) => {
-                answers.clipboard = Clipboard::from_word(w).ok_or_else(|| {
-                    format!("clipboard {w}: the answer is none, to-host or both-ways")
-                })?
-            }
-            (k, "yes" | "no") if ASKED.iter().any(|(a, _)| *a == k) => {
+            // Clipboard: commented out until sv2 has a clipboard bridge; to be used
+            // later (TASK-0005.05).
+            // ("clipboard", w) => {
+            // answers.clipboard = Clipboard::from_word(w).ok_or_else(|| {
+            // format!("clipboard {w}: the answer is none, to-host or both-ways")
+            // })?
+            // }
+            (k, "yes" | "no") if ASKED.iter().any(|(a, _, _)| *a == k) => {
                 answers.set(k, value == "yes")
             }
             _ => return Err(format!("an answer sv2 does not know: {rest}")),
@@ -281,125 +293,326 @@ pub fn read_back(text: &str) -> Result<Made, String> {
 // ---------------------------------------------------------------------------
 // The questions
 // ---------------------------------------------------------------------------
+//
+// demand's Wizard: one section a screen, with a breadcrumb along the top
+// that this code draws (demand leaves it to the sections). Esc goes back a
+// section; at the first, and on Ctrl-C, nothing is written. demand reads
+// the terminal itself, so these are not unit tested: what they produce is
+// `Answers`, which `render` and `read_back` are tested on.
 
-/// One line of input; an error at its end, so that a run without answers
-/// does not take every default unasked.
-fn line(input: &mut dyn BufRead) -> Result<String, String> {
-    let mut s = String::new();
-    match input.read_line(&mut s) {
-        Ok(0) => Err("no answer: the input ended".to_string()),
-        Ok(_) => Ok(s.trim_end_matches(['\n', '\r']).to_string()),
-        Err(e) => Err(format!("cannot read the answer: {e}")),
-    }
-}
+// Clipboard, for later: Select, which only the clipboard's question uses.
+use demand::{Confirm, DemandOption, Input, MultiSelect, Navigation, Theme, Wizard};
 
-fn yes_no(
-    input: &mut dyn BufRead,
-    out: &mut dyn Write,
-    question: &str,
-    default: bool,
-) -> Result<bool, String> {
-    loop {
-        let _ = write!(out, "{question} [{}] ", if default { "Y/n" } else { "y/N" });
-        let _ = out.flush();
-        match line(input)?.trim().to_ascii_lowercase().as_str() {
-            "" => return Ok(default),
-            "y" | "yes" => return Ok(true),
-            "n" | "no" => return Ok(false),
-            _ => {
-                let _ = writeln!(out, "Answer y or n.");
+// Clipboard: commented out until sv2 has a clipboard bridge; to be used
+// later (TASK-0005.05).
+// const SECTIONS: &[&str] = &["Use", "Read", "Write", "Clipboard", "Review"];
+const SECTIONS: &[&str] = &["Use", "Read", "Write", "Review"];
+
+// Clipboard: commented out until sv2 has a clipboard bridge; to be used
+// later (TASK-0005.05).
+// /// The labels and descriptions of the clipboard's choices.
+// const CLIPBOARD: &[(Clipboard, &str, &str)] = &[
+// (
+// Clipboard::None,
+// "Copy/paste only within sandbox",
+// "keep host clipboard safe from sandbox",
+// ),
+// (
+// Clipboard::ToHost,
+// "Sandbox may paste to host clipboard",
+// "sandbox may write dangerous commands",
+// ),
+// (
+// Clipboard::BothWays,
+// "Bidirectional",
+// "sandbox may copy secrets and paste dangerous commands",
+// ),
+// ];
+//
+// impl std::fmt::Display for Clipboard {
+// fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+// f.write_str(self.word())
+// }
+// }
+
+/// The top of each screen: what is being made, and where in it the user is.
+fn breadcrumb(name: &str, at: usize) {
+    use console::style;
+    let term = console::Term::stderr();
+    let _ = term.clear_screen();
+    let crumbs: Vec<String> = SECTIONS
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let text = format!("{}:{s}", i + 1);
+            if i == at {
+                style(format!("[{text}]")).bold().magenta().to_string()
+            } else {
+                style(text).dim().to_string()
             }
+        })
+        .collect();
+    let _ = term.write_line(
+        &style(format!("Creating policy {name} from {DEFAULT_POLICY}:"))
+            .bold()
+            .cyan()
+            .to_string(),
+    );
+    let _ = term.write_line(&crumbs.join(&style(" > ").dim().to_string()));
+    let _ = term.write_line(&keys_line(at));
+    let _ = term.write_line("");
+}
+
+/// What Esc does on screen `at`, said where the user looks: back to the
+/// screen before it, by name, or, on the first, cancel.
+fn keys_line(at: usize) -> String {
+    use console::style;
+    let esc = match at.checked_sub(1).and_then(|i| SECTIONS.get(i)) {
+        Some(before) => format!("back to {before}"),
+        None => "cancel, writing nothing".to_string(),
+    };
+    format!(
+        "{} {esc}    {} next",
+        style("Esc").bold().yellow(),
+        style("Enter").bold().yellow()
+    )
+}
+
+/// The answers in a few lines, for the review.
+pub fn summary(a: &Answers) -> String {
+    let list = |v: &[String]| {
+        if v.is_empty() {
+            "none".to_string()
+        } else {
+            v.join(", ")
         }
+    };
+    let (yes, no): (Vec<_>, Vec<_>) = a.yes.iter().partition(|(_, v)| *v);
+    let keys = |v: &[&(String, bool)]| {
+        if v.is_empty() {
+            "nothing".to_string()
+        } else {
+            v.iter()
+                .map(|(k, _)| k.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    // Clipboard: commented out until sv2 has a clipboard bridge; to be used
+    // later (TASK-0005.05).
+    // let clipboard = CLIPBOARD
+    // .iter()
+    // .find(|(c, _, _)| *c == a.clipboard)
+    // .map_or("", |(_, label, _)| label);
+    format!(
+        // Clipboard, for later: "...\nClipboard:   {clipboard} (recorded for later)"
+        "Uses:        {}\nLeaves out:  {}\nReads:       {}\nReads and writes: {}",
+        keys(&yes),
+        keys(&no),
+        list(&a.read),
+        list(&a.write),
+    )
+}
+
+/// How many folders autocomplete shows at once.
+const SUGGESTIONS_SHOWN: usize = 8;
+
+/// The folders that `typed` could go on to name, as the user would write
+/// them: `~` kept as typed, `/` at the end so that Tab and more typing go a
+/// level deeper. Names are matched without regard to case, as macOS file
+/// names usually are; hidden folders only once their `.` is typed. Only
+/// names are read, of folders the user can list; nothing is opened.
+pub fn folder_suggestions(typed: &str, home: Option<&Path>) -> Vec<String> {
+    let typed = typed.trim_start();
+    // What the user wrote before the last /, and the start of a name after it.
+    let (shown_dir, prefix) = match typed.rfind('/') {
+        Some(i) => (&typed[..=i], &typed[i + 1..]),
+        None if typed == "~" => return vec!["~/".to_string()],
+        None => return Vec::new(),
+    };
+    let dir = match (shown_dir.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.starts_with('/') => {
+            format!("{}{rest}", home.display())
+        }
+        (Some(_), _) => return Vec::new(),
+        _ => shown_dir.to_string(),
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let wanted = prefix.to_lowercase();
+    let mut found: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let hidden_ok = !name.starts_with('.') || prefix.starts_with('.');
+            (hidden_ok && name.to_lowercase().starts_with(&wanted) && e.path().is_dir())
+                .then(|| format!("{shown_dir}{name}/"))
+        })
+        .collect();
+    found.sort_by_key(|s| s.to_lowercase());
+    found
+}
+
+/// demand's autocompletion of a folder, by `folder_suggestions`.
+#[derive(Clone)]
+struct FolderCompleter {
+    home: Option<std::path::PathBuf>,
+}
+
+impl demand::Autocomplete for FolderCompleter {
+    fn get_suggestions(&mut self, input: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        Ok(folder_suggestions(input, self.home.as_deref()))
+    }
+
+    fn get_completion(
+        &mut self,
+        input: &str,
+        highlighted: Option<&str>,
+    ) -> Result<Option<String>, Box<dyn std::error::Error>> {
+        // Tab with nothing highlighted takes the only folder there is.
+        Ok(highlighted.map(str::to_string).or_else(|| {
+            let all = folder_suggestions(input, self.home.as_deref());
+            (all.len() == 1).then(|| all[0].clone())
+        }))
     }
 }
 
-fn folders(
-    input: &mut dyn BufRead,
-    out: &mut dyn Write,
+/// The folders the sandbox may `what`: the ones given before as a
+/// checklist, all checked, to uncheck what should go; then more, one a
+/// prompt, until Enter on an empty line.
+fn ask_folders(
     what: &str,
     now: &[String],
     home: Option<&Path>,
-) -> Result<Vec<String>, String> {
-    if !now.is_empty() {
-        let _ = writeln!(out, "Folders the sandbox may {what} now:");
+    theme: &Theme,
+) -> std::io::Result<Vec<String>> {
+    let mut got: Vec<String> = if now.is_empty() {
+        Vec::new()
+    } else {
+        let mut m = MultiSelect::new(format!("Folders the sandbox may {what}"))
+            .description("Space unchecks a folder to remove it; Enter keeps the checked ones")
+            .theme(theme);
         for p in now {
-            let _ = writeln!(out, "  {p}");
+            m = m.option(DemandOption::new(p.clone()).selected(true));
         }
-        if yes_no(input, out, "Keep them?", true)? {
-            return Ok(now.to_vec());
-        }
-    }
-    let _ = writeln!(
-        out,
-        "Folders of yours the sandbox may {what}, one a line; an empty line ends:"
-    );
-    let mut got = Vec::new();
+        m.run()?
+    };
     loop {
-        let _ = write!(out, "  folder: ");
-        let _ = out.flush();
-        let typed = line(input)?;
+        let added = if got.is_empty() {
+            "none".to_string()
+        } else {
+            got.join(", ")
+        };
+        let typed = Input::new(format!("Add a folder the sandbox may {what}"))
+            .description(&format!(
+                "Press Enter on an empty line when done. Tab completes a folder. File permissions still apply: the sandbox account can use only folders it is allowed to open.\nFolders so far: {added}"
+            ))
+            .placeholder("~/reference")
+            .autocomplete(FolderCompleter {
+                home: home.map(Path::to_path_buf),
+            })
+            .max_suggestions_display(SUGGESTIONS_SHOWN)
+            .validator({
+                // demand keeps the check: it owns its copy of the home.
+                let home = home.map(Path::to_path_buf);
+                move |s: &str| {
+                    if s.trim().is_empty() {
+                        Ok(())
+                    } else {
+                        folder(s, home.as_deref()).map(|_| ())
+                    }
+                }
+            })
+            .theme(theme)
+            .run()?;
         if typed.trim().is_empty() {
             return Ok(got);
         }
-        match folder(&typed, home) {
-            Ok(p) if got.contains(&p) => {}
-            Ok(p) => {
-                if !Path::new(&p).is_dir() {
-                    let _ = writeln!(out, "  (no folder {p} on this Mac now; kept all the same)");
-                }
+        if let Ok(p) = folder(&typed, home) {
+            if !got.contains(&p) {
                 got.push(p);
-            }
-            Err(e) => {
-                let _ = writeln!(out, "  {e}");
             }
         }
     }
 }
 
-/// Ask every question about the policy `name`, with `now` as the answers
-/// given if the user just presses return.
-pub fn ask(
-    input: &mut dyn BufRead,
-    out: &mut dyn Write,
-    name: &str,
-    now: &Answers,
-    home: Option<&Path>,
-) -> Result<Answers, String> {
-    let _ = writeln!(out, "Creating policy {name} from {DEFAULT_POLICY}:");
+/// Ask every question about the policy `name`, on the terminal, with `now`
+/// as the answers shown first. An error when the user cancels.
+pub fn ask(name: &str, now: &Answers, home: Option<&Path>) -> Result<Answers, String> {
     let mut answers = now.clone();
-    for (key, question) in ASKED {
-        let v = yes_no(input, out, question, now.get(key))?;
-        answers.set(key, v);
-    }
-    let _ = writeln!(
-        out,
-        "File permissions still apply: the sandbox account can use only folders it is allowed to open."
-    );
-    answers.read = folders(input, out, "read", &now.read, home)?;
-    answers.write = folders(input, out, "read and write", &now.write, home)?;
-    let _ = writeln!(
-        out,
-        "Clipboard (recorded for later: sv2 has no clipboard bridge yet, so nothing changes now):\n  1) copy/paste only within sandbox (keep host clipboard safe from sandbox)\n  2) sandbox may paste to host clipboard (sandbox may write dangerous commands)\n  3) bidirectional (sandbox may copy secrets and paste dangerous commands)"
-    );
-    let current = match now.clipboard {
-        Clipboard::None => "1",
-        Clipboard::ToHost => "2",
-        Clipboard::BothWays => "3",
-    };
-    answers.clipboard = loop {
-        let _ = write!(out, "Clipboard [{current}] ");
-        let _ = out.flush();
-        match line(input)?.trim() {
-            "" => break now.clipboard,
-            "1" => break Clipboard::None,
-            "2" => break Clipboard::ToHost,
-            "3" => break Clipboard::BothWays,
-            _ => {
-                let _ = writeln!(out, "Answer 1, 2 or 3.");
+    let result = Wizard::new(format!("sv2 policy new {name}"))
+        .section(SECTIONS[0], |a: &mut Answers, theme| {
+            breadcrumb(name, 0);
+            let mut m = MultiSelect::new(format!("What may policy {name} use?"))
+                .description("Space toggles, Enter goes on")
+                .theme(theme);
+            for (key, label, description) in ASKED {
+                m = m.option(
+                    DemandOption::new(*key)
+                        .label(label)
+                        .description(description)
+                        .selected(a.get(key)),
+                );
             }
+            let chosen = m.run()?;
+            for (key, _, _) in ASKED {
+                a.set(key, chosen.contains(key));
+            }
+            Ok(Navigation::Next)
+        })
+        .section(SECTIONS[1], |a: &mut Answers, theme| {
+            breadcrumb(name, 1);
+            a.read = ask_folders("read", &a.read, home, theme)?;
+            Ok(Navigation::Next)
+        })
+        .section(SECTIONS[2], |a: &mut Answers, theme| {
+            breadcrumb(name, 2);
+            a.write = ask_folders("read and write", &a.write, home, theme)?;
+            Ok(Navigation::Next)
+        })
+        // Clipboard: commented out until sv2 has a clipboard bridge; to be used
+        // later (TASK-0005.05).
+        // .section(SECTIONS[3], |a: &mut Answers, theme| {
+        // breadcrumb(name, 3);
+        // let mut s = Select::new("Clipboard")
+        // .description(
+        // "Recorded for later: sv2 has no clipboard bridge yet, so nothing changes now",
+        // )
+        // .theme(theme);
+        // for (choice, label, description) in CLIPBOARD {
+        // s = s.option(
+        // DemandOption::new(*choice)
+        // .label(label)
+        // .description(description)
+        // .selected(a.clipboard == *choice),
+        // );
+        // }
+        // a.clipboard = s.run()?;
+        // Ok(Navigation::Next)
+        // })
+        .section(SECTIONS[3], |a: &mut Answers, theme| {
+            breadcrumb(name, 3);
+            let _ = console::Term::stderr().write_line(&format!("{}\n", summary(a)));
+            let write = Confirm::new(format!("Write policy {name}?"))
+                .affirmative("Write it")
+                .negative("Go back")
+                .theme(theme)
+                .run()?;
+            Ok(if write {
+                Navigation::Done
+            } else {
+                Navigation::Jump(0)
+            })
+        })
+        .run(&mut answers);
+    match result {
+        Ok(()) => Ok(answers),
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+            Err("cancelled; nothing was written".to_string())
         }
-    };
-    Ok(answers)
+        Err(e) => Err(format!("cannot ask the questions: {e}")),
+    }
 }
 
 #[cfg(test)]

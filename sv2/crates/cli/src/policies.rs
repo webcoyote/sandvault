@@ -1133,15 +1133,7 @@ fn default_text() -> &'static str {
 }
 
 fn ask_on_terminal(name: &str, now: &wizard::Answers) -> Result<wizard::Answers, String> {
-    let stdin = std::io::stdin();
-    let mut input = stdin.lock();
-    wizard::ask(
-        &mut input,
-        &mut std::io::stderr(),
-        name,
-        now,
-        crate::passwd_home().as_deref(),
-    )
+    wizard::ask(name, now, crate::passwd_home().as_deref())
 }
 
 /// `sv2 policy new NAME --again`: the file the wizard wrote, written again

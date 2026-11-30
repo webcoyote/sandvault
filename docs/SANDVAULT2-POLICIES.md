@@ -277,19 +277,38 @@ policy is set again.
 
 ## The wizard
 
-Decided with Pat on 2026-11-30. `sv2 policy new NAME` on a terminal asks:
+Decided with Pat on 2026-11-30. `sv2 policy new NAME` on a terminal asks,
+in four sections with a breadcrumb along the top (Use, Read, Write,
+Review; each says what Esc does there: back a section, or at the first,
+cancel without writing):
 
-- network (IP networking and host names), Playwright's headless Chromium,
-  Google Chrome for `--chrome`, and the iOS simulator for `--ios`: yes or
-  no each, yes being what `sv2/default` has;
+- what the policy may use: network (IP networking and host names),
+  Playwright's headless Chromium, Google Chrome for `--chrome`, and the iOS
+  simulator for `--ios`, a checklist with all of them on, as `sv2/default`
+  has them;
 - folders of the user's the sandbox may read, and folders it may read and
   write, one a line (`~` is the user's home; the folder's own permissions
-  still apply);
-- the clipboard: within the sandbox only, the sandbox may write to the user's, or
-  both ways. Asked and recorded only: a sandbox account has no clipboard of
-  the user's to reach, so sharing one needs a bridge process on the host's
-  side, which sv2 does not have yet. Reading the user's clipboard would
-  hand the agent whatever was last copied.
+  still apply). Typing a path suggests the folders it could go on to name,
+  and Tab takes one: folders only, hidden ones once their `.` is typed,
+  case not minded; only names are read. Enter on an empty line ends the
+  list. Folders given before (going back, or `--again`) come first as a
+  checklist, all checked: unchecking one removes it;
+- not yet: the clipboard (copy/paste only within the sandbox, the sandbox
+  may paste to the user's clipboard, or both ways). The question is written
+  and commented out in `wizard.rs`, with its answer and the comment it puts
+  in the file, until it can be applied: a sandbox account has no clipboard
+  of the user's to reach, so sharing one needs a bridge process on the
+  host's side, which sv2 does not have yet. Pasting to the user's clipboard
+  can put a dangerous command there; reading it would hand the agent
+  whatever was last copied.
+
+The review shows every answer, and writes the file or goes back to the
+start. The questions are drawn by the crate `demand` (a dependency of `sv2`
+only, never of the helper), chosen on 2026-11-30 over `dialoguer`,
+`inquire` and `cliclack`: a description beside each choice, sections with
+Esc to go back, and the fewest crates (14). It reads the terminal itself,
+so the questions are not unit tested; what they produce is, and so is the
+file made from it.
 
 It writes an ordinary policy of the user's, a comment above each line,
 from `sv2/default`. `sv2/default` carries markers for it: `; sv2-ask: KEY`

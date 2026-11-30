@@ -12,6 +12,12 @@ libc = { workspace = true }
 # is linked into sv2-helper.
 serde = { version = "1", features = ["derive"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+# The questions of `sv2 policy new` (wizard.rs), and the styling of its
+# breadcrumb; console is demand's own. Chosen on 2026-11-30 against
+# dialoguer, inquire and cliclack: a description beside each choice,
+# sections with Esc to go back, and the fewest crates.
+demand = "2.4.3"
+console = "0.16"
 
 [lints]
 workspace = true

@@ -34,7 +34,7 @@ fn the_markers_of_sv2_default_are_the_questions() {
         .lines()
         .filter_map(|l| l.split_once(ASK).map(|(_, k)| k.trim()))
         .collect();
-    let asked: Vec<&str> = ASKED.iter().map(|(k, _)| *k).collect();
+    let asked: Vec<&str> = ASKED.iter().map(|(k, _, _)| *k).collect();
     assert_eq!(marked, asked);
     assert_eq!(
         default_text().lines().filter(|l| l.trim() == SLOT).count(),
@@ -122,7 +122,7 @@ fn the_answers_read_back() {
     a.set("chrome", false);
     a.read = vec!["/Users/pat/a b".into()];
     a.write = vec!["/w".into()];
-    a.clipboard = Clipboard::ToHost;
+    // Clipboard, for later: a.clipboard = Clipboard::ToHost;
     let text = render("mine", &a, default_text()).unwrap();
     assert_eq!(
         read_back(&text).unwrap(),
@@ -154,8 +154,9 @@ fn the_answers_read_back() {
     );
     let bad = text.replace(";; sv2-answer: chrome no", ";; sv2-answer: printer yes");
     assert!(read_back(&bad).unwrap_err().contains("printer yes"));
-    let bad = text.replace("clipboard to-host", "clipboard always");
-    assert!(read_back(&bad).is_err());
+    // Clipboard, for later:
+    // let bad = text.replace("clipboard to-host", "clipboard always");
+    // assert!(read_back(&bad).is_err());
 }
 
 #[test]
@@ -198,76 +199,83 @@ fn folders_as_typed() {
     }
 }
 
-/// The questions over a scripted terminal.
-fn run(input: &str, now: &Answers) -> (Result<Answers, String>, String) {
-    let mut out = Vec::new();
-    let got = ask(
-        &mut input.as_bytes(),
-        &mut out,
-        "mine",
-        now,
-        Some(Path::new("/Users/pat")),
+/// The review: what is used and left out, and the folders. (The clipboard,
+/// with the label it was chosen by, is commented out for later.)
+#[test]
+fn the_review_says_every_answer() {
+    let mut a = Answers::default();
+    a.set("chrome", false);
+    a.set("ios", false);
+    a.read = vec!["/r".into(), "/s".into()];
+    // Clipboard, for later: a.clipboard = Clipboard::BothWays;
+    assert_eq!(
+        summary(&a),
+        "Uses:        network, chromium\n\
+         Leaves out:  chrome, ios\n\
+         Reads:       /r, /s\n\
+         Reads and writes: none"
     );
-    (got, String::from_utf8(out).unwrap())
+    // Clipboard, for later: every choice has a label.
+    // for c in [Clipboard::None, Clipboard::ToHost, Clipboard::BothWays] {
+    //     assert!(CLIPBOARD.iter().any(|(x, _, _)| *x == c), "{c:?}");
+    // }
 }
 
+/// Each screen says what Esc does there.
 #[test]
-fn return_keeps_what_is_shown() {
-    // Four yes-or-no, two empty folder lists, the clipboard.
-    let (got, out) = run("\n\n\n\n\n\n\n", &Answers::default());
-    assert_eq!(got.unwrap(), Answers::default());
-    assert!(
-        out.starts_with("Creating policy mine from sv2/default:\n"),
-        "{out}"
-    );
-    for (_, q) in ASKED {
-        assert!(out.contains(q), "{out}");
+fn every_screen_says_what_esc_does() {
+    console::set_colors_enabled(false);
+    assert_eq!(keys_line(0), "Esc cancel, writing nothing    Enter next");
+    assert_eq!(keys_line(1), "Esc back to Use    Enter next");
+    assert_eq!(keys_line(3), "Esc back to Write    Enter next");
+}
+
+/// Autocomplete suggests folders, not files, with `~` kept as typed and
+/// hidden ones only once their dot is typed.
+#[test]
+fn suggests_folders_as_typed() {
+    let top = std::env::temp_dir().join(format!("sv2-wizard-complete-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    for d in ["Documents", "downloads", "Desktop", ".dotdir", "other"] {
+        std::fs::create_dir_all(top.join(d)).unwrap();
     }
-    assert!(out.contains("no clipboard bridge yet"), "{out}");
-}
+    std::fs::write(top.join("Diary.txt"), "").unwrap();
+    std::os::unix::fs::symlink(top.join("Documents"), top.join("docs-link")).unwrap();
+    let t = top.to_str().unwrap();
 
-#[test]
-fn answers_are_asked_again_until_they_make_sense() {
-    let input = "maybe\nn\ny\nN\nYES\n\
-                 ~/ref\nrelative\n/also/ok\n\n\
-                 /w\n\n\
-                 9\n3\n";
-    let (got, out) = run(input, &Answers::default());
-    let got = got.unwrap();
-    assert!(!got.get("network"));
-    assert!(got.get("chromium"));
-    assert!(!got.get("chrome"));
-    assert!(got.get("ios"));
-    assert_eq!(got.read, ["/Users/pat/ref", "/also/ok"]);
-    assert_eq!(got.write, ["/w"]);
-    assert_eq!(got.clipboard, Clipboard::BothWays);
-    assert!(out.contains("Answer y or n."), "{out}");
-    assert!(
-        out.contains("relative: write a folder as a path from / or ~"),
-        "{out}"
+    // Case does not matter; files are not folders; a link to one is.
+    assert_eq!(
+        folder_suggestions(&format!("{t}/d"), None),
+        [
+            format!("{t}/Desktop/"),
+            format!("{t}/docs-link/"),
+            format!("{t}/Documents/"),
+            format!("{t}/downloads/"),
+        ]
     );
-    assert!(out.contains("Answer 1, 2 or 3."), "{out}");
-}
-
-#[test]
-fn asked_again_the_answers_given_are_kept() {
-    let mut now = Answers::default();
-    now.set("network", false);
-    now.read = vec!["/r".into()];
-    now.clipboard = Clipboard::ToHost;
-    // Return everywhere, and keep the folders.
-    let (got, out) = run("\n\n\n\n\n\n\n", &now);
-    assert_eq!(got.unwrap(), now);
-    assert!(out.contains("[y/N]"), "{out}");
-    assert!(out.contains("  /r"), "{out}");
-    // Or replace them.
-    let (got, _) = run("\n\n\n\nn\n/s\n\n\n\n", &now);
-    assert_eq!(got.unwrap().read, ["/s"]);
-}
-
-/// Input that ends is no answer: nothing is written on defaults unasked.
-#[test]
-fn the_end_of_input_is_not_an_answer() {
-    let (got, _) = run("y\n", &Answers::default());
-    assert!(got.unwrap_err().contains("input ended"));
+    // Hidden only once the dot is typed.
+    assert!(!folder_suggestions(&format!("{t}/"), None)
+        .iter()
+        .any(|s| s.contains(".dotdir")));
+    assert_eq!(
+        folder_suggestions(&format!("{t}/."), None),
+        [format!("{t}/.dotdir/")]
+    );
+    // ~ is the home, and stays ~ in what is suggested.
+    assert_eq!(
+        folder_suggestions("~/Docu", Some(&top)),
+        ["~/Documents/".to_string()]
+    );
+    assert_eq!(folder_suggestions("~", Some(&top)), ["~/".to_string()]);
+    // Nothing to suggest: not a path yet, no home, no such folder.
+    assert!(folder_suggestions("", Some(&top)).is_empty());
+    assert!(folder_suggestions("Doc", Some(&top)).is_empty());
+    assert!(folder_suggestions("~/Doc", None).is_empty());
+    assert!(folder_suggestions("~other/x", Some(&top)).is_empty());
+    assert!(folder_suggestions(&format!("{t}/nowhere/"), None).is_empty());
+    // What is suggested passes the check of a folder.
+    for s in folder_suggestions(&format!("{t}/"), None) {
+        assert!(folder(&s, None).is_ok(), "{s}");
+    }
+    std::fs::remove_dir_all(&top).unwrap();
 }

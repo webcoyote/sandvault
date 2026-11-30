@@ -186,10 +186,10 @@ For example, to let a sandbox read a directory of yours:
   absolute, or starts with `$HOME` or `$WORKSPACE`, the sandbox's own.
   Anything else of the `sandbox-exec` language is refused (why, and the
   full rules: [docs/SANDVAULT2-POLICIES.md](docs/SANDVAULT2-POLICIES.md)).
-- **`sv2 policy new NAME` asks** on a terminal: network, Chromium, Chrome
-  and the iOS simulator (yes or no each), folders of yours to read, and to
-  read and write, and the clipboard. The clipboard answer is recorded for
-  later: sv2 cannot share a clipboard yet. The file it writes lists
+- **`sv2 policy new NAME` asks** on a terminal, a section a screen (Esc
+  goes back): network, Chromium, Chrome and the iOS simulator (a
+  checklist), folders of yours to read, and to read and write; then a
+  review before anything is written. The file it writes lists
   `sv2/default`'s components with your answers applied, and records the
   answers at its top; `sv2 policy new NAME --again` writes it again from
   the `sv2/default` of a newer sv2. Edit the answers in the file, or answer
@@ -580,7 +580,6 @@ given that folder as a home folder. Empty the workspaces and run
 
 A narrower reading of files (`sv2/component/read-system`), and the
 built-in policies `sv2/strict` and `sv2/offline` that use it and leave out
-the network. Sharing the clipboard (the question is asked, and recorded
-for later). The list, with what has
+the network. Sharing the clipboard with a sandbox. The list, with what has
 and has not been verified, is under "Remaining work" in
 [docs/SANDVAULT2.md](docs/SANDVAULT2.md).
