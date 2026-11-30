@@ -36,6 +36,7 @@ use sv2_common::{
 };
 
 use crate::agent::{refuse_if_sandbox_writable_as, Guarded};
+use crate::wizard;
 use crate::{call_command, explain_call_failure, fail, list_profiles, ProfileLine, SUDO};
 
 // ---------------------------------------------------------------------------
@@ -526,7 +527,7 @@ fn profiles_or_none() -> Option<Vec<ProfileLine>> {
 /// The description of a built-in or a file: its first line,
 /// `;; NAME: DESCRIPTION`. A unit test holds sv2's to what fits
 /// `policy list` in 80 columns.
-fn summary(name: &str, text: &str) -> String {
+pub(crate) fn summary(name: &str, text: &str) -> String {
     text.lines()
         .next()
         .and_then(|l| l.strip_prefix(";; "))
@@ -1081,12 +1082,23 @@ pub fn new(reference: &str, from: Option<&str>) -> ExitCode {
         store.ensure_dir(r.kind)?;
         if store.read(&r)?.is_some() {
             return Err(format!(
-                "there is a {r} already; to change it: sv2 policy edit {r}"
+                "there is a {r} already; to change it: sv2 policy edit {r}, or if sv2 policy new made it: sv2 policy new {r} --again"
             ));
         }
-        let text = new_text(&r, from.as_ref());
-        // What is written parses and expands, or is not written.
-        store.expand(&r, Some(&text))?;
+        // The questions, on a terminal, for a policy from sv2/default;
+        // without one, the template, asking nothing.
+        let text = if from.is_none() && !r.is_component() && interactive() {
+            let answers = ask_on_terminal(&r.name, &wizard::Answers::default())?;
+            wizard::render(&r.name, &answers, default_text())?
+        } else {
+            new_text(&r, from.as_ref())
+        };
+        // What is written parses, expands and loads, or is not written.
+        let items = store.expand(&r, Some(&text))?;
+        if !r.is_component() {
+            check_items(&r, &items)?;
+        }
+        warn(&items);
         let path = store.path(&r).ok_or("the directory vanished")?;
         write_new(&path, &text).map_err(|e| {
             if path.exists() {
@@ -1109,6 +1121,85 @@ pub fn new(reference: &str, from: Option<&str>) -> ExitCode {
         }
         Err(e) => fail(&e),
     }
+}
+
+fn interactive() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// sv2/default's text, with its markers.
+fn default_text() -> &'static str {
+    builtin(DEFAULT_POLICY).map_or("", |b| b.text)
+}
+
+fn ask_on_terminal(name: &str, now: &wizard::Answers) -> Result<wizard::Answers, String> {
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    wizard::ask(
+        &mut input,
+        &mut std::io::stderr(),
+        name,
+        now,
+        crate::passwd_home().as_deref(),
+    )
+}
+
+/// `sv2 policy new NAME --again`: the file the wizard wrote, written again
+/// from sv2/default as it is now and the answers recorded in it (asked
+/// again on a terminal, with those as what return keeps).
+pub fn new_again(reference: &str) -> ExitCode {
+    let result = (|| -> Result<bool, String> {
+        let r = parse_ref(reference)?;
+        if r.is_builtin() || r.is_component() {
+            return Err(format!(
+                "--again makes again a policy of yours that sv2 policy new made; {r} is not one"
+            ));
+        }
+        let store = Store::open()?;
+        let old = store.read(&r)?.ok_or_else(|| not_found(&r))?;
+        let answers = match wizard::read_back(&old)? {
+            wizard::Made::NotMade => {
+                return Err(format!(
+                    "{r} was not made by sv2 policy new (it records no answers); edit it with: sv2 policy edit {r}"
+                ))
+            }
+            wizard::Made::Answers { untouched: false, .. } => {
+                return Err(format!(
+                    "{r} was edited by hand after sv2 policy new made it, and --again would undo that; keep editing it with: sv2 policy edit {r}"
+                ))
+            }
+            wizard::Made::Answers { answers, .. } => answers,
+        };
+        let answers = if interactive() {
+            ask_on_terminal(&r.name, &answers)?
+        } else {
+            answers
+        };
+        let text = wizard::render(&r.name, &answers, default_text())?;
+        if text == old {
+            eprintln!("sv2: {r} is already what {DEFAULT_POLICY} and its answers make");
+            return Ok(false);
+        }
+        let items = store.expand(&r, Some(&text))?;
+        check_items(&r, &items)?;
+        warn(&items);
+        let file = store.path(&r).ok_or_else(|| not_found(&r))?;
+        let dir = file.parent().ok_or("a file with no directory")?;
+        let copy = dir.join(format!(".{}.sb.again-{}", r.name, std::process::id()));
+        write_new(&copy, &text)?;
+        std::fs::rename(&copy, &file).map_err(|e| {
+            let _ = std::fs::remove_file(&copy);
+            format!(
+                "cannot replace {} with the new text: {e} {}",
+                file.display(),
+                Obelus("rumpled quartermaster")
+            )
+        })?;
+        eprintln!("sv2: {r} made again; no profile has changed");
+        print_set_commands(&store, &r);
+        Ok(true)
+    })();
+    result.map_or_else(|e| fail(&e), |_| ExitCode::SUCCESS)
 }
 
 #[cfg(test)]

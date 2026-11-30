@@ -18,6 +18,7 @@ mod policies;
 mod repair;
 mod report;
 mod shell;
+mod wizard;
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
@@ -822,6 +823,7 @@ fn main() -> ExitCode {
         Cmd::PolicyCheck(name) => policies::check(&name),
         Cmd::PolicyEdit(name) => policies::edit(&name),
         Cmd::PolicyNew { name, from } => policies::new(&name, from.as_deref()),
+        Cmd::PolicyNewAgain(name) => policies::new_again(&name),
         Cmd::PolicyRename { old, new } => policies::rename(&old, &new),
         Cmd::PolicyRemove(name) => policies::remove(&name),
         Cmd::ProfileRemove(name) => match call("profile-remove", &[&name]) {

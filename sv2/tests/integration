@@ -1041,6 +1041,17 @@ check "policy: back on default, the network" "reached" \
 "$SV2" policy remove component/svbase >/dev/null 2>&1
 check "policy remove: removes what no profile has" "gone gone" \
     "$([[ -e "$POLICIES/svnoios.sb" ]] && echo there || echo gone) $([[ -e "$COMPONENTS/svbase.sb" ]] && echo there || echo gone)"
+# policy new without a terminal asks nothing and writes the template, which
+# checks; --again is for a file the questions made, and this is not one.
+OUT="$("$SV2" policy new svwiz </dev/null 2>&1)" && rc=0 || rc=$?
+check "policy new: without a terminal, the template" "0 yes" \
+    "$rc $([[ -f "$POLICIES/svwiz.sb" && "$(/usr/bin/head -1 "$POLICIES/svwiz.sb")" == ";; svwiz: a policy of your own" ]] && echo yes || echo "$OUT")"
+check "policy new: the template checks" "svwiz parses and loads" \
+    "$("$SV2" policy check svwiz 2>&1)"
+OUT="$("$SV2" policy new svwiz --again </dev/null 2>&1 || true)"
+check "policy new --again: refuses a file the questions did not make" "yes" \
+    "$([[ "$OUT" == *"not made by sv2 policy new"* ]] && echo yes || echo "$OUT")"
+"$SV2" policy remove svwiz >/dev/null 2>&1
 sb /bin/rm -rf "$POLICY_DIR_IN_WS" "$WS/sv2-policy-other"
 unset SV2_POLICY_ROOT
 

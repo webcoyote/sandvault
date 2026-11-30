@@ -161,6 +161,7 @@ sv2 profile list                        # shows each profile's policy
 sv2 policy list                         # policies, then components; sv2's and yours
 sv2 policy show REF [--expanded]        # its text, or the sandbox file it makes
 sv2 policy new REF [--from POLICY]      # write a policy, or component/NAME, of your own
+sv2 policy new NAME --again             # make it again from today's sv2/default
 sv2 policy edit REF                     # edit it; a copy that does not check is not saved
 sv2 policy check REF                    # parse it, load it under sandbox-exec, and warn
 sv2 policy rename OLD NEW               # yours only, and not while in use
@@ -185,6 +186,15 @@ For example, to let a sandbox read a directory of yours:
   absolute, or starts with `$HOME` or `$WORKSPACE`, the sandbox's own.
   Anything else of the `sandbox-exec` language is refused (why, and the
   full rules: [docs/SANDVAULT2-POLICIES.md](docs/SANDVAULT2-POLICIES.md)).
+- **`sv2 policy new NAME` asks** on a terminal: network, Chromium, Chrome
+  and the iOS simulator (yes or no each), folders of yours to read, and to
+  read and write, and the clipboard. The clipboard answer is recorded for
+  later: sv2 cannot share a clipboard yet. The file it writes lists
+  `sv2/default`'s components with your answers applied, and records the
+  answers at its top; `sv2 policy new NAME --again` writes it again from
+  the `sv2/default` of a newer sv2. Edit the answers in the file, or answer
+  again; once you edit the rules by hand, `--again` refuses, and the file
+  is yours to keep up to date. Without a terminal, `new` writes a template.
 - **A profile cannot have a component.** `profile set` refuses one: by
   itself it could not even start a program.
 - **Some denies no policy can undo**: this Mac's SSH ports, the keychains
@@ -570,7 +580,7 @@ given that folder as a home folder. Empty the workspaces and run
 
 A narrower reading of files (`sv2/component/read-system`), and the
 built-in policies `sv2/strict` and `sv2/offline` that use it and leave out
-the network. A wizard for
-`sv2 policy new`. The list, with what has
+the network. Sharing the clipboard (the question is asked, and recorded
+for later). The list, with what has
 and has not been verified, is under "Remaining work" in
 [docs/SANDVAULT2.md](docs/SANDVAULT2.md).

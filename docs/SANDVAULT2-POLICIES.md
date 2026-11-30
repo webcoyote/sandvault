@@ -4,8 +4,7 @@ Status: decided on 2026-11-27. Built on 2026-11-30, profile version 21 and
 helper version 18 (earlier numbers were development builds of this work):
 the format, the built-in policies but `read-system`,
 `strict` and `offline`, rendering from a policy, `profile add --policy`,
-`profile set`, and the `sv2 policy` commands with `new` writing a template
-(no wizard yet). What is still to be decided or measured is tracked in the
+`profile set`, and the `sv2 policy` commands with the questions of `new`. What is still to be decided or measured is tracked in the
 backlog: TASK-0005 and its subtasks.
 This answers open item 8 of `docs/SANDVAULT2.md`, which is the design this
 one belongs to: the trust model, the helper and the rule that root never
@@ -276,6 +275,45 @@ The names are an interface. A stored policy that includes a name the helper
 no longer has does not render, and its profile does not start until a
 policy is set again.
 
+## The wizard
+
+Decided with Pat on 2026-11-30. `sv2 policy new NAME` on a terminal asks:
+
+- network (IP networking and host names), Playwright's headless Chromium,
+  Google Chrome for `--chrome`, and the iOS simulator for `--ios`: yes or
+  no each, yes being what `sv2/default` has;
+- folders of the user's the sandbox may read, and folders it may read and
+  write, one a line (`~` is the user's home; the folder's own permissions
+  still apply);
+- the clipboard: within the sandbox only, the sandbox may write to the user's, or
+  both ways. Asked and recorded only: a sandbox account has no clipboard of
+  the user's to reach, so sharing one needs a bridge process on the host's
+  side, which sv2 does not have yet. Reading the user's clipboard would
+  hand the agent whatever was last copied.
+
+It writes an ordinary policy of the user's, a comment above each line,
+from `sv2/default`. `sv2/default` carries markers for it: `; sv2-ask: KEY`
+after each include an answer may leave out (it is written commented out,
+where it was), and `;; sv2-slot: folders` where the folders' rules go,
+after everything else. The answers are recorded at the top of the file
+(`;; sv2-answer: KEY VALUE`), with a fingerprint of the rest
+(`;; sv2-made:`).
+
+**Made again, not copied.** The file lists `sv2/default`'s components
+rather than including `sv2/default` (an answer of no could not be undone
+after an include: see "Order"). So that it still follows `sv2/default`,
+`sv2 policy new NAME --again` writes it again from `sv2/default` as it is
+then and the recorded answers; on a terminal it asks again, with those as
+what return keeps. An answer changed by hand in the file is used. It refuses
+a file whose rules were edited by hand since (the fingerprint differs),
+which it would undo, and one the questions did not make. Like `policy
+edit`, it changes no profile and prints the `profile set` commands.
+
+Without a terminal `policy new` asks nothing and writes the template:
+`(include "sv2/default")` and examples in comments. `--from POLICY` writes
+an include of it and asks nothing. `component/NAME` gets a component's
+template.
+
 ## Where the text is, and how it reaches root
 
 1. The built-in policies are compiled into `sv2-common`: `sv2` shows them,
@@ -331,7 +369,8 @@ sv2 profile set NAME --policy POLICY    change it later
 sv2 profile list                        also shows each profile's policy
 sv2 policy list                         policies, then components; built-in and yours
 sv2 policy show REF [--expanded]        the text, or what the helper would render
-sv2 policy new REF [--from POLICY]      writes a file from a template (no wizard yet)
+sv2 policy new REF [--from POLICY]      asks, on a terminal, and writes an ordinary file
+sv2 policy new NAME --again             makes it again from sv2/default as it is now
 sv2 policy edit REF                     edit a copy, check it, then replace the file
 sv2 policy check REF                    parse, load under sandbox-exec, and warn
 sv2 policy rename OLD NEW               yours only, same kind; refuses while in use

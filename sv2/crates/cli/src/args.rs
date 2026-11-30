@@ -6,7 +6,8 @@
 //! sv2 profile add NAME [--policy POLICY] | profile set NAME --policy POLICY
 //! sv2 profile remove NAME | profile list
 //! sv2 policy list | show NAME [--expanded] | check NAME | edit NAME
-//! sv2 policy new NAME [--from POLICY] | rename OLD NEW | remove NAME
+//! sv2 policy new NAME [--from POLICY | --again] | rename OLD NEW
+//! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile NAME, --native,
 //!                                    --chrome, --lightpanda, --ios
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
@@ -82,9 +83,12 @@ pub enum Cmd {
     PolicyEdit(String),
     PolicyNew {
         name: String,
-        /// The policy to start from, as includes; the template when None.
+        /// The policy to start from, as includes; the questions or the
+        /// template when None.
         from: Option<String>,
     },
+    /// Make again a policy `policy new` made, from sv2/default as it is now.
+    PolicyNewAgain(String),
     PolicyRename {
         old: String,
         new: String,
@@ -436,7 +440,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
             }
         }
         "policy" => {
-            const USAGE: &str = "sv2 policy list | show NAME [--expanded] | check NAME | edit NAME | new NAME [--from POLICY] | rename OLD NEW | remove NAME";
+            const USAGE: &str = "sv2 policy list | show NAME [--expanded] | check NAME | edit NAME | new NAME [--from POLICY | --again] | rename OLD NEW | remove NAME";
             let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
             let words = words.ok_or("an argument is not valid UTF-8")?;
             let after = words.get(1..).unwrap_or(&[]);
@@ -461,6 +465,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
                     name: name(n),
                     from: Some(name(from)),
                 }),
+                (Some("new"), [n, "--again"]) => Ok(Cmd::PolicyNewAgain(name(n))),
                 (Some("rename"), [old, new]) => Ok(Cmd::PolicyRename {
                     old: name(old),
                     new: name(new),
@@ -638,6 +643,12 @@ mod tests {
                 new: "b".into()
             })
         );
+        assert_eq!(
+            p(&["policy", "new", "mine", "--again"]),
+            Ok(Cmd::PolicyNewAgain("mine".into()))
+        );
+        assert!(p(&["policy", "new", "mine", "--again", "x"]).is_err());
+        assert!(p(&["policy", "new", "mine", "--from"]).is_err());
         // `re` could be rename or remove.
         assert!(p(&["policy", "re", "a"]).is_err());
         for bad in [
