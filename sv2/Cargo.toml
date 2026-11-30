@@ -14,6 +14,15 @@ publish = false
 # docs/SANDVAULT2.md, "Language and structure").
 libc = "0.2"
 
+# Every unsafe block says why it is sound, and so does every unsafe fn, and
+# an unsafe fn's body is not one unchecked block.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+
 [profile.release]
 panic = "abort"
 overflow-checks = true

@@ -6,6 +6,7 @@
 //! exceptions: `sv2 repair` (see `repair.rs`), and the renames of
 //! `sv2 migrate` (see `migrate.rs`).
 
+mod accounts;
 mod agent;
 mod args;
 mod credentials;
@@ -80,16 +81,9 @@ fn help(names: &[String]) -> String {
 /// The host user's home, from the account record and not from `HOME`,
 /// which the caller's environment sets.
 fn passwd_home() -> Option<PathBuf> {
-    // SAFETY: getuid cannot fail. getpwuid returns NULL or a pointer to
-    // static storage, which is copied before any other passwd call.
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() || (*pw).pw_dir.is_null() {
-            return None;
-        }
-        let dir = std::ffi::CStr::from_ptr((*pw).pw_dir).to_str().ok()?;
-        dir.starts_with('/').then(|| PathBuf::from(dir))
-    }
+    let me = accounts::by_uid(accounts::uid())?;
+    let dir = me.home.to_str()?;
+    dir.starts_with('/').then(|| PathBuf::from(dir))
 }
 
 fn fail(msg: &str) -> ExitCode {
@@ -753,8 +747,7 @@ fn run(
 }
 
 fn main() -> ExitCode {
-    // SAFETY: getuid and geteuid have no failure mode and touch no memory.
-    if unsafe { libc::getuid() == 0 || libc::geteuid() == 0 } {
+    if accounts::uid() == 0 || accounts::euid() == 0 {
         return fail("do not run sv2 as root or with sudo; it asks for sudo itself when needed");
     }
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();

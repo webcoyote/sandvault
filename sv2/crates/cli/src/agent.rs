@@ -39,12 +39,14 @@
 //! could edit would give the sandbox code execution on the host, and
 //! `refuse_if_sandbox_writable` is called before one is read.
 
-use std::ffi::{CStr, OsString};
+use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 use sv2_common::{Obelus, WORKSPACE_ROOT};
+
+use crate::accounts;
 
 /// The schema this `sv2` reads.
 pub const SCHEMA: u32 = 1;
@@ -941,20 +943,11 @@ fn is_sandbox_principal(name: &str) -> bool {
 }
 
 fn user_name(uid: u32) -> Option<String> {
-    // SAFETY: getpwuid returns NULL or a pointer to static storage, which
-    // is copied before any other passwd call.
-    unsafe {
-        let pw = libc::getpwuid(uid);
-        (!pw.is_null()).then(|| CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned())
-    }
+    accounts::by_uid(uid).map(|a| a.name.to_string_lossy().into_owned())
 }
 
 fn group_name(gid: u32) -> Option<String> {
-    // SAFETY: as user_name, for the group database.
-    unsafe {
-        let gr = libc::getgrgid(gid);
-        (!gr.is_null()).then(|| CStr::from_ptr((*gr).gr_name).to_string_lossy().into_owned())
-    }
+    accounts::group_name(gid).map(|n| n.to_string_lossy().into_owned())
 }
 
 /// The rights in an ACL entry that let their holder change a directory's

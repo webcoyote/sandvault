@@ -49,13 +49,15 @@
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr, OsString};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Instant;
 
 use sv2_common::{account_name, valid_host_user, valid_profile, WORKSPACE_ROOT};
 
+use crate::accounts;
 use crate::report::{escaped, grouped, walking, Item, Look, Mark, Progress, Report, Stream, Text};
 
 /// Directories nested deeper than this below PATH are reported, not entered:
@@ -119,20 +121,10 @@ extern "C" {
 /// The ACL of the file or directory at `path`, as text, without following a
 /// link at the last component; `None` when it has none.
 pub fn acl_text_of(path: &Path) -> io::Result<Option<String>> {
-    let c = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))?;
-    // SAFETY: `c` is a valid C string for the call.
-    let fd = unsafe {
-        libc::open(
-            c.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: fd is a fresh descriptor owned by nobody else.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let fd = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
     match Acl::of_fd(fd.as_raw_fd())? {
         None => Ok(None),
         Some(acl) => acl.text().map(Some).map_err(io::Error::other),
@@ -180,16 +172,17 @@ impl Acl {
     }
 
     fn text(&self) -> Result<String, String> {
-        // SAFETY: self.0 is a live ACL. The returned string is copied and
-        // then freed with acl_free, as the API requires.
+        // SAFETY: self.0 is a live ACL.
+        let p = unsafe { acl_to_text(self.0, std::ptr::null_mut()) };
+        if p.is_null() {
+            return Err(format!(
+                "cannot read an ACL: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: acl_to_text returned a NUL-terminated string. It is copied
+        // and then freed, once, with acl_free, as the API requires.
         unsafe {
-            let p = acl_to_text(self.0, std::ptr::null_mut());
-            if p.is_null() {
-                return Err(format!(
-                    "cannot read an ACL: {}",
-                    io::Error::last_os_error()
-                ));
-            }
             let s = CStr::from_ptr(p).to_string_lossy().into_owned();
             acl_free(p.cast());
             Ok(s)
@@ -202,21 +195,20 @@ impl Acl {
     /// every ACL it prints.
     fn bytes(&self) -> Result<Vec<u8>, String> {
         let failed = || format!("cannot read an ACL: {}", io::Error::last_os_error());
+        // SAFETY: self.0 is a live ACL.
+        let size = unsafe { acl_size(self.0) };
+        if size < 0 {
+            return Err(failed());
+        }
+        let mut buf = vec![0u8; size as usize];
         // SAFETY: self.0 is a live ACL, and the buffer is as large as
         // acl_size says the copy needs.
-        unsafe {
-            let size = acl_size(self.0);
-            if size < 0 {
-                return Err(failed());
-            }
-            let mut buf = vec![0u8; size as usize];
-            let n = acl_copy_ext_native(buf.as_mut_ptr().cast(), self.0, size);
-            if n < 0 {
-                return Err(failed());
-            }
-            buf.truncate(n as usize);
-            Ok(buf)
+        let n = unsafe { acl_copy_ext_native(buf.as_mut_ptr().cast(), self.0, size) };
+        if n < 0 {
+            return Err(failed());
         }
+        buf.truncate(n as usize);
+        Ok(buf)
     }
 
     fn set_on(&self, fd: RawFd) -> io::Result<()> {
@@ -495,35 +487,62 @@ fn open_dir_path(path: &str) -> io::Result<OwnedFd> {
 
 /// The names in an open directory, without `.` and `..`.
 pub(crate) fn list(dir: RawFd) -> io::Result<Vec<CString>> {
-    // SAFETY: fdopendir takes ownership of the duplicate, which closedir
-    // releases. Each d_name is a NUL-terminated string valid until the next
-    // readdir, and is copied before that.
-    unsafe {
-        let dup = libc::fcntl(dir, libc::F_DUPFD_CLOEXEC, 0);
-        if dup < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let d = libc::fdopendir(dup);
-        if d.is_null() {
+    // SAFETY: plain system call on a descriptor the caller holds open.
+    let dup = unsafe { libc::fcntl(dir, libc::F_DUPFD_CLOEXEC, 0) };
+    if dup < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: on success fdopendir takes ownership of the duplicate, which
+    // closedir releases below; on failure it is still ours to close.
+    let d = unsafe { libc::fdopendir(dup) };
+    if d.is_null() {
+        let e = io::Error::last_os_error();
+        // SAFETY: as above: fdopendir did not take it.
+        unsafe { libc::close(dup) };
+        return Err(e);
+    }
+    // The duplicate shares its offset with `dir`.
+    // SAFETY: `d` is an open stream.
+    unsafe { libc::rewinddir(d) };
+    // SAFETY: `d` is an open stream.
+    let names = unsafe { read_names(d) };
+    // SAFETY: `d` is open, and closed only here.
+    unsafe { libc::closedir(d) };
+    names
+}
+
+/// The names the directory stream `d` gives, without `.` and `..`, to its
+/// end. A read that fails partway is an error, not a shorter list: a caller
+/// that took it for the whole directory would report as done what it never
+/// saw.
+///
+/// # Safety
+/// `d` must be an open directory stream.
+unsafe fn read_names(d: *mut libc::DIR) -> io::Result<Vec<CString>> {
+    let mut names = Vec::new();
+    loop {
+        // readdir gives NULL both at the end and on an error; only errno
+        // tells them apart.
+        // SAFETY: __error points to this thread's errno.
+        unsafe { *libc::__error() = 0 };
+        // SAFETY: `d` is an open stream, as this function's contract.
+        let ent = unsafe { libc::readdir(d) };
+        if ent.is_null() {
             let e = io::Error::last_os_error();
-            libc::close(dup);
-            return Err(e);
+            return match e.raw_os_error() {
+                None | Some(0) => Ok(names),
+                Some(_) => Err(io::Error::new(
+                    e.kind(),
+                    format!("reading it stopped after {} entries: {e}", names.len()),
+                )),
+            };
         }
-        // The duplicate shares its offset with `dir`.
-        libc::rewinddir(d);
-        let mut names = Vec::new();
-        loop {
-            let ent = libc::readdir(d);
-            if ent.is_null() {
-                break;
-            }
-            let name = CStr::from_ptr((*ent).d_name.as_ptr());
-            if name.to_bytes() != b"." && name.to_bytes() != b".." {
-                names.push(name.to_owned());
-            }
+        // SAFETY: d_name is a NUL-terminated string valid until the next
+        // readdir, and is copied before that.
+        let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+        if name.to_bytes() != b"." && name.to_bytes() != b".." {
+            names.push(name.to_owned());
         }
-        libc::closedir(d);
-        Ok(names)
     }
 }
 
@@ -543,50 +562,6 @@ fn clear_set_id(fd: RawFd) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// The primary group of the account `uid`.
-pub(crate) fn primary_gid(uid: u32) -> Option<u32> {
-    // SAFETY: getpwuid returns NULL or a pointer to static storage, which
-    // is read before any other passwd call.
-    unsafe {
-        let pw = libc::getpwuid(uid);
-        (!pw.is_null()).then(|| (*pw).pw_gid)
-    }
-}
-
-/// The name of the account `uid`.
-pub(crate) fn account_of(uid: u32) -> Option<String> {
-    // SAFETY: getpwuid returns NULL or a pointer to static storage, which
-    // is copied before any other passwd call.
-    unsafe {
-        let pw = libc::getpwuid(uid);
-        if pw.is_null() {
-            None
-        } else {
-            Some(CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned())
-        }
-    }
-}
-
-fn account_exists(uid: u32) -> bool {
-    // SAFETY: getpwuid returns NULL or a pointer to static storage that is
-    // not read here.
-    unsafe { !libc::getpwuid(uid).is_null() }
-}
-
-pub(crate) fn uid_of(account: &str) -> Option<u32> {
-    let c = CString::new(account).ok()?;
-    // SAFETY: `c` is NUL-terminated; the result is read before any other
-    // passwd call.
-    unsafe {
-        let pw = libc::getpwnam(c.as_ptr());
-        if pw.is_null() {
-            None
-        } else {
-            Some((*pw).pw_uid)
-        }
-    }
 }
 
 impl Walk<'_> {
@@ -646,7 +621,7 @@ impl Walk<'_> {
         if owner != self.host_uid
             && Some(owner) != self.sandbox_uid
             && Some(owner) != self.adopt_uid
-            && account_exists(owner)
+            && accounts::by_uid(owner).is_some()
         {
             return self.skip_as(path, Skip::OtherAccount(owner));
         }
@@ -829,7 +804,7 @@ pub fn repair_in(
         .st_dev;
     let mut walk = Walk {
         host_uid,
-        host_gid: primary_gid(host_uid),
+        host_gid: accounts::by_uid(host_uid).map(|a| a.gid),
         sandbox_uid,
         adopt_uid,
         dev,
@@ -913,20 +888,13 @@ pub(crate) fn open_workspace(
 }
 
 pub(crate) fn current_user() -> Result<(u32, String), String> {
-    // SAFETY: getuid cannot fail. getpwuid returns NULL or a pointer to
-    // static storage, which is copied before any other passwd call.
-    unsafe {
-        let uid = libc::getuid();
-        let pw = libc::getpwuid(uid);
-        if pw.is_null() {
-            return Err(format!("no account for UID {uid}"));
-        }
-        let name = OsString::from_vec(CStr::from_ptr((*pw).pw_name).to_bytes().to_vec());
-        let name = name
-            .into_string()
-            .map_err(|_| "your user name is not valid UTF-8".to_string())?;
-        Ok((uid, name))
-    }
+    let uid = accounts::uid();
+    let me = accounts::by_uid(uid).ok_or_else(|| format!("no account for UID {uid}"))?;
+    let name = me
+        .name
+        .into_string()
+        .map_err(|_| "your user name is not valid UTF-8".to_string())?;
+    Ok((uid, name))
 }
 
 /// Have the sandbox account let the host user at what it owns in the
@@ -983,7 +951,7 @@ pub(crate) fn repair_with_hand_back(
         profile,
         adopt,
     } = host;
-    let sandbox_uid = uid_of(&account_name(host_user, profile));
+    let sandbox_uid = accounts::by_name(&account_name(host_user, profile)).map(|a| a.uid);
     let owners = Owners {
         host: host_uid,
         sandbox: sandbox_uid,
@@ -1016,7 +984,7 @@ pub fn run(arg: &OsStr) -> Result<bool, String> {
     let target = resolve(arg, cwd.as_deref(), &host_user)?;
     let ws = open_workspace(&host_user, host_uid, &target.profile)?;
     let ws_path = PathBuf::from(format!("{WORKSPACE_ROOT}/{host_user}/{}", target.profile));
-    let sandbox_uid = uid_of(&account_name(&host_user, &target.profile));
+    let sandbox_uid = accounts::by_name(&account_name(&host_user, &target.profile)).map(|a| a.uid);
     if sandbox_uid.is_none() {
         return Err(format!(
             "profile '{0}' has no sandbox account; create it with: sv2 profile add {0}",
@@ -1252,7 +1220,9 @@ pub(crate) fn attention_for_skipped(report: &mut Report, stats: &Stats, root: &P
                 item
             }
             Skip::OtherAccount(uid) => {
-                let account = account_of(*uid).unwrap_or_else(|| format!("UID {uid}"));
+                let account = accounts::by_uid(*uid)
+                    .map(|a| a.name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("UID {uid}"));
                 rest(examples(Item::new(
                     many("entry belongs", "entries belong").plain(format!(
                         " to {account}, not to you or the sandbox, so sv2 left {them} alone."
@@ -1793,6 +1763,7 @@ mod tests {
         let s = Scratch::new("fifo");
         let fifo = s.root.join("fifo");
         let c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` is a C string that outlives the call.
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let stats = s.repair(&[]).unwrap();
         assert_eq!(stats.skipped.len(), 1);
@@ -1835,7 +1806,7 @@ mod tests {
 
     /// A group of the current user's other than its primary one, if any.
     fn another_group() -> Option<u32> {
-        let primary = primary_gid(unsafe { libc::getuid() })?;
+        let primary = accounts::by_uid(accounts::uid())?.gid;
         let mut groups = [0 as libc::gid_t; 64];
         // SAFETY: getgroups writes at most the given number of IDs.
         let n = unsafe { libc::getgroups(groups.len() as i32, groups.as_mut_ptr()) };
@@ -1846,13 +1817,44 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_that_cannot_be_read_to_the_end_is_an_error() {
+        let s = Scratch::new("readdir");
+        let dir = s.dir.join("r");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("f"), "x").unwrap();
+        let c = CString::new(dir.as_os_str().as_bytes()).unwrap();
+        let null = std::fs::File::open("/dev/null").unwrap();
+        // SAFETY: `c` is NUL-terminated. The stream's descriptor is replaced
+        // by one that is not a directory, so its first read fails, and
+        // closedir closes that one, which the stream owns.
+        let names = unsafe {
+            let d = libc::opendir(c.as_ptr());
+            assert!(!d.is_null());
+            assert_eq!(libc::dup2(null.as_raw_fd(), libc::dirfd(d)), libc::dirfd(d));
+            let names = read_names(d);
+            libc::closedir(d);
+            names
+        };
+        let err = names.expect_err("a failed read is not the end of the directory");
+        assert!(
+            err.to_string()
+                .starts_with("reading it stopped after 0 entries: "),
+            "{err}"
+        );
+        // And a directory that reads to its end is listed whole.
+        let fd = open_dir_path(dir.to_str().unwrap()).unwrap();
+        let names = list(fd.as_raw_fd()).unwrap();
+        assert_eq!(names, vec![CString::new("f").unwrap()]);
+    }
+
+    #[test]
     fn every_entry_gets_the_host_users_primary_group() {
         use std::os::unix::fs::PermissionsExt;
         let Some(other) = another_group() else {
             eprintln!("skipped: the user is in no group but its primary one");
             return;
         };
-        let primary = primary_gid(unsafe { libc::getuid() }).unwrap();
+        let primary = accounts::by_uid(accounts::uid()).unwrap().gid;
         let s = Scratch::new("group");
         std::fs::create_dir(s.dir.join("d")).unwrap();
         std::fs::write(s.dir.join("d/f"), "x").unwrap();

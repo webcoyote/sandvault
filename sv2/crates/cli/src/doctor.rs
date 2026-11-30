@@ -104,11 +104,7 @@ pub fn check_profile_states(profiles: &[ProfileLine], report: &mut Report) {
 }
 
 fn account_exists(account: &str) -> bool {
-    let Ok(c) = std::ffi::CString::new(account) else {
-        return false;
-    };
-    // SAFETY: `c` is NUL-terminated; only the null-ness of the result is read.
-    unsafe { !libc::getpwnam(c.as_ptr()).is_null() }
+    crate::accounts::by_name(account).is_some()
 }
 
 // ---------------------------------------------------------------------------

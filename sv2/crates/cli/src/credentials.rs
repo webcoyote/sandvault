@@ -465,7 +465,12 @@ fn read_masked(prompt: &str) -> std::io::Result<String> {
         t.c_lflag &= !(libc::ECHO | libc::ICANON | libc::ISIG | libc::IEXTEN);
         t.c_cc[libc::VMIN] = 1;
         t.c_cc[libc::VTIME] = 0;
-        libc::tcsetattr(fd, libc::TCSANOW, &t);
+        // Unchecked, a failure here would echo the token as it is typed.
+        if libc::tcsetattr(fd, libc::TCSANOW, &t) != 0 {
+            let e = std::io::Error::last_os_error();
+            libc::tcsetattr(fd, libc::TCSANOW, &saved);
+            return Err(e);
+        }
         saved
     };
     let mut line = Vec::new();

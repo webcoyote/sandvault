@@ -107,11 +107,18 @@ unsafe fn copy_passwd(p: *const libc::passwd) -> Option<Passwd> {
     if p.is_null() {
         return None;
     }
-    let name = CStr::from_ptr((*p).pw_name).to_str().ok()?.to_owned();
+    // SAFETY: as this function's contract: `p` points to a live entry, whose
+    // name is a NUL-terminated string.
+    let p = unsafe { &*p };
+    // SAFETY: as above.
+    let name = unsafe { CStr::from_ptr(p.pw_name) }
+        .to_str()
+        .ok()?
+        .to_owned();
     Some(Passwd {
         name,
-        uid: (*p).pw_uid,
-        gid: (*p).pw_gid,
+        uid: p.pw_uid,
+        gid: p.pw_gid,
     })
 }
 
@@ -233,8 +240,9 @@ pub struct Stat {
 }
 
 pub fn fstat(fd: &OwnedFd) -> Res<Stat> {
-    // SAFETY: `st` is a valid out-pointer; fstat fills it on success.
+    // SAFETY: an all-zero stat is a valid value of the type.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid out-pointer; fstat fills it on success.
     if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
         return Err(os_err("fstat"));
     }
@@ -251,14 +259,12 @@ const DIR_FLAGS: libc::c_int =
 /// Open a directory by absolute path without following a link at the last
 /// component. Use only where every parent is root-owned.
 pub fn open_dir(path: &str) -> Res<OwnedFd> {
-    let c = cstring(path)?;
-    // SAFETY: `c` is a valid C string for the duration of the call.
-    let fd = unsafe { libc::open(c.as_ptr(), DIR_FLAGS) };
-    if fd < 0 {
-        return Err(os_err(&format!("open {path}")));
-    }
-    // SAFETY: fd is a fresh descriptor owned by nobody else.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(DIR_FLAGS)
+        .open(path)
+        .map(OwnedFd::from)
+        .map_err(|e| format!("open {path}: {e}"))
 }
 
 /// Open `name` inside `parent` as a directory, without following a link.
@@ -325,11 +331,7 @@ pub fn rmdir_at(parent: &OwnedFd, name: &str) -> Res<bool> {
 }
 
 pub fn fchown(fd: &OwnedFd, uid: u32, gid: u32) -> Res<()> {
-    // SAFETY: plain system call on an owned descriptor.
-    if unsafe { libc::fchown(fd.as_raw_fd(), uid, gid) } != 0 {
-        return Err(os_err("fchown"));
-    }
-    Ok(())
+    std::os::unix::fs::fchown(fd, Some(uid), Some(gid)).map_err(|e| format!("fchown: {e}"))
 }
 
 pub fn fchmod(fd: &OwnedFd, mode: u32) -> Res<()> {
@@ -576,16 +578,63 @@ impl Drop for Lock {
     }
 }
 
-/// Close every descriptor above stderr.
+/// Close every descriptor above stderr. They are the ones the kernel lists
+/// as open, so none is missed however high its number; trying every number
+/// up to the limit would take half a million system calls where the limit is
+/// `kern.maxfilesperproc`. Should the list be unavailable, every number up
+/// to the limit is tried after all.
 pub fn close_inherited_fds() {
-    // SAFETY: closing descriptors the process does not use; errors (EBADF for
-    // unused numbers) are expected and ignored.
-    unsafe {
-        let max = libc::getdtablesize().clamp(256, 65_536);
-        for fd in 3..max {
-            libc::close(fd as RawFd);
-        }
+    let fds: Vec<RawFd> = match open_fds() {
+        Some(fds) => fds,
+        // SAFETY: getdtablesize has no failure mode and touches no memory.
+        None => (0..unsafe { libc::getdtablesize() }.max(256)).collect(),
+    };
+    for fd in fds.into_iter().filter(|fd| *fd > 2) {
+        // SAFETY: the process uses none of these descriptors again before it
+        // execs; EBADF, for a number not open, is expected and ignored.
+        unsafe { libc::close(fd) };
     }
+}
+
+/// The descriptors this process has open, as the kernel lists them.
+fn open_fds() -> Option<Vec<RawFd>> {
+    let entry = libc::PROC_PIDLISTFD_SIZE;
+    // SAFETY: getpid has no failure mode. A null buffer asks proc_pidinfo
+    // only for the size the list takes.
+    let (pid, size) = unsafe {
+        let pid = libc::getpid();
+        (
+            pid,
+            libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0),
+        )
+    };
+    if size <= 0 {
+        return None;
+    }
+    // Room for a few more than now; the helper is single-threaded, so no
+    // descriptor is opened in between.
+    let empty = libc::proc_fdinfo {
+        proc_fd: -1,
+        proc_fdtype: 0,
+    };
+    let mut list = vec![empty; (size / entry) as usize + 16];
+    let room = libc::c_int::try_from(list.len()).ok()?.checked_mul(entry)?;
+    // SAFETY: `list` is valid for `room` bytes of proc_fdinfo entries.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDLISTFDS,
+            0,
+            list.as_mut_ptr().cast(),
+            room,
+        )
+    };
+    // A full buffer may have been cut short.
+    if got <= 0 || got >= room {
+        return None;
+    }
+    list.truncate((got / entry) as usize);
+    Some(list.into_iter().map(|e| e.proc_fd).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -602,18 +651,23 @@ unsafe fn drop_privileges(uid: u32, gid: u32, account: Option<&CStr>) -> bool {
     if uid == 0 || gid == 0 {
         return false;
     }
-    let groups_ok = match account {
-        Some(name) => libc::initgroups(name.as_ptr(), gid as libc::c_int) == 0,
-        None => libc::setgroups(0, std::ptr::null()) == 0,
-    };
-    if !groups_ok || libc::setgid(gid) != 0 || libc::setuid(uid) != 0 {
-        return false;
+    // SAFETY: as this function's contract: no other thread can be running
+    // with the old credentials while they change. `name` is NUL-terminated,
+    // and setgroups is given no groups to read.
+    unsafe {
+        let groups_ok = match account {
+            Some(name) => libc::initgroups(name.as_ptr(), gid as libc::c_int) == 0,
+            None => libc::setgroups(0, std::ptr::null()) == 0,
+        };
+        if !groups_ok || libc::setgid(gid) != 0 || libc::setuid(uid) != 0 {
+            return false;
+        }
+        libc::getuid() == uid
+            && libc::geteuid() == uid
+            && libc::getgid() == gid
+            && libc::getegid() == gid
+            && libc::setuid(0) != 0
     }
-    libc::getuid() == uid
-        && libc::geteuid() == uid
-        && libc::getgid() == gid
-        && libc::getegid() == gid
-        && libc::setuid(0) != 0
 }
 
 /// Become the sandbox account in this process. There is no way back.
@@ -853,5 +907,24 @@ mod tests {
         say("sv2-test-line".to_string());
         let queued = SAID.lock().unwrap().clone();
         assert!(queued.contains(&"sv2-test-line".to_string()));
+    }
+
+    #[test]
+    fn the_kernel_lists_every_open_descriptor_however_high() {
+        let file = File::open("/dev/null").unwrap();
+        // Higher than the range the descriptors were once closed up to.
+        let high = 70_000;
+        // SAFETY: plain system call on an open descriptor; `high` is closed
+        // below.
+        if unsafe { libc::dup2(file.as_raw_fd(), high) } != high {
+            eprintln!("skipped: the descriptor limit is below {high}");
+            return;
+        }
+        let fds = open_fds().expect("the kernel lists the descriptors");
+        // SAFETY: `high` was opened above and is not used again.
+        unsafe { libc::close(high) };
+        assert!(fds.contains(&file.as_raw_fd()));
+        assert!(fds.contains(&high));
+        assert!(fds.contains(&2));
     }
 }

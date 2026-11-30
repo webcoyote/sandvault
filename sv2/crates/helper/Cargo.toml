@@ -8,3 +8,6 @@ publish.workspace = true
 [dependencies]
 sv2-common = { path = "../common" }
 libc = { workspace = true }
+
+[lints]
+workspace = true

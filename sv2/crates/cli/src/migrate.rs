@@ -48,7 +48,7 @@
 
 use std::ffi::{CString, OsStr, OsString};
 use std::io::Read;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -57,10 +57,10 @@ use std::time::Instant;
 
 use sv2_common::{valid_host_user, valid_profile, workspace_path, Obelus, WORKSPACE_ROOT};
 
-use crate::repair;
 use crate::report::{
     self, count, grouped, some_of, Item, Look, Mark, Report, Stream, Text, LAST_LINES,
 };
+use crate::{accounts, repair};
 
 /// Where sandvault 1 keeps its workspaces.
 const V1_ROOT: &str = "/Users/Shared";
@@ -489,8 +489,9 @@ fn github_repo(url: &str) -> Option<String> {
 /// Whether the volume of the open workspace can clone files: APFS can. On
 /// another, the session copies nothing, as `cp -c` would copy in full.
 fn clones(ws: &OwnedFd) -> bool {
-    // SAFETY: `st` is written by fstatfs for an open descriptor.
+    // SAFETY: an all-zero statfs is a valid value of the type.
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is written by fstatfs for an open descriptor.
     if unsafe { libc::fstatfs(ws.as_raw_fd(), &mut st) } != 0 {
         return false;
     }
@@ -855,14 +856,14 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     // sandvault 1's sandbox account: what it still owns is taken over by
     // the repair, as the sv2 sandbox's is. Never root, never the host user.
     let v1_uid = v1
-        .and_then(|v1| repair::uid_of(&v1_account(user, v1)))
+        .and_then(|v1| accounts::by_name(&v1_account(user, v1)).map(|a| a.uid))
         .filter(|u| *u != 0 && *u != uid);
 
     let mut stopped = None;
     match v1 {
         Some(v1) => {
             let account = v1_account(user, v1);
-            if let Some(v1_uid) = repair::uid_of(&account) {
+            if let Some(v1_uid) = accounts::by_name(&account).map(|a| a.uid) {
                 if has_processes(v1_uid).map_err(|e| report.fail(&e))? {
                     if req.dry_run {
                         report.attention(Item::new(format!(
@@ -1196,7 +1197,8 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
                 if fixed.cloned > 0 {
                     let owners = repair::Owners {
                         host: uid,
-                        sandbox: repair::uid_of(&sv2_common::account_name(user, profile)),
+                        sandbox: accounts::by_name(&sv2_common::account_name(user, profile))
+                            .map(|a| a.uid),
                         adopt: v1_uid,
                     };
                     repair_cloned(report, ws, &ws_path, owners, &mut stats);
@@ -1866,8 +1868,7 @@ mod overlay {
         if st.st_size as u64 > MAX_SIZE {
             return out.skipped.push((path, Left::TooBig));
         }
-        // SAFETY: the descriptor is ours, and the File takes it over.
-        let mut f = unsafe { std::fs::File::from_raw_fd(fd_into_raw(fd)) };
+        let mut f = std::fs::File::from(fd);
         let mut data = Vec::new();
         if let Err(e) = (&mut f).take(MAX_SIZE + 1).read_to_end(&mut data) {
             return out.failed.push((path, e.to_string()));
@@ -1903,10 +1904,6 @@ mod overlay {
             }
             Err(_) => out.new.push(path),
         }
-    }
-
-    fn fd_into_raw(fd: OwnedFd) -> RawFd {
-        std::os::fd::IntoRawFd::into_raw_fd(fd)
     }
 
     /// The copy (with `copy`) or the comparison of `user/` in the open
@@ -2022,8 +2019,7 @@ mod tests {
     }
 
     fn me() -> u32 {
-        // SAFETY: getuid cannot fail.
-        unsafe { libc::getuid() }
+        crate::accounts::uid()
     }
 
     #[test]

@@ -3,6 +3,8 @@
 //! This crate has no dependencies and does no I/O: everything in it also runs
 //! as root inside the helper.
 
+#![forbid(unsafe_code)]
+
 /// The application version: what `sv2 --version` prints and a release is
 /// named by. It does not decide whether an installed machine is up to date;
 /// the artifact versions below do.
@@ -30,7 +32,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The helper itself: bump on any change to its code that an installed
 /// machine must get (a fix, a new check, a new verb or argument). Nothing
 /// can detect a forgotten bump here.
-pub const HELPER_VERSION: u32 = 13;
+pub const HELPER_VERSION: u32 = 14;
 /// `/etc/sudoers.d/sandvault2`.
 pub const SUDOERS_VERSION: u32 = 2;
 /// The sshd drop-in that refuses sandbox accounts.
@@ -786,7 +788,7 @@ mod tests {
     #[test]
     fn install_version_is_one_plain_word() {
         let v = install_version();
-        assert_eq!(v, "helper=13,sudoers=2,sshd=1,profile=17");
+        assert_eq!(v, "helper=14,sudoers=2,sshd=1,profile=17");
         assert!(v
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'=' || b == b','));
