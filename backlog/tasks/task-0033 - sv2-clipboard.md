@@ -1,0 +1,30 @@
+---
+id: TASK-0033
+title: 'sv2: clipboard'
+status: In Progress
+assignee:
+  - '@claude'
+created_date: '2026-12-01T17:02:08Z'
+updated_date: '2026-12-01T17:02:26Z'
+labels:
+  - sv2
+dependencies: []
+references:
+  - https://github.com/webcoyote/sandvault/issues/413
+documentation:
+  - docs/SANDVAULT2-CLIPBOARD.md
+priority: medium
+type: feature
+ordinal: 47000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+In a session, `pbcopy` and `pbpaste` exit 1 (#413): the profile denies the pasteboard service, and a sandbox account has no pasteboard server of its own. Agent TUIs that copy through `pbcopy` (Claude Code copy-on-select, `/copy`) fail. A shared pasteboard is not the fix: reading it hands the agent whatever was last copied, writing it lets the sandbox plant a command the user pastes into a host terminal. Decided 2026-12-01 with the user: copy and paste within the sandbox always; transfers between the sandbox and the host clipboard only when the user starts them on the host; no always-on bridge on the host; OSC 52 written up as the route the sandbox already has.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Subtasks .01-.03 are Done
+<!-- AC:END -->

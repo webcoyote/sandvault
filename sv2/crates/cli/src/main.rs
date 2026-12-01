@@ -9,6 +9,7 @@
 mod accounts;
 mod agent;
 mod args;
+mod clipboard;
 mod credentials;
 mod doctor;
 mod home;
@@ -46,6 +47,7 @@ Usage:
 
   sv2 deploy-key OWNER/REPO [--write]   make a GitHub deploy key in a sandbox
   sv2 gh-token [login|status|logout]    give a sandbox's gh a read-only token
+  sv2 clipboard copy|paste              move text between a sandbox and you
 
   sv2 install                           install sv2 (sudo)
   sv2 uninstall [--all-profiles]        remove sv2 (sudo)
@@ -329,15 +331,17 @@ fn ensure_profile(profile: &str) -> Result<ProfileLine, ExitCode> {
 /// A command for one session in `p`: the launcher, asked to run `args` as a
 /// command, starting in the workspace.
 fn session_command(p: &ProfileLine, args: &[OsString]) -> Command {
+    launcher_command(p, &shell::Kind::Shell, args)
+}
+
+/// A command for one session in `p`: the launcher, asked for `kind`.
+fn launcher_command(p: &ProfileLine, kind: &shell::Kind, args: &[OsString]) -> Command {
     let home = std::env::var_os("HOME");
     let env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
     let mut cmd = call_command("launch");
-    cmd.arg(&p.name).arg("--").args(shell::argv(
-        &env,
-        OsStr::new(&p.workspace),
-        &shell::Kind::Shell,
-        args,
-    ));
+    cmd.arg(&p.name)
+        .arg("--")
+        .args(shell::argv(&env, OsStr::new(&p.workspace), kind, args));
     cmd
 }
 
@@ -868,6 +872,14 @@ fn main() -> ExitCode {
             let session = session_command(&p, &credentials::deploy_key_args(&repo));
             credentials::deploy_key(&p, session, &repo, write)
         }
+        Cmd::Clipboard { profile, verb } => {
+            let p = match ensure_profile(&profile) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let kind = shell::Kind::Clipboard(verb.guest_name());
+            clipboard::run(&p, launcher_command(&p, &kind, &[]), verb)
+        }
         Cmd::GhToken {
             profile,
             verb,
@@ -1042,7 +1054,7 @@ mod tests {
             assert!(line.len() <= 80, "wider than 80 columns: {line}");
         }
         let commands: Vec<&str> = text.lines().filter(|l| l.starts_with("  sv2 ")).collect();
-        assert_eq!(commands.len(), 12, "{commands:#?}");
+        assert_eq!(commands.len(), 13, "{commands:#?}");
         // Every command is there, once.
         for name in args::SUBCOMMANDS.iter().filter(|n| **n != "help") {
             let mentions = commands
@@ -1052,7 +1064,7 @@ mod tests {
             assert_eq!(mentions, 1, "{name}");
         }
         assert!(
-            text.lines().count() <= 26,
+            text.lines().count() <= 27,
             "the help has grown: {} lines",
             text.lines().count()
         );

@@ -30,8 +30,8 @@ const MADE: &str = ";; sv2-made: ";
 const SLOT: &str = ";; sv2-slot: folders";
 const ASK: &str = "; sv2-ask: ";
 
-// Clipboard: commented out until sv2 has a clipboard bridge; to be used
-// later (TASK-0005.05).
+// Clipboard: commented out; no policy can apply it, as a session can set
+// the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
 // /// Whether, and how, the sandbox shares a clipboard with the host user.
 // /// Asked and recorded; nothing applies it yet: sv2 has no clipboard bridge.
 // #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,8 +67,8 @@ pub struct Answers {
     pub read: Vec<String>,
     /// And read and write.
     pub write: Vec<String>,
-    // Clipboard: commented out until sv2 has a clipboard bridge; to be used
-    // later (TASK-0005.05).
+    // Clipboard: commented out; no policy can apply it, as a session can set
+    // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
     // pub clipboard: Clipboard,
 }
 
@@ -82,8 +82,8 @@ impl Default for Answers {
                 .collect(),
             read: Vec::new(),
             write: Vec::new(),
-            // Clipboard: commented out until sv2 has a clipboard bridge; to be used
-            // later (TASK-0005.05).
+            // Clipboard: commented out; no policy can apply it, as a session can set
+            // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
             // clipboard: Clipboard::None,
         }
     }
@@ -187,8 +187,8 @@ pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<Strin
             "{DEFAULT_POLICY} has {slots} places for folders, not one"
         ));
     }
-    // Clipboard: commented out until sv2 has a clipboard bridge; to be used
-    // later (TASK-0005.05).
+    // Clipboard: commented out; no policy can apply it, as a session can set
+    // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
     // body.push_str(&format!(
     // ";;\n;; Clipboard: {}. Recorded only: sv2 has no clipboard bridge yet, so\n;; the sandbox has no clipboard whatever the answer.\n",
     // answers.clipboard.word()
@@ -208,8 +208,8 @@ pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<Strin
             if *yes { "yes" } else { "no" }
         ));
     }
-    // Clipboard: commented out until sv2 has a clipboard bridge; to be used
-    // later (TASK-0005.05).
+    // Clipboard: commented out; no policy can apply it, as a session can set
+    // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
     // head.push_str(&format!("{ANSWER}clipboard {}\n", answers.clipboard.word()));
     for p in &answers.read {
         head.push_str(&format!("{ANSWER}read {p}\n"));
@@ -274,8 +274,8 @@ pub fn read_back(text: &str) -> Result<Made, String> {
         match (key, value) {
             ("read", p) => answers.read.push(folder(p, None)?),
             ("write", p) => answers.write.push(folder(p, None)?),
-            // Clipboard: commented out until sv2 has a clipboard bridge; to be used
-            // later (TASK-0005.05).
+            // Clipboard: commented out; no policy can apply it, as a session can set
+            // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
             // ("clipboard", w) => {
             // answers.clipboard = Clipboard::from_word(w).ok_or_else(|| {
             // format!("clipboard {w}: the answer is none, to-host or both-ways")
@@ -303,13 +303,13 @@ pub fn read_back(text: &str) -> Result<Made, String> {
 // Clipboard, for later: Select, which only the clipboard's question uses.
 use demand::{Confirm, DemandOption, Input, MultiSelect, Navigation, Theme, Wizard};
 
-// Clipboard: commented out until sv2 has a clipboard bridge; to be used
-// later (TASK-0005.05).
+// Clipboard: commented out; no policy can apply it, as a session can set
+// the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
 // const SECTIONS: &[&str] = &["Use", "Read", "Write", "Clipboard", "Review"];
 const SECTIONS: &[&str] = &["Use", "Read", "Write", "Review"];
 
-// Clipboard: commented out until sv2 has a clipboard bridge; to be used
-// later (TASK-0005.05).
+// Clipboard: commented out; no policy can apply it, as a session can set
+// the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
 // /// The labels and descriptions of the clipboard's choices.
 // const CLIPBOARD: &[(Clipboard, &str, &str)] = &[
 // (
@@ -398,8 +398,8 @@ pub fn summary(a: &Answers) -> String {
                 .join(", ")
         }
     };
-    // Clipboard: commented out until sv2 has a clipboard bridge; to be used
-    // later (TASK-0005.05).
+    // Clipboard: commented out; no policy can apply it, as a session can set
+    // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
     // let clipboard = CLIPBOARD
     // .iter()
     // .find(|(c, _, _)| *c == a.clipboard)
@@ -571,8 +571,8 @@ pub fn ask(name: &str, now: &Answers, home: Option<&Path>) -> Result<Answers, St
             a.write = ask_folders("read and write", &a.write, home, theme)?;
             Ok(Navigation::Next)
         })
-        // Clipboard: commented out until sv2 has a clipboard bridge; to be used
-        // later (TASK-0005.05).
+        // Clipboard: commented out; no policy can apply it, as a session can set
+        // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
         // .section(SECTIONS[3], |a: &mut Answers, theme| {
         // breadcrumb(name, 3);
         // let mut s = Select::new("Clipboard")

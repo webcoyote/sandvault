@@ -36,6 +36,16 @@ pub const FORWARDED: &[&str] = &[
 /// The guest launcher. See the file for what it does and what it is given.
 pub const LAUNCHER: &str = include_str!("../../../guest/launch.sh");
 
+/// The sandbox's own pbcopy and pbpaste. Every session is given its text, in
+/// `SV2_CLIPBOARD_SHIM`, and the launcher writes it onto `PATH`; see both
+/// files.
+pub const CLIPBOARD_SHIM: &str = include_str!("../../../guest/pbcopy.sh");
+
+/// `SV2_CLIPBOARD_SHIM=...`, for `/usr/bin/env`.
+fn shim_env() -> OsString {
+    OsString::from(format!("SV2_CLIPBOARD_SHIM={CLIPBOARD_SHIM}"))
+}
+
 /// What the launcher is asked to do. See the launcher for each.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind<'a> {
@@ -55,6 +65,9 @@ pub enum Kind<'a> {
     /// Unpack the archive on standard input into the sandbox home or the
     /// workspace.
     Unpack(crate::home::Target),
+    /// The clipboard stand-in, run as `pbcopy` or `pbpaste`, with no login
+    /// shell.
+    Clipboard(&'static str),
 }
 
 impl Kind<'_> {
@@ -68,6 +81,7 @@ impl Kind<'_> {
         match self {
             Kind::Shell => vec!["shell".into()],
             Kind::Unpack(target) => vec!["unpack".into(), target.word().into()],
+            Kind::Clipboard(name) => vec!["clipboard".into(), (*name).into()],
             Kind::Agent {
                 name,
                 native,
@@ -208,6 +222,7 @@ pub fn argv_with(
 ) -> Vec<OsString> {
     let mut v: Vec<OsString> = vec!["/usr/bin/env".into()];
     v.extend(env.iter().cloned());
+    v.push(shim_env());
     v.extend(["/bin/bash", "-c", LAUNCHER, "sv2-launch"].map(OsString::from));
     v.push(dir.to_owned());
     if let Some((browser, path)) = browser {
@@ -295,6 +310,7 @@ mod tests {
             os(&[
                 "/usr/bin/env",
                 "TERM=xterm",
+                &format!("SV2_CLIPBOARD_SHIM={CLIPBOARD_SHIM}"),
                 "/bin/bash",
                 "-c",
                 LAUNCHER,
@@ -316,7 +332,7 @@ mod tests {
             &os(&["tmux"]),
         );
         assert_eq!(
-            b[6..],
+            b[7..],
             os(&[
                 "/ws",
                 "browser",
@@ -331,6 +347,11 @@ mod tests {
         // It is a tripwire against growth nobody notices, not a bound of
         // the system's, which takes about a megabyte.
         assert!(LAUNCHER.len() < 24 * 1024, "the launcher has grown large");
+        // So does the text of pbcopy and pbpaste.
+        assert!(
+            CLIPBOARD_SHIM.len() < 4 * 1024,
+            "the clipboard shim has grown large"
+        );
     }
 
     /// A scratch home and starting directory for running the real launcher
@@ -530,7 +551,8 @@ mod tests {
         assert!(out.starts_with(&format!("mine {lead}")), "{out}");
         for brew in ["/opt/homebrew", "/usr/local"] {
             if Path::new(brew).join("bin/brew").exists() {
-                let want = format!("{lead}{brew}/bin:{brew}/sbin:");
+                let want =
+                    format!("{lead}{home}/.local/share/sandvault2/bin:{brew}/bin:{brew}/sbin:");
                 assert!(out.contains(&want), "{out}");
                 break;
             }
@@ -725,6 +747,108 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("could not write"), "{err}");
+    }
+
+    /// pbcopy and pbpaste are the sandbox's own: what one session copies,
+    /// another pastes, byte for byte, per pasteboard.
+    #[test]
+    fn pbcopy_and_pbpaste_keep_the_sandboxs_clipboard() {
+        let s = Scratch::new("clip");
+        let text = "a b\n$HOME `id`\nünï\n\n";
+        s.stdout(&["/bin/sh", "-c", "printf %s \"$1\" | pbcopy", "sh", text]);
+        assert_eq!(s.stdout(&["pbpaste"]), text);
+        assert_eq!(s.stdout(&["pbpaste", "-Prefer", "txt"]), text);
+        // Another pasteboard is another file.
+        assert_eq!(s.stdout(&["pbpaste", "-pboard", "find"]), "");
+        s.stdout(&["/bin/sh", "-c", "echo found | pbcopy -pboard find"]);
+        assert_eq!(s.stdout(&["pbpaste", "-pboard", "find"]), "found\n");
+        assert_eq!(s.stdout(&["pbpaste"]), text);
+        // Only the sandbox user may read it.
+        use std::os::unix::fs::PermissionsExt;
+        let board = s.home.join(".local/state/sandvault2/clipboard/general");
+        let mode = std::fs::metadata(&board).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+        // What it refuses.
+        for bad in [
+            &["pbcopy", "-pboard", "secret"][..],
+            &["pbcopy", "-Prefer", "txt"][..],
+            &["pbpaste", "-x"][..],
+            &["pbpaste", "-pboard"][..],
+        ] {
+            assert_eq!(s.run(bad).status.code(), Some(2), "{bad:?}");
+        }
+    }
+
+    /// The stand-ins are on PATH after the user's own directories, and put
+    /// back when a session changed them.
+    #[test]
+    fn pbcopy_is_the_shim_unless_the_user_has_one() {
+        let s = Scratch::new("shim");
+        let dir = s.home.join(".local/share/sandvault2/bin");
+        let which = |s: &Scratch| s.stdout(&["/bin/sh", "-c", "command -v pbcopy"]);
+        assert_eq!(which(&s).trim_end(), dir.join("pbcopy").to_str().unwrap());
+        assert_eq!(
+            std::fs::read_link(dir.join("pbpaste")).unwrap(),
+            Path::new("pbcopy")
+        );
+
+        std::fs::write(dir.join("pbcopy"), "#!/bin/sh\necho changed\n").unwrap();
+        std::fs::remove_file(dir.join("pbpaste")).unwrap();
+        s.stdout(&["/usr/bin/true"]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pbcopy")).unwrap(),
+            CLIPBOARD_SHIM
+        );
+        assert!(dir.join("pbpaste").symlink_metadata().is_ok());
+
+        use std::os::unix::fs::PermissionsExt;
+        let mine = s.home.join("bin/pbcopy");
+        std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        std::fs::write(&mine, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(which(&s).trim_end(), mine.to_str().unwrap());
+    }
+
+    /// What `sv2 clipboard` runs: the stand-in, given standard input or
+    /// read from standard output, with no login shell whose startup files
+    /// could print into it, and nothing else.
+    #[test]
+    fn the_clipboard_kind_runs_only_the_stand_in() {
+        use std::io::Write;
+        let s = Scratch::new("clipkind");
+        std::fs::write(
+            s.home.join(".zprofile"),
+            "echo from-zprofile\necho from-zprofile >&2\n",
+        )
+        .unwrap();
+        let clip = |name: &'static str, input: &[u8]| {
+            let v = argv(&[], s.dir.as_os_str(), &Kind::Clipboard(name), &[]);
+            let mut c = s
+                .command(&v)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            c.stdin.take().unwrap().write_all(input).unwrap();
+            c.wait_with_output().unwrap()
+        };
+        let text = "ünï\n$HOME\n\n";
+        let out = clip("pbcopy", text.as_bytes());
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"");
+        let out = clip("pbpaste", b"");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, text.as_bytes());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("zprofile"));
+        // A session pastes what sv2 put there, after what its login shell
+        // printed: the reason sv2 does not use one.
+        assert_eq!(s.stdout(&["pbpaste"]), format!("from-zprofile\n{text}"));
+
+        let out = clip("sh", b"");
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("expected pbcopy or pbpaste"), "{err}");
     }
 
     impl Scratch {
@@ -1248,7 +1372,7 @@ watchOS 30.1 (30.1 - 23S36) - com.apple.CoreSimulator.SimRuntime.watchOS-30-1";
             &os(&["x"]),
         );
         assert_eq!(
-            v[5..],
+            v[6..],
             os(&[
                 "/ws",
                 "browser",

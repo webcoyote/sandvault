@@ -17,6 +17,7 @@
 //! sv2 deploy-key [--profile NAME] OWNER/REPO [--write]
 //! sv2 gh-token [--profile NAME] [--owner NAME] [--days N] [--no-browser]
 //!              [login | status | logout]
+//! sv2 clipboard [--profile NAME] copy | paste
 //! ```
 //!
 //! Options come before NAME. Everything after NAME goes to the agent
@@ -32,6 +33,7 @@ use std::ffi::OsString;
 use sv2_common::{valid_profile, DEFAULT_PROFILE};
 
 use crate::agent::valid_agent_name;
+use crate::clipboard::Verb as ClipboardVerb;
 use crate::credentials::TokenVerb;
 use crate::shell::Browser;
 
@@ -47,6 +49,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "doctor",
     "deploy-key",
     "gh-token",
+    "clipboard",
     "agent",
     "help",
 ];
@@ -124,6 +127,11 @@ pub enum Cmd {
         owner: Option<String>,
         days: Option<String>,
         open_browser: bool,
+    },
+    /// Move text between a profile's sandbox clipboard and the host's.
+    Clipboard {
+        profile: String,
+        verb: ClipboardVerb,
     },
     /// Create the user's definition of an agent.
     AgentNew {
@@ -339,6 +347,17 @@ fn parse_deploy_key(rest: &[OsString]) -> Result<Cmd, String> {
     })
 }
 
+fn parse_clipboard(rest: &[OsString]) -> Result<Cmd, String> {
+    const USAGE: &str = "usage: sv2 clipboard [--profile NAME] copy | paste";
+    let (profile, words) = take_profile(rest)?;
+    let verb = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["copy"] => ClipboardVerb::Copy,
+        ["paste"] => ClipboardVerb::Paste,
+        _ => return Err(USAGE.to_string()),
+    };
+    Ok(Cmd::Clipboard { profile, verb })
+}
+
 fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, String> {
     const USAGE: &str = "usage: sv2 gh-token [--profile NAME] [--owner NAME] [--days N] [--no-browser] [login | status | logout]";
     let (profile, words) = take_profile(rest)?;
@@ -483,6 +502,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
         "doctor" => none(rest, "sv2 doctor").map(|()| Cmd::Doctor),
         "deploy-key" => parse_deploy_key(rest),
         "gh-token" => parse_gh_token(rest),
+        "clipboard" => parse_clipboard(rest),
         "agent" => {
             const USAGE: &str = "sv2 agent new NAME [--from AGENT]";
             let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
@@ -826,6 +846,37 @@ mod tests {
             &["gh-token", "--owner"][..],
             &["gh-token", "--days"][..],
             &["gh-token", "--token", "x"][..],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn clipboard() {
+        let clip = |profile: &str, verb| {
+            Ok(Cmd::Clipboard {
+                profile: profile.into(),
+                verb,
+            })
+        };
+        assert_eq!(
+            p(&["clipboard", "copy"]),
+            clip("default", ClipboardVerb::Copy)
+        );
+        assert_eq!(
+            p(&["clipboard", "paste", "-p", "work"]),
+            clip("work", ClipboardVerb::Paste)
+        );
+        assert_eq!(
+            p(&["clip", "--profile=work", "copy"]),
+            clip("work", ClipboardVerb::Copy)
+        );
+        for bad in [
+            &["clipboard"][..],
+            &["clipboard", "in"][..],
+            &["clipboard", "copy", "paste"][..],
+            &["clipboard", "copy", "--force"][..],
+            &["clipboard", "-p", "Bad", "copy"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }

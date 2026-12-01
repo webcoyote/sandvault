@@ -270,6 +270,27 @@ replaced, nothing deleted. The sandbox account does the copying, so the
 copies belong to it, and every sandbox of yours gets what is in it.
 `SV2_NO_SYNC` turns off both copies.
 
+## The clipboard
+
+`pbcopy` and `pbpaste` in a session use the sandbox's own clipboard, so an
+agent's copy works and stays in the sandbox. Your clipboard and the
+sandbox's meet only when you run one of these on the host:
+
+```bash
+sv2 clipboard copy     # the sandbox's clipboard onto yours
+sv2 clipboard paste    # yours into the sandbox's
+```
+
+`copy` refuses text with control characters (escape sequences) or
+bidirectional overrides, and says what it copied; read its first line
+before you paste into a terminal. `paste` refuses an item your password
+manager marked as concealed.
+
+A program in a session can also set your clipboard with the escape sequence
+OSC 52, if your terminal allows it; sv2 cannot stop that. Set your terminal
+to refuse or ask for OSC 52, and never to allow clipboard reads. See
+[docs/SANDVAULT2-CLIPBOARD.md](docs/SANDVAULT2-CLIPBOARD.md).
+
 ## Git and GitHub from a sandbox
 
 A sandbox has none of your credentials. Two commands give it some:
@@ -580,6 +601,6 @@ given that folder as a home folder. Empty the workspaces and run
 
 A narrower reading of files (`sv2/component/read-system`), and the
 built-in policies `sv2/strict` and `sv2/offline` that use it and leave out
-the network. Sharing the clipboard with a sandbox. The list, with what has
+the network. The list, with what has
 and has not been verified, is under "Remaining work" in
 [docs/SANDVAULT2.md](docs/SANDVAULT2.md).

@@ -962,7 +962,11 @@ COMPONENTS="$SV2_POLICY_ROOT/components"
 /bin/mkdir -p "$POLICIES" "$COMPONENTS"
 POLICY_DIR_IN_WS="$WS/sv2-policy-test"
 # write_there: what a session gets when it writes in that directory.
-write_there() { sb /bin/sh -c 'echo x > "$SV2_WORKSPACE/sv2-policy-test/f" 2>/dev/null && echo wrote || echo refused'; }
+# The answer is the check. Both sorts of stderr are expected here: the
+# shell's own (a redirection's error comes before any 2> after it, so it is
+# silenced around the whole command), and sv2's warning, while the policy
+# file differs, that it has changed.
+write_there() { sb /bin/sh -c '{ echo x > "$SV2_WORKSPACE/sv2-policy-test/f"; } 2>/dev/null && echo wrote || echo refused' 2>/dev/null; }
 sb /bin/mkdir -p "$POLICY_DIR_IN_WS"
 # One rule, on and off, in a real session: a deny on writing one directory
 # of the workspace, after everything default allows.
@@ -1415,6 +1419,63 @@ print "first=$first second=$second";
 '
 check "helper: printing into a full pipe does not hold the lock" "first=blocked second=ran" \
     "$(/usr/bin/perl -e "$FULL_PIPE" "$HELPER" "$VERSION" "$P" "$SV2")"
+
+###############################################################################
+# Clipboard
+###############################################################################
+section "clipboard"
+# pbcopy and pbpaste in a session are the sandbox's own (guest/pbcopy.sh):
+# one session copies, another pastes, and the host clipboard is not touched.
+# Read, never written: it is the user's. Nor compared with what it held
+# before: the user may copy something while the suite runs. Every text the
+# sandbox copies here has CLIP_MARK in it, and the host clipboard must never
+# have that.
+CLIP_MARK="sv2-clip-$P-$RANDOM"
+host_clip_clean() {
+    local now
+    now="$(/usr/bin/pbpaste 2>/dev/null || true)"
+    if [[ "$now" == *"$CLIP_MARK"* ]]; then echo "has the sandbox's text: $now"; else echo clean; fi
+}
+check "clipboard: pbcopy in a session is the sandbox's own" \
+    "/Users/$ACCOUNT/.local/share/sandvault2/bin/pbcopy" "$(sb /bin/sh -c 'command -v pbcopy')"
+CLIP_TEXT="$CLIP_MARK ünï \$HOME"
+printf '%s\n' "$CLIP_TEXT" | sb pbcopy
+check "clipboard: what one session copies, another pastes" "$CLIP_TEXT" "$(sb pbpaste)"
+check "clipboard: the host clipboard is not the sandbox's" "clean" "$(host_clip_clean)"
+# sv2 clipboard copy refuses what a terminal would act on, before it opens
+# the host clipboard.
+printf 'ls %s\033[2J\n' "$CLIP_MARK" | sb pbcopy
+OUT="$("$SV2" clipboard --profile "$P" copy 2>&1)" && RC=0 || RC=$?
+check "clipboard copy: refuses an escape sequence" "1 yes" \
+    "$RC $([[ "$OUT" == *"U+001B on line 1"* ]] && echo yes || echo "$OUT")"
+check "clipboard copy: a refusal leaves the host clipboard alone" "clean" "$(host_clip_clean)"
+# Both ways, through a pasteboard of the test's own (SV2_TEST_PASTEBOARD),
+# never the user's clipboard. Only where a pasteboard can be reached: a
+# runner with nobody logged in has none.
+CLIP_JS="$TESTS_DIR/../crates/cli/src/clipboard.js"
+CLIP_BOARD="sv2-test-$P"
+host_board() { /usr/bin/osascript -l JavaScript -e "$(/bin/cat "$CLIP_JS")" "$1" "$CLIP_BOARD"; }
+if printf 'probe' | host_board write 2>/dev/null; then
+    printf '%s' "from the sandbox $CLIP_MARK" | sb pbcopy
+    OUT="$(SV2_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" copy 2>&1)" && RC=0 || RC=$?
+    check "clipboard copy: succeeds" "0" "$RC"
+    check "clipboard copy: the host pasteboard has the sandbox's text" "from the sandbox $CLIP_MARK" "$(host_board read)"
+    check "clipboard copy: says what it copied" "yes" \
+        "$([[ "$OUT" == *"first line: from the sandbox sv2-clip-"* ]] && echo yes || echo "$OUT")"
+    printf '%s\n' "from the host $CLIP_MARK" | host_board write
+    OUT="$(SV2_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" paste 2>&1)" && RC=0 || RC=$?
+    check "clipboard paste: succeeds" "0" "$RC"
+    check "clipboard paste: the sandbox pastes the host's text" "from the host $CLIP_MARK" "$(sb pbpaste)"
+    printf '' | host_board write
+    OUT="$(SV2_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" paste 2>&1)" && RC=0 || RC=$?
+    check "clipboard paste: refuses a pasteboard with no text" "1 from the host $CLIP_MARK" "$RC $(sb pbpaste)"
+else
+    echo -e "${ORANGE}     no pasteboard can be reached here: clipboard copy and paste checks NOT RUN${NC}"
+    if [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" == "1" ]]; then
+        fail "clipboard: copy and paste checks ran" "osascript could not write the pasteboard $CLIP_BOARD"
+    fi
+fi
+check "clipboard: the sandbox's text never reached the host clipboard" "clean" "$(host_clip_clean)"
 
 ###############################################################################
 # iOS simulator

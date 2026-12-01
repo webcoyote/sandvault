@@ -293,14 +293,14 @@ cancel without writing):
   case not minded; only names are read. Enter on an empty line ends the
   list. Folders given before (going back, or `--again`) come first as a
   checklist, all checked: unchecking one removes it;
-- not yet: the clipboard (copy/paste only within the sandbox, the sandbox
+- not asked: the clipboard (copy/paste only within the sandbox, the sandbox
   may paste to the user's clipboard, or both ways). The question is written
   and commented out in `wizard.rs`, with its answer and the comment it puts
-  in the file, until it can be applied: a sandbox account has no clipboard
-  of the user's to reach, so sharing one needs a bridge process on the
-  host's side, which sv2 does not have yet. Pasting to the user's clipboard
-  can put a dangerous command there; reading it would hand the agent
-  whatever was last copied.
+  in the file. It stays out because no policy can apply it: a session can
+  set the host clipboard with OSC 52 whenever the host terminal allows it,
+  and sv2 has no clipboard bridge to turn on or off (decided 2026-12-01).
+  Text crosses with `sv2 clipboard copy` and `paste`, which the user runs;
+  see `docs/SANDVAULT2-CLIPBOARD.md`.
 
 The review shows every answer, and writes the file or goes back to the
 start. The questions are drawn by the crate `demand` (a dependency of `sv2`

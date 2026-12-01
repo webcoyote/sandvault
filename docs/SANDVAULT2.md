@@ -185,7 +185,8 @@ The sandbox profile must allow tmux's socket directory
 (`/private/tmp/tmux-<uid>`), measured the same way as other allow rules (§3).
 The pasteboard service is denied, so copying to the host clipboard from inside
 tmux needs OSC 52 (`set -g set-clipboard on`), which goes through the host
-terminal.
+terminal. That route is open to every process in a session, whatever the
+policy, when the host terminal allows it; see `docs/SANDVAULT2-CLIPBOARD.md`.
 
 ## Names and ownership
 
@@ -376,6 +377,7 @@ sv2 doctor
 sv2 agent new NAME [--from AGENT]
 sv2 deploy-key [--profile NAME] OWNER/REPO [--write]
 sv2 gh-token [--profile NAME] [login | status | logout]
+sv2 clipboard [--profile NAME] copy | paste
 ```
 
 - `sv2 user allow USER` and `sv2 user deny USER` add a user to, or remove one
@@ -572,6 +574,16 @@ sandbox.
 `sv-gh-token` carries over. It already follows the rule: the token is sent on
 stdin to a script running as the sandbox user, and the host writes nothing
 into the workspace.
+
+## Clipboard
+
+**Decided (2026-12-01):** see `docs/SANDVAULT2-CLIPBOARD.md`. In short:
+every session has its own `pbcopy` and `pbpaste`, kept in a file of the
+sandbox account's; `sv2 clipboard copy` and `sv2 clipboard paste` move text
+between that and the host clipboard when the user runs them; there is no
+clipboard bridge on the host; and no policy can promise that the clipboard
+stays in the sandbox, because a session can write OSC 52 to the host
+terminal.
 
 ## Migration from sandvault 1
 

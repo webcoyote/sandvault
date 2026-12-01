@@ -22,6 +22,9 @@
 #          unpack WHERE: the tar archive on standard input, into the home
 #          (WHERE is home) or into SV2_WORKSPACE (WHERE is workspace). sv2
 #          sends the user's own files this way.
+#          clipboard NAME: the clipboard stand-in (guest/pbcopy.sh), run as
+#          NAME, pbcopy or pbpaste, with no login shell. For "sv2 clipboard
+#          copy" and "paste".
 #          browser NAME PROGRAM KIND...: start the browser PROGRAM (NAME is
 #          chrome or lightpanda) in the sandbox, put where it listens in
 #          SV_BROWSER_ENDPOINT, and go on as KIND. The browser is stopped
@@ -59,7 +62,9 @@ for candidate in /opt/homebrew /usr/local; do
         break
     fi
 done
-PATH="$HOME/.local/bin:$HOME/bin${BREW:+:$BREW/bin:$BREW/sbin}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# The stand-ins for pbcopy and pbpaste (below) come after the user's own.
+SHIM_DIR="$HOME/.local/share/sandvault2/bin"
+PATH="$HOME/.local/bin:$HOME/bin:$SHIM_DIR${BREW:+:$BREW/bin:$BREW/sbin}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
 
 ###############################################################################
@@ -112,6 +117,35 @@ seed() {
         || warn "could not write $file"
 }
 
+# SV2_CLIPBOARD_SHIM: the text of guest/pbcopy.sh, which every session is
+# given. Written as pbcopy, with pbpaste a link to it, in SHIM_DIR: the
+# system's fail in a session (#413), and agents run them by name, so they
+# have to be files on PATH. Rewritten when it differs, as it is sv2's and
+# not the user's; a session that changes it gains nothing over the next,
+# which is the same sandbox.
+SHIM="${SV2_CLIPBOARD_SHIM:-}"
+unset SV2_CLIPBOARD_SHIM
+write_shim() {
+    local file="$SHIM_DIR/pbcopy" tmp=""
+    if [[ -f "$file" && ! -L "$file" && -x "$file" \
+        && "$(/bin/cat "$file" 2>/dev/null)" == "$(printf '%s' "$SHIM")" \
+        && "$(/usr/bin/readlink "$SHIM_DIR/pbpaste" 2>/dev/null)" == pbcopy ]]; then
+        return 0
+    fi
+    # Temp file and rename: a session starting beside this one runs the old
+    # text or the new, never half of one.
+    if /bin/mkdir -p "$SHIM_DIR" \
+        && tmp="$(/usr/bin/mktemp "$SHIM_DIR/.pbcopy.XXXXXX")" \
+        && printf '%s' "$SHIM" > "$tmp" \
+        && /bin/chmod 755 "$tmp" \
+        && /bin/mv -f "$tmp" "$file" \
+        && /bin/ln -sfh pbcopy "$SHIM_DIR/pbpaste"; then
+        return 0
+    fi
+    [[ -z "$tmp" ]] || /bin/rm -f "$tmp"
+    warn "could not write pbcopy and pbpaste in $SHIM_DIR"
+}
+
 # SV2_SEED_GITCONFIG: the host user's git identity, as a [user] section
 # that sv2 has already quoted. Written when this home has no git
 # configuration of its own, so that commits made here carry the user's
@@ -119,6 +153,7 @@ seed() {
 SEED_GITCONFIG="${SV2_SEED_GITCONFIG:-}"
 unset SV2_SEED_GITCONFIG
 if [[ "$KIND" != "unpack" ]]; then
+    [[ -z "$SHIM" ]] || write_shim
     # An empty one is enough to keep zsh from offering to write it.
     seed .zshrc <<'ZSHRC'
 ZSHRC
@@ -145,7 +180,7 @@ fi
 # on PATH are moved to the front, not repeated.
 ###############################################################################
 # shellcheck disable=SC2016 # expanded by the zsh this starts
-FIX_PATH='path=("$HOME/.local/bin" "$HOME/bin"'"${BREW:+ $BREW/bin $BREW/sbin}"' $path); typeset -U path; export PATH'
+FIX_PATH='path=("$HOME/.local/bin" "$HOME/bin" "$HOME/.local/share/sandvault2/bin"'"${BREW:+ $BREW/bin $BREW/sbin}"' $path); typeset -U path; export PATH'
 # What `brew shellenv` sets beside PATH, for the tools that read it.
 if [[ -n "$BREW" ]]; then
     HOMEBREW_PREFIX="$BREW"
@@ -475,6 +510,21 @@ case "$KIND" in
             exit 2
         fi
         exec /usr/bin/tar -x -f - -C "$into"
+        ;;
+    clipboard)
+        # No login shell: what its startup files print would be copied.
+        case "${1:-}" in
+            pbcopy | pbpaste) ;;
+            *)
+                warn "launcher: clipboard: expected pbcopy or pbpaste, not '${1:-}'"
+                exit 2
+                ;;
+        esac
+        if [[ -z "$SHIM" ]]; then
+            warn "launcher: clipboard: no SV2_CLIPBOARD_SHIM"
+            exit 2
+        fi
+        exec /bin/bash -c "$SHIM" "$1"
         ;;
     *)
         warn "launcher: unknown kind '$KIND'"
