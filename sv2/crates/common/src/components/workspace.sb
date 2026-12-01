@@ -1,0 +1,56 @@
+;; workspace: read and write home, workspace, temp dirs
+;;
+;; The sandbox home, the workspace and the temporary directories, and Unix
+;; sockets in them.
+;;
+;; Comes after the policy that reads files (basic-read), whose deny on /Users
+;; these reads cut a piece out of; later rules win.
+
+;; The sandvault user's home and its workspace, after the deny on /Users.
+;; Probes "write in the home" and "write in the workspace", which read too.
+;;
+;; The literal allows on /Users and the two root-owned parents of the
+;; workspace grant lookup of those directory entries themselves so that
+;; path resolution into the allowed subpaths works. Without them, mkdir -p
+;; and open() under the allowed subtrees fail because path traversal
+;; touches the denied parent components.
+(allow file-read*
+    (literal "/Users")
+    (literal "__WORKSPACE_ROOT__")
+    (literal "__WORKSPACE_USER_DIR__")
+    (subpath "__WORKSPACE__")
+    (subpath "__HOME__"))
+
+;; Writing: the sandbox home, the workspace, and the temporary directories.
+;; Probes "write in the home", "write in the workspace", "write in TMPDIR",
+;; "write in /tmp"; "write outside (/usr/local, /etc, /Library)" checks
+;; that nothing else is writable.
+(allow file-write*
+    (subpath "__WORKSPACE__")
+    (subpath "__HOME__")
+    (subpath "/tmp")
+    (subpath "/private/tmp")
+    (subpath "/var/folders")
+    (subpath "/private/var/folders"))
+
+;; Unix sockets are named by path, and a socket's own mode is all that
+;; guards it: several system daemons leave theirs open to every user.
+;; Probes "printing daemon (cupsd)" and "USB device daemon (usbmuxd)". So
+;; only the session's own places, the operations as Apple's app sandbox
+;; writes them for a container: bind and connect. (The tmux probes listen
+;; and accept too.)
+;;
+;; The home, the workspace, and the temporary directories. TMPDIR is under
+;; /private/var/folders: probes "mktemp, mkfifo, sockets in TMPDIR" and
+;; "tmux server". tmux's default socket is in /private/tmp: probe "tmux
+;; server, default socket". In the home: probe "Unix socket in the home"
+;; (gpg-agent, ssh's ControlMaster). In the workspace: probe "Unix socket in
+;; the workspace" (git's fsmonitor daemon, in .git).
+;;
+;; A socket another user leaves open in /private/tmp can be reached; see
+;; "Unix sockets" in docs/SANDVAULT2.md for why that stays.
+(allow network-bind network-outbound
+    (subpath "__HOME__")
+    (subpath "__WORKSPACE__")
+    (subpath "/private/tmp")
+    (subpath "/private/var/folders"))

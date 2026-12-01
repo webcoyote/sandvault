@@ -1,0 +1,16 @@
+;; tls: TLS checks for curl, git, python and Go
+;;
+;; The services that curl, git, python and Go programs use to check TLS
+;; certificates.
+;; (System.keychain, which holds the trust anchors, is readable in every
+;; profile: see its end.)
+
+(allow mach-lookup
+  ;; TLS trust evaluation for curl, git and python. Probe "https with curl
+  ;; (TLS trust)": (60) unable to get local issuer certificate; a dozen
+  ;; other probes fail with it.
+  (global-name "com.apple.TrustEvaluationAgent")
+  ;; The same for Go programs, which verify through the per-user trustd
+  ;; agent. Probe "Go program verifies TLS (gh)": x509: OSStatus -26276.
+  ;; Only the agent's name, not the com.apple.trustd prefix.
+  (global-name "com.apple.trustd.agent"))

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/.."
+
+echo >&2 "Installing build tools ..."
+TOOLS=(direnv)
+for tool in "${TOOLS[@]}"; do
+    command -v "$tool" &>/dev/null || brew install "$tool"
+done
+
+# Rust: use the official rustup installer (user-local in ~/.cargo) rather than
+# Homebrew's keg-only rustup. .envrc puts ~/.cargo/bin on PATH, so dotfiles
+# are left alone.
+CARGO_BIN="${CARGO_HOME:-$HOME/.cargo}/bin"
+export PATH="$CARGO_BIN:$PATH"
+if ! command -v rustup &>/dev/null; then
+    echo >&2 "Installing Rust via rustup ..."
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+fi
+
+# Nothing pins a toolchain (CI uses the runner's): stable, with the
+# components scripts/tests-sv2 runs. Installing again is a no-op.
+rustup toolchain install stable --profile minimal --component rustfmt,clippy
+# Keep the user's default toolchain; set one only when there is none, which
+# is when the cargo proxy cannot run.
+cargo --version &>/dev/null || rustup default stable
+
+echo >&2 "✅ Setup complete. Run 'direnv allow' if you haven't already."

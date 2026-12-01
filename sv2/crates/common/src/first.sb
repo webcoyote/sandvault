@@ -1,0 +1,13 @@
+;; Sandbox profile for sandvault2, rendered by sv2-helper from the profile's
+;; policy (docs/SANDVAULT2-POLICIES.md). The placeholders are filled in by
+;; sv2_common::policy::render.
+;;
+;; Default deny. Every allow in a built-in policy names the probe in
+;; tests/profile-probes.sh that fails without it, measured under this
+;; profile; a rule no probe needs is removed (review-guidelines §3). Later
+;; rules win over earlier ones of the same operation, so the denies no policy
+;; may undo are written last.
+(version 1)
+;; sv2-profile-version: __PROFILE_VERSION__
+;; sv2-policy: __POLICY__
+(deny default)

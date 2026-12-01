@@ -1,0 +1,115 @@
+#!/bin/bash
+# sandvault2 (sv2) tests: build, lint, unit tests, then the privileged
+# integration suite when sv2 is installed on this machine.
+#
+# The integration suite needs the helper this checkout builds to be the one
+# installed (sv2/target/release/sv2 install). An installed helper that is not
+# this build is a failure, found right after the release build. With no helper
+# installed, or one that cannot be asked, the suite is SKIPPED, which is
+# reported as such and is a failure under SV_TESTS_FAIL_ON_SKIP=1.
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+
+# Nothing here reads the terminal. With it as standard input, sudo would put
+# it in raw mode for every session of the integration suite: Ctrl-C would
+# not stop the run, and a run that is killed would leave the terminal raw.
+exec </dev/null
+
+# step NAME: said at every level of VERBOSE, with the time since the start,
+# so that what is running, and what was slow, can be seen while it runs.
+step() { printf '[%4ss] %s\n' "$SECONDS" "$1"; }
+
+# The integration suite runs last, against the installed helper, and needs
+# it to be this build. Checked right after the release build, before the
+# minutes the other steps take: compared byte for byte, which also covers
+# the artifact versions compiled into it. Another build is a failure. No
+# helper, or one that cannot be asked, is what the suite would skip for:
+# said here too, and a failure under SV_TESTS_FAIL_ON_SKIP=1 as it would be
+# there.
+check_installed_helper() {
+    local helper=/Library/PrivilegedHelperTools/sv2-helper version why st
+    if [[ ! -f "$helper" ]]; then
+        why="sv2 is not installed"
+    elif ! /usr/bin/cmp -s "$SV2_DIR/target/release/sv2-helper" "$helper"; then
+        echo >&2 "sv2 tests: the installed helper is not this build"
+        echo >&2 "sv2 tests: install this build first: sv2/target/release/sv2 install"
+        exit 1
+    else
+        version="$("$SV2_DIR/target/release/sv2" --version | /usr/bin/awk '$1 == "install-version" {print $2}')"
+        if [[ -z "$version" ]]; then
+            echo >&2 "sv2 tests: cannot read the install version from sv2/target/release/sv2 --version"
+            exit 1
+        fi
+        why="$(trap - ERR; /usr/bin/sudo -n -- "$helper" call "$version" profile-list 2>&1 >/dev/null)" && st=0 || st=$?
+        [[ "$st" -ne 0 ]] || return 0
+        why="the installed helper cannot be asked (sudo -n exit $st${why:+: $why})"
+    fi
+    echo >&2 "sv2 tests: $why; the integration suite will be SKIPPED"
+    [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || exit 1
+}
+
+# Everything is in a function, called from the last line: bash reads a script
+# as it runs it, so a script that is saved while it runs would go on from
+# the same offset in other text. A function is read whole before it starts.
+main() {
+    local SCRIPT_DIR SV2_DIR QUIET TEST_QUIET
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    SV2_DIR="$SCRIPT_DIR/../sv2"
+
+    [[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
+
+    if ! command -v cargo >/dev/null; then
+        echo >&2 "sv2 tests: cargo not found; install Rust (https://rustup.rs)"
+        exit 1
+    fi
+
+    # QUIET is for cargo, TEST_QUIET for the tests cargo runs: a dot for
+    # each test in place of its name.
+    QUIET=(--quiet)
+    TEST_QUIET=(--quiet)
+    [[ "$VERBOSE" -ne 0 ]] && QUIET=() && TEST_QUIET=()
+
+    cd "$SV2_DIR"
+    # The guest launcher is compiled into sv2 and run inside every session; the
+    # agents' scripts run inside the sandbox too.
+    if command -v shellcheck >/dev/null; then
+        step "shellcheck: the guest scripts and the test scripts"
+        shellcheck guest/launch.sh guest/pbcopy.sh guest/deploy-key.sh guest/git-ssh.sh guest/migrate-fix.sh agents/*/*.sh tests/profile-probes.sh tests/integration tests/root-checks tests/mutation-checks tests/dev-rule-checks
+    else
+        echo >&2 "sv2 tests: shellcheck not found; the guest scripts were NOT LINTED"
+        [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || exit 1
+    fi
+    step "release build"
+    VERBOSE="$VERBOSE" "$SCRIPT_DIR/build"
+    step "installed helper is this build"
+    check_installed_helper
+    step "cargo fmt --check"
+    cargo fmt --all --check
+    step "cargo clippy"
+    cargo clippy --locked --all-targets "${QUIET[@]+"${QUIET[@]}"}" -- -D warnings
+    # cargo itself is not quieted here, only the tests: cargo then names the
+    # crate over each block of output ("Running unittests ... sv2_helper-...",
+    # "Doc-tests sv2_common"), which it does not when it is quiet.
+    step "unit tests"
+    cargo test --locked -- "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"
+    # The sandbox profile, probed as the current user (no root). Uses the network.
+    # CoreSimulatorService starts on its first use, and on a fresh CI runner
+    # that has taken longer than the 40 seconds a probe is given (the --ios
+    # probe failed with nothing said). Start it here, outside the profile, so
+    # the probe measures the profile and not the start. Bounded, and only a
+    # warning: the probe itself says what is wrong if it is still not up.
+    if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
+        step "start CoreSimulatorService for the --ios probe"
+        /usr/bin/perl -e 'alarm shift; exec @ARGV' 300 /usr/bin/xcrun simctl list devicetypes >/dev/null \
+            || echo >&2 "sv2 tests: simctl list devicetypes failed or took over 300s; the --ios probe may fail"
+    fi
+    step "profile probes as the current user (uses the network)"
+    cargo test --locked -p sv2-helper -- --ignored profile_probes "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"
+
+    step "integration suite (real accounts and sessions)"
+    "$SV2_DIR/tests/integration" "$SV2_DIR/target/release"
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

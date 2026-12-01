@@ -1,0 +1,64 @@
+;; The denies no policy may undo, written after every rule of the policy:
+;; later rules win over earlier ones of the same operation. A rule wins over
+;; one of a wider operation whatever their order (measured: after a later
+;; (deny file-read* ...), an earlier (allow file-read-data ...) still
+;; reads), so a policy of the user's may not name an operation narrower
+;; than these: sv2_common::policy::LAST_DENY_OPERATIONS.
+
+;; Keep these four denied explicitly, so that a policy that widens the
+;; Mach services cannot quietly admit them.
+;; diskarbitrationd -- diskutil mount, hdiutil attach, Finder disk handling
+;; NetAuthAgent     -- NetFS: 'open smb://...', Connect to Server
+;; NetAuthSysAgent
+;; appleeventsd     -- disallow osascript telling Finder to do it
+;; Probes "diskutil list via DiskArbitration" and "AppleScript to Finder".
+(deny mach-lookup
+  (global-name "com.apple.DiskArbitration.diskarbitrationd")
+  (global-name "com.apple.NetAuthAgent")
+  (global-name "com.apple.NetAuthSysAgent")
+  (global-name "com.apple.appleeventsd"))
+
+;; Block raw disk and packet-capture devices, for reading too. Defense in
+;; depth: /dev/*disk* is already root:operator 640, but this removes
+;; reliance on POSIX perms alone. Probe "read a raw disk".
+(deny file-read* file-write*
+    (regex #"^/dev/r?disk")
+    (regex #"^/private/dev/r?disk")
+    (regex #"^/dev/bpf"))
+
+;; Deny /Library/Keychains, then re-allow only System.keychain.
+;; The other keychains there hold user and system secrets, and unlike
+;; /dev/*disk* they are not protected by restrictive file permissions
+;; (System.keychain itself is mode 644), so this deny is the only thing
+;; keeping the sandvault user out of them. Probe "read /Library/Keychains".
+;; System.keychain is re-allowed because it holds the CA trust anchors
+;; that tools like LightPanda need to validate TLS connections; its
+;; contents are public certificates, not secrets. Probe "https with curl
+;; (TLS trust)".
+(deny file-read*
+    (subpath "/Library/Keychains"))
+(allow file-read*
+    (literal "/Library/Keychains/System.keychain"))
+
+;; Not this Mac's own SSH port. sshd refuses the sandbox accounts whoever
+;; connects; this keeps a session from reaching sshd at all, so from trying
+;; any other account of this Mac. "localhost" is every address of this Mac,
+;; not only the loopback ones (measured: 127.0.0.1, ::1, fe80::1, the LAN
+;; address and the link-local ones of every other interface are refused
+;; with EPERM), and no address of another host: probe "port 22 of a remote
+;; host answers", which is git over ssh. Probe "this Mac's SSH port".
+;; One rule a port: 22 always, and the ports the helper finds this Mac's
+;; sshd to have (sv2-common, "This Mac's SSH ports"). The helper reads
+;; these rules back before every session. Each names network-outbound,
+;; the operation the network policy's allow names: between rules of
+;; different operation names a later one does not win (measured: after the
+;; allow, a (deny network* ...) left port 22 open).
+;;
+;; Last in the profile, after every other rule (2026-11-29). Right after the
+;; allow, as they were, the rules left some ports open every time and others
+;; never: of ten ports tried near 51200 on macOS 26.7.3, 51120, 51142,
+;; 51150, 51173, 51249, 51357 and 51400 were reached ten times out of ten,
+;; 51121, 51200 and 51300 not once. At the end none was reached. No other
+;; rule here is about the network; the cause is in the sandbox itself. The
+;; unit test a_closed_port_is_refused_and_another_is_not tries those ports.
+__SSH_PORT_RULES__

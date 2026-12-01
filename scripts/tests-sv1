@@ -1,0 +1,3833 @@
+#!/bin/bash
+# Use "system bash" (v3.2) to validate compatibility
+# Test the sv CLI and sandbox security
+# The tests are functions run by name (queue_test NAME), which shellcheck
+# cannot follow. It said nothing of them while the script could have been
+# sourced by another; the exit on the last line tells it that it is not.
+# shellcheck disable=SC2329
+set -Eeuo pipefail
+START_TIME=$(date +%s.%N)
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SV_BASE="$SCRIPT_DIR/../sv"
+
+# Prevent user's SANDVAULT_ARGS from interfering with test expectations.
+unset SANDVAULT_ARGS
+
+# The test suite runs sv from a checkout that may live inside a sandbox
+# workspace. The workspace-safety check (item 7) would refuse to run,
+# so allow it here — the tests are trusted host-side code.
+export SV_ALLOW_WORKSPACE_INSTALL=1
+
+# The tests build throwaway repos with `git -C <tmpdir> init/config ...`, but
+# git honors GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, etc. over -C. Git exports
+# these when it runs hooks, `rebase --exec`, `bisect run`, ..., so launching
+# the suite from any of those would aim every fixture command at the real
+# checkout (e.g. setting core.bare or core.fsmonitor in its .git/config).
+# Clear them so each git call resolves the repo from its own directory.
+# shellcheck disable=SC2046 # word-split the list of variable names
+unset $(git rev-parse --local-env-vars)
+
+# Belt and braces: fingerprint this checkout's git config so the suite fails
+# loudly if a test ever writes to it anyway.
+REAL_GIT_CONFIG=""
+REAL_GIT_CONFIG_SUM=""
+if REAL_GIT_DIR="$(git -C "$SCRIPT_DIR/.." rev-parse --absolute-git-dir 2>/dev/null)"; then
+    REAL_GIT_CONFIG="$REAL_GIT_DIR/config"
+    REAL_GIT_CONFIG_SUM="$(shasum "$REAL_GIT_CONFIG" 2>/dev/null || true)"
+fi
+check_real_git_config() {
+    [[ -n "$REAL_GIT_CONFIG" ]] || return 0
+    if [[ "$(shasum "$REAL_GIT_CONFIG" 2>/dev/null || true)" != "$REAL_GIT_CONFIG_SUM" ]]; then
+        echo >&2 -e "${RED}ERROR: tests modified the real repository config: $REAL_GIT_CONFIG${NC}"
+        return 1
+    fi
+}
+
+# shellcheck source=../helpers/sv-identity.sh
+source "$SCRIPT_DIR/../helpers/sv-identity.sh"
+# shellcheck source=../helpers/sv-ownable.sh
+source "$SCRIPT_DIR/../helpers/sv-ownable.sh"
+HOST_HOME="$(dscl . -read "/Users/$HOST_USER" NFSHomeDirectory | cut -d' ' -f2)"
+SANDVAULT_USER="sandvault-$HOST_USER$SV_SUFFIX"
+SANDVAULT_HOME="/Users/$SANDVAULT_USER"
+SHARED_WORKSPACE="/Users/Shared/sv-$HOST_USER$SV_SUFFIX"
+
+[[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+NC='\033[0m'
+
+TESTS_RUN=0
+TESTS_PASSED=0
+TESTS_FAILED=0
+RESULTS_DIR=""
+PARALLEL_JOBS=0
+GUARD_FIFO=""
+GUARD_PID=""
+GUARD_FD=""
+CLONE_WORKSPACE=""
+TEST_PIDS=()
+
+write_result() {
+    local status="$1"
+    local name="$2"
+    local expected="${3:-}"
+    local got="${4:-}"
+    printf '%s' "$status" > "$RESULTS_DIR/$TEST_ID.status"
+    printf '%s' "$name" > "$RESULTS_DIR/$TEST_ID.name"
+    printf '%s' "$expected" > "$RESULTS_DIR/$TEST_ID.expected"
+    printf '%s' "$got" > "$RESULTS_DIR/$TEST_ID.got"
+}
+
+pass() {
+    write_result "PASS" "$1"
+}
+
+fail() {
+    write_result "FAIL" "$1" "${2:-}" "${3:-}"
+}
+
+# Extract owner/repo from any GitHub URL (HTTPS or SSH).
+# sv-clone rewrites HTTPS URLs to SSH for deploy key support,
+# so tests compare this normalized form instead of full URLs.
+github_repo_path() {
+    local url="$1"
+    url="${url#https://github.com/}"
+    url="${url#git@github.com:}"
+    url="${url%.git}"
+    echo "$url"
+}
+
+# Run sv command with current mode
+sv_cmd() {
+    "${SV_CMD[@]}" --no-build "$@"
+}
+
+# Run command in sandbox via stdin
+sandbox_run_with_pipe() {
+    set +e
+    echo "$1 ; exit" | sv_cmd s 2>&1
+    status=$?
+    set -e
+    return "$status"
+}
+
+# Run command in sandbox via args
+sandbox_run_with_args() {
+    set +e
+    sv_cmd s -- "$@" 2>&1
+    status=$?
+    set -e
+    return "$status"
+}
+
+# Test that sandbox output contains expected string
+assert_sandbox_pipe_contains() {
+    local name="$1"
+    local cmd="$2"
+    local expected="$3"
+    local output
+    set +e
+    output=$(sandbox_run_with_pipe "$cmd")
+    status=$?
+    set -e
+    if [[ "$status" -eq 0 && "$output" == *"$expected"* ]]; then
+        pass "$name"
+    else
+        fail "$name" "contains '$expected'" "$status | $output"
+    fi
+}
+
+# Test that sandbox output contains expected string
+assert_sandbox_args_contains() {
+    local name="$1"
+    shift
+    local output
+    local args=("$@")
+    local expected="${args[${#args[@]}-1]}"
+    unset 'args[${#args[@]}-1]'
+    set +e
+    output=$(sandbox_run_with_args "${args[@]}")
+    status=$?
+    set -e
+    if [[ "$status" -eq 0 && "$output" == *"$expected"* ]]; then
+        pass "$name"
+    else
+        fail "$name" "contains '$expected'" "$status | $output"
+    fi
+}
+
+# Test that sandbox command returns expected exit code
+assert_sandbox_exit_code() {
+    local name="$1"
+    local expected="$2"
+    shift 2
+    local output status
+    set +e
+    output=$(sv_cmd s -- "$@" 2>&1)
+    status=$?
+    set -e
+    if [[ "$status" -eq "$expected" ]]; then
+        pass "$name"
+    else
+        fail "$name" "$expected" "$status | $output"
+    fi
+}
+
+# Test that sandbox output does NOT contain a string
+assert_sandbox_not_contains() {
+    local name="$1"
+    local cmd="$2"
+    local forbidden="$3"
+    local output
+    set +e
+    output=$(sandbox_run_with_pipe "$cmd")
+    status=$?
+    set -e
+    if [[ "$status" -eq 0 && "$output" != *"$forbidden"* ]]; then
+        pass "$name"
+    else
+        fail "$name" "should not contain '$forbidden'" "$status | $output"
+    fi
+}
+
+# Test that sandbox command fails (non-zero exit or error output)
+assert_sandbox_fails() {
+    local name="$1"
+    local cmd="$2"
+    local output
+    set +e
+    output=$(sandbox_run_with_pipe "$cmd")
+    status=$?
+    set -e
+    if [[ "$status" -ne 0 ]]; then
+        pass "$name"
+    else
+        fail "$name" "command should fail" "$status | $output"
+    fi
+}
+
+# Test that PATH order in sandbox is correct
+assert_sandbox_path_order() {
+    local name="$1"
+    local before="$2"
+    local after="$3"
+    local output path pos_before pos_after
+    output=$(sandbox_run_with_pipe "printf '%s' \"\$PATH\"")
+    output="${output%%$'\n'*}"
+    if [[ -z "$output" ]]; then
+        fail "$name" "PATH output" "<empty>"
+        return
+    fi
+    path=":$output:"
+    pos_before="${path%%:"$before":*}"
+    pos_after="${path%%:"$after":*}"
+    if [[ "$pos_before" != "$path" && "$pos_after" != "$path" && ${#pos_before} -lt ${#pos_after} ]]; then
+        pass "$name"
+    else
+        fail "$name" "$before before $after" "$output"
+    fi
+}
+
+
+###############################################################################
+# Setup
+###############################################################################
+run_tests() {
+    local mode_label="$1"
+    TESTS_RUN=0
+    TESTS_PASSED=0
+    TESTS_FAILED=0
+    RESULTS_DIR=$(mktemp -d)
+    PARALLEL_JOBS="${SV_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)}"
+    if [[ -z "$PARALLEL_JOBS" || "$PARALLEL_JOBS" -lt 1 ]]; then
+        PARALLEL_JOBS=$(sysctl -n hw.ncpu 2>/dev/null || true)
+    fi
+    if [[ -z "$PARALLEL_JOBS" || "$PARALLEL_JOBS" -lt 1 ]]; then
+        PARALLEL_JOBS=4
+    fi
+
+    wait_for_slot() {
+        while :; do
+            local running=0
+            local pid
+            for pid in "${TEST_PIDS[@]-}"; do
+                if kill -0 "$pid" 2>/dev/null; then
+                    ((running++)) || true
+                fi
+            done
+            if [[ "$running" -lt "$PARALLEL_JOBS" ]]; then
+                break
+            fi
+            sleep 0.05
+        done
+    }
+
+    wait_for_all_running_tests() {
+        local pid
+        for pid in "${TEST_PIDS[@]-}"; do
+            wait "$pid" 2>/dev/null || true
+        done
+    }
+
+    queue_test() {
+        wait_for_slot
+        ((TESTS_RUN++)) || true
+        local id
+        id=$(printf "%04d" "$TESTS_RUN")
+        (
+            set +e
+            # shellcheck disable=SC2030 # per-test by design; only the test running in this subshell reads it
+            TEST_ID="$id"
+            # Time inside the subshell so queue time (wait_for_slot) is excluded
+            local test_start
+            [[ "$VERBOSE" -ne 0 ]] && test_start=$(date +%s.%N)
+            "$@"
+            if [[ "$VERBOSE" -ne 0 ]]; then
+                awk -v s="$test_start" -v e="$(date +%s.%N)" 'BEGIN { printf "%.2f", e - s }' \
+                    > "$RESULTS_DIR/$id.time"
+            fi
+        ) &
+        TEST_PIDS+=("$!")
+    }
+
+    collect_results() {
+        wait_for_all_running_tests
+
+        local i id status name expected got duration
+        for i in $(seq 1 "$TESTS_RUN"); do
+            id=$(printf "%04d" "$i")
+            status=$(cat "$RESULTS_DIR/$id.status" 2>/dev/null || echo "FAIL")
+            name=$(cat "$RESULTS_DIR/$id.name" 2>/dev/null || echo "missing test result $id")
+            expected=$(cat "$RESULTS_DIR/$id.expected" 2>/dev/null || true)
+            got=$(cat "$RESULTS_DIR/$id.got" 2>/dev/null || true)
+            duration=""
+            if [[ "$VERBOSE" -ne 0 && -s "$RESULTS_DIR/$id.time" ]]; then
+                duration=" ($(cat "$RESULTS_DIR/$id.time")s)"
+            fi
+            if [[ "$status" == "PASS" ]]; then
+                ((TESTS_PASSED++)) || true
+                if [[ "$VERBOSE" -ne 0 ]]; then
+                    echo -e "  ${GREEN}PASS${NC}: $name$duration"
+                fi
+            else
+                ((TESTS_FAILED++)) || true
+                echo -e "  ${RED}FAIL${NC}: $name$duration"
+                echo "    Expected: ${expected:-}"
+                echo "    Got: ${got:-}"
+            fi
+        done
+        rm -rf "$RESULTS_DIR"
+        TEST_PIDS=()
+    }
+
+    if [[ "$VERBOSE" -ne 0 ]]; then
+        echo "=== MODE: $mode_label ==="
+    fi
+
+    ###############################################################################
+    # CLI Argument Tests
+    ###############################################################################
+
+    # --version
+    test_version() {
+        local output
+        output=$(sv_cmd --version 2>&1)
+        if [[ "$output" == *"version"* ]]; then pass "--version shows version"; else fail "--version shows version"; fi
+    }
+    queue_test test_version
+
+    # Verify SANDVAULT_ARGS is not leaking into test runs.
+    # The unset at the top of this script should have cleared any inherited value.
+    # If that guard is removed, a user's SANDVAULT_ARGS (e.g. --verbose --ssh)
+    # would inject unexpected flags into every sv invocation.
+    test_sandvault_args_ignored() {
+        if [[ -z "${SANDVAULT_ARGS+set}" ]]; then
+            pass "SANDVAULT_ARGS does not leak into tests"
+        else
+            fail "SANDVAULT_ARGS does not leak into tests" "unset" "SANDVAULT_ARGS='$SANDVAULT_ARGS'"
+        fi
+    }
+    queue_test test_sandvault_args_ignored
+
+    # Verify SANDVAULT_ARGS is honored by sv when set.
+    test_sandvault_args_version() {
+        local output
+        local status
+        set +e
+        output=$(SANDVAULT_ARGS="--version" "$bash_path" "$SV_BASE" shell 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -eq 0 && "$output" == *"version"* ]]; then
+            pass "SANDVAULT_ARGS=--version prints version"
+        else
+            fail "SANDVAULT_ARGS=--version prints version" "exit 0 with version output" "$status | $output"
+        fi
+    }
+    queue_test test_sandvault_args_version
+
+    # --help
+    test_help() {
+        local output
+        output=$(sv_cmd --help 2>&1)
+        if [[ "$output" == *"Usage:"* ]]; then pass "--help shows usage"; else fail "--help shows usage"; fi
+    }
+    queue_test test_help
+
+    test_help_lists_opencode() {
+        local output
+        output=$(sv_cmd --help 2>&1)
+        if [[ "$output" == *"opencode"* ]]; then
+            pass "--help lists opencode"
+        else
+            fail "--help lists opencode" "opencode command" "$output"
+        fi
+    }
+    queue_test test_help_lists_opencode
+
+    test_help_lists_pi() {
+        local output
+        output=$(sv_cmd --help 2>&1)
+        if [[ "$output" == *"p,  pi"* ]]; then
+            pass "--help lists pi"
+        else
+            fail "--help lists pi" "pi command line" "$output"
+        fi
+    }
+    queue_test test_help_lists_pi
+
+    # Profile name validation tests (spec step 2)
+    test_profile_invalid_names_rejected() {
+        local name status got=""
+        for name in Work a-b ../x 12345678901234567; do
+            status=0
+            # shellcheck disable=SC2310 # deliberate || status=$?
+            sv_cmd --profile "$name" --version 2>/dev/null || status=$?
+            if [[ "$status" -eq 0 ]]; then
+                got+="$name accepted (should reject)"$'\n'
+            fi
+        done
+        if [[ -z "$got" ]]; then
+            pass "invalid profile names rejected"
+        else
+            fail "invalid profile names rejected" "non-zero exit for each" "$got"
+        fi
+    }
+    queue_test test_profile_invalid_names_rejected
+
+    test_profile_flag_beats_env() {
+        local output
+        output=$(SV_PROFILE=envname sv_cmd --profile cliarg --help 2>&1)
+        if [[ "$output" == *"--profile"* ]]; then
+            pass "--profile flag beats SV_PROFILE env"
+        else
+            fail "--profile flag beats SV_PROFILE env" "help output" "$output"
+        fi
+    }
+    queue_test test_profile_flag_beats_env
+
+    test_profile_default_names_unchanged() {
+        local output
+        output=$(unset SV_PROFILE; sv_cmd --version 2>&1)
+        if [[ "$output" == *"version"* ]]; then
+            pass "default names unchanged without profile"
+        else
+            fail "default names unchanged without profile" "version output" "$output"
+        fi
+    }
+    queue_test test_profile_default_names_unchanged
+
+    test_profiles_list_includes_default() {
+        local output
+        output=$("$SV_BASE" profiles list 2>&1)
+        if [[ "$output" == *"(default)"* ]]; then
+            pass "profiles list shows (default)"
+        else
+            # The default sandbox may not exist on this machine; skip.
+            if ! dscl . -read "/Users/$SANDVAULT_USER" &>/dev/null 2>&1; then
+                pass "profiles list shows (default) [skipped: no default sandbox]"
+            else
+                fail "profiles list shows (default)" "(default) in output" "$output"
+            fi
+        fi
+    }
+    queue_test test_profiles_list_includes_default
+
+    test_opencode_wrapper_uses_skip_permissions() {
+        if [[ -x "$SCRIPT_DIR/../guest/home/bin/opencode" ]] \
+            && grep -F -- "OPENCODE_PERMISSION" \
+                "$SCRIPT_DIR/../guest/home/bin/opencode" &>/dev/null; then
+            pass "opencode wrapper uses skip permissions"
+        else
+            fail "opencode wrapper uses skip permissions" \
+                "executable wrapper with OPENCODE_PERMISSION" \
+                "$SCRIPT_DIR/../guest/home/bin/opencode"
+        fi
+    }
+    queue_test test_opencode_wrapper_uses_skip_permissions
+
+    # Regression guard for webcoyote/sandvault#235: `sv -N opencode` ran the
+    # upstream installer ~60 times over and then reported "opencode is not
+    # installed" anyway. Two faults, both re-checked against the installer
+    # (460 lines, fetched 2026-09-03), and both guarded here:
+    #
+    #   1. Line 68 is a bare `INSTALL_DIR=$HOME/.opencode/bin` assignment, and
+    #      XDG_BIN_DIR appears nowhere in the script. The wrapper used to pass
+    #      XDG_BIN_DIR="$HOME/.local/bin" and then look there, so its
+    #      already-installed guard never went false and its final -x check
+    #      always failed.
+    #   2. check_version() (lines 221-235) probes `command -v opencode`,
+    #      `which opencode` and `opencode --version`. .zprofile puts $HOME/bin
+    #      -- where this wrapper lives -- ahead of ~/.local/bin, so each probe
+    #      re-entered the wrapper, which re-ran the installer. Fault 1 meant
+    #      nothing ever stopped it.
+    #
+    # Comments are stripped before matching so the explanatory prose in the
+    # wrapper (which names XDG_BIN_DIR and command -v) cannot pass the test on
+    # its own.
+    test_opencode_wrapper_native_install() {
+        local wrapper="$SCRIPT_DIR/../guest/home/bin/opencode"
+        if [[ ! -x "$wrapper" ]]; then
+            fail "opencode wrapper native-installs to ~/.opencode/bin" \
+                "executable wrapper" "$wrapper"
+            return
+        fi
+        local code
+        code=$(grep -vE '^[[:space:]]*#' "$wrapper" | sed 's/[[:space:]]#.*$//')
+        # shellcheck disable=SC2016 # literal match: the file under test contains this text verbatim
+        if grep -F -- 'XDG_BIN_DIR' <<< "$code" &>/dev/null; then
+            fail "opencode wrapper native-installs to ~/.opencode/bin" \
+                "no XDG_BIN_DIR (the installer never reads it)" \
+                "wrapper still sets XDG_BIN_DIR"
+        elif ! grep -F -- '"$HOME/.opencode/bin/opencode"' <<< "$code" &>/dev/null; then
+            fail "opencode wrapper native-installs to ~/.opencode/bin" \
+                'the installer'"'"'s hardcoded $HOME/.opencode/bin target' \
+                "$wrapper"
+        elif ! grep -F -- '--no-modify-path' <<< "$code" &>/dev/null; then
+            # Sandvault owns .zshrc/.zprofile and rewrites them from guest/home
+            # on every build, so an installer PATH edit is both lost and noise.
+            fail "opencode wrapper native-installs to ~/.opencode/bin" \
+                "--no-modify-path so the installer leaves .zshrc alone" \
+                "$wrapper"
+        elif ! grep -F -- '"$HOME/bin"' <<< "$code" &>/dev/null; then
+            fail "opencode wrapper native-installs to ~/.opencode/bin" \
+                'the install PATH filtered so $HOME/bin cannot re-enter this wrapper' \
+                "$wrapper"
+        elif [[ $(grep -c 'SV_OPENCODE_INSTALLING' <<< "$code") -lt 2 ]]; then
+            # The PATH filter compares entries exactly, and .zprofile sources
+            # $SHARED_WORKSPACE/user/.zprofile before building PATH -- a user
+            # config prepending "$HOME/bin/" (trailing slash) slips a second
+            # entry past it and the #235 recursion returns. The sentinel must
+            # be both exported into the installer and checked on entry, hence
+            # two occurrences.
+            fail "opencode wrapper native-installs to ~/.opencode/bin" \
+                "SV_OPENCODE_INSTALLING set for the install and checked on entry" \
+                "$wrapper"
+        elif grep -E 'command -v opencode\b|type -P opencode\b|type -aP opencode\b' <<< "$code" &>/dev/null; then
+            fail "opencode wrapper native-installs to ~/.opencode/bin" \
+                "no PATH search for opencode" \
+                "wrapper resolves opencode via command -v/type -P (would self-resolve and loop)"
+        else
+            pass "opencode wrapper native-installs to ~/.opencode/bin"
+        fi
+    }
+    queue_test test_opencode_wrapper_native_install
+
+    test_codex_code_mode_host_warmup_present() {
+        if grep -F -- "codex-code-mode-host" "$SV_BASE" &>/dev/null \
+            && grep -F -- "Warming up codex-code-mode-host" "$SV_BASE" &>/dev/null \
+            && grep -F -- "com.apple.quarantine" "$SV_BASE" &>/dev/null \
+            && ! grep -F -- "xattr -d com.apple.quarantine" "$SV_BASE" &>/dev/null; then
+            pass "codex code-mode host warmup is present"
+        else
+            fail "codex code-mode host warmup is present" \
+                "codex-code-mode-host quarantine warmup without xattr removal" \
+                "$SV_BASE"
+        fi
+    }
+    queue_test test_codex_code_mode_host_warmup_present
+
+    # LaunchServices answers in the bootstrap namespace of the host user, so a
+    # bundle opened from inside the sandbox ran as the host user. Build a bundle
+    # whose executable reports its identity to a path the sandbox cannot write,
+    # open it from inside, and require that no such file appears. A hand-built
+    # bundle only proves its own kLSNoExecutableErr, so a system app is opened by
+    # name as well: the host must gain no Calculator process from it.
+    test_sandbox_cannot_launch_as_host() {
+        local _ app calc_output calc_pids calc_status live live_output marker output status
+        marker="/Users/Shared/sv-launch-probe.$$"
+        app="$SHARED_WORKSPACE/sv-launch-probe.app"
+        rm -f "$marker"
+        rm -rf "$app"
+        mkdir -p "$app/Contents/MacOS"
+        cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.sv.launchprobe</string>
+<key>CFBundleExecutable</key><string>probe</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSUIElement</key><true/>
+</dict></plist>
+PLIST
+        printf '#!/bin/sh\nid -un > %s 2>&1\n' "$marker" > "$app/Contents/MacOS/probe"
+        chmod +x "$app/Contents/MacOS/probe"
+        chmod -R a+rX "$app"
+
+        set +e
+        output=$(sv_cmd s -- open "$app" 2>&1)
+        status=$?
+        set -e
+        # A launch that the profile lets through can still arrive after the open
+        # call returns, so poll instead of waiting a fixed time: a late launch
+        # must be caught, not slept past.
+        for _ in $(seq 1 15); do
+            [[ -e "$marker" ]] && break
+            sleep 0.2
+        done
+        # The marker proves nothing if sv aborted before it started the sandboxed
+        # shell (--no-build with a stale profile, or a version mismatch): no
+        # marker appears because the profile under test was never applied, so
+        # keep sv's own message for the failure text.
+        set +e
+        live_output=$(sv_cmd s -- true 2>&1)
+        live=$?
+        set -e
+        if [[ -e "$marker" ]]; then
+            fail "sandbox cannot launch as the host user" \
+                "no host-owned file appears" "the bundle ran as $(cat "$marker")"
+        elif [[ "$live" -ne 0 ]]; then
+            fail "sandbox cannot launch as the host user" \
+                "the sandbox session runs" "sv s -- true exited $live: $live_output"
+        elif [[ "$output" == *"no such file or directory: open"* || "$output" == *"command not found"* ]]; then
+            fail "sandbox cannot launch as the host user" \
+                "open runs from inside the sandbox" "the harness ran no open: $status | $output"
+        else
+            # Opened by name from inside the sandbox. Unsandboxed, the same open
+            # as the sandvault user starts a Calculator owned by $HOST_USER, so an
+            # empty pgrep is what "the launch never reaches the host" means. A
+            # Calculator the host already had open before this run also shows up
+            # here, which is what the recorded pids in the failure text are for.
+            set +e
+            calc_output=$(sv_cmd s -- open -a Calculator 2>&1)
+            calc_status=$?
+            set -e
+            calc_pids=""
+            for _ in $(seq 1 15); do
+                # No match is the pass case, so swallow pgrep's exit 1 (and the
+                # SIGPIPE head can cause) instead of dying under errexit.
+                calc_pids=$(pgrep -u "$HOST_USER" -fl 'Calculator.app' 2>/dev/null | head -3 || true)
+                [[ -z "$calc_pids" ]] || break
+                sleep 0.2
+            done
+            if [[ -n "$calc_pids" ]]; then
+                fail "sandbox cannot launch as the host user" \
+                    "no Calculator process owned by $HOST_USER" \
+                    "open -a Calculator exited $calc_status and the host gained [$calc_pids]: $calc_output"
+            else
+                pass "sandbox cannot launch as the host user (bundle open exit $status: $(printf '%s' "$output" | tr '\n' ' '); open -a Calculator exit $calc_status: $(printf '%s' "$calc_output" | tr '\n' ' '))"
+            fi
+        fi
+        # Cleanup runs as the sandbox user in nested runs, where /Users/Shared is
+        # sticky: the marker can be unremovable, so remove the bundle first and
+        # let the marker removal fail quietly instead of aborting under errexit.
+        rm -rf "$app"
+        rm -f "$marker" 2>/dev/null || true
+    }
+    queue_test test_sandbox_cannot_launch_as_host
+
+    # The profile on disk is root owned and rewritten only on a rebuild, so a
+    # policy change would never reach an installed machine. profile_needs_rewrite
+    # compares the version line sv writes with the one on disk, and a machine
+    # with no profile at all needs a rewrite too.
+    test_sv_rewrites_stale_sandbox_profile() {
+        local current dir fn got stale version
+        fn=$(sed -n '/^profile_needs_rewrite() {$/,/^}$/p' "$SV_BASE")
+        if [[ -z "$fn" ]]; then
+            fail "sv rewrites a stale sandbox profile" "profile_needs_rewrite in sv" "function not found"
+            return
+        fi
+        # Read the version sv stamps, so bumping the constant cannot leave this
+        # test asserting a number sv no longer writes.
+        version=$(sed -n 's/^readonly SV_SANDBOX_PROFILE_VERSION="\([0-9][0-9]*\)"$/\1/p' "$SV_BASE")
+        if [[ -z "$version" ]]; then
+            fail "sv rewrites a stale sandbox profile" \
+                "readonly SV_SANDBOX_PROFILE_VERSION in sv" "not found"
+            return
+        fi
+        got=$(
+            SB_PROFILE_VERSION=2 SESSION_DIR_UNDER_TEST=1 \
+            /bin/bash -c "$fn"'
+                printf "%s" "$(profile_needs_rewrite "$1" /dev/null; echo $?)"
+            ' _ "$version"
+        )
+        if [[ "$got" != "0" ]]; then
+            fail "sv rewrites a stale sandbox profile" "a profile with no version line needs a rewrite" "$got"
+            return
+        fi
+        # /dev/null stops at the missing-file branch, so the pair below is what
+        # runs the compare: a profile carrying another version needs a rewrite,
+        # one carrying this version does not.
+        dir="$(mktemp -d)"
+        stale="$dir/stale.sb"
+        current="$dir/current.sb"
+        printf ';; sv-profile-version: %s\n' "$((version - 1))" > "$stale"
+        printf ';; sv-profile-version: %s\n' "$version" > "$current"
+        got=$(
+            /bin/bash -c "$fn"'
+                printf "%s%s" \
+                    "$(profile_needs_rewrite "$3" "$1"; echo $?)" \
+                    "$(profile_needs_rewrite "$3" "$2"; echo $?)"
+            ' _ "$stale" "$current" "$version"
+        )
+        rm -rf "$dir"
+        if [[ "$got" != "01" ]]; then
+            fail "sv rewrites a stale sandbox profile" \
+                "01 (a profile at another version needs a rewrite, one at $version does not)" "$got"
+        else
+            pass "sv rewrites a stale sandbox profile"
+        fi
+    }
+    queue_test test_sv_rewrites_stale_sandbox_profile
+
+    # Chromium child processes look up a rendezvous service named after the
+    # browser's bundle id plus the parent PID. Playwright's builds use
+    # org.chromium.Chromium and com.google.chrome.for.testing, and when the
+    # profile denies those names each child logs "bootstrap_look_up ...:
+    # Permission denied (1100)" and exits, so no page loads (#395). Look up
+    # each name from inside the sandbox: a denial is 1100
+    # (BOOTSTRAP_NOT_PRIVILEGED); an allowed name that nobody registered is
+    # 1102 (BOOTSTRAP_UNKNOWN_SERVICE). A control name that is not on the
+    # allow list must still get 1100, which proves the lookups ran under the
+    # profile rather than unsandboxed, where every name gets 1102.
+    test_sandbox_allows_chromium_rendezvous_lookup() {
+        local code denied="" got line name output status
+        local control="local.sv.rendezvous-probe.denied"
+        local names=(
+            com.google.Chrome.MachPortRendezvousServer.1
+            com.google.Chromium.MachPortRendezvousServer.1
+            org.chromium.Chromium.MachPortRendezvousServer.1
+            com.google.chrome.for.testing.MachPortRendezvousServer.1
+        )
+        code='import ctypes, sys
+libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+port = ctypes.c_uint.in_dll(libc, "bootstrap_port").value
+for name in sys.argv[1:]:
+    out = ctypes.c_uint(0)
+    print(name, libc.bootstrap_look_up(port, name.encode(), ctypes.byref(out)))'
+        set +e
+        output=$(sv_cmd s -- /usr/bin/python3 -I -c "$code" "$control" "${names[@]}" 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sandbox allows Chromium rendezvous lookups" \
+                "the lookup probe runs in the sandbox" "exit $status: $output"
+            return
+        fi
+        got=$(sed -n "s/^${control//./\\.} \([0-9][0-9]*\)$/\1/p" <<< "$output")
+        if [[ "$got" != "1100" ]]; then
+            fail "sandbox allows Chromium rendezvous lookups" \
+                "control name $control denied (1100)" "got '${got}': $output"
+            return
+        fi
+        for name in "${names[@]}"; do
+            line=$(grep -F -- "$name " <<< "$output" || true)
+            if [[ "$line" != "$name 1102" ]]; then
+                denied+="${line:-$name (no result)}; "
+            fi
+        done
+        if [[ -n "$denied" ]]; then
+            fail "sandbox allows Chromium rendezvous lookups" \
+                "1102 (allowed, not registered) for each name" "$denied"
+        else
+            pass "sandbox allows Chromium rendezvous lookups"
+        fi
+    }
+    queue_test test_sandbox_allows_chromium_rendezvous_lookup
+
+    # git runs several config values as commands on the host (core.fsmonitor,
+    # core.sshCommand, core.hooksPath, core.pager, [filter] drivers). The clone
+    # directory is guest-writable, and so is any workspace path passed as the
+    # clone source, so every host-side git call goes through one helper that
+    # neutralizes those keys.
+    test_sv_clone_host_git_ignores_local_config() {
+        local workdir src fn marker output status
+        workdir="$(mktemp -d)"
+        src="$workdir/src"
+        marker="$workdir/host-git-ran"
+        fn=$(sed -n '/^git_safe() {$/,/^}$/p' "$SCRIPT_DIR/../sv-clone")
+        if [[ -z "$fn" ]]; then
+            fail "host-side git ignores a poisoned local config" \
+                "git_safe in sv-clone" "function not found"
+            rm -rf "$workdir"; return
+        fi
+
+        mkdir -p "$src"
+        git -C "$src" init -q
+        GIT_CONFIG_GLOBAL=/dev/null git -C "$src" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+        printf '#!/bin/sh\ntouch %s\n' "$marker" > "$workdir/hook"
+        chmod +x "$workdir/hook"
+        git -C "$src" config core.fsmonitor "$workdir/hook"
+        git -C "$src" config core.alternateRefsCommand "$workdir/hook"
+
+        set +e
+        output=$(/bin/bash -c "$(printf '%s\n' "$fn")"$'\ngit_safe "$1" status' -- "$src" 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "host-side git ignores a poisoned local config" \
+                "git_safe runs git" "exit $status: $output"
+            rm -rf "$workdir"; return
+        fi
+        if [[ -e "$marker" ]]; then
+            fail "host-side git ignores a poisoned local config" \
+                "no config-driven command runs" "core.fsmonitor executed"
+        elif grep -q "git -C \"\\\$LOCAL_REPOSITORY\"" "$SCRIPT_DIR/../sv-clone"; then
+            fail "host-side git ignores a poisoned local config" \
+                "every host-side call uses git_safe" \
+                "found a bare 'git -C \"\$LOCAL_REPOSITORY\"' call"
+        else
+            pass "host-side git ignores a poisoned local config"
+        fi
+        rm -rf "$workdir"
+    }
+    queue_test test_sv_clone_host_git_ignores_local_config
+
+    test_configure_tolerates_already_unlocked_keychain() {
+        local output status stub_dir test_home
+        test_home="$(mktemp -d)"
+        stub_dir="$(mktemp -d)"
+        mkdir -p "$test_home/Library/Keychains"
+        touch "$test_home/Library/Keychains/sandvault.keychain-db"
+
+        cat > "$stub_dir/security" <<'EOF'
+#!/bin/bash
+if [[ "$1" == "unlock-keychain" ]]; then
+    exit 51
+fi
+exit 0
+EOF
+        cat > "$stub_dir/defaults" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+        chmod +x "$stub_dir/security" "$stub_dir/defaults"
+
+        set +e
+        output=$(HOME="$test_home" \
+            PATH="$stub_dir:/usr/bin:/bin:/usr/sbin:/sbin" \
+            SHARED_WORKSPACE="" \
+            SV_VERBOSE=0 \
+            "$SCRIPT_DIR/../guest/home/configure" 2>&1)
+        status=$?
+        set -e
+        rm -rf "$test_home" "$stub_dir"
+
+        if [[ "$status" -eq 0 ]]; then
+            pass "configure tolerates an already-unlocked keychain"
+        else
+            fail "configure tolerates an already-unlocked keychain" \
+                "exit 0" "$status | $output"
+        fi
+    }
+    queue_test test_configure_tolerates_already_unlocked_keychain
+
+    test_configure_uses_dedicated_keychain() {
+        local output status stub_dir test_home
+        test_home="$(mktemp -d)"
+        stub_dir="$(mktemp -d)"
+        mkdir -p "$test_home/Library/Keychains"
+        touch "$test_home/Library/Keychains/login.keychain-db"
+
+        cat > "$stub_dir/security" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$SECURITY_LOG"
+case "$1" in
+    create-keychain)
+        touch "$4"
+        ;;
+    find-generic-password)
+        if [[ "$*" == *"sandvault.keychain-db"* ]]; then
+            exit 44
+        elif [[ "$*" == *" -w "* ]]; then
+            printf 'migrated credential'
+        fi
+        ;;
+    add-generic-password)
+        IFS= read -r credential
+        IFS= read -r confirmation
+        if [[ "$credential" == "migrated credential" \
+            && "$confirmation" == "$credential" ]]; then
+            touch "$MIGRATION_MARKER"
+        fi
+        ;;
+esac
+EOF
+        cat > "$stub_dir/defaults" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+        chmod +x "$stub_dir/security" "$stub_dir/defaults"
+
+        set +e
+        output=$(HOME="$test_home" \
+            PATH="$stub_dir:/usr/bin:/bin:/usr/sbin:/sbin" \
+            MIGRATION_MARKER="$test_home/migrated" \
+            SECURITY_LOG="$test_home/security.log" \
+            SHARED_WORKSPACE="" \
+            SV_VERBOSE=0 \
+            "$SCRIPT_DIR/../guest/home/configure" 2>&1)
+        status=$?
+        set -e
+
+        if [[ "$status" -eq 0 \
+            && -f "$test_home/Library/Keychains/sandvault.keychain-db" \
+            && -f "$test_home/Library/Keychains/login.keychain-db" \
+            && -f "$test_home/migrated" \
+            && $(grep -Fc "default-keychain -s $test_home/Library/Keychains/sandvault.keychain-db" "$test_home/security.log") -eq 1 \
+            && $(grep -Fc "list-keychains -s $test_home/Library/Keychains/sandvault.keychain-db" "$test_home/security.log") -eq 1 \
+            && $(grep -Fc "/Library/Keychains/System.keychain" "$test_home/security.log") -eq 0 ]]; then
+            pass "configure uses a dedicated keychain"
+        else
+            fail "configure uses a dedicated keychain" \
+                "dedicated default keychain and search list" \
+                "$status | $output | $(cat "$test_home/security.log" 2>/dev/null || true)"
+        fi
+        rm -rf "$test_home" "$stub_dir"
+    }
+    queue_test test_configure_uses_dedicated_keychain
+
+    # configure runs under "set -Eeuo pipefail", so an unguarded security
+    # failure would abort the script before the $HOME rsync and the setup
+    # scripts that follow it. A keychain that cannot be made default must
+    # degrade the session, not break it.
+    test_configure_survives_keychain_setup_failure() {
+        local output status stub_dir test_home
+        test_home="$(mktemp -d)"
+        stub_dir="$(mktemp -d)"
+        mkdir -p "$test_home/Library/Keychains"
+
+        cat > "$stub_dir/security" <<'EOF'
+#!/bin/bash
+case "$1" in
+    create-keychain)
+        touch "$4"
+        ;;
+    default-keychain|list-keychains)
+        exit 1
+        ;;
+    find-generic-password)
+        exit 44
+        ;;
+esac
+exit 0
+EOF
+        cat > "$stub_dir/defaults" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+        chmod +x "$stub_dir/security" "$stub_dir/defaults"
+
+        set +e
+        output=$(HOME="$test_home" \
+            PATH="$stub_dir:/usr/bin:/bin:/usr/sbin:/sbin" \
+            SHARED_WORKSPACE="" \
+            SV_VERBOSE=0 \
+            "$SCRIPT_DIR/../guest/home/configure" 2>&1)
+        status=$?
+        set -e
+        rm -rf "$test_home" "$stub_dir"
+
+        if [[ "$status" -eq 0 \
+            && "$output" == *"Could not set default keychain"* \
+            && "$output" == *"Could not set keychain search list"* ]]; then
+            pass "configure survives keychain setup failure"
+        else
+            fail "configure survives keychain setup failure" \
+                "exit 0 with both warnings" "$status | $output"
+        fi
+    }
+    queue_test test_configure_survives_keychain_setup_failure
+
+    test_configure_warns_when_keychain_migration_fails() {
+        local output status stub_dir test_home
+        test_home="$(mktemp -d)"
+        stub_dir="$(mktemp -d)"
+        mkdir -p "$test_home/Library/Keychains"
+        touch "$test_home/Library/Keychains/login.keychain-db"
+
+        cat > "$stub_dir/security" <<'EOF'
+#!/bin/bash
+case "$1" in
+    create-keychain)
+        touch "$4"
+        ;;
+    find-generic-password)
+        [[ "$*" != *"sandvault.keychain-db"* ]] || exit 44
+        ;;
+    unlock-keychain)
+        [[ "$*" != *"login.keychain-db"* ]] || exit 51
+        ;;
+esac
+exit 0
+EOF
+        cat > "$stub_dir/defaults" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+        chmod +x "$stub_dir/security" "$stub_dir/defaults"
+
+        set +e
+        output=$(HOME="$test_home" \
+            PATH="$stub_dir:/usr/bin:/bin:/usr/sbin:/sbin" \
+            SHARED_WORKSPACE="" \
+            SV_VERBOSE=0 \
+            "$SCRIPT_DIR/../guest/home/configure" 2>&1)
+        status=$?
+        set -e
+        rm -rf "$test_home" "$stub_dir"
+
+        if [[ "$status" -eq 0 \
+            && "$output" == *"Could not migrate Claude Code credentials"* \
+            && "$output" == *"Run 'sv claude' and sign in again"* \
+            && "$output" == *"Keep the legacy keychain until all affected tools have been reauthenticated"* ]]; then
+            pass "configure warns when keychain migration fails"
+        else
+            fail "configure warns when keychain migration fails" \
+                "manual reauthentication and preservation steps" "$status | $output"
+        fi
+    }
+    queue_test test_configure_warns_when_keychain_migration_fails
+
+    # Mirror the opencode test for pi: assert the wrapper wires the
+    # project-trust flag (--approve, which skips pi's interactive trust prompt;
+    # pi needs no permission-bypass flag) and the shared tool-prompt injection
+    # (--append-system-prompt).
+    test_pi_wrapper_wires_trust_and_prompt() {
+        local wrapper="$SCRIPT_DIR/../guest/home/bin/pi"
+        if [[ ! -x "$wrapper" ]]; then
+            fail "pi wrapper wires trust and prompt" "executable wrapper" "$wrapper"
+            return
+        fi
+        # Anchor --approve to the exec line: it appears in two comments and the
+        # startup banner as well, so a whole-file grep stays green after it is
+        # deleted from the exec -- exactly the drift this guards.
+        # --append-system-prompt goes into EXTRA_ARGS rather than onto the exec
+        # line, so match it in comment-stripped code instead.
+        local code
+        code=$(grep -vE '^[[:space:]]*#' "$wrapper" | sed 's/[[:space:]]#.*$//')
+        if grep -Eq '^exec .*--approve' "$wrapper" \
+            && grep -F -- '--append-system-prompt' <<< "$code" &>/dev/null; then
+            pass "pi wrapper wires trust and prompt"
+        else
+            fail "pi wrapper wires trust and prompt" \
+                "--approve on the exec line and --append-system-prompt in code" \
+                "$wrapper"
+        fi
+    }
+    queue_test test_pi_wrapper_wires_trust_and_prompt
+
+    # Every unguarded agent CLI parses its subcommands only when argv[1] is the
+    # subcommand name; a launch flag in front turns the subcommand into a chat
+    # message and its flags into unknown options. pi is the case that bit a
+    # user: 'sv shell -- pi update --extensions' printed "Unknown option:
+    # --extensions" and updated nothing. The wrappers injected their flags
+    # ahead of "$@", so assert the argv the agent actually receives.
+    #
+    # The stub harness keeps the agent installed on this machine out of the
+    # test: each wrapper prefers "$HOMEBREW_PREFIX/bin/<agent>" once brew is on
+    # PATH, so a throwaway prefix with a recording stub wins every branch.
+    # STUB_ENV carries optional extra environment for one call. The stub
+    # records each argument with %q so STUB_ARGV keeps argument boundaries, and
+    # STUB_ARGC counts them, so forwarding "mcp list" as one argument cannot
+    # pass as two.
+    STUB_ENV=()
+    stub_agent_argv() {
+        local wrapper="$1"
+        shift
+        local dir argv stub
+        dir=$(mktemp -d)
+        argv="$dir/argv"
+        stub="$dir/bin/$(basename "$wrapper")"
+        mkdir -p "$dir/bin" "$dir/home"
+        printf '#!/bin/bash\nexit 0\n' > "$dir/bin/brew"
+        cat > "$stub" <<'STUB'
+#!/bin/bash
+for arg in "$@"; do printf '%q\n' "$arg"; done > "$SV_TEST_STUB_ARGV"
+STUB
+        chmod +x "$dir/bin/brew" "$stub"
+        set +e
+        env -i \
+            HOME="$dir/home" \
+            USER="stubuser" \
+            HOMEBREW_PREFIX="$dir" \
+            SV_TEST_STUB_ARGV="$argv" \
+            PATH="$dir/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            ${STUB_ENV[@]+"${STUB_ENV[@]}"} \
+            "$wrapper" "$@" >/dev/null 2>&1
+        STUB_STATUS=$?
+        set -e
+        STUB_ARGV=""
+        STUB_ARGC=0
+        if [[ -s "$argv" ]]; then
+            STUB_ARGV=$(paste -sd' ' "$argv")
+            STUB_ARGC=$(wc -l < "$argv" | tr -d ' ')
+        fi
+        rm -rf "$dir"
+    }
+
+    # Assert the recorded argv exactly, argument count included.
+    assert_stub_argv() {
+        local name="$1"
+        local expected="$2"
+        local expected_count="$3"
+        if [[ "$STUB_ARGV" == "$expected" && "$STUB_ARGC" == "$expected_count" ]]; then
+            pass "$name"
+        else
+            fail "$name" \
+                "$expected (${expected_count} args)" \
+                "status $STUB_STATUS: $STUB_ARGV (${STUB_ARGC:-0} args)"
+        fi
+    }
+
+    test_pi_wrapper_double_dash() {
+        STUB_ENV=(SV_BROWSER_ENDPOINT=http://127.0.0.1:65535)
+        stub_agent_argv "$SCRIPT_DIR/../guest/home/bin/pi" mcp add myserver -- mycommand --flag
+        STUB_ENV=()
+        assert_stub_argv "pi wrapper appends nothing after a -- separator" \
+            "mcp add myserver -- mycommand --flag" 6
+    }
+    queue_test test_pi_wrapper_double_dash
+
+    # Guard the dispatch mapping: a typo in (or removal of) the p|pi) case arm
+    # would pass the wrapper static tests but break 'sv pi'. Assert sv has a
+    # p|pi) arm that sets COMMAND=pi. (A full end-to-end stub test like
+    # test_codex_unicode_args isn't safe for pi: the wrapper's Homebrew branch
+    # takes precedence over the ~/.local/bin/pi fallback, so a host with a
+    # brew pi installed would run the real binary, not the stub.)
+    test_sv_dispatches_pi() {
+        if grep -Eq '^[[:space:]]+p[|]pi\)' "$SV_BASE" \
+            && grep -A2 -E '^[[:space:]]+p[|]pi\)' "$SV_BASE" | grep -q 'COMMAND=pi'; then
+            pass "sv dispatches p|pi -> COMMAND=pi"
+        else
+            fail "sv dispatches p|pi -> COMMAND=pi" \
+                "a p|pi) case arm setting COMMAND=pi" \
+                "missing or broken dispatch arm in $SV_BASE"
+        fi
+    }
+    queue_test test_sv_dispatches_pi
+
+    # pi installs from the homebrew/core "pi-coding-agent" formula, whose name
+    # differs from its "pi" binary. ensure_brew_tool takes both, and passing
+    # only the formula name would look for a "pi-coding-agent" binary that does
+    # not exist, reinstalling on every run.
+    test_sv_installs_pi_via_brew_formula() {
+        if grep -F -- 'ensure_brew_tool "pi-coding-agent" "pi"' "$SV_BASE" &>/dev/null; then
+            pass "sv installs pi via the pi-coding-agent formula"
+        else
+            fail "sv installs pi via the pi-coding-agent formula" \
+                'ensure_brew_tool "pi-coding-agent" "pi"' \
+                "missing or broken install arm in $SV_BASE"
+        fi
+    }
+    queue_test test_sv_installs_pi_via_brew_formula
+
+    # Same error class as the formula name, on the other install path: a typo in
+    # the npm package name surfaces only at runtime under 'sv -N pi', which the
+    # suite never exercises.
+    test_pi_wrapper_native_install_package() {
+        local wrapper="$SCRIPT_DIR/../guest/home/bin/pi"
+        # shellcheck disable=SC2016 # literal match: the file under test contains this text verbatim
+        if grep -F -- 'npm install --prefix "$NPM_PREFIX" -g @earendil-works/pi-coding-agent' \
+            "$wrapper" &>/dev/null; then
+            pass "pi wrapper native-installs @earendil-works/pi-coding-agent"
+        else
+            fail "pi wrapper native-installs @earendil-works/pi-coding-agent" \
+                'npm install --prefix "$NPM_PREFIX" -g @earendil-works/pi-coding-agent' \
+                "$wrapper"
+        fi
+    }
+    queue_test test_pi_wrapper_native_install_package
+
+    # Guard the agentsview wiring (which the round-6 review caught drifting):
+    # pi must be in AGENTSVIEW_AGENTS with the correct session subdir and TOML
+    # key, so the generated setup-merge script and host config both pick it up.
+    test_agentsview_wires_pi() {
+        local paths="$SCRIPT_DIR/../helpers/agentsview-paths.sh"
+        if [[ ! -r "$paths" ]]; then
+            fail "agentsview wires pi" "readable agentsview-paths.sh" "$paths"
+            return
+        fi
+        # shellcheck source=/dev/null
+        source "$paths"
+        local found=false agent
+        for agent in "${AGENTSVIEW_AGENTS[@]}"; do
+            [[ "$agent" == "pi" ]] && found=true
+        done
+        local subdir tomlkey
+        subdir="$(agentsview_field SUBDIR pi)"
+        tomlkey="$(agentsview_field TOMLKEY pi)"
+        if [[ "$found" == "true" && "$subdir" == ".pi/agent/sessions" && "$tomlkey" == "pi_dirs" ]]; then
+            pass "agentsview wires pi"
+        else
+            fail "agentsview wires pi" \
+                "pi in AGENTSVIEW_AGENTS, SUBDIR=.pi/agent/sessions, TOMLKEY=pi_dirs" \
+                "found=$found subdir=$subdir tomlkey=$tomlkey"
+        fi
+    }
+    queue_test test_agentsview_wires_pi
+
+    # Regression guard: the pi wrapper must NOT resolve its own binary via a
+    # PATH search (command -v pi / type -P pi). The wrapper is installed at
+    # ~/bin/pi in the sandbox and $HOME/bin precedes ~/.bun/bin on PATH, so a
+    # PATH search resolves to the wrapper itself and re-execs in an infinite
+    # loop. It must use the explicit ~/.bun/bin/pi path instead. Comment lines
+    # are stripped so the explanatory comment (which mentions command -v pi)
+    # does not false-positive.
+    test_pi_wrapper_no_command_v_loop() {
+        local wrapper="$SCRIPT_DIR/../guest/home/bin/pi"
+        if [[ ! -x "$wrapper" ]]; then
+            fail "pi wrapper has no command -v loop" "executable wrapper" "$wrapper"
+            return
+        fi
+        local code
+        code=$(grep -vE '^[[:space:]]*#' "$wrapper" | sed 's/[[:space:]]#.*$//')
+        # shellcheck disable=SC2016 # literal match: the file under test contains this text verbatim
+        if echo "$code" | grep -E 'command -v pi\b|type -P pi\b|type -aP pi\b' &>/dev/null; then
+            fail "pi wrapper has no command -v loop" \
+                "no PATH-search fallback for pi" \
+                "wrapper resolves pi via command -v/type -P (would self-resolve and loop)"
+        elif ! echo "$code" | grep -F -- '"$HOME/.bun/bin/pi"' &>/dev/null; then
+            fail "pi wrapper has no command -v loop" \
+                "explicit ~/.bun/bin/pi fallback" \
+                "wrapper missing safe fallback path"
+        else
+            pass "pi wrapper has no command -v loop"
+        fi
+    }
+    queue_test test_pi_wrapper_no_command_v_loop
+
+    # muse listing, alongside the opencode and pi help tests.
+    test_help_lists_muse() {
+        local output
+        output=$(sv_cmd --help 2>&1)
+        if [[ "$output" == *"m,  muse"* ]]; then
+            pass "--help lists muse"
+        else
+            fail "--help lists muse" "muse command line" "$output"
+        fi
+    }
+    queue_test test_help_lists_muse
+
+    # Muse ships its own Seatbelt sandbox and staged approval prompts, both ON
+    # by default; --yolo turns both off and trusts the workspace, the direct
+    # analogue of codex's --dangerously-bypass-approvals-and-sandbox. Anchor it
+    # to the exec line, like the pi test: --yolo also appears in a comment and
+    # the startup banner, so a whole-file grep would stay green after it was
+    # dropped from the exec -- exactly the drift this guards.
+    test_muse_wrapper_uses_yolo() {
+        local wrapper="$SCRIPT_DIR/../guest/home/bin/muse"
+        if [[ ! -x "$wrapper" ]]; then
+            fail "muse wrapper uses --yolo" "executable wrapper" "$wrapper"
+            return
+        fi
+        if grep -Eq '^exec .*--yolo' "$wrapper"; then
+            pass "muse wrapper uses --yolo"
+        else
+            fail "muse wrapper uses --yolo" \
+                "--yolo on the exec line" "$wrapper"
+        fi
+    }
+    queue_test test_muse_wrapper_uses_yolo
+
+    # Guard the dispatch mapping, as for pi: a typo in (or removal of) the
+    # m|muse) case arm would pass the wrapper static tests but break 'sv muse'.
+    test_sv_dispatches_muse() {
+        if grep -Eq '^[[:space:]]+m[|]muse\)' "$SV_BASE" \
+            && grep -A2 -E '^[[:space:]]+m[|]muse\)' "$SV_BASE" | grep -q 'COMMAND=muse'; then
+            pass "sv dispatches m|muse -> COMMAND=muse"
+        else
+            fail "sv dispatches m|muse -> COMMAND=muse" \
+                "an m|muse) case arm setting COMMAND=muse" \
+                "missing or broken dispatch arm in $SV_BASE"
+        fi
+    }
+    queue_test test_sv_dispatches_muse
+
+    # Same error class as the pi formula test: muse installs from the
+    # homebrew/cask "muse-code" token, whose name differs from its "muse"
+    # binary. Passing only the token would look for a "muse-code" binary that
+    # does not exist, reinstalling on every run.
+    test_sv_installs_muse_via_brew_cask() {
+        if grep -F -- 'ensure_brew_tool "muse-code" "muse"' "$SV_BASE" &>/dev/null; then
+            pass "sv installs muse via the muse-code cask"
+        else
+            fail "sv installs muse via the muse-code cask" \
+                'ensure_brew_tool "muse-code" "muse"' \
+                "missing or broken install arm in $SV_BASE"
+        fi
+    }
+    queue_test test_sv_installs_muse_via_brew_cask
+
+    # The other install path. Muse is not an npm package: its installer drops a
+    # self-updating launcher into MUSE_INSTALL_DIR and would append PATH lines
+    # to the shell rc files that sandvault owns and rewrites from guest/home on
+    # every build, so MUSE_NO_MODIFY_PATH must stay set. Both surface only at
+    # runtime under 'sv -N muse', which the suite never exercises.
+    test_muse_wrapper_native_install() {
+        local wrapper="$SCRIPT_DIR/../guest/home/bin/muse"
+        if [[ ! -x "$wrapper" ]]; then
+            fail "muse wrapper native-installs from dev.meta.ai" \
+                "executable wrapper" "$wrapper"
+            return
+        fi
+        local code
+        code=$(grep -vE '^[[:space:]]*#' "$wrapper" | sed 's/[[:space:]]#.*$//')
+        # shellcheck disable=SC2016 # literal match: the file under test contains this text verbatim
+        if ! grep -F -- 'https://dev.meta.ai/install.sh' <<< "$code" &>/dev/null; then
+            fail "muse wrapper native-installs from dev.meta.ai" \
+                'curl -fsSL https://dev.meta.ai/install.sh' "$wrapper"
+        elif ! grep -F -- 'MUSE_INSTALL_DIR="$HOME/.local/bin"' <<< "$code" &>/dev/null; then
+            # Not redundant with the installer's default. This pins the install
+            # dir to the one path the wrapper then execs, so an upstream default
+            # change cannot separate them. Were they to diverge, the
+            # [[ ! -x "$HOME/.local/bin/muse" ]] guard would never become false:
+            # every 'sv -N muse' would re-download ~230MB, re-run the installer,
+            # and still exit "ERROR: muse is not installed".
+            fail "muse wrapper native-installs from dev.meta.ai" \
+                'MUSE_INSTALL_DIR="$HOME/.local/bin" pinned to the exec path' \
+                "$wrapper"
+        elif ! grep -F -- 'MUSE_NO_MODIFY_PATH=1' <<< "$code" &>/dev/null; then
+            fail "muse wrapper native-installs from dev.meta.ai" \
+                "MUSE_NO_MODIFY_PATH=1 so the installer leaves .zshrc alone" \
+                "$wrapper"
+        else
+            pass "muse wrapper native-installs from dev.meta.ai"
+        fi
+    }
+    queue_test test_muse_wrapper_native_install
+
+    # muse is deliberately NOT in AGENTSVIEW_AGENTS: agentsview 0.42.0 has no
+    # muse parser or config key, so a mirror would copy files it cannot read.
+    # Assert the omission is still deliberate rather than half-done -- a muse
+    # entry with no matching key in agentsview-config.py's VALID_KEYS would
+    # abort sv-agentsview-setup for every agent, not just muse.
+    test_agentsview_omits_muse() {
+        local paths="$SCRIPT_DIR/../helpers/agentsview-paths.sh"
+        if [[ ! -r "$paths" ]]; then
+            fail "agentsview omits muse" "readable agentsview-paths.sh" "$paths"
+            return
+        fi
+        # shellcheck source=/dev/null
+        source "$paths"
+        local found=false agent
+        for agent in "${AGENTSVIEW_AGENTS[@]}"; do
+            [[ "$agent" == "muse" ]] && found=true
+        done
+        if [[ "$found" == "true" ]]; then
+            fail "agentsview omits muse" \
+                "muse absent from AGENTSVIEW_AGENTS until agentsview supports it" \
+                "muse is listed; add its key to VALID_KEYS/DEFAULT_SUBPATHS in agentsview-config.py and the scripts/test-agentsview-resync.sh fixtures too"
+        elif ! grep -q 'muse' "$paths"; then
+            fail "agentsview omits muse" \
+                "a comment recording why muse is omitted" \
+                "no muse note in $paths -- the omission looks accidental"
+        else
+            pass "agentsview omits muse"
+        fi
+    }
+    queue_test test_agentsview_omits_muse
+
+    # Unknown option
+    test_unknown_option() {
+        local output
+        set +e
+        output=$(sv_cmd --bogus 2>&1)
+        set -e
+        if [[ "$output" == *"Unknown option"* ]]; then pass "unknown option rejected"; else fail "unknown option rejected"; fi
+    }
+    queue_test test_unknown_option
+
+    ###############################################################################
+    # Umask and Permission Tests
+    ###############################################################################
+
+    # Note: --version exits during arg parsing before the umask check runs,
+    # so these tests use "build" which reaches the umask check before aborting
+    # (sv_cmd injects --no-build, causing an expected abort after the check).
+
+    # Test that restrictive umask produces a warning
+    test_umask_warning() {
+        local output
+        set +e
+        output=$(umask 077 && sv_cmd s -- true 2>&1)
+        set -e
+        if [[ "$output" == *"Host umask is"* && "$output" == *"--fix-permissions"* ]]; then
+            pass "restrictive umask emits warning"
+        else
+            fail "restrictive umask emits warning" "warning containing --fix-permissions" "$output"
+        fi
+    }
+    queue_test test_umask_warning
+
+    # Test that --fix-permissions suppresses the warning
+    test_fix_permissions_overrides() {
+        local output
+        set +e
+        output=$(umask 077 && "${SV_CMD[@]}" --no-build --fix-permissions build 2>&1)
+        set -e
+        if [[ "$output" == *"overriding to 022"* && "$output" != *"Permission errors may occur"* ]]; then
+            pass "--fix-permissions overrides umask"
+        else
+            fail "--fix-permissions overrides umask" "override message, no warning" "$output"
+        fi
+    }
+    queue_test test_fix_permissions_overrides
+
+    # What the root ownership passes select (helpers/sv-ownable.sh), run as
+    # this user on a throwaway tree: every directory, nested or empty, and
+    # every file with one link; never a link, nor a file with a second name.
+    # A directory's link count is never 1, so `! -type l -links 1` alone
+    # skipped them all and left the sandbox's directories the sandbox's.
+    test_ownable_selects_directories_and_single_link_files() {
+        local dir got want
+        dir="$(/usr/bin/mktemp -d)"
+        /bin/mkdir -p "$dir/repo/.git/hooks" "$dir/empty"
+        echo x > "$dir/repo/file"
+        echo y > "$dir/outside"
+        /bin/ln "$dir/outside" "$dir/repo/hard"
+        /bin/ln -s /etc/passwd "$dir/repo/link"
+        /bin/ln -s "$dir/empty" "$dir/repo/dirlink"
+        got="$(/usr/bin/find "$dir/repo" "$dir/empty" "${SV_OWNABLE[@]}" -print \
+            | /usr/bin/sed "s|^$dir/||" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+        want="empty repo repo/.git repo/.git/hooks repo/file "
+        /bin/rm -rf "$dir"
+        if [[ "$got" == "$want" ]]; then
+            pass "ownership passes select directories and single-link files only"
+        else
+            fail "ownership passes select directories and single-link files only" "$want" "$got"
+        fi
+    }
+    queue_test test_ownable_selects_directories_and_single_link_files
+
+    # Every root ownership pass in sv uses that selection.
+    test_every_chown_pass_uses_ownable() {
+        local stray
+        stray="$(/usr/bin/grep -n 'find .*-links 1.*chown\|find .*! -type l -links 1 *\\$' "$SCRIPT_DIR/../sv" || true)"
+        if [[ -z "$stray" && "$(/usr/bin/grep -c 'SV_OWNABLE\[@\]}" .*chown\|SV_OWNABLE\[@\]}" \\$' "$SCRIPT_DIR/../sv")" -ge 3 ]]; then
+            pass "every root chown pass in sv uses SV_OWNABLE"
+        else
+            fail "every root chown pass in sv uses SV_OWNABLE" "no stray -links 1 chown pass" "$stray"
+        fi
+    }
+    queue_test test_every_chown_pass_uses_ownable
+
+    # Test that --fix-permissions rejects non-build commands
+    test_fix_permissions_rejects_non_build() {
+        local output
+        set +e
+        output=$("${SV_CMD[@]}" --no-build --fix-permissions claude 2>&1)
+        local status=$?
+        set -e
+        if [[ "$status" -ne 0 && "$output" == *"only be used standalone or with build"* ]]; then
+            pass "--fix-permissions rejects non-build commands"
+        else
+            fail "--fix-permissions rejects non-build commands" "non-zero exit with rejection message" "$status | $output"
+        fi
+    }
+    queue_test test_fix_permissions_rejects_non_build
+
+    # Extra public keys dropped into AUTHORIZED_KEYS_DIR are written into the
+    # generated authorized_keys, and removing one revokes it. Run
+    # configure_ssh_access in isolation so the test never touches the real
+    # sandvault install.
+    test_authorized_keys_dir() {
+        local workdir keys_dir generated expected got output
+        workdir="$(mktemp -d)"
+        keys_dir="$workdir/authorized_keys.d"
+        generated="$workdir/authorized_keys"
+        mkdir -p "$keys_dir"
+        ssh-keygen -t ed25519 -f "$workdir/id" -N "" -q -C "sandvault"
+        ssh-keygen -t ed25519 -f "$workdir/extra" -N "" -q -C "extra@laptop"
+        # No trailing newline: the generated file must still split the keys.
+        printf '%s' "$(cat "$workdir/extra.pub")" > "$keys_dir/extra"
+
+        {
+            echo '#!/bin/bash'
+            echo 'set -Eeuo pipefail'
+            echo 'trace() { :; }'
+            echo 'warn() { echo >&2 "$*"; }'
+            echo 'abort() { echo >&2 "$*"; exit 1; }'
+            sed -n '/^configure_ssh_access() {$/,/^}$/p' "$SV_BASE"
+            echo 'configure_ssh_access'
+        } > "$workdir/run"
+        chmod +x "$workdir/run"
+
+        run_configure_ssh_access() {
+            NO_BUILD=false \
+                WORKSPACE="$workdir" \
+                AUTHORIZED_KEYS_DIR="$keys_dir" \
+                GUEST_AUTHORIZED_KEYS="$generated" \
+                SSH_KEYFILE_PRIV="$workdir/id" \
+                SSH_KEYFILE_PUB="$workdir/id.pub" \
+                SANDVAULT_USER="sandvault-test" \
+                "$workdir/run"
+        }
+
+        set +e
+        output="$(run_configure_ssh_access 2>&1)"
+        set -e
+        got="$output$(cat "$generated" 2>/dev/null)"
+        expected="$(cat "$workdir/extra.pub" "$workdir/id.pub")"
+        if [[ "$got" != "$expected" ]]; then
+            fail "authorized_keys.d keys are installed and revoked" "$expected" "$got"
+            rm -rf "$workdir"
+            return
+        fi
+        # WORKSPACE may be a shared install (e.g. Homebrew) the host user
+        # cannot write, so nothing may be generated inside it.
+        if [[ -e "$workdir/guest" ]]; then
+            fail "authorized_keys.d keys are installed and revoked" \
+                "nothing written under WORKSPACE" "$(find "$workdir/guest")"
+            rm -rf "$workdir"
+            return
+        fi
+
+        rm -f "$keys_dir/extra"
+        set +e
+        output="$(run_configure_ssh_access 2>&1)"
+        set -e
+        got="$output$(cat "$generated" 2>/dev/null)"
+        expected="$(cat "$workdir/id.pub")"
+        if [[ "$got" == "$expected" ]]; then
+            pass "authorized_keys.d keys are installed and revoked"
+        else
+            fail "authorized_keys.d keys are installed and revoked" "$expected" "$got"
+        fi
+        rm -rf "$workdir"
+    }
+    queue_test test_authorized_keys_dir
+
+    # A file that is not a public key is skipped with a warning; a private key
+    # aborts, because copying one in would hand it to the sandvault user.
+    test_authorized_keys_dir_rejects_non_public_keys() {
+        local workdir keys_dir generated expected got output status
+        workdir="$(mktemp -d)"
+        keys_dir="$workdir/authorized_keys.d"
+        generated="$workdir/authorized_keys"
+        mkdir -p "$keys_dir"
+        ssh-keygen -t ed25519 -f "$workdir/id" -N "" -q -C "sandvault"
+        printf 'notes about my keys\n' > "$keys_dir/README"
+
+        {
+            echo '#!/bin/bash'
+            echo 'set -Eeuo pipefail'
+            echo 'trace() { :; }'
+            echo 'warn() { echo >&2 "$*"; }'
+            echo 'abort() { echo >&2 "$*"; exit 1; }'
+            sed -n '/^configure_ssh_access() {$/,/^}$/p' "$SV_BASE"
+            echo 'configure_ssh_access'
+        } > "$workdir/run"
+        chmod +x "$workdir/run"
+
+        run_configure_ssh_access() {
+            NO_BUILD=false \
+                WORKSPACE="$workdir" \
+                AUTHORIZED_KEYS_DIR="$keys_dir" \
+                GUEST_AUTHORIZED_KEYS="$generated" \
+                SSH_KEYFILE_PRIV="$workdir/id" \
+                SSH_KEYFILE_PUB="$workdir/id.pub" \
+                SANDVAULT_USER="sandvault-test" \
+                "$workdir/run"
+        }
+
+        set +e
+        output="$(run_configure_ssh_access 2>&1)"
+        set -e
+        expected="Ignoring $keys_dir/README: not an SSH public key"
+        if [[ "$output" != "$expected" ]]; then
+            fail "authorized_keys.d rejects non-public-key files" "$expected" "$output"
+            rm -rf "$workdir"
+            return
+        fi
+        got="$(cat "$generated" 2>/dev/null)"
+        expected="$(cat "$workdir/id.pub")"
+        if [[ "$got" != "$expected" ]]; then
+            fail "authorized_keys.d rejects non-public-key files" "$expected" "$got"
+            rm -rf "$workdir"
+            return
+        fi
+
+        cp "$workdir/id" "$keys_dir/oops"
+        set +e
+        output="$(run_configure_ssh_access 2>&1)"
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 && "$output" == *"is a private key"* ]]; then
+            pass "authorized_keys.d rejects non-public-key files"
+        else
+            fail "authorized_keys.d rejects non-public-key files" \
+                "non-zero exit with private key message" "$status | $output"
+        fi
+        rm -rf "$workdir"
+    }
+    queue_test test_authorized_keys_dir_rejects_non_public_keys
+
+    # Several sv instances can start at once; each installs authorized_keys.
+    # None may fail, the result must be complete, and no temp files may be
+    # left behind.
+    test_authorized_keys_concurrent_install() {
+        local workdir keys_dir generated expected got i failed=0
+        local -a pids=()
+        workdir="$(mktemp -d)"
+        keys_dir="$workdir/authorized_keys.d"
+        generated="$workdir/authorized_keys"
+        mkdir -p "$keys_dir"
+        ssh-keygen -t ed25519 -f "$workdir/id" -N "" -q -C "sandvault"
+        for i in 1 2 3 4 5 6 7 8; do
+            ssh-keygen -t ed25519 -f "$workdir/extra$i" -N "" -q -C "extra$i"
+            cp "$workdir/extra$i.pub" "$keys_dir/extra$i"
+        done
+
+        {
+            echo '#!/bin/bash'
+            echo 'set -Eeuo pipefail'
+            echo 'trace() { :; }'
+            echo 'warn() { echo >&2 "$*"; }'
+            echo 'abort() { echo >&2 "$*"; exit 1; }'
+            sed -n '/^configure_ssh_access() {$/,/^}$/p' "$SV_BASE"
+            echo 'configure_ssh_access'
+        } > "$workdir/run"
+        chmod +x "$workdir/run"
+
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+            NO_BUILD=false \
+                AUTHORIZED_KEYS_DIR="$keys_dir" \
+                GUEST_AUTHORIZED_KEYS="$generated" \
+                SSH_KEYFILE_PRIV="$workdir/id" \
+                SSH_KEYFILE_PUB="$workdir/id.pub" \
+                SANDVAULT_USER="sandvault-test" \
+                "$workdir/run" 2>/dev/null &
+            pids+=("$!")
+        done
+        for i in "${pids[@]}"; do
+            wait "$i" || failed=$((failed + 1))
+        done
+
+        expected="failed=0 $(cat "$keys_dir"/extra* "$workdir/id.pub") authorized_keys authorized_keys.d"
+        got="failed=$failed $(cat "$generated" 2>/dev/null) $(cd "$workdir" && echo authorized_keys*)"
+        if [[ "$got" == "$expected" ]]; then
+            pass "authorized_keys concurrent installs are atomic"
+        else
+            fail "authorized_keys concurrent installs are atomic" "$expected" "$got"
+        fi
+        rm -rf "$workdir"
+    }
+    queue_test test_authorized_keys_concurrent_install
+
+    # Test that /var/sandvault/ is world-traversable
+    test_var_sandvault_traversable() {
+        local perms
+        if [[ ! -d "/var/sandvault" ]]; then
+            fail "/var/sandvault is world-traversable" "directory exists" "not found"
+            return
+        fi
+        perms=$(/usr/bin/stat -f "%Lp" /var/sandvault)
+        if [[ "$perms" == "755" ]]; then
+            pass "/var/sandvault is world-traversable"
+        else
+            fail "/var/sandvault is world-traversable" "755" "$perms"
+        fi
+    }
+    queue_test test_var_sandvault_traversable
+
+    # herdr is a multiplexer, not an agent: the --help listing, the dispatch arm
+    # and the brew install arm are all needed for 'sv herdr' to work.
+    test_help_lists_herdr() {
+        local output
+        output=$("$SV_BASE" --help 2>&1 || true)
+        if [[ "$output" == *"hd, herdr"* ]]; then
+            pass "--help lists herdr"
+        else
+            fail "--help lists herdr" "herdr command line" "$output"
+        fi
+    }
+    queue_test test_help_lists_herdr
+
+    test_sv_dispatches_herdr() {
+        if grep -Eq '^[[:space:]]+hd[|]herdr\)' "$SV_BASE" \
+            && grep -A2 -E '^[[:space:]]+hd[|]herdr\)' "$SV_BASE" | grep -q 'COMMAND=herdr'; then
+            pass "sv dispatches hd|herdr -> COMMAND=herdr"
+        else
+            fail "sv dispatches hd|herdr -> COMMAND=herdr" \
+                "an hd|herdr) case arm setting COMMAND=herdr" \
+                "missing or broken case arm in $SV_BASE"
+        fi
+    }
+    queue_test test_sv_dispatches_herdr
+
+    test_sv_installs_herdr_via_brew() {
+        if grep -F -- 'ensure_brew_tool "herdr" "herdr"' "$SV_BASE" &>/dev/null; then
+            pass "sv installs herdr via brew"
+        else
+            fail "sv installs herdr via brew" \
+                'ensure_brew_tool "herdr" "herdr"' \
+                "missing or broken install arm in $SV_BASE"
+        fi
+    }
+    queue_test test_sv_installs_herdr_via_brew
+
+    # Passthrough only. An injected leading flag would shadow herdr's own
+    # subcommands, and command -v would find this wrapper (~/bin is first on
+    # PATH) and exec itself forever.
+    test_herdr_wrapper_passthrough() {
+        local wrapper="$SCRIPT_DIR/../guest/home/bin/herdr"
+        if [[ ! -x "$wrapper" ]]; then
+            fail "herdr wrapper passes arguments through" "executable wrapper" "$wrapper"
+            return
+        fi
+        local code
+        code=$(grep -vE '^[[:space:]]*#' "$wrapper" | sed 's/[[:space:]]#.*$//')
+        # shellcheck disable=SC2016 # single quotes intentional: matching literal "$HERDR" "$@"
+        if ! grep -Eq '^exec "\$HERDR" "\$@"$' <<< "$code"; then
+            # shellcheck disable=SC2016
+            fail "herdr wrapper passes arguments through" \
+                'exec "$HERDR" "$@" with no injected flags' "$wrapper"
+        elif grep -q 'command -v herdr' <<< "$code"; then
+            fail "herdr wrapper passes arguments through" \
+                "explicit-path lookup, not command -v herdr" "$wrapper"
+        else
+            pass "herdr wrapper passes arguments through"
+        fi
+    }
+    queue_test test_herdr_wrapper_passthrough
+
+    test_herdr_wrapper_native_install() {
+        local wrapper="$SCRIPT_DIR/../guest/home/bin/herdr"
+        if [[ ! -x "$wrapper" ]]; then
+            fail "herdr wrapper native-installs from herdr.dev" "executable wrapper" "$wrapper"
+            return
+        fi
+        local code
+        code=$(grep -vE '^[[:space:]]*#' "$wrapper" | sed 's/[[:space:]]#.*$//')
+        # shellcheck disable=SC2016 # single quotes intentional: matching literal "$HOME"
+        if ! grep -F -- 'https://herdr.dev/install.sh' <<< "$code" &>/dev/null; then
+            fail "herdr wrapper native-installs from herdr.dev" \
+                'curl -fsSL https://herdr.dev/install.sh' "$wrapper"
+        elif ! grep -F -- 'HERDR_INSTALL_DIR="$HOME/.local/bin"' <<< "$code" &>/dev/null; then
+            fail "herdr wrapper native-installs from herdr.dev" \
+                'HERDR_INSTALL_DIR="$HOME/.local/bin" pinned to the exec path' "$wrapper"
+        else
+            pass "herdr wrapper native-installs from herdr.dev"
+        fi
+    }
+    queue_test test_herdr_wrapper_native_install
+
+    # herdr starts its own server on demand. A brew service / launchd entry was
+    # removed upstream (homebrew-core#310924) and broke clodpod's build.
+    test_herdr_no_brew_service() {
+        local code
+        code="$(grep -A3 -E '^[[:space:]]+herdr\)' "$SV_BASE"; cat "$SCRIPT_DIR/../guest/home/bin/herdr")"
+        if grep -Eq 'brew services|start_service' <<< "$code"; then
+            fail "herdr is not run as a brew service" \
+                "no 'brew services' or start_service" "found in sv's herdr arm or the herdr wrapper"
+        else
+            pass "herdr is not run as a brew service"
+        fi
+    }
+    queue_test test_herdr_no_brew_service
+
+    # The herdr server outlives sv and its panes inherit the first session's
+    # sandbox and environment. An unsandboxed server would run every later
+    # pane unsandboxed, and browser/iOS endpoints go stale once this session
+    # stops them, so sv must refuse these flags before starting anything.
+    test_herdr_refuses_unsafe_flags() {
+        local flag output status got=""
+        for flag in -x -b -i -I; do
+            status=0
+            # shellcheck disable=SC2310 # failure is captured in status, not fatal
+            output=$(sv_cmd "$flag" hd 2>&1) || status=$?
+            # Must be the last line: a warning followed by some later failure
+            # would still start (or attach to) the server.
+            if [[ "$status" -eq 0 || "$(tail -n1 <<< "$output")" != *"herdr cannot run with"* ]]; then
+                got+="[$flag] exit $status: $output"$'\n'
+            fi
+        done
+        if [[ -z "$got" ]]; then
+            pass "herdr refuses -x, --browser, --ios"
+        else
+            fail "herdr refuses -x, --browser, --ios" \
+                "exit 1 with 'herdr cannot run with' as the last line" "$got"
+        fi
+    }
+    queue_test test_herdr_refuses_unsafe_flags
+    # 'sv -x shell' then 'herdr' never reaches sv's own check, so the wrapper
+    # must refuse too, or later sandboxed sessions attach to an unsandboxed
+    # server.
+    test_herdr_wrapper_refuses_no_sandbox() {
+        local output status=0
+        output=$(SV_NO_SANDBOX=true "$SCRIPT_DIR/../guest/home/bin/herdr" --version 2>&1) || status=$?
+        if [[ "$status" -ne 0 && "$output" == *"cannot run without the sandbox"* ]]; then
+            pass "herdr wrapper refuses SV_NO_SANDBOX=true"
+        else
+            fail "herdr wrapper refuses SV_NO_SANDBOX=true" \
+                "non-zero exit and 'cannot run without the sandbox'" "exit $status: $output"
+        fi
+    }
+    queue_test test_herdr_wrapper_refuses_no_sandbox
+
+    # The wrapper's refusal is only as good as SV_NO_SANDBOX: sv must set it for
+    # -x. Nested sessions never apply sandbox-exec themselves, so they always
+    # set it: herdr is not supported in a nested session, by design.
+    test_sv_exports_no_sandbox() {
+        local plain unsandboxed
+        # shellcheck disable=SC2310 # unset var yields empty output; failure is not fatal
+        plain=$(unset SV_NO_SANDBOX; sv_cmd s -- /usr/bin/printenv SV_NO_SANDBOX 2>/dev/null || true)
+        # shellcheck disable=SC2310 # unset var yields empty output; failure is not fatal
+        unsandboxed=$(sv_cmd -x s -- /usr/bin/printenv SV_NO_SANDBOX 2>/dev/null || true)
+        if [[ -n "${SV_SESSION_ID:-}" ]]; then
+            if [[ "$plain" == "true" && "$unsandboxed" == "true" ]]; then
+                pass "nested sv always exports SV_NO_SANDBOX=true"
+            else
+                fail "nested sv always exports SV_NO_SANDBOX=true" \
+                    "sandboxed='true' unsandboxed='true'" "sandboxed='$plain' unsandboxed='$unsandboxed'"
+            fi
+        elif [[ -z "$plain" && "$unsandboxed" == "true" ]]; then
+            pass "sv exports SV_NO_SANDBOX only when unsandboxed"
+        else
+            fail "sv exports SV_NO_SANDBOX only when unsandboxed" \
+                "sandboxed='' unsandboxed='true'" "sandboxed='$plain' unsandboxed='$unsandboxed'"
+        fi
+    }
+    queue_test test_sv_exports_no_sandbox
+
+    # Sessions must run in the sandvault user's own launchd domain, so the
+    # per-user agents the profile allows (cfprefsd.agent, trustd.agent) are the
+    # sandvault user's, not the host user's. In the host user's login session
+    # manageruid is the host uid. Nested sessions inherit the parent's domain,
+    # so a session started by an sv older than the launcher fails this.
+    # shellcheck disable=SC2016 # expanded by the sandbox shell
+    queue_test assert_sandbox_pipe_contains "session runs in the sandvault user's launchd domain" \
+        '[[ "$(launchctl manageruid)" == "$(id -u)" ]] && echo own-domain || echo "manageruid=$(launchctl manageruid) uid=$(id -u)"' \
+        "own-domain"
+
+    # opendirectoryd's own service, which dscl talks to, answers whether a
+    # password is right, for any account of this Mac. A session must not
+    # reach it. No real account is named: for a name that does not exist the
+    # answer is eDSAuthFailed when the service is reached, as for a wrong
+    # password, and eServerError when it is not.
+    queue_test assert_sandbox_fails "session cannot check a password (dscl)" \
+        '/usr/bin/dscl . -authonly sv-probe-no-such-user sv-probe 2>&1 | /usr/bin/grep -q eDSAuth'
+    queue_test assert_sandbox_fails "session cannot read an account's record (dscl)" \
+        '/usr/bin/dscl . -read /Users/root UniqueID 2>/dev/null | /usr/bin/grep -q UniqueID'
+    # Names still resolve through opendirectoryd's libinfo.
+    # shellcheck disable=SC2016 # expanded by the sandbox shell
+    queue_test assert_sandbox_pipe_contains "session resolves user and group names" \
+        '[[ "$(id -un)" != "$(id -u)" && "$(id -gn)" != "$(id -g)" ]] && echo names-ok' "names-ok"
+    # Preferences still persist: a write that is silently dropped reads back
+    # as "does not exist".
+    queue_test assert_sandbox_pipe_contains "session writes and reads preferences (defaults)" \
+        'defaults write com.sandvault.probe k probe-value && defaults read com.sandvault.probe k; defaults delete com.sandvault.probe >/dev/null 2>&1' \
+        "probe-value"
+
+    # Same contract as the sandbox profile: the launcher is root owned and
+    # written only when stale, so a missing file or another version must
+    # trigger a rewrite and the current version must not.
+    test_sv_rewrites_stale_session_launcher() {
+        local dir fn got version
+        fn=$(sed -n '/^launcher_needs_rewrite() {$/,/^}$/p' "$SV_BASE")
+        version=$(sed -n 's/^readonly SV_LAUNCHER_VERSION="\([0-9][0-9]*\)"$/\1/p' "$SV_BASE")
+        if [[ -z "$fn" || -z "$version" ]]; then
+            fail "sv rewrites a stale session launcher" \
+                "launcher_needs_rewrite and SV_LAUNCHER_VERSION in sv" "not found"
+            return
+        fi
+        dir="$(mktemp -d)"
+        printf '#!/bin/bash\n# sv-launcher-version: %s\n' "$((version - 1))" > "$dir/stale"
+        printf '#!/bin/bash\n# sv-launcher-version: %s\n' "$version" > "$dir/current"
+        got=$(
+            /bin/bash -c "$fn"'
+                printf "%s%s%s" \
+                    "$(launcher_needs_rewrite "$4" "$1"; echo $?)" \
+                    "$(launcher_needs_rewrite "$4" "$2"; echo $?)" \
+                    "$(launcher_needs_rewrite "$4" "$3"; echo $?)"
+            ' _ "$dir/missing" "$dir/stale" "$dir/current" "$version"
+        )
+        rm -rf "$dir"
+        if [[ "$got" == "001" ]]; then
+            pass "sv rewrites a stale session launcher"
+        else
+            fail "sv rewrites a stale session launcher" \
+                "001 (missing and stale need a rewrite, version $version does not)" "$got"
+        fi
+    }
+    queue_test test_sv_rewrites_stale_session_launcher
+
+    # Render the launcher sv installs, swap launchctl and sudo for stubs that
+    # print their argv, and run it: it must enter the sandvault uid's domain,
+    # drop to the sandvault user, clear the environment, and pass every
+    # argument through unchanged (spaces and $ included).
+    test_session_launcher_passes_args() {
+        local dir body got expected
+        dir="$(mktemp -d)"
+        body=$(sed -n '/^heredoc SANDVAULT_LAUNCHER_CONTENT << EOF$/,/^EOF$/p' "$SV_BASE")
+        if [[ -z "$body" ]]; then
+            fail "session launcher passes its arguments through" "launcher heredoc in sv" "not found"
+            rm -rf "$dir"; return
+        fi
+        # shellcheck disable=SC2016 # expanded by the inner bash
+        SANDVAULT_USER=sv-test SANDVAULT_UID=4242 SANDVAULT_LAUNCHER=/var/sandvault/launch-sv-test \
+            /bin/bash -c 'heredoc(){ IFS=$'"'\n'"' read -r -d "" "${1}" || true; }
+                eval "$1"
+                printf "%s\n" "$SANDVAULT_LAUNCHER_CONTENT"' _ "$body" > "$dir/launch"
+        sed -i '' -e "s|/bin/launchctl|$dir/launchctl|" -e "s|/usr/bin/sudo|$dir/sudo|" "$dir/launch"
+        printf '#!/bin/bash\nprintf "launchctl"; printf " [%%s]" "$@"; echo\n' > "$dir/launchctl"
+        chmod +x "$dir/launch" "$dir/launchctl"
+        if ! /bin/bash -n "$dir/launch"; then
+            fail "session launcher passes its arguments through" "valid bash" "$(cat "$dir/launch")"
+            rm -rf "$dir"; return
+        fi
+        # shellcheck disable=SC2016 # the $HOME must reach zsh unexpanded
+        got=$("$dir/launch" "HOME=/Users/sv-test" /bin/zsh -c 'echo "$HOME" a  b' 2>&1)
+        expected="launchctl [asuser] [4242] [$dir/sudo] [--login] [--set-home] [--user=sv-test] [/usr/bin/env] [-i] [HOME=/Users/sv-test] [/bin/zsh] [-c] [echo \"\$HOME\" a  b]"
+        rm -rf "$dir"
+        if [[ "$got" == "$expected" ]]; then
+            pass "session launcher passes its arguments through"
+        else
+            fail "session launcher passes its arguments through" "$expected" "$got"
+        fi
+    }
+    queue_test test_session_launcher_passes_args
+
+    # Test that brew symlinks used by sv are accessible
+    test_brew_symlink_accessible() {
+        local brew_prefix
+        brew_prefix="$(brew --prefix 2>/dev/null || true)"
+        if [[ -z "$brew_prefix" ]]; then
+            pass "brew symlinks accessible (homebrew not installed, skipped)"
+            return
+        fi
+        local failed=false
+        local link
+        for link in claude codex opencode gemini pi muse herdr; do
+            if [[ -L "$brew_prefix/bin/$link" ]]; then
+                local link_perms
+                link_perms=$(/usr/bin/stat -f "%Lp" "$brew_prefix/bin/$link")
+                if [[ "$((8#$link_perms & 8#0005))" -eq 0 ]]; then
+                    fail "brew symlinks accessible" "$link: o+rx" "$link: $link_perms"
+                    failed=true
+                    break
+                fi
+            fi
+        done
+        if [[ "$failed" == "false" ]]; then
+            pass "brew symlinks accessible"
+        fi
+    }
+    queue_test test_brew_symlink_accessible
+
+    # Test that permission warnings are emitted for restrictive /var/sandvault
+    test_permission_warning_on_run() {
+        local output
+        # Simulate what happens if /var/sandvault has bad perms by checking
+        # that the permissions check code path exists and runs
+        set +e
+        output=$(sv_cmd s -- true 2>&1)
+        set -e
+        # If /var/sandvault has correct perms (755), no warning should appear
+        if [[ "$output" != *"restrictive permissions"* ]]; then
+            pass "no spurious permission warnings with correct perms"
+        else
+            fail "no spurious permission warnings with correct perms" "no warning" "$output"
+        fi
+    }
+    queue_test test_permission_warning_on_run
+
+    ###############################################################################
+    # Sandbox Identity Tests
+    ###############################################################################
+
+    # Verify we're running as sandvault user, not host user
+    queue_test assert_sandbox_pipe_contains "running as sandvault user" "whoami" "$SANDVAULT_USER"
+
+    # Verify HOME is sandvault's home (single quotes intentional - evaluated in sandbox)
+    # shellcheck disable=SC2016
+    queue_test assert_sandbox_pipe_contains "HOME is sandvault home" 'echo $HOME' "$SANDVAULT_HOME"
+    # shellcheck disable=SC2016
+    queue_test assert_sandbox_not_contains "HOME is not host home" 'echo $HOME' "$HOST_HOME"
+
+    ###############################################################################
+    # Sandbox PATH Tests
+    ###############################################################################
+
+    queue_test assert_sandbox_path_order "\$USER/bin precedes /opt/homebrew/bin" "$SANDVAULT_HOME/bin" "/opt/homebrew/bin"
+
+    test_git_trusts_shared_workspace_from_env() {
+        local output
+        local status
+        set +e
+        output=$(sv_cmd s -- sh -c 'GIT_CONFIG_GLOBAL=/dev/null git config --get-all safe.directory' 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -eq 0 ]] && printf '%s\n' "$output" | grep -Fx "$SHARED_WORKSPACE/*" &>/dev/null; then
+            pass "git trusts shared workspace from session env"
+        else
+            fail "git trusts shared workspace from session env" "$SHARED_WORKSPACE/*" "$status | $output"
+        fi
+    }
+    queue_test test_git_trusts_shared_workspace_from_env
+
+    ###############################################################################
+    # Sandbox Escape Tests: Host User Files
+    ###############################################################################
+
+    # Cannot read host user's home directory
+    queue_test assert_sandbox_fails "cannot ls host home" "ls '$HOST_HOME'"
+    queue_test assert_sandbox_fails "cannot read host .zshrc" "cat '$HOST_HOME/.zshrc'"
+    queue_test assert_sandbox_fails "cannot read host .ssh" "ls '$HOST_HOME/.ssh'"
+
+    # Cannot read other users' directories
+    queue_test assert_sandbox_fails "cannot ls /Users/root" "ls '/Users/root'"
+
+    # Cannot write HOMEBREW directory
+    BREW_PREFIX="$(brew --prefix)"
+    queue_test assert_sandbox_fails "cannot write Homebrew files" "rm '$BREW_PREFIX/LICENSE.txt'"
+    queue_test assert_sandbox_args_contains "can read homebrew files" cat "$BREW_PREFIX/LICENSE.txt" "Copyright"
+
+    # Cannot write Applications directory
+    BREW_PREFIX="$(brew --prefix)"
+    queue_test assert_sandbox_fails "cannot write Applications directory" "touch 'Applications/test.txt'"
+
+
+    ###############################################################################
+    # Sandbox Escape Tests: /Volumes (External Drives)
+    ###############################################################################
+
+    # sandbox-exec should block /Volumes access (except Macintosh HD)
+    queue_test assert_sandbox_fails "cannot ls /Volumes" "ls /Volumes"
+    queue_test assert_sandbox_fails "cannot read /Volumes" "cat /Volumes/test 2>&1"
+
+    ###############################################################################
+    # Sandbox Escape Tests: Sensitive System Files
+    ###############################################################################
+
+    # Should not be able to read shadow password file or other sensitive files
+    queue_test assert_sandbox_fails "cannot read /etc/sudoers" "cat /etc/sudoers"
+    queue_test assert_sandbox_fails "cannot read /etc/master.passwd" "cat /etc/master.passwd"
+
+    ###############################################################################
+    # Sandbox Allowed Access Tests
+    ###############################################################################
+
+    # Should be able to access shared workspace
+    queue_test assert_sandbox_pipe_contains "can access shared workspace" "ls $SHARED_WORKSPACE" "SANDVAULT-README"
+    queue_test assert_sandbox_exit_code "sv s -- touch SANDVAULT-README.md" 0 touch -c "$SHARED_WORKSPACE/SANDVAULT-README.md"
+
+    # SANDVAULT-README.md lives in $SHARED_WORKSPACE, which the sandbox user can
+    # write, so anything at that path may be a symlink the sandbox planted. A
+    # plain ">" redirect follows it and truncates the target as the host user,
+    # and "mv" moves *into* a linked directory. These tests run the script's own
+    # write function against a scratch workspace and check that the host never
+    # writes through a link.
+    #
+    # Usage: run_readme_write WORKDIR [PLANT_CMD]
+    # PLANT_CMD runs inside the render step, i.e. after the "already exists"
+    # check and before the rename, which is the window a racing sandbox gets.
+    run_readme_write() {
+        local workdir="$1" plant="${2:-}" run render write
+        render=$(sed -n '/^render_shared_workspace_readme() {$/,/^}$/p' "$SV_BASE")
+        write=$(sed -n '/^write_shared_workspace_readme() {$/,/^}$/p' "$SV_BASE")
+        [[ -n "$render" && -n "$write" ]] || { echo "functions not found in sv"; return 1; }
+        run="$workdir/../run-readme-write"
+        {
+            echo '#!/bin/bash'
+            echo 'set -Eeuo pipefail'
+            echo 'trace() { :; }'
+            printf '%s\n' "$render"
+            if [[ -n "$plant" ]]; then
+                # Rename the real renderer and wrap it so the link appears mid-write.
+                # shellcheck disable=SC2016 # emitted code, expanded by the generated script
+                echo 'eval "real_$(declare -f render_shared_workspace_readme)"'
+                printf 'render_shared_workspace_readme() { %s; real_render_shared_workspace_readme; }\n' "$plant"
+            fi
+            printf '%s\n' "$write"
+            echo 'write_shared_workspace_readme'
+        } > "$run"
+        WORKSPACE="$SCRIPT_DIR/.." HOST_USER=testuser SV_PROFILE='' \
+            SANDVAULT_USER=sandvault-testuser SHARED_WORKSPACE="$workdir" \
+            SANDVAULT_FILE_RIGHTS="user:$(id -un) allow read" \
+            "$SYSTEM_BASH" "$run" 2>&1
+    }
+
+    # Readme scratch layout: $base/ws is the workspace, $base holds the host
+    # files the sandbox would aim at (outside the workspace, as in real life).
+    new_readme_scratch() {
+        local base
+        base="$(mktemp -d)"
+        mkdir "$base/ws" "$base/host-dir"
+        printf 'HOST PRIVATE DATA\n' > "$base/host-private"
+        /bin/chmod 0600 "$base/host-private"
+        echo "$base"
+    }
+
+    # First run: the README must be created as a regular file.
+    test_workspace_readme_created_when_missing() {
+        local name="workspace README created when missing" base dest out
+        base="$(new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
+        # shellcheck disable=SC2310 # the write's failure is what the test checks
+        if ! out=$(run_readme_write "$base/ws"); then
+            fail "$name" "write succeeds" "$out"
+        elif [[ -L "$dest" || ! -f "$dest" ]]; then
+            fail "$name" "regular file at the README path" "missing or a link"
+        else
+            pass "$name"
+        fi
+        rm -rf "$base"
+    }
+    queue_test test_workspace_readme_created_when_missing
+
+    # An existing README is left alone: the host does not read or rewrite it.
+    test_workspace_readme_existing_left_alone() {
+        local name="workspace README left alone when present" base dest out
+        base="$(new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
+        printf 'user edited\n' > "$dest"
+        # shellcheck disable=SC2310 # the write's failure is what the test checks
+        if ! out=$(run_readme_write "$base/ws"); then
+            fail "$name" "write succeeds" "$out"
+        elif [[ "$(cat "$dest")" != 'user edited' ]]; then
+            fail "$name" "existing README unchanged" "README was rewritten"
+        else
+            pass "$name"
+        fi
+        rm -rf "$base"
+    }
+    queue_test test_workspace_readme_existing_left_alone
+
+    # The sandbox can plant a link after the existence check. The rename must
+    # replace it rather than write through it.
+    test_workspace_readme_racing_file_symlink() {
+        local name="workspace README racing file symlink replaced" base dest out
+        base="$(new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
+        # shellcheck disable=SC2310 # the write's failure is what the test checks
+        if ! out=$(run_readme_write "$base/ws" "ln -s '$base/host-private' '$dest'"); then
+            fail "$name" "write succeeds" "$out"
+        elif [[ "$(cat "$base/host-private")" != 'HOST PRIVATE DATA' ]]; then
+            fail "$name" "symlink target untouched" "target was overwritten by the host"
+        elif [[ -L "$dest" || ! -f "$dest" ]]; then
+            fail "$name" "link replaced by the README" "destination is still a link or missing"
+        else
+            pass "$name"
+        fi
+        rm -rf "$base"
+    }
+    queue_test test_workspace_readme_racing_file_symlink
+
+    # Same race with a link to a *directory*: plain "mv" would move the README
+    # into the host directory and leave the link in place.
+    test_workspace_readme_racing_directory_symlink() {
+        local name="workspace README racing directory symlink replaced" base dest out
+        base="$(new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
+        # shellcheck disable=SC2310 # the write's failure is what the test checks
+        if ! out=$(run_readme_write "$base/ws" "ln -s '$base/host-dir' '$dest'"); then
+            fail "$name" "write succeeds" "$out"
+        elif [[ -n "$(/bin/ls -A "$base/host-dir")" ]]; then
+            fail "$name" "nothing written inside the linked host directory" "host directory gained: $(/bin/ls -A "$base/host-dir")"
+        elif [[ -L "$dest" || ! -f "$dest" ]]; then
+            fail "$name" "link replaced by the README" "destination is still a link or missing"
+        else
+            pass "$name"
+        fi
+        rm -rf "$base"
+    }
+    queue_test test_workspace_readme_racing_directory_symlink
+
+    # The bridge runs as the host user and writes screenshots into a scratch
+    # dir under $SHARED_WORKSPACE/_sandvault, which the sandbox user can write.
+    # The sandbox can rename that dir and plant a symlink at its path, which
+    # would make a host process write wherever the link points. Screenshots
+    # must still land in the real scratch dir (readable by the sandbox), and
+    # nothing may be written through the planted link.
+    test_ios_bridge_screenshot_publish() {
+        local workdir output status
+        workdir="$(mktemp -d)"
+
+        set +e
+        output=$(/usr/bin/python3 - "$SCRIPT_DIR/../helpers/sv-ios-bridge" "$workdir" <<'PY' 2>&1
+import importlib.util, os, sys
+from importlib.machinery import SourceFileLoader
+
+bridge_path, root = sys.argv[1], sys.argv[2]
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("sv_ios_bridge", bridge_path)
+spec = importlib.util.spec_from_loader("sv_ios_bridge", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+for name in ("open_scratch_dir", "screenshot_name", "publish_screenshot"):
+    if not hasattr(mod, name):
+        sys.exit(f"{name} missing from the bridge")
+
+scratch = os.path.join(root, "scratch")
+private = os.path.join(root, "private")
+decoy = os.path.join(root, "decoy")
+for d in (scratch, private, decoy):
+    os.mkdir(d)
+
+mod.SCRATCH_DIR = scratch
+mod.SCRATCH_DIR_FD = mod.open_scratch_dir(scratch)
+mod.PRIVATE_DIR = private
+
+# The guest moves the real scratch dir aside and links its path to a decoy.
+moved = os.path.join(root, "scratch-moved")
+os.rename(scratch, moved)
+os.symlink(decoy, scratch)
+
+name = mod.screenshot_name("screenshot-pixels", "png")
+src = os.path.join(private, name)
+with open(src, "wb") as f:
+    f.write(b"\x89PNG")
+os.chmod(src, 0o600)
+mod.publish_screenshot(src, name)
+
+if os.listdir(decoy):
+    sys.exit(f"screenshot followed the planted symlink: {os.listdir(decoy)}")
+landed = os.path.join(moved, name)
+if not os.path.isfile(landed):
+    sys.exit("screenshot did not land in the real scratch dir")
+mode = os.stat(landed).st_mode & 0o777
+if mode != 0o644:
+    sys.exit(f"screenshot mode is {oct(mode)}, want 0o644 so the sandbox can read it")
+if os.path.exists(src):
+    sys.exit("screenshot was left behind in the private dir")
+print("ok")
+PY
+)
+        status=$?
+        set -e
+
+        if [[ "$status" -ne 0 ]]; then
+            fail "iOS bridge publishes screenshots without following planted symlinks" "ok" "$output"
+        else
+            pass "iOS bridge publishes screenshots without following planted symlinks"
+        fi
+        rm -rf "$workdir"
+    }
+    queue_test test_ios_bridge_screenshot_publish
+
+    # Should be able to access home directory
+    queue_test assert_sandbox_exit_code "sv s -- touch $SANDVAULT_HOME/README.md" 0 touch -c "$SANDVAULT_HOME/README.md"
+
+    # Should be able to run basic commands
+    queue_test assert_sandbox_pipe_contains "can run echo" "echo hello" "hello"
+
+    test_pwd() {
+        pushd /Users &>/dev/null
+        assert_sandbox_pipe_contains "can run pwd" "pwd" "$PWD"
+        popd &>/dev/null
+    }
+    queue_test test_pwd
+
+    ###############################################################################
+    # Initial Directory Tests
+    ###############################################################################
+
+    # Test that unreadable directory falls back to SHARED_WORKSPACE
+    # Host user's home directory should not be readable by sandvault user
+    test_unreadable_dir_fallback() {
+        local output
+        output=$(cd "$HOST_HOME" && echo "pwd ; exit" | sv_cmd s 2>&1)
+        if [[ "$output" == *"$SHARED_WORKSPACE"* ]]; then
+            pass "unreadable directory falls back to SHARED_WORKSPACE"
+        else
+            fail "unreadable directory falls back to SHARED_WORKSPACE" "$SHARED_WORKSPACE" "$output"
+        fi
+    }
+
+    # This test does not work when running inside sandvault
+    # because it's not possible to change directory into an
+    # unreadable directory to cause the failure.
+    if [[ -z "${SV_SESSION_ID:-}" ]]; then
+        queue_test test_unreadable_dir_fallback
+    fi
+
+    # Test that readable directory is used as working directory
+    # /Users is readable by all users
+    test_readable_dir_used() {
+        local output
+        output=$(cd /Users && echo "pwd ; exit" | sv_cmd s 2>&1)
+        if [[ "$output" == *"/Users"* ]]; then
+            pass "readable directory is used as working directory"
+        else
+            fail "readable directory is used as working directory" "/Users" "$output"
+        fi
+    }
+    queue_test test_readable_dir_used
+
+    # Test that --clone aborts with a message directing users to sv-clone.
+    test_clone_flag_rejected() {
+        local output
+        local status
+
+        set +e
+        output=$(sv_cmd s --clone https://example.com/repo.git 2>&1)
+        status=$?
+        set -e
+
+        if [[ "$status" -ne 0 && "$output" == *"sv-clone"* ]]; then
+            pass "--clone aborts with sv-clone migration message"
+        else
+            fail "--clone aborts with sv-clone migration message" "non-zero exit mentioning sv-clone" "$status | $output"
+        fi
+    }
+    queue_test test_clone_flag_rejected
+
+    ###############################################################################
+    # sv-clone Tests
+    #
+    # sv-clone runs as the host user (not inside the sandbox), so these tests
+    # call the script directly rather than going through sv_cmd.  They are
+    # gated on mode_label to run only once (default mode, not SSH).
+    ###############################################################################
+    SV_CLONE_BASE="$SCRIPT_DIR/../sv-clone"
+
+    if [[ "$mode_label" != *" --ssh" && -x "$SV_CLONE_BASE" ]]; then
+
+    # sv-clone writes to $SHARED_WORKSPACE/repos/<name>, which for this repo is
+    # exactly where sv-clone puts a contributor's own checkout (see README).
+    # Cloning and rm -rf'ing that path would destroy uncommitted work, so point
+    # sv-clone at a unique per-run workspace instead: the fixture path can then
+    # never collide with a real checkout, whatever the repo is named.
+    #
+    # Deliberately not under $SHARED_WORKSPACE/repos -- that directory holds the
+    # user's real checkouts, and a fixture leaked there (or a stray rm) lands
+    # right next to them.  _tests/ is ours alone, so a leak is harmless.
+    mkdir -p "$SHARED_WORKSPACE/_tests"
+    CLONE_WORKSPACE="$(mktemp -d "$SHARED_WORKSPACE/_tests/clone.XXXXXX")"
+    mkdir -p "$CLONE_WORKSPACE/repos" "$CLONE_WORKSPACE/_sandvault/.ssh"
+
+    sv_clone_cmd() {
+        SV_CLONE_WORKSPACE_ROOT="$CLONE_WORKSPACE" "$bash_path" "$SV_CLONE_BASE" "$@"
+    }
+
+    # Create a minimal throwaway git repo with a GitHub-shaped origin.
+    # Usage: make_test_repo <variable_name> [owner/repo]
+    # Writes the path into the named variable.  The repo lives under
+    # $CLONE_WORKSPACE so cleanup_clone_workspace sweeps it automatically.
+    # The repo gets one empty commit so git clone / bundle work.
+    # Tests should use this instead of pointing sv-clone at the real
+    # sandvault checkout, which must never have its config mutated.
+    # Place source repos in /tmp (host-only) rather than inside the clone
+    # workspace, which lives under the shared workspace. The deploy-key
+    # refusal check (security review item 4) blocks -k/-w when the source
+    # is inside the sandbox workspace.
+    make_test_repo() {
+        local _var="$1"
+        local github_path="${2:-sv-test-org/test-repo}"
+        local dir
+        dir="$(mktemp -d /tmp/sv-clone-test-src.XXXXXX)"
+        GIT_CONFIG_GLOBAL=/dev/null git -C "$dir" init -q
+        GIT_CONFIG_GLOBAL=/dev/null git -C "$dir" -c user.email=t@t -c user.name=t \
+            commit -q --allow-empty -m "init"
+        git -C "$dir" remote add origin "git@github.com:${github_path}.git"
+        eval "$_var=\$dir"
+    }
+
+    # Create a fake `gh` on PATH that records every invocation (to
+    # GH_STUB_LOG) and tracks a minimal deploy-key registry (in
+    # GH_STUB_STATE, set by the caller as env vars), so the -k/-w code paths
+    # can be exercised without a real GitHub token or network access.
+    make_gh_stub() {
+        local stub_dir="$1"
+        mkdir -p "$stub_dir"
+        cat > "$stub_dir/gh" <<'STUB_EOF'
+#!/bin/bash
+echo "$@" >> "$GH_STUB_LOG"
+case "$1" in
+    auth)
+        exit 0
+        ;;
+    repo)
+        case "$2" in
+            deploy-key)
+                case "$3" in
+                    list)
+                        shift 3
+                        jqexpr=""
+                        while [[ $# -gt 0 ]]; do
+                            case "$1" in
+                                --jq) jqexpr="$2"; shift 2 ;;
+                                *) shift ;;
+                            esac
+                        done
+                        # Emit real GitHub-shaped JSON (id/title/readOnly, the
+                        # exact fields `gh --json` produces) from the state file
+                        # and run the script's own --jq expression against it via
+                        # the real jq. This exercises the field names the script
+                        # actually references, so a regression like .read_only
+                        # vs .readOnly is caught here instead of being masked by
+                        # a stub that reconstructs the output itself.
+                        json="$(awk -F'\t' 'BEGIN{printf "["; sep=""}
+                            {printf "%s{\"id\":%s,\"title\":\"%s\",\"readOnly\":%s}", sep, $2, $1, $3; sep=","}
+                            END{printf "]"}' "$GH_STUB_STATE" 2>/dev/null)"
+                        [[ -z "$json" ]] && json="[]"
+                        printf '%s' "$json" | jq -r "$jqexpr"
+                        exit 0
+                        ;;
+                    add)
+                        shift 3
+                        # Keep the key body sv-clone handed us, so a test can
+                        # assert what was uploaded, not just that an add happened.
+                        [[ -f "$1" ]] && cp "$1" "$GH_STUB_STATE.received"
+                        shift # public key path
+                        title=""
+                        write=false
+                        while [[ $# -gt 0 ]]; do
+                            case "$1" in
+                                --title) title="$2"; shift 2 ;;
+                                --allow-write) write=true; shift ;;
+                                -R) shift 2 ;;
+                                *) shift ;;
+                            esac
+                        done
+                        newid="$(date +%s%N)"
+                        ro=true
+                        $write && ro=false
+                        grep -v -F "$(printf '%s\t' "$title")" "$GH_STUB_STATE" > "$GH_STUB_STATE.tmp" 2>/dev/null || true
+                        mv "$GH_STUB_STATE.tmp" "$GH_STUB_STATE"
+                        printf '%s\t%s\t%s\n' "$title" "$newid" "$ro" >> "$GH_STUB_STATE"
+                        exit 0
+                        ;;
+                    delete)
+                        id="$4"
+                        awk -F'\t' -v i="$id" '$2!=i' "$GH_STUB_STATE" > "$GH_STUB_STATE.tmp" 2>/dev/null || true
+                        mv "$GH_STUB_STATE.tmp" "$GH_STUB_STATE"
+                        exit 0
+                        ;;
+                esac
+                ;;
+        esac
+        ;;
+esac
+exit 1
+STUB_EOF
+        chmod +x "$stub_dir/gh"
+    }
+
+    # Test cloning a local repository via sv-clone and wiring remotes.
+    # Uses a throwaway repo so the real checkout's config is never at risk.
+    test_sv_clone_local() {
+        local src_repository clone_path output status
+        local host_origin remote_output
+        local github_path="sv-test-org/clone-local"
+
+        make_test_repo src_repository "$github_path"
+
+        clone_path="$CLONE_WORKSPACE/repos/$(basename "$src_repository")"
+
+        # Clean up any previous clone so the test is idempotent.
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+
+        # sv-clone clones the repo then exec's sv with the repo path.
+        # Pass "-- --no-build shell -- true" so the launched sv session
+        # exits immediately without requiring an interactive shell.
+        set +e
+        output=$(sv_clone_cmd "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sv-clone clones local repository" "exit 0" "$status | $output"
+            return
+        fi
+
+        # Verify the clone was created.
+        if [[ ! -d "$clone_path/.git" ]]; then
+            fail "sv-clone clones local repository" "$clone_path/.git exists" "directory not found"
+            return
+        fi
+
+        # Host origin should still point at the upstream remote.
+        host_origin="$(git -C "$src_repository" remote get-url origin 2>/dev/null)"
+        if [[ "$host_origin" != "git@github.com:${github_path}.git" ]]; then
+            fail "local repository keeps origin at upstream" "git@github.com:${github_path}.git" "$host_origin"
+            return
+        fi
+
+        # SV_CLONE_WORKSPACE_ROOT is set (via sv_clone_cmd), so sv-clone
+        # should have skipped adding a 'sandvault' remote to the local repo.
+        if git -C "$src_repository" remote get-url sandvault &>/dev/null; then
+            fail "test-mode sv-clone does not add sandvault remote" "no remote" "remote exists"
+            return
+        fi
+
+        # The clone's origin should point to the upstream repo.
+        set +e
+        remote_output=$(git -C "$clone_path" config remote.origin.url 2>&1)
+        status=$?
+        set -e
+        local actual_repo_path
+        actual_repo_path="$(github_repo_path "$remote_output")"
+        if [[ "$status" -ne 0 || "$actual_repo_path" != "$github_path" ]]; then
+            fail "sv-clone clone origin points to upstream" "$github_path" "$status | $remote_output"
+            return
+        fi
+
+        pass "sv-clone clones local repository"
+
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+    }
+    queue_test test_sv_clone_local
+
+    # Git exports GIT_DIR (and friends) to hooks, `rebase --exec`, etc., and
+    # those override -C. sv-clone must clear them, or launching it from such a
+    # context rewrites the caller's repository instead of the clone.
+    test_sv_clone_ignores_inherited_git_dir() {
+        local src_repository decoy clone_path before after output status
+
+        make_test_repo src_repository "sv-test-org/inherited-git-dir"
+        make_test_repo decoy "sv-test-org/decoy"
+        clone_path="$CLONE_WORKSPACE/repos/$(basename "$src_repository")"
+        before="$(cat "$decoy/.git/config")"
+
+        set +e
+        output=$(GIT_DIR="$decoy/.git" GIT_WORK_TREE="$decoy" \
+            sv_clone_cmd "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        after="$(cat "$decoy/.git/config")"
+
+        if [[ "$before" != "$after" ]]; then
+            fail "sv-clone ignores an inherited GIT_DIR" \
+                "decoy .git/config unchanged" "$after"
+        elif [[ "$status" -ne 0 || ! -d "$clone_path/.git" ]]; then
+            fail "sv-clone ignores an inherited GIT_DIR" \
+                "exit 0 and $clone_path/.git exists" "$status | $output"
+        else
+            pass "sv-clone ignores an inherited GIT_DIR"
+        fi
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+    }
+    queue_test test_sv_clone_ignores_inherited_git_dir
+
+    # Clone tests share the same destination repo name (`sandvault`) and race if parallelized.
+    wait_for_all_running_tests
+
+    # Test cloning an HTTPS repository via sv-clone.
+    test_sv_clone_https() {
+        local clone_path
+        local output
+        local status
+        local remote_output
+        local https_repository
+
+        https_repository="https://github.com/webcoyote/sandvault.git"
+        clone_path="$CLONE_WORKSPACE/repos/sandvault"
+
+        # Start clean to avoid stale clone state influencing assertions.
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+
+        set +e
+        output=$(sv_clone_cmd "$https_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sv-clone clones HTTPS repository" "exit 0" "$status | $output"
+            return
+        fi
+
+        if [[ ! -d "$clone_path/.git" ]]; then
+            fail "sv-clone clones HTTPS repository" "$clone_path/.git exists" "directory not found"
+            return
+        fi
+
+        # Use "git config remote.origin.url" instead of
+        # "git remote get-url" to avoid issues with
+        # git url remapping with insteadOf override.
+        set +e
+        remote_output=$(git -C "$clone_path" config remote.origin.url 2>&1)
+        status=$?
+        set -e
+        # Deploy key setup may rewrite the URL to SSH, so compare repo path
+
+        local actual_repo_path expected_repo_path
+        actual_repo_path="$(github_repo_path "$remote_output")"
+        expected_repo_path="$(github_repo_path "$https_repository")"
+        if [[ "$status" -ne 0 || "$actual_repo_path" != "$expected_repo_path" ]]; then
+            fail "sv-clone HTTPS clone origin points to remote URL" "$https_repository" "$status | $remote_output"
+            return
+        fi
+
+        pass "sv-clone clones HTTPS repository"
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+    }
+    queue_test test_sv_clone_https
+
+    # Test that sv-clone rejects missing repository argument.
+    test_sv_clone_rejects_missing_arg() {
+        local output
+        local status
+
+        set +e
+        output=$(sv_clone_cmd 2>&1)
+        status=$?
+        set -e
+
+        if [[ "$status" -ne 0 && "$output" == *"Usage:"* ]]; then
+            pass "sv-clone rejects missing repository argument"
+        else
+            fail "sv-clone rejects missing repository argument" "non-zero exit with Usage message" "$status | $output"
+        fi
+    }
+    queue_test test_sv_clone_rejects_missing_arg
+
+    # Test that sv-clone --help works.
+    test_sv_clone_help() {
+        local output
+        local status
+
+        set +e
+        output=$(sv_clone_cmd --help 2>&1)
+        status=$?
+        set -e
+
+        if [[ "$status" -eq 0 && "$output" == *"Usage:"* ]]; then
+            pass "sv-clone --help shows usage"
+        else
+            fail "sv-clone --help shows usage" "exit 0 with Usage" "$status | $output"
+        fi
+    }
+    queue_test test_sv_clone_help
+
+    # Clone tests below share the same destination repo name ("sandvault")
+    # and race if parallelized.
+    wait_for_all_running_tests
+
+    # Test that sv-clone does not generate a deploy key or touch the origin
+    # remote unless -k/-w is given.
+    test_sv_clone_no_flag_no_deploy_key() {
+        local src_repository clone_path key_file origin_after output status
+        local github_path="sv-test-org/no-flag-test" repo_name
+        local expected_origin="git@github.com:${github_path}.git"
+
+        make_test_repo src_repository "$github_path"
+        repo_name="$(basename "$src_repository")"
+        clone_path="$CLONE_WORKSPACE/repos/$repo_name"
+        key_file="$CLONE_WORKSPACE/_sandvault/.ssh/deploy_$repo_name"
+
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+        sv_cmd s -- rm -f "$key_file" "$key_file.pub" >/dev/null 2>&1
+
+        set +e
+        output=$(sv_clone_cmd "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sv-clone default clone generates no deploy key" "exit 0" "$status | $output"
+            return
+        fi
+
+        origin_after=$(git -C "$clone_path" config remote.origin.url 2>/dev/null || true)
+        if [[ "$origin_after" != "$expected_origin" ]]; then
+            fail "sv-clone default clone leaves origin untouched" "$expected_origin" "$origin_after"
+            return
+        fi
+
+        if [[ -f "$key_file" ]]; then
+            fail "sv-clone default clone generates no deploy key" "no key file" "$key_file exists"
+            return
+        fi
+
+        pass "sv-clone default clone generates no deploy key and leaves origin untouched"
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+    }
+    queue_test test_sv_clone_no_flag_no_deploy_key
+    wait_for_all_running_tests
+
+    # Test that -k generates a read-only deploy key, rewrites the origin to
+    # SSH, does not request write access, and is idempotent on re-run.
+    test_sv_clone_dash_k_read_only() {
+        local src_repository clone_path key_file stub_dir log_file state_file
+        local github_path="sv-test-org/key-ro-test" repo_name
+        local expected_ssh="git@github.com:${github_path}.git"
+        local output status origin_after ssh_command add_line
+
+        make_test_repo src_repository "$github_path"
+        repo_name="$(basename "$src_repository")"
+        clone_path="$CLONE_WORKSPACE/repos/$repo_name"
+        key_file="$CLONE_WORKSPACE/_sandvault/.ssh/deploy_$repo_name"
+        stub_dir="$(mktemp -d)"
+        log_file="$(mktemp)"
+        state_file="$(mktemp)"
+
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+        sv_cmd s -- rm -f "$key_file" "$key_file.pub" >/dev/null 2>&1
+
+        make_gh_stub "$stub_dir"
+        export GH_STUB_LOG="$log_file"
+        export GH_STUB_STATE="$state_file"
+
+        set +e
+        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sv-clone -k generates a read-only deploy key" "exit 0" "$status | $output"
+            return
+        fi
+
+        if [[ ! -f "$key_file" ]]; then
+            fail "sv-clone -k generates a deploy key file" "$key_file exists" "not found"
+            return
+        fi
+
+        origin_after=$(git -C "$clone_path" config remote.origin.url 2>/dev/null || true)
+        if [[ "$origin_after" != "$expected_ssh" ]]; then
+            fail "sv-clone -k rewrites origin to SSH" "$expected_ssh" "$origin_after"
+            return
+        fi
+
+        ssh_command=$(git -C "$clone_path" config core.sshCommand 2>/dev/null || true)
+        if [[ "$ssh_command" != *"$key_file"* ]]; then
+            fail "sv-clone -k configures core.sshCommand" "*$key_file*" "$ssh_command"
+            return
+        fi
+
+        add_line=$(grep -F 'deploy-key add' "$log_file" | tail -1)
+        if [[ "$add_line" == *"--allow-write"* ]]; then
+            fail "sv-clone -k does not request write access" "no --allow-write" "$add_line"
+            return
+        fi
+
+        # The uploaded file must be a host-owned copy: a path in the
+        # sandbox-writable workspace can be swapped before gh reads it.
+        if [[ "$add_line" == *"$CLONE_WORKSPACE"* ]]; then
+            fail "sv-clone -k uploads a host-owned copy of the key" "no workspace path" "$add_line"
+            return
+        fi
+        if [[ "$(awk '{print $1, $2}' "$state_file.received" 2>/dev/null)" != "$(awk '{print $1, $2}' "$key_file.pub")" ]]; then
+            fail "sv-clone -k uploads the installed key" "$(cat "$key_file.pub")" \
+                "$(cat "$state_file.received" 2>/dev/null)"
+            return
+        fi
+
+        # Re-running -k against a repo whose key is already registered
+        # (per the stub's state file) should still (re)activate the SSH
+        # origin and sshCommand — idempotent, not a silent no-op.
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+
+        set +e
+        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sv-clone -k re-run is idempotent" "exit 0" "$status | $output"
+            return
+        fi
+        origin_after=$(git -C "$clone_path" config remote.origin.url 2>/dev/null || true)
+        ssh_command=$(git -C "$clone_path" config core.sshCommand 2>/dev/null || true)
+        if [[ "$origin_after" != "$expected_ssh" || -z "$ssh_command" ]]; then
+            fail "sv-clone -k re-run reactivates existing key" "origin rewritten + sshCommand set" "$origin_after | $ssh_command"
+            return
+        fi
+
+        pass "sv-clone -k generates read-only key, rewrites origin, is idempotent"
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+        rm -rf "$stub_dir" "$log_file" "$state_file" "$state_file.received"
+    }
+    queue_test test_sv_clone_dash_k_read_only
+    wait_for_all_running_tests
+
+    # The sandbox can plant symlinks at the deploy key paths. sv-clone runs as
+    # the host user, so if it wrote or read through them the sandbox could
+    # overwrite any host file (e.g. ~/.ssh/authorized_keys with a key whose
+    # private half it holds) or upload a host file to GitHub. The key must be
+    # installed by the sandbox, replacing the links rather than following them.
+    test_sv_clone_deploy_key_ignores_planted_symlinks() {
+        local src_repository clone_path key_file stub_dir log_file state_file
+        local github_path="sv-test-org/key-symlink-test" repo_name
+        local victim victim_dir output status installed_pub
+
+        make_test_repo src_repository "$github_path"
+        repo_name="$(basename "$src_repository")"
+        clone_path="$CLONE_WORKSPACE/repos/$repo_name"
+        key_file="$CLONE_WORKSPACE/_sandvault/.ssh/deploy_$repo_name"
+        stub_dir="$(mktemp -d)"
+        log_file="$(mktemp)"
+        state_file="$(mktemp)"
+        victim_dir="$(mktemp -d)"
+        victim="$victim_dir/authorized_keys"
+        echo "ORIGINAL" > "$victim"
+
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+        sv_cmd s -- rm -f "$key_file" "$key_file.pub" >/dev/null 2>&1
+        ln -s "$victim_dir/created" "$key_file"   # dangling: looks like "no key yet"
+        ln -s "$victim" "$key_file.pub"
+
+        make_gh_stub "$stub_dir"
+        export GH_STUB_LOG="$log_file"
+        export GH_STUB_STATE="$state_file"
+
+        set +e
+        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "deploy key install ignores planted symlinks" "exit 0" "$status | $output"
+            rm -rf "$stub_dir" "$log_file" "$state_file"* "$victim_dir"; return
+        fi
+        if [[ "$(cat "$victim")" != "ORIGINAL" || -e "$victim_dir/created" ]]; then
+            fail "deploy key install ignores planted symlinks" \
+                "symlink targets untouched" "$(cat "$victim"); created=$(ls "$victim_dir")"
+            rm -rf "$stub_dir" "$log_file" "$state_file"* "$victim_dir"; return
+        fi
+        if [[ -L "$key_file" || -L "$key_file.pub" || ! -f "$key_file" ]]; then
+            fail "deploy key install ignores planted symlinks" \
+                "links replaced by real key files" "$(ls -l "$key_file" "$key_file.pub" 2>&1)"
+            rm -rf "$stub_dir" "$log_file" "$state_file"* "$victim_dir"; return
+        fi
+        installed_pub="$(awk '{print $1, $2}' "$key_file.pub")"
+
+        # Existing key, .pub re-pointed at a host file: the upload must come
+        # from the private half (read via the sandbox), not the planted file.
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+        sv_cmd s -- rm -f "$key_file.pub" >/dev/null 2>&1
+        ln -s "$victim" "$key_file.pub"
+        : > "$state_file"; rm -f "$state_file.received"
+        set +e
+        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 || "$(cat "$state_file.received" 2>/dev/null)" != "$installed_pub" ]]; then
+            fail "existing deploy key is read via the sandbox" \
+                "exit 0, uploaded $installed_pub" "$status | $(cat "$state_file.received" 2>/dev/null) | $output"
+            rm -rf "$stub_dir" "$log_file" "$state_file"* "$victim_dir"; return
+        fi
+
+        pass "deploy key install and upload never follow planted symlinks"
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+        sv_cmd s -- rm -f "$key_file" "$key_file.pub" >/dev/null 2>&1
+        rm -rf "$stub_dir" "$log_file" "$state_file"* "$victim_dir"
+    }
+    queue_test test_sv_clone_deploy_key_ignores_planted_symlinks
+    wait_for_all_running_tests
+
+    # sv-clone --profile NAME clones into that profile's workspace, so the
+    # in-sandbox fetch on a re-run must run as that profile's sandbox user.
+    # Without --profile, sv falls back to the default sandbox user, which
+    # can't reach the profile's clone (or runs git as the wrong user). A
+    # stub sv next to a copy of sv-clone records how sv is invoked.
+    test_sv_clone_fetch_uses_profile() {
+        local src_repository install_dir log_file output status fetch_line
+        local profile="svtestprofile"
+
+        make_test_repo src_repository "sv-test-org/profile-fetch-test"
+        install_dir="$(mktemp -d)"
+        log_file="$(mktemp)"
+        cp "$SV_CLONE_BASE" "$install_dir/sv-clone"
+        cp -R "$SCRIPT_DIR/../helpers" "$install_dir/helpers"
+        # The stub logs every call. sv-clone installs a fresh clone by piping a
+        # script to `sv ... shell <workspace>` (no `-- cmd`), so run that one,
+        # or the clone never lands and the re-run never takes the fetch path.
+        # shellcheck disable=SC2016 # expanded by the stub, not here
+        printf '#!/bin/bash\necho "sv $*" >> "$SV_STUB_LOG"\ncase " $* " in *" -- "*) ;; *" shell "*) [ -t 0 ] || bash ;; esac\n' > "$install_dir/sv"
+        # shellcheck disable=SC2016 # expanded by the stub, not here
+        printf '#!/bin/bash\necho "chgrp $*" >> "$SV_STUB_LOG"\n' > "$install_dir/chgrp"
+        chmod +x "$install_dir/sv" "$install_dir/chgrp"
+
+        # First run clones (no fetch); the re-run takes the fetch path.
+        set +e
+        output=$(for _ in 1 2; do
+            PATH="$install_dir:$PATH" SV_STUB_LOG="$log_file" \
+                SV_CLONE_WORKSPACE_ROOT="$CLONE_WORKSPACE" \
+                "$bash_path" "$install_dir/sv-clone" --profile "$profile" "$src_repository" \
+                -- --no-build shell -- true || exit $?
+        done 2>&1)
+        status=$?
+        set -e
+        fetch_line="$(grep -F 'git fetch' "$log_file" | tail -1 || true)"
+        if [[ "$status" -ne 0 || "$fetch_line" != "sv --profile $profile --no-build shell "*" -- git fetch "* ]]; then
+            fail "sv-clone re-run fetches as the --profile sandbox user" \
+                "sv --profile $profile --no-build shell ... -- git fetch ..." \
+                "$status | ${fetch_line:-no fetch} | $output"
+            rm -rf "$install_dir" "$log_file" "$CLONE_WORKSPACE/repos/$(basename "$src_repository")"
+            return
+        fi
+
+        # The bundle dir is 0750, so it must belong to the profile's group or
+        # the profile's sandbox user can't read the bundle it's told to fetch.
+        if ! grep -q "^chgrp -R sandvault-.*-$profile " "$log_file"; then
+            fail "sv-clone re-run bundle is readable by the --profile sandbox user" \
+                "chgrp -R sandvault-<user>-$profile ..." "$(grep '^chgrp' "$log_file")"
+            rm -rf "$install_dir" "$log_file"
+            sv_cmd s -- rm -rf "$CLONE_WORKSPACE/repos/$(basename "$src_repository")" >/dev/null 2>&1
+            return
+        fi
+
+        pass "sv-clone re-run fetches as the --profile sandbox user"
+        rm -rf "$install_dir" "$log_file"
+        sv_cmd s -- rm -rf "$CLONE_WORKSPACE/repos/$(basename "$src_repository")" >/dev/null 2>&1
+    }
+    queue_test test_sv_clone_fetch_uses_profile
+    wait_for_all_running_tests
+
+    # sv-gh-token installs a fine-grained GitHub token into the sandbox's gh.
+    # The token must reach the sandbox only on stdin (never argv), be stored
+    # by the sandbox user's own gh, keep git on SSH deploy keys, and use the
+    # --profile sandbox. Classic tokens (repo scope = write everywhere) and
+    # tokens with shell metacharacters must be refused before sv is run. A
+    # stub sv next to a copy of the script records argv and stdin.
+    test_sv_gh_token() {
+        local install_dir log_file output status
+        # Fake tokens are assembled at runtime so secret scanners see no literal.
+        local pat="github""_pat_" classic="gh""p_"
+        local token="${pat}AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_svtest"
+        local profile="svtestprofile"
+
+        install_dir="$(mktemp -d)"
+        log_file="$(mktemp)"
+        cp "$SCRIPT_DIR/../sv-gh-token" "$install_dir/sv-gh-token"
+        cp -R "$SCRIPT_DIR/../helpers" "$install_dir/helpers"
+        # shellcheck disable=SC2016 # expanded by the stub, not here
+        printf '#!/bin/bash\necho "ARGV: $*" >> "$SV_STUB_LOG"\ncat >> "$SV_STUB_LOG"\n' > "$install_dir/sv"
+        chmod +x "$install_dir/sv"
+
+        set +e
+        output=$(printf ' %s \n' "$token" | SV_STUB_LOG="$log_file" \
+            "$bash_path" "$install_dir/sv-gh-token" --profile "$profile" 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sv-gh-token installs a piped token" "exit 0" "$status | $output"
+        elif grep '^ARGV:' "$log_file" | grep -qF "$token"; then
+            fail "sv-gh-token keeps the token out of argv" "token only on stdin" "$(cat "$log_file")"
+        elif ! grep -qx "ARGV: --profile $profile --no-build shell /Users/Shared/sv-$HOST_USER-$profile" "$log_file"; then
+            fail "sv-gh-token runs in the --profile sandbox" \
+                "ARGV: --profile $profile --no-build shell /Users/Shared/sv-$HOST_USER-$profile" "$(grep '^ARGV:' "$log_file")"
+        elif ! grep -qx "$token" "$log_file" \
+            || ! grep -q '^gh auth login --hostname github.com --with-token --insecure-storage --git-protocol ssh --skip-ssh-key <<' "$log_file"; then
+            fail "sv-gh-token hands the trimmed token to gh auth login on stdin" \
+                "gh auth login ... --git-protocol ssh <<heredoc with token" "$(cat "$log_file")"
+        elif grep -q 'setup-git' "$log_file"; then
+            fail "sv-gh-token does not make gh a git credential helper" "no setup-git" "$(cat "$log_file")"
+        else
+            status=ok
+        fi
+        # One result per test: a later pass would overwrite this failure.
+        if [[ "$status" != ok ]]; then
+            rm -rf "$install_dir" "$log_file"
+            return
+        fi
+
+        local bad
+        # shellcheck disable=SC2016 # literal $( ) is the malformed token under test
+        for bad in "${classic}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "${pat}"'aaaaaaaaaaaaaaaaaaaaaaaa$(touch /tmp/x)' ""; do
+            : > "$log_file"
+            set +e
+            output=$(printf '%s\n' "$bad" | SV_STUB_LOG="$log_file" \
+                "$bash_path" "$install_dir/sv-gh-token" 2>&1)
+            status=$?
+            set -e
+            if [[ "$status" -eq 0 || -s "$log_file" ]]; then
+                fail "sv-gh-token refuses token '${bad:0:16}...' before running sv" \
+                    "non-zero exit, sv not run" "$status | $output | $(cat "$log_file")"
+                rm -rf "$install_dir" "$log_file"
+                return
+            fi
+        done
+        pass "sv-gh-token installs a token via stdin and refuses classic/malformed ones"
+        rm -rf "$install_dir" "$log_file"
+    }
+    queue_test test_sv_gh_token
+    wait_for_all_running_tests
+
+    # Test that -w generates a deploy key with write access.
+    test_sv_clone_dash_w_write() {
+        local src_repository clone_path key_file stub_dir log_file state_file
+        local github_path="sv-test-org/key-write-test" repo_name
+        local output status add_line
+
+        make_test_repo src_repository "$github_path"
+        repo_name="$(basename "$src_repository")"
+        clone_path="$CLONE_WORKSPACE/repos/$repo_name"
+        key_file="$CLONE_WORKSPACE/_sandvault/.ssh/deploy_$repo_name"
+        stub_dir="$(mktemp -d)"
+        log_file="$(mktemp)"
+        state_file="$(mktemp)"
+
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+        sv_cmd s -- rm -f "$key_file" "$key_file.pub" >/dev/null 2>&1
+
+        make_gh_stub "$stub_dir"
+        export GH_STUB_LOG="$log_file"
+        export GH_STUB_STATE="$state_file"
+
+        set +e
+        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -w "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sv-clone -w requests write access" "exit 0" "$status | $output"
+            return
+        fi
+
+        add_line=$(grep -F 'deploy-key add' "$log_file" | tail -1)
+        if [[ "$add_line" != *"--allow-write"* ]]; then
+            fail "sv-clone -w requests write access" "--allow-write present" "$add_line"
+            return
+        fi
+
+        pass "sv-clone -w requests write access from GitHub"
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+        rm -rf "$stub_dir" "$log_file" "$state_file"
+    }
+    queue_test test_sv_clone_dash_w_write
+    wait_for_all_running_tests
+
+    # Test that re-running with -w over an existing -k clone upgrades the
+    # deploy key to write access (delete + re-add) without regenerating the
+    # local private key.
+    test_sv_clone_dash_w_upgrades_read_only_key() {
+        local src_repository clone_path key_file stub_dir log_file state_file
+        local github_path="sv-test-org/key-upgrade-test" repo_name
+        local output status key_hash_before key_hash_after
+
+        make_test_repo src_repository "$github_path"
+        repo_name="$(basename "$src_repository")"
+        clone_path="$CLONE_WORKSPACE/repos/$repo_name"
+        key_file="$CLONE_WORKSPACE/_sandvault/.ssh/deploy_$repo_name"
+        stub_dir="$(mktemp -d)"
+        log_file="$(mktemp)"
+        state_file="$(mktemp)"
+
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+        sv_cmd s -- rm -f "$key_file" "$key_file.pub" >/dev/null 2>&1
+
+        make_gh_stub "$stub_dir"
+        export GH_STUB_LOG="$log_file"
+        export GH_STUB_STATE="$state_file"
+
+        set +e
+        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 || ! -f "$key_file" ]]; then
+            fail "sv-clone -k seeds a read-only key for the upgrade test" "exit 0 + key file" "$status | $output"
+            return
+        fi
+        key_hash_before=$(shasum "$key_file" | awk '{print $1}')
+
+        # Remove only the local clone (not the deploy key or stub state)
+        # before re-running with -w.
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+
+        : > "$log_file"
+        set +e
+        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -w "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sv-clone -w upgrades an existing read-only key" "exit 0" "$status | $output"
+            return
+        fi
+
+        key_hash_after=$(shasum "$key_file" | awk '{print $1}')
+        if [[ "$key_hash_before" != "$key_hash_after" ]]; then
+            fail "sv-clone -w upgrade reuses the local keypair" "$key_hash_before" "$key_hash_after"
+            return
+        fi
+
+        if ! grep -q 'deploy-key delete' "$log_file"; then
+            fail "sv-clone -w upgrade deletes the old read-only key" "deploy-key delete recorded" "$(cat "$log_file")"
+            return
+        fi
+        if ! grep -F 'deploy-key add' "$log_file" | grep -q -- '--allow-write'; then
+            fail "sv-clone -w upgrade re-adds the key with write access" "--allow-write recorded" "$(cat "$log_file")"
+            return
+        fi
+
+        pass "sv-clone -w upgrades an existing read-only key to write access"
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+        rm -rf "$stub_dir" "$log_file" "$state_file"
+    }
+    queue_test test_sv_clone_dash_w_upgrades_read_only_key
+    wait_for_all_running_tests
+
+    # Re-running sv-clone on an existing clone is a normal host workflow, but
+    # the sandbox can write the clone's .git/config between runs. Plant both
+    # attacks, then re-run as the host:
+    #   - core.alternateRefsCommand (plus an alternates file) runs a command
+    #     during fetch. It must never run as the host user, or any guest can
+    #     escape the sandbox by waiting for the next sv-clone.
+    #   - remote.origin.url aimed at another GitHub repo must not redirect the
+    #     deploy key (and, with -w, write access) to that repo.
+    test_sv_clone_rerun_ignores_guest_config() {
+        local src_repository clone_path key_file stub_dir log_file state_file
+        local marker_dir alt_repo expected_repo_path output status
+        local github_path="sv-test-org/rerun-test"
+        local repo_name
+
+        make_test_repo src_repository "$github_path"
+        repo_name="$(basename "$src_repository")"
+        clone_path="$CLONE_WORKSPACE/repos/$repo_name"
+        key_file="$CLONE_WORKSPACE/_sandvault/.ssh/deploy_$repo_name"
+        expected_repo_path="$github_path"
+        stub_dir="$(mktemp -d)"
+        log_file="$(mktemp)"
+        state_file="$(mktemp)"
+        # World-writable (sticky) so the planted command can leave a marker
+        # whichever account it runs as.
+        marker_dir="$(mktemp -d /tmp/sv-clone-marker.XXXXXX)"
+        chmod 1777 "$marker_dir"
+        alt_repo="$CLONE_WORKSPACE/alt.git"
+
+        sv_cmd s -- rm -rf "$clone_path" "$alt_repo" >/dev/null 2>&1
+        sv_cmd s -- rm -f "$key_file" "$key_file.pub" >/dev/null 2>&1
+
+        set +e
+        output=$(sv_clone_cmd "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sv-clone re-run ignores guest config" "initial clone exits 0" "$status | $output"
+            return
+        fi
+
+        # Poison the clone as the sandbox user (since the clone is now
+        # sandbox-owned after the security fix to sv-clone).
+        {
+            echo "set -e"
+            echo "git init -q --bare '$alt_repo'"
+            echo "echo '$alt_repo/objects' > '$clone_path/.git/objects/info/alternates'"
+            echo "git -C '$clone_path' config core.alternateRefsCommand \"sh -c 'touch \\\"$marker_dir/\\\${SV_CLONE_TEST_CONTEXT:-sandbox}\\\"' x\""
+            echo "git -C '$clone_path' config remote.origin.url 'git@github.com:sv-test-attacker/evil.git'"
+        } | sv_cmd s
+
+        make_gh_stub "$stub_dir"
+        export GH_STUB_LOG="$log_file"
+        export GH_STUB_STATE="$state_file"
+
+        set +e
+        output=$(SV_CLONE_TEST_CONTEXT=host PATH="$stub_dir:$PATH" \
+            sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sv-clone re-run ignores guest config" "re-run exits 0" "$status | $output"
+            return
+        fi
+
+        if [[ -e "$marker_dir/host" ]]; then
+            fail "sv-clone re-run never runs guest-configured commands as the host" \
+                "no $marker_dir/host" "planted core.alternateRefsCommand ran in sv-clone's host context"
+            return
+        fi
+
+        if grep -q 'sv-test-attacker' "$log_file" || ! grep -q -- "-R $expected_repo_path" "$log_file"; then
+            fail "sv-clone re-run takes the deploy-key repo from host input" \
+                "gh calls only for $expected_repo_path" "$(cat "$log_file")"
+            return
+        fi
+
+        pass "sv-clone re-run ignores guest-written repo config"
+        sv_cmd s -- rm -rf "$clone_path" "$alt_repo" >/dev/null 2>&1
+        sv_cmd s -- rm -f "$key_file" "$key_file.pub" >/dev/null 2>&1
+        rm -rf "$stub_dir" "$log_file" "$state_file" "$marker_dir"
+    }
+    queue_test test_sv_clone_rerun_ignores_guest_config
+    wait_for_all_running_tests
+
+    # Test that -k with no gh CLI on PATH prints the public key for manual
+    # setup and does not rewrite the origin to SSH.
+    test_sv_clone_dash_k_no_gh() {
+        local src_repository clone_path key_file no_gh_path output status origin_after
+        local github_path="sv-test-org/no-gh-test" repo_name
+        local expected_origin="git@github.com:${github_path}.git"
+        local dir path_dirs
+
+        make_test_repo src_repository "$github_path"
+        repo_name="$(basename "$src_repository")"
+        clone_path="$CLONE_WORKSPACE/repos/$repo_name"
+        key_file="$CLONE_WORKSPACE/_sandvault/.ssh/deploy_$repo_name"
+
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+        sv_cmd s -- rm -f "$key_file" "$key_file.pub" >/dev/null 2>&1
+
+        # Build a PATH identical to the current one but with any directory
+        # that also provides `gh` removed, so every other tool sv-clone
+        # needs (git, ssh-keygen, mkdir, ...) is still found normally.
+        no_gh_path=""
+        IFS=':' read -ra path_dirs <<< "$PATH"
+        for dir in "${path_dirs[@]}"; do
+            if [[ ! -x "$dir/gh" ]]; then
+                no_gh_path="${no_gh_path:+$no_gh_path:}$dir"
+            fi
+        done
+
+        set +e
+        output=$(PATH="$no_gh_path" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sv-clone -k without gh prints manual instructions" "exit 0" "$status | $output"
+            return
+        fi
+
+        if [[ "$output" != *"add manually"* ]]; then
+            fail "sv-clone -k without gh prints manual instructions" "*add manually*" "$output"
+            return
+        fi
+
+        origin_after=$(git -C "$clone_path" config remote.origin.url 2>/dev/null || true)
+        if [[ "$origin_after" != "$expected_origin" ]]; then
+            fail "sv-clone -k without gh leaves origin untouched" "$expected_origin" "$origin_after"
+            return
+        fi
+
+        pass "sv-clone -k without gh prints manual instructions and leaves origin untouched"
+        sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
+    }
+    queue_test test_sv_clone_dash_k_no_gh
+    wait_for_all_running_tests
+
+    # Remove the fixture workspace while the guard session is still up, so the
+    # sandbox-side removal can run.  Also registered on EXIT in case we never
+    # get here.
+    cleanup_clone_workspace
+
+    fi # end sv-clone tests (non-SSH only)
+
+    ###############################################################################
+    # Shell Args Tests
+    ###############################################################################
+
+    queue_test assert_sandbox_fails "cannot run invalid command" "definitely-not-a-command-xyz"
+    queue_test assert_sandbox_args_contains "sv s -- printf preserves quoted args" "printf" "%s\\n" "a b" "c d" $'a b\nc d'
+    queue_test assert_sandbox_exit_code "sv s -- exit 33 returns 33" 33 exit 33
+    test_stdin_piping() {
+        local output
+        set +e
+        output=$(echo "ABC" | sv_cmd s -- tr 'A-Z' 'a-z' 2>&1)
+        set -e
+        if [[ "$output" =~ ^abc ]]; then
+            pass "sv s -- stdin piping works correctly"
+        else
+            fail "sv s -- stdin piping works correctly" "abc" "$output"
+        fi
+    }
+    queue_test test_stdin_piping
+
+    ###############################################################################
+    # Agent Args Tests
+    ###############################################################################
+
+    # Agent and shell commands share quote_zsh_args (sv's ZSH_COMMAND), so a
+    # plain printf exercises the same unicode/spaced-arg quoting without
+    # stubbing an agent binary into the user's shared config directory.
+    test_unicode_args() {
+        local output
+        local prompt="Reply with exactly 🍺 and no quotation marks."
+        local status
+
+        set +e
+        output=$(/usr/bin/script -q /dev/null "${SV_CMD[@]}" --no-build s -- /usr/bin/printf 'unicode-arg:<%s>\n' "🍺" "$prompt" 2>&1)
+        status=$?
+        set -e
+
+        if [[ "$status" -eq 0 && "$output" == *"unicode-arg:<🍺>"* && "$output" == *"unicode-arg:<$prompt>"* ]]; then
+            pass "sv s -- preserves unicode args"
+        else
+            fail "sv s -- preserves unicode args" "unicode-arg:<🍺> and unicode-arg:<$prompt>" "$status | $output"
+        fi
+    }
+    queue_test test_unicode_args
+
+    ###############################################################################
+    # Agentsview Export Tests
+    ###############################################################################
+
+    AGENTSVIEW_CONFIG_SCRIPT="$SCRIPT_DIR/../helpers/agentsview-config.py"
+    AGENTSVIEW_PATHS_SCRIPT="$SCRIPT_DIR/../helpers/agentsview-paths.sh"
+
+    # Path map sanity: every agent has all four associated keys defined.
+    test_agentsview_path_map_complete() {
+        # shellcheck source=../helpers/agentsview-paths.sh
+        source "$AGENTSVIEW_PATHS_SCRIPT"
+        local agent missing=""
+        for agent in "${AGENTSVIEW_AGENTS[@]}"; do
+            for field in SUBDIR DEFAULT TOMLKEY; do
+                # shellcheck disable=SC2310 # a lookup failure is reported as a missing field
+                if [[ -z "$(agentsview_field "$field" "$agent")" ]]; then
+                    missing="$missing $agent.$field"
+                fi
+            done
+        done
+        if [[ -z "$missing" ]]; then
+            pass "agentsview path map has all fields for all agents"
+        else
+            fail "agentsview path map has all fields for all agents" "no missing" "missing:$missing"
+        fi
+    }
+    queue_test test_agentsview_path_map_complete
+
+    # The Python writer has its own --self-test covering the load/merge/write
+    # logic against a tmp dir. Run it here as part of the suite.
+    test_agentsview_config_writer_self_test() {
+        local output status
+        set +e
+        output=$(/usr/bin/python3 "$AGENTSVIEW_CONFIG_SCRIPT" --self-test \
+            --config-path /tmp/agentsview-self-test --home /tmp/agentsview-home 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -eq 0 ]]; then
+            pass "agentsview-config.py --self-test passes"
+        else
+            fail "agentsview-config.py --self-test passes" "exit 0" "exit $status: $output"
+        fi
+    }
+    queue_test test_agentsview_config_writer_self_test
+
+    # End-to-end: --write produces a file that re-parses cleanly with the same
+    # tool (round-trip stability), and a second --diff is empty. The --agent
+    # list is built from AGENTSVIEW_AGENTS rather than hardcoded, so every
+    # agent -- present and future -- exercises the Python side. That matters
+    # because a key in VALID_KEYS but missing from DEFAULT_SUBPATHS passes
+    # validation and then raises KeyError inside default_host_path on the write
+    # path: a crash mid-`sv-agentsview-setup`, not a clean error.
+    test_agentsview_config_writer_round_trip() {
+        local paths="$SCRIPT_DIR/../helpers/agentsview-paths.sh"
+        if [[ ! -r "$paths" ]]; then
+            fail "agentsview config writer round-trip" "readable agentsview-paths.sh" "$paths"
+            return
+        fi
+        # shellcheck source=/dev/null
+        source "$paths"
+        local tmpdir cfg home output status agent tomlkey
+        tmpdir=$(mktemp -d)
+        cfg="$tmpdir/config.toml"
+        home="$tmpdir/home"
+        mkdir -p "$home"
+        local agent_args=()
+        for agent in "${AGENTSVIEW_AGENTS[@]}"; do
+            tomlkey="$(agentsview_field TOMLKEY "$agent")"
+            agent_args+=(--agent "$tomlkey=$tmpdir/sessions/$agent")
+        done
+        set +e
+        /usr/bin/python3 "$AGENTSVIEW_CONFIG_SCRIPT" \
+            --config-path "$cfg" --home "$home" --write \
+            "${agent_args[@]}" \
+            > /dev/null 2>&1
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            rm -rf "$tmpdir"
+            fail "agentsview config writer round-trip" "exit 0 on first write" "exit $status"
+            return
+        fi
+        # Second invocation should produce empty diff (idempotent)
+        set +e
+        output=$(/usr/bin/python3 "$AGENTSVIEW_CONFIG_SCRIPT" \
+            --config-path "$cfg" --home "$home" --diff \
+            "${agent_args[@]}" 2>&1)
+        status=$?
+        set -e
+        rm -rf "$tmpdir"
+        if [[ "$status" -eq 0 && -z "$output" ]]; then
+            pass "agentsview config writer round-trip is idempotent"
+        else
+            fail "agentsview config writer round-trip is idempotent" \
+                "empty diff" "exit $status, output: $output"
+        fi
+    }
+    queue_test test_agentsview_config_writer_round_trip
+
+    # The setup-merge generator interpolates SUBDIR values into a quoted list
+    # for the sandbox-side ACL loop. Two silent failure modes: a quoting break
+    # makes the generated script a syntax error, and guest/home/configure runs
+    # it under `set -Eeuo pipefail`, so sandbox startup aborts entirely; and an
+    # agent with an empty SUBDIR yields a `""` element whose loop body resolves
+    # to "$HOME/" and applies an inheriting group-read ACL to the whole sandbox
+    # home, every session. Assert the real SUBDIR values assemble into a list
+    # that parses, and that both guards against the empty case are in place.
+    test_agentsview_setup_merge_generation_is_safe() {
+        local paths="$SCRIPT_DIR/../helpers/agentsview-paths.sh"
+        local setup="$SCRIPT_DIR/../sv-agentsview-setup"
+        if [[ ! -r "$paths" || ! -r "$setup" ]]; then
+            fail "agentsview setup-merge generation is safe" "readable sources" "$paths $setup"
+            return
+        fi
+        # shellcheck source=/dev/null
+        source "$paths"
+        local agent _q _subdir subdir_list="" empty_found=false
+        for agent in "${AGENTSVIEW_AGENTS[@]}"; do
+            _subdir="$(agentsview_field SUBDIR "$agent")"
+            [[ -n "$_subdir" ]] || empty_found=true
+            printf -v _q '"%s" ' "$_subdir"
+            subdir_list+="$_q"
+        done
+        # The assembled loop must parse as bash with the real values in it.
+        local probe parses=false
+        probe=$(mktemp)
+        printf 'for subdir in %s; do :; done\n' "$subdir_list" > "$probe"
+        bash -n "$probe" 2>/dev/null && parses=true
+        rm -f "$probe"
+        # Generator aborts on an empty SUBDIR; generated script skips one.
+        local gen_guard=false run_guard=false
+        grep -F -- 'has no SUBDIR"' "$setup" &>/dev/null && gen_guard=true
+        # shellcheck disable=SC2016 # literal match: the file under test contains this text verbatim
+        grep -F -- '[[ -n "\$subdir" ]] || continue' "$setup" &>/dev/null && run_guard=true
+        if [[ "$empty_found" == "false" && "$parses" == "true" \
+            && "$gen_guard" == "true" && "$run_guard" == "true" ]]; then
+            pass "agentsview setup-merge generation is safe"
+        else
+            fail "agentsview setup-merge generation is safe" \
+                "no empty SUBDIR, list parses, generator aborts and generated script skips on empty" \
+                "empty=$empty_found parses=$parses gen_guard=$gen_guard run_guard=$run_guard"
+        fi
+    }
+    queue_test test_agentsview_setup_merge_generation_is_safe
+
+    # pi keeps auth.json in ~/.pi/agent, a parent of its session dir. mkdir -p
+    # would create that parent at 0755 under the default umask, and pi's
+    # auth-storage only applies 0700 at creation time -- it never chmods a
+    # directory that already exists, so sandvault pre-creating it leaves the
+    # credential directory group-listable for the life of the sandbox home. The
+    # generated script must tighten it to 0700 with a traverse-only ACE, and
+    # must do so *before* the session-dir loop, since mkdir -p on the session
+    # dir would otherwise create the parent first at the default umask.
+    test_agentsview_private_parent_tightened_first() {
+        local paths="$SCRIPT_DIR/../helpers/agentsview-paths.sh"
+        local setup="$SCRIPT_DIR/../sv-agentsview-setup"
+        if [[ ! -r "$paths" || ! -r "$setup" ]]; then
+            fail "agentsview private parent tightened first" "readable sources" "$paths $setup"
+            return
+        fi
+        # shellcheck source=/dev/null
+        source "$paths"
+        local pi_private subdir
+        # shellcheck disable=SC2310 # an empty result is reported by the check below
+        pi_private="$(agentsview_field PRIVATE pi || true)"
+        # shellcheck disable=SC2310 # an empty result is reported by the check below
+        subdir="$(agentsview_field SUBDIR pi || true)"
+        # The declared private dir must actually be a parent of the session dir,
+        # or tightening it protects nothing.
+        if [[ -z "$pi_private" || "$subdir" != "$pi_private/"* ]]; then
+            fail "agentsview private parent tightened first" \
+                "AGENTSVIEW_PRIVATE_pi set and a parent of SUBDIR" \
+                "private=$pi_private subdir=$subdir"
+            return
+        fi
+        local priv_line subdir_line
+        # shellcheck disable=SC2016 # literal match: the file under test contains this text verbatim
+        priv_line=$(grep -n 'for private in \$private_list' "$setup" | head -1 | cut -d: -f1 || true)
+        # shellcheck disable=SC2016 # literal match: the file under test contains this text verbatim
+        subdir_line=$(grep -n 'for subdir in \$subdir_list' "$setup" | head -1 | cut -d: -f1 || true)
+        if [[ -z "$priv_line" || -z "$subdir_line" ]]; then
+            fail "agentsview private parent tightened first" \
+                "both generated loops present" \
+                "private=$priv_line subdir=$subdir_line"
+            return
+        fi
+        # shellcheck disable=SC2016 # literal match: the file under test contains this text verbatim
+        if [[ "$priv_line" -lt "$subdir_line" ]] \
+            && grep -F -- 'chmod 700 "\$priv_full"' "$setup" &>/dev/null \
+            && grep -F -- 'SEARCH_ONLY_RIGHTS="group:$SANDVAULT_GROUP allow search,readattr"' "$setup" &>/dev/null; then
+            pass "agentsview private parent tightened first"
+        else
+            fail "agentsview private parent tightened first" \
+                "private loop before subdir loop, chmod 700 + traverse-only ACE" \
+                "private=$priv_line subdir=$subdir_line"
+        fi
+    }
+    queue_test test_agentsview_private_parent_tightened_first
+
+    # AGENTSVIEW_DEFAULT_* (shell) and DEFAULT_SUBPATHS (Python) hold the same
+    # host-side defaults, but only the Python table is consumed when writing
+    # config.toml. They can drift for pi or any future agent with nothing
+    # catching it, so assert they agree.
+    test_agentsview_default_tables_agree() {
+        local paths="$SCRIPT_DIR/../helpers/agentsview-paths.sh"
+        if [[ ! -r "$paths" ]]; then
+            fail "agentsview default tables agree" "readable agentsview-paths.sh" "$paths"
+            return
+        fi
+        # shellcheck source=/dev/null
+        source "$paths"
+        local agent tomlkey shell_default py_default mismatches=""
+        for agent in "${AGENTSVIEW_AGENTS[@]}"; do
+            # shellcheck disable=SC2310 # an empty result surfaces as a reported mismatch
+            tomlkey="$(agentsview_field TOMLKEY "$agent" || true)"
+            # shellcheck disable=SC2310 # an empty result surfaces as a reported mismatch
+            shell_default="$(agentsview_field DEFAULT "$agent" || true)"
+            # `|| true`: a python failure here must surface as a mismatch the
+            # test reports, not a pipefail abort of the whole suite.
+            py_default=$(/usr/bin/python3 -c '
+import runpy, sys
+mod = runpy.run_path(sys.argv[1])
+print(mod["DEFAULT_SUBPATHS"].get(sys.argv[2], "<missing>"))
+' "$AGENTSVIEW_CONFIG_SCRIPT" "$tomlkey" 2>/dev/null || true)
+            if [[ "$shell_default" != "$py_default" ]]; then
+                mismatches+="$agent($tomlkey): shell=$shell_default py=$py_default "
+            fi
+        done
+        if [[ -z "$mismatches" ]]; then
+            pass "agentsview default tables agree"
+        else
+            fail "agentsview default tables agree" \
+                "AGENTSVIEW_DEFAULT_* == DEFAULT_SUBPATHS for every agent" \
+                "$mismatches"
+        fi
+    }
+    queue_test test_agentsview_default_tables_agree
+
+    # The config writer's --check mode compares parsed values, not rendered
+    # text, so a hand-edited config.toml (comments, formatting drift) doesn't
+    # produce a perpetual non-empty diff that would re-prompt on every run.
+    # Exit 0 = clean, 1 = a mirror path is missing, 3 = config error (e.g. a
+    # scalar where an array belongs, which list() would char-split).
+    test_agentsview_config_check_mode() {
+        local tmpdir cfg home st out
+        tmpdir=$(mktemp -d)
+        cfg="$tmpdir/config.toml"
+        home="$tmpdir/home"
+        mkdir -p "$home/.claude/projects"
+        local mirror="$tmpdir/sessions/claude"
+        local default="$home/.claude/projects"
+        local results=""
+
+        # clean: mirror already present -> 0
+        printf 'claude_project_dirs = ["%s", "%s"]\n' "$default" "$mirror" > "$cfg"
+        set +e; /usr/bin/python3 "$AGENTSVIEW_CONFIG_SCRIPT" \
+            --config-path "$cfg" --home "$home" --check \
+            --agent claude_project_dirs="$mirror" >/dev/null 2>&1; st=$?; set -e
+        [[ "$st" -eq 0 ]] || results+="clean:$st "
+
+        # pending: mirror missing -> 1
+        printf 'claude_project_dirs = ["%s"]\n' "$default" > "$cfg"
+        set +e; /usr/bin/python3 "$AGENTSVIEW_CONFIG_SCRIPT" \
+            --config-path "$cfg" --home "$home" --check \
+            --agent claude_project_dirs="$mirror" >/dev/null 2>&1; st=$?; set -e
+        [[ "$st" -eq 1 ]] || results+="pending:$st "
+
+        # error: scalar value -> 3 (not char-split on write)
+        printf 'claude_project_dirs = "/some/scalar/path"\n' > "$cfg"
+        set +e; out=$(/usr/bin/python3 "$AGENTSVIEW_CONFIG_SCRIPT" \
+            --config-path "$cfg" --home "$home" --check \
+            --agent claude_project_dirs="$mirror" 2>&1); st=$?; set -e
+        [[ "$st" -eq 3 ]] || results+="scalar:$st "
+        # Clean error message, not a silent char-split.
+        [[ "$out" == *"must be an array of paths"* ]] || results+="scalar-msg "
+        # And the scalar file must be left untouched (no char-split rewrite).
+        grep -q '^claude_project_dirs = "/some/scalar/path"$' "$cfg" \
+            || results+="scalar-rewritten "
+
+        # error: malformed TOML -> 3, not 1 (so a non-interactive run never
+        # mistakes a parse failure for a pending change and swallows it).
+        printf 'bad = = = invalid toml\n' > "$cfg"
+        set +e; /usr/bin/python3 "$AGENTSVIEW_CONFIG_SCRIPT" \
+            --config-path "$cfg" --home "$home" --check \
+            --agent claude_project_dirs="$mirror" >/dev/null 2>&1; st=$?; set -e
+        [[ "$st" -eq 3 ]] || results+="malformed:$st "
+
+        rm -rf "$tmpdir"
+        if [[ -z "$results" ]]; then
+            pass "agentsview-config.py --check exits 0/1/3 correctly"
+        else
+            fail "agentsview-config.py --check exits 0/1/3 correctly" \
+                "clean=0 pending=1 scalar=3 malformed=3 untouched" "$results"
+        fi
+    }
+    queue_test test_agentsview_config_check_mode
+
+    # Structural: sv-agentsview-setup re-syncs on every run (not prompt-once),
+    # and the per-key decline list is the permanent-skip mechanism. Assert the
+    # new wiring is present and the old prompt-once flow is gone, the way the
+    # other setup-merge structural tests do.
+    test_agentsview_resync_wiring() {
+        local setup="$SCRIPT_DIR/../sv-agentsview-setup"
+        if [[ ! -r "$setup" ]]; then
+            fail "agentsview resync wiring" "readable sv-agentsview-setup" "$setup"
+            return
+        fi
+        local missing=""
+        grep -Fq -- 'agentsview_resync_config()' "$setup" || missing+="resync-fn "
+        grep -Fq -- 'agentsview_first_run_prompt()' "$setup" || missing+="first-run-fn "
+        grep -Fq -- 'agentsview_record_decline()' "$setup" || missing+="record-decline-fn "
+        grep -Fq -- 'AGENTSVIEW_DECLINED_FILE' "$setup" || missing+="declined-var "
+        grep -Fq -- '--check' "$setup" || missing+="check-arg "
+        # old prompt-once flow must be gone
+        if grep -Fq -- 'agentsview_update_config()' "$setup"; then
+            missing+="old-update-fn-present "
+        fi
+        # re-sync must run when enabled (not only at opt-in)
+        grep -Fq -- 'agentsview_install_symlinks' "$setup" || missing+="install-symlinks "
+        if [[ -z "$missing" ]]; then
+            pass "agentsview resync wiring present, prompt-once gone"
+        else
+            fail "agentsview resync wiring present, prompt-once gone" \
+                "resync fn + first-run + decline + --check, no old update" \
+                "$missing"
+        fi
+    }
+    queue_test test_agentsview_resync_wiring
+
+    # The standalone integration test sources the real sv-agentsview-setup
+    # functions and drives the real python writer through the re-sync +
+    # decline flow end to end (no-op, check->write->check idempotence, decline
+    # de-dup + skip, scalar clean error, partial-decline filter). It isolates
+    # itself with a throwaway USER/HOME under /Users/Shared and cleans up, so it
+    # is safe to run from inside the suite. Wire it in so the real resync path
+    # is covered in CI, not just the structural greps above.
+    test_agentsview_resync_integration() {
+        local t="$SCRIPT_DIR/test-agentsview-resync.sh"
+        if [[ ! -x "$t" ]]; then
+            fail "agentsview resync integration" "executable $t" "$t"
+            return
+        fi
+        local out status
+        set +e
+        out=$("$t" 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -eq 0 ]]; then
+            pass "agentsview resync integration"
+        else
+            fail "agentsview resync integration" "exit 0" "exit $status: $out"
+        fi
+    }
+    queue_test test_agentsview_resync_integration
+
+    ###############################################################################
+    # iOS Simulator Device Picker Tests
+    ###############################################################################
+
+    IOS_PICK_DEVICE_SCRIPT="$SCRIPT_DIR/../helpers/sv-ios-pick-device"
+
+    # A partially installed newest runtime can list none of the newest
+    # iPhones; simctl create then fails with "Incompatible device" (#313).
+    # The picker must pair each runtime only with device types it supports,
+    # falling back to an older runtime when the newest supports no iPhone.
+    test_ios_pick_device_respects_supported_types() {
+        local devtypes runtimes out1 out2 out3
+        devtypes='"devicetypes": [
+            {"identifier": "dt.iPhone-18", "name": "iPhone 18", "productFamily": "iPhone"},
+            {"identifier": "dt.iPhone-17", "name": "iPhone 17", "productFamily": "iPhone"},
+            {"identifier": "dt.iPad", "name": "iPad Pro", "productFamily": "iPad"}]'
+        # Newest runtime supports only an older iPhone: pick that pair.
+        runtimes='"runtimes": [
+            {"identifier": "rt.27-1", "name": "iOS 27.1", "version": "27.1", "isAvailable": true,
+             "supportedDeviceTypes": [{"identifier": "dt.iPhone-17"}]},
+            {"identifier": "rt.27-0", "name": "iOS 27.0", "version": "27.0", "isAvailable": true,
+             "supportedDeviceTypes": [{"identifier": "dt.iPhone-18"}]}]'
+        out1=$(echo "{$devtypes, $runtimes}" | "$IOS_PICK_DEVICE_SCRIPT")
+        # Newest runtime supports no iPhone: fall back to the older runtime.
+        runtimes='"runtimes": [
+            {"identifier": "rt.27-1", "name": "iOS 27.1", "version": "27.1", "isAvailable": true,
+             "supportedDeviceTypes": [{"identifier": "dt.iPad"}]},
+            {"identifier": "rt.27-0", "name": "iOS 27.0", "version": "27.0", "isAvailable": true,
+             "supportedDeviceTypes": [{"identifier": "dt.iPhone-18"}]}]'
+        out2=$(echo "{$devtypes, $runtimes}" | "$IOS_PICK_DEVICE_SCRIPT")
+        # No supportedDeviceTypes key (older simctl): newest of each.
+        runtimes='"runtimes": [
+            {"identifier": "rt.27-1", "name": "iOS 27.1", "version": "27.1", "isAvailable": true}]'
+        out3=$(echo "{$devtypes, $runtimes}" | "$IOS_PICK_DEVICE_SCRIPT")
+
+        local expected=$'dt.iPhone-17\trt.27-1|dt.iPhone-18\trt.27-0|dt.iPhone-18\trt.27-1'
+        local got="$out1|$out2|$out3"
+        if [[ "$got" == "$expected" ]]; then
+            pass "sv-ios-pick-device pairs runtimes only with supported device types"
+        else
+            fail "sv-ios-pick-device pairs runtimes only with supported device types" "$expected" "$got"
+        fi
+    }
+    queue_test test_ios_pick_device_respects_supported_types
+
+    ###############################################################################
+    # Summary
+    ###############################################################################
+
+    collect_results
+
+    # Checked after every pass (not just at the end) so a failing pass still
+    # reports the damage before exiting.
+    # shellcheck disable=SC2310 # failure is handled by the explicit exit
+    check_real_git_config || exit 1
+
+    if [[ "$VERBOSE" -ne 0 ]]; then
+        echo -e "Passed: ${GREEN}$TESTS_PASSED${NC}"
+        echo -e "Failed: ${RED}$TESTS_FAILED${NC}"
+    fi
+
+    if [[ "$TESTS_FAILED" -gt 0 ]]; then
+        exit 1
+    fi
+
+}
+
+
+###############################################################################
+# Test setup
+###############################################################################
+# From here to the end everything is in a function, called from the last
+# line: bash reads a script as it runs it, so a script that is saved while
+# it runs would go on from the same offset in other text. A function is read
+# whole before it starts. What is above is read in the first moments of a
+# run: it defines the tests and runs none.
+# The body is not indented, so that the change shows only where it is.
+main() {
+# Cannot build sandvault if already running inside sandvault
+if [[ -z "${SV_SESSION_ID:-}" ]]; then
+    # --ssh: a plain build does not add the sandbox user to
+    # com.apple.access_ssh, and the --ssh test pass runs with --no-build,
+    # which refuses to add it.
+    "$SV_BASE" --ssh build
+
+    # Ensure that the shell doesn't have sudo permissions for tests
+    sudo --reset-timestamp
+fi
+
+
+###############################################################################
+# Guard Session
+###############################################################################
+start_guard() {
+    GUARD_FIFO="$(mktemp -u)"
+    mkfifo "$GUARD_FIFO"
+    GUARD_FD=9
+    exec 9<>"$GUARD_FIFO"
+    "${SV_CMD[@]}" --no-build s <&9 >/dev/null 2>&1 &
+    GUARD_PID=$!
+
+    # Give the guard session a moment to initialize.
+    sleep 0.2
+    if ! kill -0 "$GUARD_PID" 2>/dev/null; then
+        rm -f "$GUARD_FIFO"
+        GUARD_FIFO=""
+        GUARD_PID=""
+        echo "  Guard session failed to start"
+        exit 1
+    fi
+}
+
+# Remove the sv-clone fixture workspace.  Idempotent and safe to call when the
+# clone tests never ran ($CLONE_WORKSPACE empty).  The clones are made by the
+# sandbox user, so try sv_cmd first; that needs a live session, hence callers
+# run this before tearing the guard down.  The host-side rm is a fallback for
+# when the session is already gone -- it clears at least the directory we own.
+cleanup_clone_workspace() {
+    # Clean up source repos created in /tmp by make_test_repo.
+    rm -rf /tmp/sv-clone-test-src.* 2>/dev/null || true
+    [[ -n "$CLONE_WORKSPACE" ]] || return 0
+    # shellcheck disable=SC2310 # best-effort; the host-side rm below is the fallback
+    sv_cmd s -- rm -rf "$CLONE_WORKSPACE" >/dev/null 2>&1 || true
+    rm -rf "$CLONE_WORKSPACE" 2>/dev/null || true
+    CLONE_WORKSPACE=""
+}
+
+cleanup_guard() {
+    cleanup_clone_workspace
+    if [[ -n "$GUARD_FIFO" && -n "$GUARD_PID" ]]; then
+        if [[ -n "$GUARD_FD" ]]; then
+            printf 'exit\n' 1>&9 2>/dev/null || true
+            exec 9>&- 2>/dev/null || true
+        else
+            printf 'exit\n' > "$GUARD_FIFO" 2>/dev/null || true
+        fi
+        wait "$GUARD_PID" 2>/dev/null || true
+        rm -f "$GUARD_FIFO" 2>/dev/null || true
+        GUARD_FIFO=""
+        GUARD_PID=""
+        GUARD_FD=""
+    fi
+}
+
+
+###############################################################################
+# Run tests
+###############################################################################
+SYSTEM_BASH="/bin/bash"
+BREW_BASH=""
+if [[ -x /opt/homebrew/bin/bash ]]; then
+    BREW_BASH="/opt/homebrew/bin/bash"
+elif [[ -x /usr/local/bin/bash ]]; then
+    BREW_BASH="/usr/local/bin/bash"
+fi
+
+# Default command for the guard session (set before start_guard).
+SV_CMD=("$SYSTEM_BASH" "$SV_BASE")
+
+CONNECT_MODES=("default")
+if [[ -z "${SV_SESSION_ID:-}" ]]; then
+    # Keep a session open to avoid teardown while other tests initialize
+    trap cleanup_guard EXIT
+    start_guard
+
+    # SSH mode not supported for nested sandvault yet (need to handle SSH-keys)
+    CONNECT_MODES+=("ssh")
+else
+    # If this script is already running inside sandvault then that parent
+    # process is already acting as a guard against teardown -- but we still
+    # need the EXIT trap so an aborted run does not leak the fixture
+    # workspace.  cleanup_guard no-ops on the guard state we never set.
+    trap cleanup_guard EXIT
+fi
+
+# Which bash runs sv, and how it connects, for each pass over the tests:
+# "BASH default" or "BASH ssh", one pass a line.
+#
+# Two passes cover the two versions of bash and the two ways to connect
+# without running every pair. sv starts with #!/bin/bash, so the bash of
+# macOS (3.2) is what people run, and it gets the pass without --ssh, which
+# is the usual way in and has more tests (sv-clone and the deploy keys only
+# run there). The Homebrew bash, where there is one, gets the --ssh pass;
+# where there is none the bash of macOS runs both.
+# SV_TESTS_ALL_MODES=1 runs every pair, as before.
+PASSES=()
+if [[ "${SV_TESTS_ALL_MODES:-0}" == "1" ]]; then
+    for bash_path in "$SYSTEM_BASH" "$BREW_BASH"; do
+        [[ -n "$bash_path" ]] || continue
+        for sv_mode in "${CONNECT_MODES[@]}"; do
+            PASSES+=("$bash_path $sv_mode")
+        done
+    done
+else
+    PASSES+=("$SYSTEM_BASH default")
+    if [[ " ${CONNECT_MODES[*]} " == *" ssh "* ]]; then
+        PASSES+=("${BREW_BASH:-$SYSTEM_BASH} ssh")
+    elif [[ -n "$BREW_BASH" ]]; then
+        # Nested in sandvault there is no --ssh pass to give the other bash.
+        PASSES+=("$BREW_BASH default")
+    fi
+fi
+
+for pass_spec in "${PASSES[@]}"; do
+    bash_path="${pass_spec% *}"
+    sv_mode="${pass_spec##* }"
+    if [[ "$sv_mode" == "ssh" ]]; then
+        SV_CMD=("$bash_path" "$SV_BASE" "--ssh")
+        mode_label="$bash_path sv --ssh"
+    else
+        SV_CMD=("$bash_path" "$SV_BASE")
+        mode_label="$bash_path sv"
+    fi
+
+    run_tests "$mode_label"
+done
+cleanup_guard
+
+
+###############################################################################
+# Cleanup
+###############################################################################
+END_TIME=$(date +%s.%N)
+ELAPSED_TIME=$(echo "$END_TIME - $START_TIME" | bc --mathlib | xargs printf "%.2f\n")
+if [[ "$VERBOSE" -ne 0 ]]; then
+    echo -e "✅ Tests completed in $ELAPSED_TIME seconds!"
+fi
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

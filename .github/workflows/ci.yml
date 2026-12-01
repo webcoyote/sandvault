@@ -17,8 +17,66 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: Tests
+  # The suites run as three jobs so they run in parallel, each on its own
+  # VM. GitHub's free plan allows 5 concurrent macOS jobs per account.
+  test-sv2:
+    name: SandVault2 Tests
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install sandvault2
+        run: |
+          # scripts/tests-sv2 lints the guest scripts, and the integration
+          # suite runs tmux in a session; with SV_TESTS_FAIL_ON_SKIP a
+          # missing tool is a failure, not a skipped check.
+          brew install bash pnpm shellcheck tmux
+          ./scripts/build
+          sv2/target/release/sv2 install
+          # The suite has a sandbox account try to log in over SSH; with
+          # Remote Login off that check cannot run.
+          sudo launchctl load -w /System/Library/LaunchDaemons/ssh.plist
+
+      # Chrome, Xcode and the iOS runtime come with the runner image; with
+      # SV_TESTS_FAIL_ON_SKIP the suite fails if any of the three is missing.
+      - name: Install Lightpanda browser
+        run: |
+          brew tap lightpanda-io/browser
+          brew trust --tap lightpanda-io/browser
+          brew install lightpanda-io/browser/lightpanda
+
+      - name: SandVault2 Tests
+        env:
+          VERBOSE: 1
+          SV_TESTS_FAIL_ON_SKIP: 1
+        run: ./scripts/tests-sv2
+
+  test-sv1:
+    name: SandVault Tests
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install bash/pnpm
+        run: brew install bash pnpm
+
+      - name: Install sandvault
+        run: ./sv -vvv build
+
+      - name: SandVault Tests
+        env:
+          VERBOSE: 1
+          SV_TESTS_FAIL_ON_SKIP: 1
+        run: ./scripts/tests-sv1
+
+  test-swift:
+    name: Swift/Xcode Tests
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -44,21 +102,16 @@ jobs:
           brew trust --tap lightpanda-io/browser
           ./sv -vvv --lightpanda build
 
-      - name: SandVault Tests
-        env:
-          VERBOSE: 1
-        run: ./scripts/tests
-
       - name: Swift/Xcode Tests
         env:
           XCODE_DESTINATION: platform=macOS,arch=arm64
           VERBOSE: 1
           SV_TESTS_FAIL_ON_SKIP: 1
-        run: ./tests/tests
+        run: ./tests/tests-sv1
 
   nightly-report:
     name: Nightly Report
-    needs: test
+    needs: [test-sv2, test-sv1, test-swift]
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -70,7 +123,7 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Open issue on failure
-        if: needs.test.result == 'failure'
+        if: contains(needs.*.result, 'failure')
         run: |
           existing="$(gh issue list --state open --search "$TITLE in:title" --json number,title \
             --jq '.[] | select(.title == env.TITLE) | .number')"
@@ -79,7 +132,7 @@ jobs:
           fi
 
       - name: Close issue on success
-        if: needs.test.result == 'success'
+        if: "!contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped')"
         run: |
           gh issue list --state open --search "$TITLE in:title" --json number,title \
             --jq '.[] | select(.title == env.TITLE) | .number' |
@@ -89,7 +142,7 @@ jobs:
 
   tag-version:
     name: Tag Version
-    needs: test
+    needs: [test-sv2, test-sv1, test-swift]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:

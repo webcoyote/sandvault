@@ -1,0 +1,28 @@
+;; basic-read: read files except /Volumes and other homes
+;;
+;; Reading files as sandvault has always allowed it: everything but /Users
+;; and /Volumes (and /Library/Keychains, which every profile denies at its
+;; end). Wide by decision, not by measurement: the narrower reading is
+;; read-system (TASK-0005.06).
+;;
+;; Comes before workspace, which opens the session's own places
+;; under /Users again; later rules win.
+
+;; Reading files. Without it nothing starts at all: the dynamic linker
+;; cannot read a program. Probe "read system files".
+(allow file-read*)
+
+;; Default-deny reads under /Users; workspace re-allows only the
+;; sandvault user's home and its workspace. Catches the host user's home
+;; plus any other accounts on the machine (other users, /Users/Guest,
+;; /Users/Shared, the other workspaces under the workspace root) without
+;; enumeration. Probe "read inside another home".
+(deny file-read*
+    (subpath "/Users"))
+
+;; No reading of /Volumes, where removable and network disks appear; the
+;; main disk stays readable under its name there. Probe "read /Volumes".
+(deny file-read*
+    (subpath "/Volumes"))
+(allow file-read*
+    (subpath "/Volumes/Macintosh HD"))

@@ -1,0 +1,21 @@
+;; default: what every profile uses unless another policy is set
+;;
+;; A list of includes, so that it follows the components at every upgrade.
+;; basic-read comes before workspace: the second cuts the session's
+;; own places out of the first's deny on /Users.
+;;
+;; `sv2 policy new` writes a policy of the user's from this file: an
+;; include marked `sv2-ask: KEY` is left out when the answer to KEY is no,
+;; and the user's folders go at `sv2-slot: folders`. `sv2 policy new NAME
+;; --again` does it again from this file as it is then.
+(include "sv2/component/core")
+(include "sv2/component/basic-read")
+(include "sv2/component/workspace")
+(include "sv2/component/network") ; sv2-ask: network
+(include "sv2/component/tls")
+(include "sv2/component/keychain")
+(include "sv2/component/fsevents")
+(include "sv2/component/chromium") ; sv2-ask: chromium
+(include "sv2/component/chrome") ; sv2-ask: chrome
+(include "sv2/component/ios") ; sv2-ask: ios
+;; sv2-slot: folders

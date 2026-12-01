@@ -1,0 +1,1198 @@
+//! Policies and components, as the host user has them, and the commands
+//! that set a profile's policy and manage the files
+//! (docs/SANDVAULT2-POLICIES.md).
+//!
+//! Every one is named by a reference that says whose it is and what
+//! (sv2_common::policy::Ref):
+//!
+//! | | policy | component |
+//! |---|---|---|
+//! | built in | `sv2/NAME` | `sv2/component/NAME` |
+//! | yours | `NAME` | `component/NAME` |
+//!
+//! The user's are files in `~/.config/sandvault2/policies/NAME.sb` and
+//! `~/.config/sandvault2/components/NAME.sb`. A name of the user's has no
+//! `/`, so it never means a built-in, whatever sv2 adds later; and the kind
+//! is in the name wherever it is written.
+//!
+//! The parser is sv2_common::policy, which the helper uses too: here it
+//! reports the line of a mistake, there it decides. The helper never opens
+//! a file of the host user's: `sv2` reads the policy, replaces includes of
+//! the user's own, and sends the text on standard input.
+
+use std::io::{IsTerminal, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
+
+use sv2_common::policy::{
+    self, builtin, expand_user_includes, Item, Kept, Kind, Ref, Vars, BUILTINS, DEFAULT_POLICY,
+    MAX_POLICY_BYTES, REF_FORMS,
+};
+use sv2_common::{
+    account_name, home_path, kept_policy_file, workspace_path, workspace_user_dir, Obelus,
+    PROFILE_PARAM_IOS, WORKSPACE_ROOT,
+};
+
+use crate::agent::{refuse_if_sandbox_writable_as, Guarded};
+use crate::wizard;
+use crate::{call_command, explain_call_failure, fail, list_profiles, ProfileLine, SUDO};
+
+// ---------------------------------------------------------------------------
+// The user's files
+// ---------------------------------------------------------------------------
+
+/// The directory that holds `policies/` and `components/`.
+/// `SV2_POLICY_ROOT` puts it elsewhere, for the integration suite, which
+/// must not touch the configuration of whoever runs it.
+fn root() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("SV2_POLICY_ROOT") {
+        let d = PathBuf::from(d);
+        return d.is_absolute().then_some(d);
+    }
+    crate::passwd_home().map(|h| h.join(".config/sandvault2"))
+}
+
+fn dir_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Policy => "policies",
+        Kind::Component => "components",
+    }
+}
+
+/// Where a reference of the user's is, as the user would write it.
+fn shown(r: &Ref) -> String {
+    format!("~/.config/sandvault2/{}/{}.sb", dir_name(r.kind), r.name)
+}
+
+/// The user's two directories, each resolved and examined once: no sandbox
+/// can change it or anything in it. A directory that does not exist is
+/// None.
+struct Store {
+    root: Option<PathBuf>,
+    policies: Option<PathBuf>,
+    components: Option<PathBuf>,
+}
+
+impl Store {
+    fn open() -> Result<Store, String> {
+        let root = root();
+        let trusted = |kind| -> Result<Option<PathBuf>, String> {
+            let Some(dir) = root.as_ref().map(|r| r.join(dir_name(kind))) else {
+                return Ok(None);
+            };
+            match dir.canonicalize() {
+                Ok(resolved) => {
+                    refuse_if_sandbox_writable_as(&resolved, &Guarded::POLICY)?;
+                    Ok(Some(resolved))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(format!("{}: {e}", dir.display())),
+            }
+        };
+        Ok(Store {
+            policies: trusted(Kind::Policy)?,
+            components: trusted(Kind::Component)?,
+            root,
+        })
+    }
+
+    /// A store of two directories as they are, for tests.
+    #[cfg(test)]
+    fn at(root: &Path) -> Store {
+        let dir = |kind| Some(root.join(dir_name(kind))).filter(|d| d.is_dir());
+        Store {
+            policies: dir(Kind::Policy),
+            components: dir(Kind::Component),
+            root: Some(root.to_path_buf()),
+        }
+    }
+
+    fn dir(&self, kind: Kind) -> Option<&PathBuf> {
+        match kind {
+            Kind::Policy => self.policies.as_ref(),
+            Kind::Component => self.components.as_ref(),
+        }
+    }
+
+    /// The file of a reference of the user's, when its directory exists.
+    fn path(&self, r: &Ref) -> Option<PathBuf> {
+        self.dir(r.kind).map(|d| d.join(format!("{}.sb", r.name)))
+    }
+
+    /// The directory for `kind`, made if need be, then examined as `open`
+    /// does.
+    fn ensure_dir(&mut self, kind: Kind) -> Result<PathBuf, String> {
+        if let Some(d) = self.dir(kind) {
+            return Ok(d.clone());
+        }
+        let root = self.root.clone().ok_or("cannot find your home directory")?;
+        let dir = root.join(dir_name(kind));
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        let resolved = dir
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        refuse_if_sandbox_writable_as(&resolved, &Guarded::POLICY)?;
+        match kind {
+            Kind::Policy => self.policies = Some(resolved.clone()),
+            Kind::Component => self.components = Some(resolved.clone()),
+        }
+        Ok(resolved)
+    }
+
+    /// The text of a reference of the user's; None when there is none. A
+    /// file over the size a policy may be is refused unread.
+    fn read(&self, r: &Ref) -> Result<Option<String>, String> {
+        let Some(path) = self.path(r) else {
+            return Ok(None);
+        };
+        let meta = match path.symlink_metadata() {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if !meta.file_type().is_file() {
+            return Err(format!("{} is not a plain file", path.display()));
+        }
+        if meta.len() > MAX_POLICY_BYTES as u64 {
+            return Err(format!(
+                "{} is larger than a policy may be ({} KiB)",
+                path.display(),
+                MAX_POLICY_BYTES / 1024
+            ));
+        }
+        std::fs::read_to_string(&path)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The user's references of one kind, sorted.
+    fn refs(&self, kind: Kind) -> Vec<Ref> {
+        let Some(dir) = self.dir(kind) else {
+            return Vec::new();
+        };
+        let mut refs: Vec<Ref> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let file = e.file_name().into_string().ok()?;
+                let name = file.strip_suffix(".sb")?;
+                let r = Ref::parse(&match kind {
+                    Kind::Policy => name.to_string(),
+                    Kind::Component => format!("component/{name}"),
+                })?;
+                (!r.is_builtin()).then_some(r)
+            })
+            .collect();
+        refs.sort_by(|a, b| a.name.cmp(&b.name));
+        refs
+    }
+
+    /// Every reference of the user's: policies, then components.
+    fn all_refs(&self) -> Vec<Ref> {
+        let mut all = self.refs(Kind::Policy);
+        all.extend(self.refs(Kind::Component));
+        all
+    }
+
+    /// `expand_user_includes` over the files, with `replacing` (a reference
+    /// and a text) read in place of that file.
+    fn expand(&self, r: &Ref, replacing: Option<&str>) -> Result<Vec<Item>, String> {
+        let me = r.to_string();
+        let read = |s: &str| -> Result<Option<String>, String> {
+            if s == me {
+                if let Some(text) = replacing {
+                    return Ok(Some(text.to_string()));
+                }
+            }
+            match Ref::parse(s) {
+                Some(other) => self.read(&other),
+                None => Ok(None),
+            }
+        };
+        expand_user_includes(&me, &read).map_err(|e| e.to_string())
+    }
+}
+
+/// A reference, as written on the command line.
+fn parse_ref(s: &str) -> Result<Ref, String> {
+    Ref::parse(s)
+        .ok_or_else(|| format!("'{s}' does not name a policy or component: write {REF_FORMS}"))
+}
+
+/// Why a reference finds nothing, with the built-in the user may have meant.
+fn not_found(r: &Ref) -> String {
+    let what = if r.is_component() {
+        "component"
+    } else {
+        "policy"
+    };
+    if r.is_builtin() {
+        return format!("sv2 has no {what} {r}; see: sv2 policy list");
+    }
+    let builtin_ref = format!("sv2/{r}");
+    match builtin(&builtin_ref) {
+        Some(_) => format!(
+            "you have no {what} {r} ({}); sv2's is {builtin_ref}",
+            shown(r)
+        ),
+        None => format!(
+            "you have no {what} {r} ({}); see: sv2 policy list",
+            shown(r)
+        ),
+    }
+}
+
+/// A reference as the helper is to keep it, with its items: a built-in as
+/// an include of itself, so that it follows the helper at every upgrade;
+/// one of the user's with includes of the user's others replaced.
+fn items_of(store: &Store, r: &Ref) -> Result<Vec<Item>, String> {
+    let me = r.to_string();
+    if r.is_builtin() {
+        builtin(&me).ok_or_else(|| not_found(r))?;
+        return Ok(vec![Item::Include { name: me, line: 1 }]);
+    }
+    if store.read(r)?.is_none() {
+        return Err(not_found(r));
+    }
+    store.expand(r, None)
+}
+
+/// A policy, ready to send to the helper: one a profile can have.
+pub fn resolve(reference: &str) -> Result<Kept, String> {
+    let r = policy::check_settable(reference)?;
+    Ok(Kept {
+        name: r.to_string(),
+        items: items_of(&Store::open()?, &r)?,
+    })
+}
+
+/// Say what `policy::warnings` finds, on standard error.
+fn warn(items: &[Item]) {
+    for w in policy::warnings(items) {
+        eprintln!("sv2: warning: {w}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Setting a profile's policy
+// ---------------------------------------------------------------------------
+
+/// Run a helper verb that takes a policy on standard input.
+fn call_with_policy(verb: &str, args: &[&str], kept: &Kept) -> Result<(), ExitCode> {
+    crate::check_installed().map_err(|e| fail(&e))?;
+    let mut child = call_command(verb)
+        .args(args)
+        .arg(&kept.name)
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| fail(&format!("cannot run {SUDO}: {e}")))?;
+    let text = policy::to_text(&kept.items);
+    // A helper that has stopped reading (it refused the arguments) closes
+    // the pipe; what it says then is the error, not the write's.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    match child.wait() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => {
+            explain_call_failure(s);
+            Err(crate::exit_code(s))
+        }
+        Err(e) => Err(fail(&format!("cannot wait for {SUDO}: {e}"))),
+    }
+}
+
+/// `sv2 profile add NAME --policy POLICY`.
+pub fn profile_add(profile: &str, reference: &str) -> Result<(), ExitCode> {
+    let kept = resolve(reference).map_err(|e| fail(&e))?;
+    warn(&kept.items);
+    call_with_policy("profile-add", &[profile], &kept)
+}
+
+/// `sv2 profile set NAME --policy POLICY`, and then what still runs under
+/// the policy the profile had.
+pub fn profile_set(profile: &str, reference: &str) -> ExitCode {
+    let kept = match resolve(reference) {
+        Ok(k) => k,
+        Err(e) => return fail(&e),
+    };
+    warn(&kept.items);
+    if let Err(code) = call_with_policy("profile-set", &[profile], &kept) {
+        return code;
+    }
+    let Ok(profiles) = list_profiles() else {
+        return ExitCode::SUCCESS;
+    };
+    let Some(p) = profiles.iter().find(|p| p.name == profile) else {
+        return ExitCode::SUCCESS;
+    };
+    offer_to_stop(p)
+}
+
+/// The processes of an account, as `PID COMMAND` lines.
+fn processes_of(account: &str) -> Vec<String> {
+    let out = Command::new("/bin/ps")
+        .args(["-U", account, "-o", "pid=,command="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    out.map(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// A process keeps the rules it started under, and a tmux server outlives
+/// its session: name what still runs, and on a terminal offer to end it.
+fn offer_to_stop(p: &ProfileLine) -> ExitCode {
+    let running = processes_of(&p.account);
+    if running.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    eprintln!(
+        "sv2: {} process{} of profile '{}' still run{} under the policy it had before:",
+        running.len(),
+        if running.len() == 1 { "" } else { "es" },
+        p.name,
+        if running.len() == 1 { "s" } else { "" }
+    );
+    for line in running.iter().take(20) {
+        eprintln!("    {line}");
+    }
+    if running.len() > 20 {
+        eprintln!("    ... and {} more", running.len() - 20);
+    }
+    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        eprintln!(
+            "sv2: they keep it until they end; sessions started from now on have the new one"
+        );
+        return ExitCode::SUCCESS;
+    }
+    if !ask(&format!(
+        "End every process of profile '{}' now? [y/N] ",
+        p.name
+    )) {
+        eprintln!("sv2: left running; sessions started from now on have the new policy");
+        return ExitCode::SUCCESS;
+    }
+    match crate::call("profile-stop", &[&p.name]) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(code) => code,
+    }
+}
+
+/// A yes or no from the terminal; no unless the answer starts with y.
+fn ask(question: &str) -> bool {
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return false;
+    }
+    answer.trim_start().to_ascii_lowercase().starts_with('y')
+}
+
+// ---------------------------------------------------------------------------
+// Whether a profile has what the file says
+// ---------------------------------------------------------------------------
+
+/// The policy the helper keeps for a profile: `sv2/default` for one from
+/// before policies.
+fn kept_for(p: &ProfileLine) -> Result<Kept, String> {
+    let user = host_user_of(p).ok_or("its account has an unexpected name")?;
+    let path = kept_policy_file(&user, &p.name);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Kept::parse(&text).map_err(|e| format!("{path}: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default_policy()),
+        Err(e) => Err(format!("{path}: {e}")),
+    }
+}
+
+/// `sv2-USER-PROFILE` without its ends.
+fn host_user_of(p: &ProfileLine) -> Option<String> {
+    p.account
+        .strip_prefix("sv2-")?
+        .strip_suffix(&format!("-{}", p.name))
+        .map(str::to_string)
+}
+
+/// When the file of a profile's policy no longer says what was applied to
+/// the profile: what to say, with the command that applies it. None when
+/// they agree, or the policy is a built-in one.
+pub fn drift(p: &ProfileLine) -> Option<String> {
+    let kept = match kept_for(p) {
+        Ok(k) => k,
+        Err(e) => {
+            return Some(format!(
+                "the policy of profile '{}' cannot be read: {e}",
+                p.name
+            ))
+        }
+    };
+    if Ref::parse(&kept.name).is_some_and(|r| r.is_builtin()) {
+        return None;
+    }
+    match resolve(&kept.name) {
+        Ok(now) if now.text() == kept.text() => None,
+        Ok(_) => Some(format!(
+            "policy {0} has changed since it was set on profile '{1}', which still has it as it was; to apply it: sv2 profile set {1} --policy {0}",
+            kept.name, p.name
+        )),
+        Err(e) => Some(format!(
+            "profile '{}' has policy {}, and the file no longer gives one ({e}); the profile keeps it as it was set",
+            p.name, kept.name
+        )),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// sv2 policy ...
+// ---------------------------------------------------------------------------
+
+/// The user's references that `r`'s file includes directly.
+fn direct_includes(store: &Store, r: &Ref) -> Vec<String> {
+    store
+        .read(r)
+        .ok()
+        .flatten()
+        .and_then(|t| policy::parse(&t).ok())
+        .map(|items| {
+            items
+                .into_iter()
+                .filter_map(|i| match i {
+                    Item::Include { name, .. } => Some(name),
+                    Item::Rule(_) => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether the user's `from` includes `target`, directly or through others
+/// of the user's, as the files say now.
+fn includes(store: &Store, from: &Ref, target: &Ref) -> bool {
+    if from.is_builtin() {
+        return false;
+    }
+    let target = target.to_string();
+    let mut seen = vec![from.to_string()];
+    let mut queue = vec![from.clone()];
+    while let Some(next) = queue.pop() {
+        for inc in direct_includes(store, &next) {
+            if inc == target {
+                return true;
+            }
+            if let Some(r) = Ref::parse(&inc).filter(|r| !r.is_builtin()) {
+                if !seen.contains(&inc) {
+                    seen.push(inc);
+                    queue.push(r);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The user's policies and components that include `target` directly.
+fn includers(store: &Store, target: &Ref) -> Vec<String> {
+    let t = target.to_string();
+    store
+        .all_refs()
+        .into_iter()
+        .filter(|r| r != target && direct_includes(store, r).contains(&t))
+        .map(|r| r.to_string())
+        .collect()
+}
+
+/// The profiles, or nothing when the helper cannot be asked: what uses a
+/// policy is then not known, which the caller says when it matters.
+fn profiles_or_none() -> Option<Vec<ProfileLine>> {
+    if crate::check_installed().is_err() {
+        return Some(Vec::new());
+    }
+    list_profiles().ok()
+}
+
+/// The description of a built-in or a file: its first line,
+/// `;; NAME: DESCRIPTION`. A unit test holds sv2's to what fits
+/// `policy list` in 80 columns.
+pub(crate) fn summary(name: &str, text: &str) -> String {
+    text.lines()
+        .next()
+        .and_then(|l| l.strip_prefix(";; "))
+        .and_then(|l| l.strip_prefix(name))
+        .and_then(|l| l.strip_prefix(": "))
+        .map(|d| d.trim_end_matches(['.', ',']).to_string())
+        .unwrap_or_default()
+}
+
+/// `sv2 policy list`.
+pub fn list() -> ExitCode {
+    let store = match Store::open() {
+        Ok(s) => s,
+        Err(e) => return fail(&e),
+    };
+    print!(
+        "{}",
+        format_list(
+            &table(&store, Kind::Policy, "POLICY"),
+            &table(&store, Kind::Component, "COMPONENT")
+        )
+    );
+    ExitCode::SUCCESS
+}
+
+/// One table of `policy list`: sv2's of one kind, then the user's.
+fn table(store: &Store, kind: Kind, heading: &str) -> Vec<[String; 3]> {
+    let mut rows = vec![[
+        heading.to_string(),
+        "FROM".to_string(),
+        "DESCRIPTION".to_string(),
+    ]];
+    for b in BUILTINS.iter().filter(|b| b.kind == kind) {
+        rows.push([
+            b.reference.to_string(),
+            "built-in".to_string(),
+            summary(b.name, b.text),
+        ]);
+    }
+    for r in store.refs(kind) {
+        let text = store.read(&r).ok().flatten().unwrap_or_default();
+        rows.push([r.to_string(), "yours".to_string(), summary(&r.name, &text)]);
+    }
+    rows
+}
+
+/// The two tables of `policy list`, with a blank line between.
+fn format_list(policies: &[[String; 3]], components: &[[String; 3]]) -> String {
+    let format = |rows: &[[String; 3]]| {
+        let width = |col: usize| rows.iter().map(|r| r[col].len()).max().unwrap_or(0);
+        let (w0, w1) = (width(0), width(1));
+        rows.iter()
+            .map(|r| {
+                let line = format!("{:<w0$}  {:<w1$}  {}", r[0], r[1], r[2]);
+                format!("{}\n", line.trim_end())
+            })
+            .collect::<String>()
+    };
+    format!("{}\n{}", format(policies), format(components))
+}
+
+/// The paths a policy is filled in with for one of this user's profiles.
+fn vars_for(profile: &str) -> Result<Vars, String> {
+    let me = crate::accounts::by_uid(crate::accounts::uid()).ok_or("who am I?")?;
+    let user = me.name.to_string_lossy().into_owned();
+    Ok(Vars {
+        workspace_root: WORKSPACE_ROOT.to_string(),
+        workspace_user_dir: workspace_user_dir(&user),
+        workspace: workspace_path(&user, profile),
+        home: home_path(&account_name(&user, profile)),
+    })
+}
+
+/// What the helper would render for `items` as the user's default
+/// profile's policy. A component is rendered alone, as if it were one.
+fn render_for_user(r: &Ref, items: &[Item]) -> Result<String, String> {
+    let kept = Kept {
+        // The name in the file's policy line: a component has none of its
+        // own there.
+        name: if r.is_component() {
+            DEFAULT_POLICY.to_string()
+        } else {
+            r.to_string()
+        },
+        items: items.to_vec(),
+    };
+    policy::render(&kept, &vars_for(sv2_common::DEFAULT_PROFILE)?, &[])
+}
+
+/// `sv2 policy show NAME [--expanded]`.
+pub fn show(reference: &str, expanded: bool) -> ExitCode {
+    let result = (|| -> Result<(), String> {
+        let r = parse_ref(reference)?;
+        let store = Store::open()?;
+        if expanded {
+            let text = render_for_user(&r, &items_of(&store, &r)?)?;
+            print!("{text}");
+            eprintln!(
+                "sv2: as for profile '{}'; the helper also closes every SSH port it finds this Mac's sshd to have",
+                sv2_common::DEFAULT_PROFILE
+            );
+            return Ok(());
+        }
+        let text = if r.is_builtin() {
+            builtin(reference)
+                .map(|b| b.text.to_string())
+                .ok_or_else(|| not_found(&r))?
+        } else {
+            store.read(&r)?.ok_or_else(|| not_found(&r))?
+        };
+        print!("{text}");
+        Ok(())
+    })();
+    result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
+}
+
+/// `sandbox-exec` loads a profile in well under a second.
+const LOAD_LIMIT: Duration = Duration::from_secs(10);
+
+/// Render `items` for this user's default profile, and load it under
+/// `sandbox-exec` as this user, as the helper will.
+fn check_items(r: &Ref, items: &[Item]) -> Result<(), String> {
+    let text = render_for_user(r, items)?;
+    let scratch = tempdir("sv2-policy-check")?;
+    let path = scratch.join("profile.sb");
+    let result = (|| {
+        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        for ios in ["0", "1"] {
+            load(&path, ios)?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
+}
+
+fn load(path: &Path, ios: &str) -> Result<(), String> {
+    let mut child = Command::new("/usr/bin/sandbox-exec")
+        .arg("-D")
+        .arg(format!("{PROFILE_PARAM_IOS}={ios}"))
+        .arg("-f")
+        .arg(path)
+        .arg("/usr/bin/true")
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run sandbox-exec: {e}"))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut err = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    let _ = e.read_to_string(&mut err);
+                }
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("sandbox-exec does not load it: {}", err.trim()))
+                };
+            }
+            Ok(None) if start.elapsed() < LOAD_LIMIT => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "sandbox-exec did not load it within {} seconds",
+                    LOAD_LIMIT.as_secs()
+                ));
+            }
+            Err(e) => return Err(format!("cannot wait for sandbox-exec: {e}")),
+        }
+    }
+}
+
+/// A new directory of this user's own, in its temporary directory.
+fn tempdir(prefix: &str) -> Result<PathBuf, String> {
+    let base = std::env::temp_dir();
+    for n in 0..100u32 {
+        let dir = base.join(format!("{prefix}.{}.{n}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err(format!("cannot make a directory in {}", base.display()))
+}
+
+/// `sv2 policy check NAME`: a policy or a component. Parse it, replace the
+/// includes of yours, load it under sandbox-exec, and say what
+/// `policy::warnings` finds.
+pub fn check(reference: &str) -> ExitCode {
+    let result = (|| -> Result<(), String> {
+        let r = parse_ref(reference)?;
+        let items = items_of(&Store::open()?, &r)?;
+        check_items(&r, &items)?;
+        warn(&items);
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            println!("{reference} parses and loads");
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// Refuse a built-in where only the user's own will do.
+fn refuse_builtin(r: &Ref, verb: &str) -> Result<(), String> {
+    if !r.is_builtin() {
+        return Ok(());
+    }
+    if r.is_component() {
+        Err(format!(
+            "{r} is built in and cannot be {verb}; a policy or component of yours can include it, and add rules after it: (include \"{r}\")"
+        ))
+    } else {
+        Err(format!(
+            "{r} is built in and cannot be {verb}; to start a policy of your own from it: sv2 policy new NAME --from {r}"
+        ))
+    }
+}
+
+/// `sv2 policy edit NAME`: as `visudo`. The editor gets a copy, the copy is
+/// checked, and only a copy that passes replaces the file. No profile
+/// changes: the `profile set` command is printed for each that has it, or a
+/// policy that includes it.
+pub fn edit(reference: &str) -> ExitCode {
+    match edit_inner(reference) {
+        Ok(code) => code,
+        Err(e) => fail(&e),
+    }
+}
+
+fn edit_inner(reference: &str) -> Result<ExitCode, String> {
+    let r = parse_ref(reference)?;
+    refuse_builtin(&r, "edited")?;
+    let store = Store::open()?;
+    let original = store
+        .read(&r)?
+        .ok_or_else(|| format!("{}; to write it: sv2 policy new {r}", not_found(&r)))?;
+    let file = store.path(&r).ok_or_else(|| not_found(&r))?;
+    let dir = file
+        .parent()
+        .ok_or("a file with no directory")?
+        .to_path_buf();
+    let copy = dir.join(format!(".{}.sb.edit-{}", r.name, std::process::id()));
+    write_new(&copy, &original)?;
+    let result = (|| -> Result<ExitCode, String> {
+        loop {
+            run_editor(&copy)?;
+            let text =
+                std::fs::read_to_string(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+            if text == original {
+                eprintln!("sv2: no change; {} is as it was", file.display());
+                return Ok(ExitCode::SUCCESS);
+            }
+            let checked = if text.len() > MAX_POLICY_BYTES {
+                Err(format!(
+                    "a policy may be at most {} KiB",
+                    MAX_POLICY_BYTES / 1024
+                ))
+            } else {
+                store
+                    .expand(&r, Some(&text))
+                    .and_then(|items| check_items(&r, &items).map(|()| items))
+            };
+            match checked {
+                Ok(items) => {
+                    std::fs::rename(&copy, &file).map_err(|e| {
+                        format!(
+                            "cannot replace {} with the edited copy: {e} {}",
+                            file.display(),
+                            Obelus("quizzical marmot")
+                        )
+                    })?;
+                    eprintln!("sv2: {r} saved; no profile has changed");
+                    warn(&items);
+                    print_set_commands(&store, &r);
+                    return Ok(ExitCode::SUCCESS);
+                }
+                Err(e) => {
+                    eprintln!("sv2: the edited copy was not saved: {e}");
+                    let interactive =
+                        std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+                    if !(interactive && ask("Edit it again? [y/N] ")) {
+                        eprintln!("sv2: {} is as it was", file.display());
+                        return Ok(ExitCode::FAILURE);
+                    }
+                }
+            }
+        }
+    })();
+    let _ = std::fs::remove_file(&copy);
+    result
+}
+
+/// Create `path` with `text`; it must not exist.
+fn write_new(path: &Path, text: &str) -> Result<(), String> {
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `$VISUAL`, then `$EDITOR`, then vi, on `path`. Words in the variable are
+/// split by the shell, as other tools do.
+fn run_editor(path: &Path) -> Result<(), String> {
+    let status = Command::new("/bin/sh")
+        .args(["-c", "exec ${VISUAL:-${EDITOR:-vi}} \"$1\"", "sh"])
+        .arg(path)
+        .status()
+        .map_err(|e| format!("cannot run an editor: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the editor did not finish well ({status}); nothing was saved"
+        ))
+    }
+}
+
+/// The command that applies a changed file, for each profile whose policy
+/// is it or includes it.
+fn print_set_commands(store: &Store, changed: &Ref) {
+    let Some(profiles) = profiles_or_none() else {
+        eprintln!("sv2: to apply it to a profile: sv2 profile set PROFILE --policy POLICY");
+        return;
+    };
+    for p in &profiles {
+        let Ok(kept) = kept_for(p) else { continue };
+        let Some(has) = Ref::parse(&kept.name) else {
+            continue;
+        };
+        if has == *changed || includes(store, &has, changed) {
+            eprintln!(
+                "sv2: profile '{}' has it as it was; to apply it: sv2 profile set {} --policy {}",
+                p.name, p.name, kept.name
+            );
+        }
+    }
+}
+
+/// Why `r` cannot be removed or renamed: what uses it.
+fn in_use(store: &Store, r: &Ref) -> Result<(), String> {
+    let profiles = profiles_or_none()
+        .ok_or_else(|| format!("cannot tell which profiles use {r}, so it is left as it is"))?;
+    let profiles: Vec<String> = profiles
+        .iter()
+        .filter(|p| {
+            kept_for(p)
+                .ok()
+                .and_then(|k| Ref::parse(&k.name))
+                .is_some_and(|has| has == *r || includes(store, &has, r))
+        })
+        .map(|p| p.name.clone())
+        .collect();
+    let others = includers(store, r);
+    if profiles.is_empty() && others.is_empty() {
+        return Ok(());
+    }
+    let mut what = Vec::new();
+    if !profiles.is_empty() {
+        what.push(format!(
+            "profile{} {} ha{} it",
+            if profiles.len() == 1 { "" } else { "s" },
+            profiles.join(", "),
+            if profiles.len() == 1 { "s" } else { "ve" }
+        ));
+    }
+    if !others.is_empty() {
+        what.push(format!(
+            "{} include{} it",
+            others.join(", "),
+            if others.len() == 1 { "s" } else { "" }
+        ));
+    }
+    Err(format!(
+        "{r} is in use: {}. Change {} first",
+        what.join("; and "),
+        if profiles.is_empty() {
+            "what includes it"
+        } else {
+            "those profiles' policies"
+        }
+    ))
+}
+
+/// `sv2 policy rename OLD NEW`: yours, and to the same kind.
+pub fn rename(old: &str, new: &str) -> ExitCode {
+    let result = (|| -> Result<(), String> {
+        let (from, to) = (parse_ref(old)?, parse_ref(new)?);
+        refuse_builtin(&from, "renamed")?;
+        if to.is_builtin() {
+            return Err(format!("{to} is a name sv2 keeps for its own"));
+        }
+        if from.kind != to.kind {
+            return Err(format!(
+                "{from} and {to} are not the same kind: a rename keeps a policy a policy and a component a component"
+            ));
+        }
+        let store = Store::open()?;
+        if store.read(&from)?.is_none() {
+            return Err(not_found(&from));
+        }
+        in_use(&store, &from)?;
+        let (src, dst) = (
+            store.path(&from).ok_or_else(|| not_found(&from))?,
+            store.path(&to).ok_or_else(|| not_found(&to))?,
+        );
+        // link refuses a name that exists, so nothing is overwritten.
+        std::fs::hard_link(&src, &dst).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("there is a {to} already"),
+            _ => format!(
+                "cannot rename {}: {e} {}",
+                src.display(),
+                Obelus("wandering lectern")
+            ),
+        })?;
+        std::fs::remove_file(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+        println!("{from} is now {to}");
+        Ok(())
+    })();
+    result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
+}
+
+/// `sv2 policy remove NAME`: yours, and not while in use.
+pub fn remove(reference: &str) -> ExitCode {
+    let result = (|| -> Result<(), String> {
+        let r = parse_ref(reference)?;
+        refuse_builtin(&r, "removed")?;
+        let store = Store::open()?;
+        if store.read(&r)?.is_none() {
+            return Err(not_found(&r));
+        }
+        in_use(&store, &r)?;
+        let path = store.path(&r).ok_or_else(|| not_found(&r))?;
+        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("removed {r}");
+        Ok(())
+    })();
+    result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
+}
+
+// ---------------------------------------------------------------------------
+// sv2 policy new
+// ---------------------------------------------------------------------------
+
+/// What `policy new NAME` writes without `--from`: `sv2/default`, with a
+/// comment on each line and examples of what can follow.
+const POLICY_TEMPLATE: &str = r#";; NAME: a policy of your own
+;;
+;; A policy holds three forms, and later rules win over earlier ones of the
+;; same operation (docs/SANDVAULT2-POLICIES.md):
+;;   (include "POLICY-OR-COMPONENT")   its rules, here
+;;   (allow OPERATION... FILTER...)
+;;   (deny OPERATION... FILTER...)
+;; sv2's are sv2/NAME and sv2/component/NAME; yours are NAME and
+;; component/NAME. See them all with: sv2 policy list
+;; A path is absolute, or starts with $HOME or $WORKSPACE (the sandbox's).
+;;
+;; Check it with: sv2 policy check NAME
+;; Give it to a profile with: sv2 profile set PROFILE --policy NAME
+
+;; Everything a profile has by default; see: sv2 policy show sv2/default
+(include "sv2/default")
+
+;; For example, let the sandbox read a directory of yours:
+;; (allow file-read* (subpath "/Users/you/reference"))
+;;
+;; Or keep it from writing somewhere in its workspace:
+;; (deny file-write* (subpath "$WORKSPACE/vendor"))
+"#;
+
+/// What `policy new component/NAME` writes: nothing but comments.
+const COMPONENT_TEMPLATE: &str = r#";; NAME: a component of your own
+;;
+;; A component is a piece of a policy: a policy includes it with
+;; (include "component/NAME"), where its rules are to go. It is not a
+;; policy alone, and no profile is given it. The forms are a policy's:
+;; include, allow and deny (docs/SANDVAULT2-POLICIES.md).
+;;
+;; Check it with: sv2 policy check component/NAME
+
+;; For example, let the sandbox read a directory of yours:
+;; (allow file-read* (subpath "/Users/you/reference"))
+"#;
+
+/// The text `policy new` writes. `from` is a policy, written as an include
+/// so that it is followed and not copied.
+fn new_text(r: &Ref, from: Option<&Ref>) -> String {
+    match from {
+        Some(from) => format!(
+            ";; {name}: made from {from}\n\
+             ;;\n\
+             ;; By sv2 policy new, as an include, so that {from} is followed\n\
+             ;; and not copied. Check it with: sv2 policy check {name}\n\
+             (include \"{from}\")\n",
+            name = r.name
+        ),
+        None if r.is_component() => COMPONENT_TEMPLATE
+            .replace("component/NAME", &r.to_string())
+            .replace("NAME", &r.name),
+        None => POLICY_TEMPLATE.replace("NAME", &r.name),
+    }
+}
+
+/// `sv2 policy new NAME [--from POLICY]`: NAME is `NAME` for a policy or
+/// `component/NAME` for a component; `--from` only for a policy, from a
+/// policy.
+pub fn new(reference: &str, from: Option<&str>) -> ExitCode {
+    let result = (|| -> Result<PathBuf, String> {
+        let r = parse_ref(reference)?;
+        if r.is_builtin() {
+            return Err(format!(
+                "{r} is a name sv2 keeps for its own; yours have no sv2/: {}",
+                if r.is_component() {
+                    format!("component/{}", r.name)
+                } else {
+                    r.name.clone()
+                }
+            ));
+        }
+        let mut store = Store::open()?;
+        let from = match from {
+            None => None,
+            Some(_) if r.is_component() => {
+                return Err(
+                    "--from makes a policy from a policy; a component starts from the template"
+                        .to_string(),
+                )
+            }
+            Some(f) => {
+                let f = policy::check_settable(f)?;
+                // It must be there, as a file of yours or one of sv2's.
+                items_of(&store, &f)?;
+                Some(f)
+            }
+        };
+        store.ensure_dir(r.kind)?;
+        if store.read(&r)?.is_some() {
+            return Err(format!(
+                "there is a {r} already; to change it: sv2 policy edit {r}, or if sv2 policy new made it: sv2 policy new {r} --again"
+            ));
+        }
+        // The questions, on a terminal, for a policy from sv2/default;
+        // without one, the template, asking nothing.
+        let text = if from.is_none() && !r.is_component() && interactive() {
+            let answers = ask_on_terminal(&r.name, &wizard::Answers::default())?;
+            wizard::render(&r.name, &answers, default_text())?
+        } else {
+            new_text(&r, from.as_ref())
+        };
+        // What is written parses, expands and loads, or is not written.
+        let items = store.expand(&r, Some(&text))?;
+        if !r.is_component() {
+            check_items(&r, &items)?;
+        }
+        warn(&items);
+        let path = store.path(&r).ok_or("the directory vanished")?;
+        write_new(&path, &text).map_err(|e| {
+            if path.exists() {
+                format!("there is a {r} already")
+            } else {
+                e
+            }
+        })?;
+        Ok(path)
+    })();
+    match result {
+        Ok(path) => {
+            println!("{}", path.display());
+            if reference.starts_with("component/") {
+                eprintln!("sv2: edit it with: sv2 policy edit {reference}; a policy includes it with (include \"{reference}\")");
+            } else {
+                eprintln!("sv2: edit it with: sv2 policy edit {reference}; apply it with: sv2 profile set PROFILE --policy {reference}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+fn interactive() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// sv2/default's text, with its markers.
+fn default_text() -> &'static str {
+    builtin(DEFAULT_POLICY).map_or("", |b| b.text)
+}
+
+fn ask_on_terminal(name: &str, now: &wizard::Answers) -> Result<wizard::Answers, String> {
+    wizard::ask(name, now, crate::passwd_home().as_deref())
+}
+
+/// `sv2 policy new NAME --again`: the file the wizard wrote, written again
+/// from sv2/default as it is now and the answers recorded in it (asked
+/// again on a terminal, with those as what return keeps).
+pub fn new_again(reference: &str) -> ExitCode {
+    let result = (|| -> Result<bool, String> {
+        let r = parse_ref(reference)?;
+        if r.is_builtin() || r.is_component() {
+            return Err(format!(
+                "--again makes again a policy of yours that sv2 policy new made; {r} is not one"
+            ));
+        }
+        let store = Store::open()?;
+        let old = store.read(&r)?.ok_or_else(|| not_found(&r))?;
+        let answers = match wizard::read_back(&old)? {
+            wizard::Made::NotMade => {
+                return Err(format!(
+                    "{r} was not made by sv2 policy new (it records no answers); edit it with: sv2 policy edit {r}"
+                ))
+            }
+            wizard::Made::Answers { untouched: false, .. } => {
+                return Err(format!(
+                    "{r} was edited by hand after sv2 policy new made it, and --again would undo that; keep editing it with: sv2 policy edit {r}"
+                ))
+            }
+            wizard::Made::Answers { answers, .. } => answers,
+        };
+        let answers = if interactive() {
+            ask_on_terminal(&r.name, &answers)?
+        } else {
+            answers
+        };
+        let text = wizard::render(&r.name, &answers, default_text())?;
+        if text == old {
+            eprintln!("sv2: {r} is already what {DEFAULT_POLICY} and its answers make");
+            return Ok(false);
+        }
+        let items = store.expand(&r, Some(&text))?;
+        check_items(&r, &items)?;
+        warn(&items);
+        let file = store.path(&r).ok_or_else(|| not_found(&r))?;
+        let dir = file.parent().ok_or("a file with no directory")?;
+        let copy = dir.join(format!(".{}.sb.again-{}", r.name, std::process::id()));
+        write_new(&copy, &text)?;
+        std::fs::rename(&copy, &file).map_err(|e| {
+            let _ = std::fs::remove_file(&copy);
+            format!(
+                "cannot replace {} with the new text: {e} {}",
+                file.display(),
+                Obelus("rumpled quartermaster")
+            )
+        })?;
+        eprintln!("sv2: {r} made again; no profile has changed");
+        print_set_commands(&store, &r);
+        Ok(true)
+    })();
+    result.map_or_else(|e| fail(&e), |_| ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests;

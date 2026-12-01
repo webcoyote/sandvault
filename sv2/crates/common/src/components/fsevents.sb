@@ -1,0 +1,7 @@
+;; fsevents: file change notifications (FSEvents)
+
+;; File system change notifications. fseventsd is a root system daemon,
+;; not a per-user host service. Probe "file watcher sees a change
+;; (FSEvents)": the watcher starts and never fires.
+(allow mach-lookup
+  (global-name "com.apple.FSEvents"))
