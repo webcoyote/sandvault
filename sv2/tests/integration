@@ -81,7 +81,12 @@ skip() {
 
 [[ -x "$SV2" && -x "$BUILT_HELPER" ]] || { echo >&2 "no sv2 build in $BIN_DIR"; exit 1; }
 [[ -f "$HELPER" ]] || skip "sv2 is not installed"
-/usr/bin/cmp -s "$BUILT_HELPER" "$HELPER" || skip "the installed helper is not this build"
+# Installed, but another build: a mistake to fix, not a reason to skip.
+if ! /usr/bin/cmp -s "$BUILT_HELPER" "$HELPER"; then
+    echo >&2 -e "${RED}sv2 integration tests FAILED: the installed helper is not this build${NC}"
+    echo >&2 "    install this build first: $SV2 install   (needs sudo)"
+    exit 1
+fi
 # What the helper compares: the artifact versions, not the application's.
 VERSION="$("$SV2" --version | /usr/bin/awk '$1 == "install-version" {print $2}')"
 APP_VERSION="$("$SV2" --version | /usr/bin/awk 'NR == 1 {print $2}')"

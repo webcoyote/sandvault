@@ -3,8 +3,10 @@
 # integration suite when sv2 is installed on this machine.
 #
 # The integration suite needs the helper this checkout builds to be the one
-# installed (sv2/target/release/sv2 install). Without it the suite is SKIPPED,
-# which is reported as such and is a failure under SV_TESTS_FAIL_ON_SKIP=1.
+# installed (sv2/target/release/sv2 install). An installed helper that is not
+# this build is a failure, found right after the release build. With no helper
+# installed, or one that cannot be asked, the suite is SKIPPED, which is
+# reported as such and is a failure under SV_TESTS_FAIL_ON_SKIP=1.
 set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 
@@ -17,53 +19,29 @@ exec </dev/null
 # so that what is running, and what was slow, can be seen while it runs.
 step() { printf '[%4ss] %s\n' "$SECONDS" "$1"; }
 
-# source_const NAME: the value of `pub const NAME: TYPE = VALUE;` in the
-# common crate, which holds the versions and exit codes sv2 and its helper
-# share. Read from the source because nothing is built yet when it is asked.
-source_const() {
-    /usr/bin/sed -n "s/^pub const $1: u[0-9]* = \([0-9][0-9]*\);\$/\1/p" \
-        "$SV2_DIR/crates/common/src/lib.rs"
-}
-
-# The artifact versions this checkout's sv2 passes the helper: the same word
-# as sv2_common::install_version(), whose unit test pins its form. Nothing
-# when one of them cannot be read.
-source_install_version() {
-    local part value version=""
-    for part in helper:HELPER sudoers:SUDOERS sshd:SSHD_DROPIN profile:SANDBOX_PROFILE; do
-        value="$(source_const "${part#*:}_VERSION")"
-        [[ -n "$value" ]] || return 0
-        version+="${version:+,}${part%%:*}=$value"
-    done
-    printf '%s\n' "$version"
-}
-
-# The integration suite runs last, against the installed helper, and skips
-# when that is not this checkout's. A helper whose versions differ is known
-# to be out of date now, so say so before the minutes the other steps take.
-# A helper that cannot be asked is what the suite would skip for: said here
-# too, and a failure under SV_TESTS_FAIL_ON_SKIP=1 as it would be there.
+# The integration suite runs last, against the installed helper, and needs
+# it to be this build. Checked right after the release build, before the
+# minutes the other steps take: compared byte for byte, which also covers
+# the artifact versions compiled into it. Another build is a failure. No
+# helper, or one that cannot be asked, is what the suite would skip for:
+# said here too, and a failure under SV_TESTS_FAIL_ON_SKIP=1 as it would be
+# there.
 check_installed_helper() {
-    local helper=/Library/PrivilegedHelperTools/sv2-helper version mismatch why st
-    version="$(source_install_version)"
-    mismatch="$(source_const EXIT_VERSION_MISMATCH)"
-    if [[ -z "$version" || -z "$mismatch" ]]; then
-        echo >&2 "sv2 tests: cannot read the artifact versions from sv2/crates/common/src/lib.rs"
-        exit 1
-    fi
+    local helper=/Library/PrivilegedHelperTools/sv2-helper version why st
     if [[ ! -f "$helper" ]]; then
         why="sv2 is not installed"
+    elif ! /usr/bin/cmp -s "$SV2_DIR/target/release/sv2-helper" "$helper"; then
+        echo >&2 "sv2 tests: the installed helper is not this build"
+        echo >&2 "sv2 tests: install this build first: sv2/target/release/sv2 install"
+        exit 1
     else
-        # Only the helper's standard error is kept: it says what differs.
-        why="$(trap - ERR; /usr/bin/sudo -n -- "$helper" call "$version" profile-list 2>&1 >/dev/null)" && st=0 || st=$?
-        if [[ "$st" -eq 0 ]]; then
-            return 0
-        fi
-        if [[ "$st" -eq "$mismatch" ]]; then
-            echo >&2 "sv2 tests: ${why:-the installed helper does not match this checkout}"
-            echo >&2 "sv2 tests: build and install this checkout first: scripts/build && sv2/target/release/sv2 install"
+        version="$("$SV2_DIR/target/release/sv2" --version | /usr/bin/awk '$1 == "install-version" {print $2}')"
+        if [[ -z "$version" ]]; then
+            echo >&2 "sv2 tests: cannot read the install version from sv2/target/release/sv2 --version"
             exit 1
         fi
+        why="$(trap - ERR; /usr/bin/sudo -n -- "$helper" call "$version" profile-list 2>&1 >/dev/null)" && st=0 || st=$?
+        [[ "$st" -ne 0 ]] || return 0
         why="the installed helper cannot be asked (sudo -n exit $st${why:+: $why})"
     fi
     echo >&2 "sv2 tests: $why; the integration suite will be SKIPPED"
@@ -101,7 +79,9 @@ main() {
         echo >&2 "sv2 tests: shellcheck not found; the guest scripts were NOT LINTED"
         [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || exit 1
     fi
-    step "installed helper version"
+    step "release build"
+    VERBOSE="$VERBOSE" "$SCRIPT_DIR/build"
+    step "installed helper is this build"
     check_installed_helper
     step "cargo fmt --check"
     cargo fmt --all --check
@@ -125,8 +105,6 @@ main() {
     fi
     step "profile probes as the current user (uses the network)"
     cargo test --locked -p sv2-helper -- --ignored profile_probes "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"
-    step "release build"
-    VERBOSE="$VERBOSE" "$SCRIPT_DIR/build"
 
     step "integration suite (real accounts and sessions)"
     "$SV2_DIR/tests/integration" "$SV2_DIR/target/release"
