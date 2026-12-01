@@ -1,0 +1,99 @@
+#!/bin/bash
+# Warm the iOS simulator runtime on a fresh CI runner, in the background,
+# while the job installs and runs other tests.
+#
+# On a fresh runner the first simulator to boot took about 6 minutes, in
+# both the sv1 and the sv2 suites. Each suite creates a simulator of its own
+# (sv2's in the sandbox account's device set), so a simulator booted here is
+# not one they can use; what all devices of a runtime share is: the runtime's
+# disk image and its dyld shared cache. This builds the cache, then creates,
+# boots and deletes one simulator of the kind the suites pick.
+#
+# A warm-up that fails is a warning, not a failure: the suites boot their
+# own simulator either way, only more slowly.
+#
+# Usage: warm-ios-simulator start    start the warm-up in the background
+#        warm-ios-simulator wait     wait for it to finish, then report
+#        warm-ios-simulator report   say how far it got and how long it took
+# shellcheck disable=SC2310 # a step that fails is said, and the warm-up goes on
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+
+SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+STATE_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/warm-ios-simulator"
+LOG="$STATE_DIR/log"
+DONE="$STATE_DIR/done"
+
+step() { printf '[%4ss] %s\n' "$SECONDS" "$1"; }
+
+# bounded SECONDS COMMAND...: no step may hang the warm-up (alarm survives exec).
+bounded() { /usr/bin/perl -e 'alarm shift; exec @ARGV' "$@"; }
+
+warm() {
+    local pair device_type runtime udid=""
+    step "dyld shared cache: update for all runtimes"
+    bounded 900 /usr/bin/xcrun simctl runtime dyld_shared_cache update --all \
+        || echo "dyld_shared_cache update failed or took over 900s"
+    step "pick the newest iOS runtime and iPhone"
+    if ! pair="$(/usr/bin/xcrun simctl list -j devicetypes runtimes \
+        | /usr/bin/python3 "$REPO_ROOT/helpers/sv-ios-pick-device")"; then
+        echo "no iOS runtime with an iPhone; nothing to boot"
+        return 1
+    fi
+    device_type="${pair%%$'\t'*}"
+    runtime="${pair#*$'\t'}"
+    echo "$device_type on $runtime"
+    step "create a simulator"
+    udid="$(/usr/bin/xcrun simctl create ci-warm-up "$device_type" "$runtime")" || return 1
+    step "boot it"
+    /usr/bin/xcrun simctl boot "$udid" || { /usr/bin/xcrun simctl delete "$udid"; return 1; }
+    bounded 900 /usr/bin/xcrun simctl bootstatus "$udid" -b >/dev/null \
+        || echo "bootstatus failed or took over 900s"
+    step "shut it down and delete it"
+    /usr/bin/xcrun simctl shutdown "$udid" || true
+    /usr/bin/xcrun simctl delete "$udid" || true
+    step "done"
+}
+
+report() {
+    if [[ ! -f "$LOG" ]]; then
+        echo "::warning::iOS simulator warm-up was not started"
+        return 0
+    fi
+    cat "$LOG"
+    if [[ ! -f "$DONE" ]]; then
+        echo "iOS simulator warm-up is still running"
+    elif [[ "$(cat "$DONE")" != "0" ]]; then
+        echo "::warning::iOS simulator warm-up failed (exit $(cat "$DONE")); see the log above"
+    fi
+}
+
+case "${1:-}" in
+    start)
+        mkdir -p "$STATE_DIR"
+        rm -f "$DONE"
+        # Detached from the step's output, or the step would wait for it.
+        nohup "$SCRIPT" run </dev/null >"$LOG" 2>&1 &
+        echo "iOS simulator warm-up started; log: $LOG"
+        ;;
+    run)
+        st=0
+        # Run so that set -e does not apply: each step says what failed.
+        (trap - ERR; warm) || st=$?
+        echo "$st" > "$DONE"
+        ;;
+    wait)
+        # Each step is bounded; this bounds them all, in case one is not.
+        n=0
+        while [[ ! -f "$DONE" && -f "$LOG" && "$n" -lt 360 ]]; do sleep 5; n=$((n + 1)); done
+        report
+        ;;
+    report)
+        report
+        ;;
+    *)
+        echo >&2 "usage: $(basename "$0") start|wait|report"
+        exit 2
+        ;;
+esac

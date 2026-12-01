@@ -28,6 +28,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Start iOS simulator warm-up
+        run: .github/scripts/warm-ios-simulator start
+
       - name: Install sandvault2
         run: |
           # scripts/tests-sv2 lints the guest scripts, and the integration
@@ -53,6 +56,10 @@ jobs:
           VERBOSE: 1
           SV_TESTS_FAIL_ON_SKIP: 1
         run: ./scripts/tests-sv2
+
+      - name: iOS simulator warm-up report
+        if: always()
+        run: .github/scripts/warm-ios-simulator report
 
   test-sv1:
     name: SandVault Tests
@@ -84,6 +91,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Start iOS simulator warm-up
+        run: .github/scripts/warm-ios-simulator start
+
       - name: Install bash/pnpm
         run: brew install bash pnpm
 
@@ -108,6 +118,10 @@ jobs:
           VERBOSE: 1
           SV_TESTS_FAIL_ON_SKIP: 1
         run: ./tests/tests-sv1
+
+      - name: iOS simulator warm-up report
+        if: always()
+        run: .github/scripts/warm-ios-simulator report
 
   nightly-report:
     name: Nightly Report
