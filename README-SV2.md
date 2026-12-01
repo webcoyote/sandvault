@@ -283,8 +283,11 @@ sv2 clipboard paste    # yours into the sandbox's
 
 `copy` refuses text with control characters (escape sequences) or
 bidirectional overrides, and says what it copied; read its first line
-before you paste into a terminal. `paste` refuses an item your password
-manager marked as concealed.
+before you paste into a terminal. `paste` refuses a password that your
+password manager marked as concealed, as 1Password does; when the sandbox
+is meant to have it, `sv2 clipboard paste --force`. Apple's Passwords
+app does not mark them, so `paste` cannot tell one of its passwords from
+other text: check what you copied last before you run it.
 
 A program in a session can also set your clipboard with the escape sequence
 OSC 52, if your terminal allows it; sv2 cannot stop that. Set your terminal

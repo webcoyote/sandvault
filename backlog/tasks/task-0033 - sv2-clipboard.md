@@ -1,11 +1,11 @@
 ---
 id: TASK-0033
 title: 'sv2: clipboard'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-01T17:02:08Z'
-updated_date: '2026-12-01T17:02:26Z'
+updated_date: '2026-12-01T18:57:51Z'
 labels:
   - sv2
 dependencies: []
@@ -26,5 +26,11 @@ In a session, `pbcopy` and `pbpaste` exit 1 (#413): the profile denies the paste
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Subtasks .01-.03 are Done
+- [x] #1 Subtasks .01-.03 are Done
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Sandbox-only pbcopy/pbpaste in every session (.01), the OSC 52 and no-bridge write-up (.02), and user-started sv2 clipboard copy|paste (.03). No host bridge; no policy question, since OSC 52 cannot be stopped by sv2. Known limit: Apple Passwords items are not marked concealed, so paste does not refuse them.
+<!-- SECTION:FINAL_SUMMARY:END -->

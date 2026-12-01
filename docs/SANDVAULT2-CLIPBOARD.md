@@ -38,6 +38,7 @@ agent still finds nothing: that reads the pasteboard itself.
 ```bash
 sv2 clipboard copy     # the sandbox's clipboard onto yours
 sv2 clipboard paste    # yours into the sandbox's
+sv2 clipboard paste --force   # a password too
 sv2 clipboard --profile work copy
 ```
 
@@ -57,6 +58,12 @@ sv2 clipboard --profile work copy
   stand-in, run as the sandbox user, on standard input. It refuses an item
   that a password manager marked as concealed (`org.nspasteboard.ConcealedType`,
   from nspasteboard.org), and a clipboard with no text.
+  `sv2 clipboard paste --force` pastes a marked password anyway, for when
+  the sandbox is meant to have it, and says that it did. Not every password
+  manager marks its items: 1Password does, and is refused; Apple's
+  Passwords app does not (measured 2026-12-01), and a password copied from
+  it is pasted like any other text. A password is safe from `paste` only
+  when it was copied from an app that marks it.
 
 The sandbox user does every file operation in the sandbox home; the host
 only writes to a standard input and reads a standard output, as for

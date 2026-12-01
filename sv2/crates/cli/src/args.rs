@@ -17,7 +17,7 @@
 //! sv2 deploy-key [--profile NAME] OWNER/REPO [--write]
 //! sv2 gh-token [--profile NAME] [--owner NAME] [--days N] [--no-browser]
 //!              [login | status | logout]
-//! sv2 clipboard [--profile NAME] copy | paste
+//! sv2 clipboard [--profile NAME] copy | paste [--force]
 //! ```
 //!
 //! Options come before NAME. Everything after NAME goes to the agent
@@ -348,11 +348,13 @@ fn parse_deploy_key(rest: &[OsString]) -> Result<Cmd, String> {
 }
 
 fn parse_clipboard(rest: &[OsString]) -> Result<Cmd, String> {
-    const USAGE: &str = "usage: sv2 clipboard [--profile NAME] copy | paste";
+    const USAGE: &str = "usage: sv2 clipboard [--profile NAME] copy | paste [--force]";
     let (profile, words) = take_profile(rest)?;
+    // --force: paste a password too. Only for paste; copy has nothing to force.
     let verb = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["copy"] => ClipboardVerb::Copy,
-        ["paste"] => ClipboardVerb::Paste,
+        ["paste"] => ClipboardVerb::Paste { force: false },
+        ["paste", "--force"] | ["--force", "paste"] => ClipboardVerb::Paste { force: true },
         _ => return Err(USAGE.to_string()),
     };
     Ok(Cmd::Clipboard { profile, verb })
@@ -865,8 +867,17 @@ mod tests {
         );
         assert_eq!(
             p(&["clipboard", "paste", "-p", "work"]),
-            clip("work", ClipboardVerb::Paste)
+            clip("work", ClipboardVerb::Paste { force: false })
         );
+        for forced in [
+            &["clipboard", "paste", "--force"][..],
+            &["clipboard", "--force", "paste"],
+        ] {
+            assert_eq!(
+                p(forced),
+                clip("default", ClipboardVerb::Paste { force: true })
+            );
+        }
         assert_eq!(
             p(&["clip", "--profile=work", "copy"]),
             clip("work", ClipboardVerb::Copy)
@@ -876,6 +887,8 @@ mod tests {
             &["clipboard", "in"][..],
             &["clipboard", "copy", "paste"][..],
             &["clipboard", "copy", "--force"][..],
+            &["clipboard", "paste", "--force", "--force"][..],
+            &["clipboard", "paste", "-f"][..],
             &["clipboard", "-p", "Bad", "copy"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");

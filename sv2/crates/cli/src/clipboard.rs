@@ -14,7 +14,9 @@
 //!   pasted into a terminal: control characters and bidirectional overrides
 //!   are refused, and what is copied is described on standard error.
 //! - `paste`: the host's clipboard into the sandbox's. An item a password
-//!   manager marked concealed is refused.
+//!   manager marked concealed is refused, unless the user says `--force`.
+//!   Not all mark them: Apple's Passwords app does not (measured
+//!   2026-12-01), so its passwords pass.
 //!
 //! The sandbox user does the file work in the sandbox: the host only sends
 //! standard input to, or reads standard output from, the stand-in run as
@@ -34,8 +36,9 @@ use crate::ProfileLine;
 pub enum Verb {
     /// The sandbox's clipboard onto the host's.
     Copy,
-    /// The host's clipboard into the sandbox's.
-    Paste,
+    /// The host's clipboard into the sandbox's; with `force`, a password
+    /// too.
+    Paste { force: bool },
 }
 
 impl Verb {
@@ -43,7 +46,7 @@ impl Verb {
     pub fn guest_name(self) -> &'static str {
         match self {
             Verb::Copy => "pbpaste",
-            Verb::Paste => "pbcopy",
+            Verb::Paste { .. } => "pbcopy",
         }
     }
 }
@@ -192,7 +195,7 @@ pub fn run(p: &ProfileLine, session: Command, verb: Verb) -> ExitCode {
     let pasteboard = std::env::var_os(PASTEBOARD_VAR).filter(|v| !v.is_empty());
     let result = match verb {
         Verb::Copy => copy(p, session, pasteboard.as_ref()),
-        Verb::Paste => paste(p, session, pasteboard.as_ref()),
+        Verb::Paste { force } => paste(p, session, pasteboard.as_ref(), force),
     };
     match result {
         Ok(lines) => {
@@ -249,18 +252,21 @@ fn paste(
     p: &ProfileLine,
     mut session: Command,
     pasteboard: Option<&OsString>,
+    force: bool,
 ) -> Result<Vec<String>, String> {
-    let out = host_command("read", pasteboard)
+    let op = if force { "read-concealed" } else { "read" };
+    let out = host_command(op, pasteboard)
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
         .output()
         .map_err(|e| format!("cannot run /usr/bin/osascript: {e}"))?;
-    match out.status.code() {
-        Some(0) => {}
+    let concealed = match out.status.code() {
+        Some(0) => false,
+        Some(5) if force => true,
         Some(3) => {
             return Err(
-                "your clipboard holds an item a password manager marked as concealed; \
-                 it was not pasted into the sandbox"
+                "your clipboard holds a password (marked concealed by a password manager); \
+                 not pasted. To paste it anyway: sv2 clipboard paste --force"
                     .into(),
             )
         }
@@ -272,7 +278,7 @@ fn paste(
                 Obelus("wistful abacus")
             ))
         }
-    }
+    };
     let mut child = session
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -292,8 +298,9 @@ fn paste(
             "the sandbox could not keep the text in its clipboard ({status}, see above)"
         ));
     }
+    let what = if concealed { "a password of " } else { "" };
     Ok(vec![format!(
-        "pasted {} bytes into '{}'",
+        "pasted {what}{} bytes into '{}'",
         out.stdout.len(),
         p.name
     )])
@@ -368,7 +375,7 @@ mod tests {
     #[test]
     fn the_sandbox_runs_the_stand_in_the_right_way_round() {
         assert_eq!(Verb::Copy.guest_name(), "pbpaste");
-        assert_eq!(Verb::Paste.guest_name(), "pbcopy");
+        assert_eq!(Verb::Paste { force: true }.guest_name(), "pbcopy");
     }
 
     /// The script against a pasteboard of its own, never the user's

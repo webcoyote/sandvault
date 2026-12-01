@@ -377,7 +377,7 @@ sv2 doctor
 sv2 agent new NAME [--from AGENT]
 sv2 deploy-key [--profile NAME] OWNER/REPO [--write]
 sv2 gh-token [--profile NAME] [login | status | logout]
-sv2 clipboard [--profile NAME] copy | paste
+sv2 clipboard [--profile NAME] copy | paste [--force]
 ```
 
 - `sv2 user allow USER` and `sv2 user deny USER` add a user to, or remove one
