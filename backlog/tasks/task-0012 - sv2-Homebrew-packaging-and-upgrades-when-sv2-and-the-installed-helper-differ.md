@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-27T17:59:06Z'
-updated_date: '2026-11-30T02:01:10Z'
+updated_date: '2026-12-01T06:37:24Z'
 labels:
   - sv2
 dependencies: []
@@ -47,4 +47,6 @@ sv2 can only be run from a source build. Built-in agent definitions are meant to
 Done in sandvault: helper mismatch line names each differing artifact (install_version_differences, unit test); HELPER_VERSION 12->13; sv2 0.2.0 (versions independent per user); README-SV2 pre-release + brew install/upgrade/uninstall; README.md mention; SANDVAULT2.md Homebrew paragraph.
 Done in ../homebrew-core (branch sandvault-add-sv2, uncommitted): formula with rust build dep, fetch phase, arm64, sv2/helper/agents, caveats, test; sandvault-tap.sh uses git archive, restores formula from a backup, derives REPO, runs brew style.
 Verified in sandbox: formula cargo steps offline on a git-archive tarball; agents found via share/ through a symlinked bin (and test fails without share/). Not verified: brew install/test/audit, sv2 install from Cellar, a real upgrade (sandbox has no sudo/brew). 7 unit tests fail in the sandbox before and after the change (agent ownership, nested sandbox-exec).
+
+Formula no longer arm64-only for the whole package (user, 2026-11-30): sv still installs on Intel. rust build dep is in on_arm; fetch, the sv2/helper/agents install, and the sv2 test steps run only when Hardware::CPU.arm?; on Intel the test checks bin/sv2 is absent. Caveats say Intel Macs get sv only. No stub sv2 on Intel. ruby -c passes; brew style could not run in the sandbox (no write access to the Homebrew prefix). The 'all' bottle line will become per-arch bottles when BrewTestBot rebuilds.
 <!-- SECTION:NOTES:END -->

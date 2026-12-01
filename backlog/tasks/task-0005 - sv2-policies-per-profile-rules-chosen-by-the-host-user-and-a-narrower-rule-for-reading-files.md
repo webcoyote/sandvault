@@ -3,11 +3,11 @@ id: TASK-0005
 title: >-
   sv2: policies: per-profile rules chosen by the host user, and a narrower rule
   for reading files
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-27T17:59:06Z'
-updated_date: '2026-11-30T20:55:21Z'
+updated_date: '2026-12-01T06:15:42Z'
 labels:
   - sv2
   - deferred
@@ -32,8 +32,7 @@ Each sandvault profile already has its own root-owned `sandbox-exec` file so tha
 - [x] #2 The host user can give two profiles different policies, and each rendered file reflects only its own
 - [x] #3 The helper rejects policy text it does not recognise, and never reads a host-owned file to get it
 - [x] #4 The sandbox user cannot change its own policy
-- [ ] #5 File reads are narrower than today, with each remaining allow justified by a failing probe kept as a test
-- [x] #6 Unit tests cover parsing and rendering; the integration suite covers one rule on and off
+- [x] #5 Unit tests cover parsing and rendering; the integration suite covers one rule on and off
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -64,4 +63,12 @@ Done through the subtasks, in dependency order: TASK-0005.01 (parser and built-i
 2026-11-30, decided with Pat: references. Built-ins are sv2/NAME (policy) and sv2/component/NAME; the user's are NAME and component/NAME, files in ~/.config/sandvault2/policies/ and .../components/. A name of the user's has no / and is not sv2 or component, so it never means a built-in, including one added later; the CLI takes names exactly and suggests sv2/NAME when the user has none. A built-in's kind is its directory (src/policies/, src/components/; a test checks the table against them). sv2 policy check, edit and profile set warn of two traps that parse and load (sv2_common::policy::warnings): a wildcard deny after a narrower allow, and workspace before read-all. SV2_POLICIES_DIR is replaced by SV2_POLICY_ROOT. Not yet released, so kept files in the old form exist only on development machines: sv2 install re-renders those as before only if their names parse; set them again if launch refuses.
 
 2026-11-30, verified by Pat on the host (helper 18, profile 21 installed): scripts/tests-sv2 ran to its end, so cargo test (including the sandbox-exec tests) and profile_probes passed, and the integration suite passed 263 of 263. TASK-0005 AC5 (narrower reads) waits on TASK-0005.06.
+
+2026-11-30, decided by Pat: TASK-0005.06 (narrower reads, and the strict and offline policies) is archived, and with it the criterion 'File reads are narrower than today, with each remaining allow justified by a failing probe kept as a test', removed here. default stays as wide as today (read-all), as decided with Pat on 2026-11-30. Narrower reads are not planned for now; restore TASK-0005.06 to take them up.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Each profile now has a policy chosen by the host user: a named list of rules (allow, deny, include) written in a rules-only format that the helper parses and checks (docs/SANDVAULT2-POLICIES.md). Built-in policies are sv2/NAME and components sv2/component/NAME; the user's are files in ~/.config/sandvault2/policies/. sv2 sends a policy to the helper on stdin, so root never opens a file of the host user's. The helper keeps the policy and renders it between fixed parts that no policy can undo. The subtasks are done: .01 parser and built-ins, .02 helper rendering, .03 profile add/set --policy, .04 the policy commands, .05 the wizard. .06 (narrower reads, strict and offline) was archived by Pat and its criterion removed; default reads as widely as before. Verified: unit tests, the profile probes and the integration suite (263/263) on the host, and manual runs of every command by Pat.
+<!-- SECTION:FINAL_SUMMARY:END -->
