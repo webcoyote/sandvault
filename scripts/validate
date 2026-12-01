@@ -15,10 +15,10 @@ NC='\033[0m'
 
 [[ "$VERBOSE" -ne 0 ]] && echo
 
-[[ "$VERBOSE" -ne 0 ]] && echo -e "${ORANGE}scripts/tests${NC}"
-"$SCRIPT_DIR/tests"
+[[ "$VERBOSE" -ne 0 ]] && echo -e "${ORANGE}scripts/tests-sv1${NC}"
+"$SCRIPT_DIR/tests-sv1"
 
 [[ "$VERBOSE" -ne 0 ]] && echo
 
-[[ "$VERBOSE" -ne 0 ]] && echo -e "${ORANGE}tests/tests${NC}"
-"$SCRIPT_DIR/../tests/tests"
+[[ "$VERBOSE" -ne 0 ]] && echo -e "${ORANGE}tests/tests-sv1${NC}"
+"$SCRIPT_DIR/../tests/tests-sv1"
