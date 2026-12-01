@@ -122,6 +122,12 @@ section() {
 }
 # check NAME EXPECTED GOT
 check() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "expected [$2] got [$3]"; fi; }
+# not_run WHAT WHY: checks this Mac lacks something for. Said, and a failure
+# under SV_TESTS_FAIL_ON_SKIP=1, as a skipped suite is.
+not_run() {
+    echo "     skip $1: $2"
+    [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || fail "$1: checks ran" "$2"
+}
 # repaired ARGS...: what sv2 repair ARGS says it did, from its step line
 # ("3 repaired, 1 already right"), when it said that and nothing more (a
 # header, a blank line, the step); otherwise all it said. The mark at the
@@ -1183,12 +1189,12 @@ done
 if [[ -n "$LIGHTPANDA" ]]; then
     browser_session --lightpanda Lightpanda
 else
-    echo "     skip browser: --lightpanda: Lightpanda is not installed"
+    not_run "browser: --lightpanda" "Lightpanda is not installed"
 fi
 if [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
     browser_session --chrome Chrome
 else
-    echo "     skip browser: --chrome: no Google Chrome in /Applications"
+    not_run "browser: --chrome" "no Google Chrome in /Applications"
 fi
 if "$SV2" --profile "$P" --chrome --lightpanda shell /usr/bin/true >/dev/null 2>&1; then
     fail "browser: two browsers at once are refused"
@@ -1619,9 +1625,9 @@ SESSION
     /bin/rm -rf "$d"
 }
 if ! /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
-    echo "     skip ios: a simulator in a session: no Xcode (simctl)"
+    not_run "ios: a simulator in a session" "no Xcode (simctl)"
 elif ! /usr/bin/xcrun simctl list runtimes 2>/dev/null | /usr/bin/grep -q '^iOS'; then
-    echo "     skip ios: a simulator in a session: no iOS simulator runtime"
+    not_run "ios: a simulator in a session" "no iOS simulator runtime"
 else
     ios_checks
 fi
