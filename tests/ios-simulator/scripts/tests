@@ -9,7 +9,7 @@ set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Exit 77 tells tests/tests to report this suite as skipped (missing prerequisite).
+# Exit 77 tells tests/tests-sv1 to report this suite as skipped (missing prerequisite).
 skip() { echo "SKIP: $*"; exit 77; }
 
 # Re-exec under `sv --ios` if the bridge endpoint isn't already wired in.

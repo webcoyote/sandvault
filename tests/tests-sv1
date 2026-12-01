@@ -51,7 +51,7 @@ if [[ -z "${SV_SESSION_ID:-}" && -z "${SV_TESTS_REEXEC:-}" ]]; then
             # SCRIPT_RELATIVE_PATH="$(realpath --relative-to="$SRC_DIR" "${BASH_SOURCE[0]}")"
             BASE="$(cd "$SRC_DIR" && pwd -P)"
             TARGET="$(cd "$SCRIPT_DIR" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
-            SCRIPT_RELATIVE_PATH="${TARGET#"$BASE/"}" # "tests/tests"
+            SCRIPT_RELATIVE_PATH="${TARGET#"$BASE/"}" # "tests/tests-sv1"
             if "$DST_DIR/$SCRIPT_RELATIVE_PATH" ; then
                 exit 0
             else
