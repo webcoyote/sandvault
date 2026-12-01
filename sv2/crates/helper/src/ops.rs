@@ -1798,6 +1798,65 @@ mod tests {
         }
     }
 
+    /// `write_profile_file` writes the rendered file, then the kept policy,
+    /// each renamed into place whole. Killed between the two, or with only
+    /// the second rename reaching the disk after a power cut, the pair
+    /// disagrees: no session may start, and the message names the command
+    /// that makes them agree again.
+    #[test]
+    fn an_interrupted_write_refuses_a_session_and_names_the_repair() {
+        let old = Kept::default_policy();
+        let new = Kept {
+            name: "t".to_string(),
+            items: policy::parse(
+                "(include \"sv2/default\")\n(allow file-read* (subpath \"/opt\"))",
+            )
+            .unwrap(),
+        };
+        let rendered = |k: &Kept| sandbox::render("pat", "work", k, &[]).unwrap();
+
+        // Not interrupted, before or after.
+        policy_matches("work", &rendered(&old), &old).unwrap();
+        policy_matches("work", &rendered(&new), &new).unwrap();
+
+        // Killed between the renames: new rendered file, old kept policy.
+        let err = policy_matches("work", &rendered(&new), &old).unwrap_err();
+        assert!(
+            err.ends_with("run: sv2 profile set work --policy t"),
+            "{err}"
+        );
+
+        // Only the second rename on disk: old rendered file, new kept
+        // policy. Refused too; the command puts the old policy back.
+        let err = policy_matches("work", &rendered(&old), &new).unwrap_err();
+        assert!(
+            err.ends_with(&format!(
+                "run: sv2 profile set work --policy {DEFAULT_POLICY}"
+            )),
+            "{err}"
+        );
+
+        // Same name, other text: a policy edited and set again.
+        let edited = Kept {
+            name: "t".to_string(),
+            items: policy::parse("(include \"sv2/default\")").unwrap(),
+        };
+        let err = policy_matches("work", &rendered(&new), &edited).unwrap_err();
+        assert!(
+            err.ends_with("run: sv2 profile set work --policy t"),
+            "{err}"
+        );
+
+        // A rendered file without the policy line.
+        let bare: String = rendered(&old)
+            .lines()
+            .filter(|l| !l.starts_with(policy::RENDERED_POLICY_KEY))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let err = policy_matches("work", &bare, &old).unwrap_err();
+        assert!(err.ends_with("run: sv2 profile add work"), "{err}");
+    }
+
     #[test]
     fn inherited_file_ace_has_no_execute() {
         for ace in workspace_aces("pat", "sv2-pat-work") {
