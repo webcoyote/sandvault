@@ -433,6 +433,9 @@ adding one definition; `sv2` does not change.
     agents directory is missing or broken.
   - A development build with no `share/` directory falls back to the
     `agents/` directory of the source tree it was built from.
+  - Browser definitions (`sv2 -b=NAME`) are found the same way, in
+    `browsers/` in place of `agents/`, from `browser.toml`; see "Browser
+    definitions" below.
 - **Precedence:** a user definition with the same name as a built-in replaces
   it as a whole directory, not file by file. The session banner names the
   directory that was used.
@@ -1461,7 +1464,8 @@ Decisions this milestone made:
     refused ("Resource not accessible by personal access token", 403).
 - **Browsers (2026-11-27).** `sv2 --lightpanda AGENT` and
   `sv2 --chrome AGENT` start a headless browser in the sandbox for the
-  session, as v1's options of the same names do. One or the other.
+  session, as v1's options of the same names do. One or the other (or
+  `--moli`, below).
   - *Who starts it.* The guest launcher, as the sandbox user under the
     sandbox profile (KIND `browser NAME PROGRAM`, in front of the
     session's own kind). It waits up to 15 seconds for the browser to say
@@ -1543,6 +1547,133 @@ Decisions this milestone made:
     ran `sv2 --lightpanda` and `sv2 --chrome` sessions with it on a Mac
     with sv2 installed. Not seen: pi and muse reading it (no provider
     signed in).
+- **Moli (2026-12-01, #354).** `sv2 --moli AGENT` starts
+  [Moli](https://github.com/lexmount/moli), a headless browser that
+  speaks CDP, the same way: one browser per session, `--moli` with
+  `--chrome` or `--lightpanda` is refused. sv2 only; v1 has no `--moli`,
+  and `scripts/kill-sandvault` does not look for it.
+  - *Installed in the sandbox, never on the host (decided 2026-12-01).*
+    Moli is not in Homebrew; its makers ship `moli-installer.sh` (`curl |
+    sh`), which puts the binary in `~/.local/bin`. The launcher runs it,
+    as the sandbox user, when `~/.local/bin/moli` is missing and
+    `SV2_NO_BROWSER_INSTALL` is not set, as `--chrome` runs npx. `sv2`
+    passes an empty PROGRAM. The installer checks no checksum and the
+    release is signed ad hoc, not notarized; what it fetches runs with
+    the session's access and no more. Later sessions use what is there.
+  - *Started with* `serve --layout --host 127.0.0.1 --port 0`, `NO_COLOR=1`
+    (it colors its log even into a file, and the launcher reads the log
+    for `protocol server listening addr=127.0.0.1:PORT`), and a `TMPDIR`
+    in the browser's directory: Moli keeps `moli-storage-*` (cookies,
+    IndexedDB) there and leaves it behind when stopped, so it goes with
+    the directory when the session ends. `--layout` is what screenshots
+    need (`Page.captureScreenshot` is refused without it);
+    `SV2_MOLI_NO_LAYOUT` in `sv2`'s environment leaves it off, and the
+    agent is told so.
+  - *Measured (2026-12-01),* Moli 1.1.29 run by hand in an sv2 session
+    (profile version 6): the scripts of `tests/lightpanda` (Playwright,
+    Puppeteer, HTTPS against the system roots) all pass with `--layout`;
+    without it both screenshot tests fail and the rest pass. It needs
+    nothing from the profile. `/json/version` answers. A session idle for
+    15 seconds kept working (the `-t 10` default is not an idle limit).
+    About 62 MB resident. SIGTERM stops it.
+  - *Tested:* a unit test runs the launcher with a stand-in Moli (the
+    arguments with and without `SV2_MOLI_NO_LAYOUT`, `NO_COLOR`, its
+    `TMPDIR` gone after the session); the integration suite starts a
+    real one, which the launcher installs in the test profile with curl.
+  - *Not run when this was written:* `sv2 --moli` itself and the
+    integration suite, which need this build installed on the host. The
+    user ran the suite with this build installed, and it passed.
+  - *Superseded the same day* by browser definitions, below: `-b=moli`
+    in place of `--moli`, and no `SV2_MOLI_NO_LAYOUT`.
+- **Browser definitions (2026-12-01).** Browsers are no longer built into
+  `sv2`: each is a definition, found like an agent's, and one option picks
+  one: `-b=NAME` or `--browser=NAME`.
+  `--chrome`, `--lightpanda` and `--moli` are gone (sv2 is not released,
+  so nothing depends on them). Decided with the user: more browsers are
+  likely, and each should be a directory, not a change to `sv2`.
+  - *Where.* `~/.config/sandvault2/browsers/NAME/browser.toml`, then the
+    built-ins in `<prefix>/share/sandvault2/browsers/` (in the source tree,
+    `sv2/browsers`: chrome, lightpanda, moli, moli-lite). `agent::Sources` has a kind,
+    agent or browser, for the directory, the file and the messages; the
+    refusal of a directory a sandbox could write is the same ("the
+    browser definition"), because a definition decides what Homebrew
+    installs on the host. `sv2 browser new NAME [--from BROWSER]` writes
+    one, `sv2 --help` lists them, `sv2 doctor` reads each, and
+    `scripts/sv2-dev-copy-definitions` (until now `sv2-dev-agents`; the
+    marker it leaves in each copy keeps its old name, so that earlier
+    copies are still its own) copies them for a development build.
+  - *What a definition says* (`browser.rs`, schema 1): `[install.host]`, a
+    Homebrew package installed by `sv2` as the host user, as an agent's
+    is, with `optional = true` when the browser has another way (Chrome's
+    node; under `SV2_NO_BROWSER_INSTALL` an optional one is not tried);
+    `[install.guest]`, a script run in the sandbox before every session,
+    which returns at once when there is nothing to do; `[run]`, `start`
+    (a script that execs the browser), `ready` (the text of its log line
+    that gives the port, `{port}` standing for it; `sv2` makes it a sed
+    expression with everything else matched as it is) and `told` (a line
+    for the agent, after the text every browser gets). Both scripts get
+    the host install's program as `$1`.
+  - *The launcher* (KIND `browser NAME PROGRAM READY INSTALL START`) has no
+    per-browser code left: it runs INSTALL (its output to the terminal),
+    then START in the background with `TMPDIR` a directory of the
+    browser's directory and its output in the log, waits for READY,
+    watches the session and removes the directory after it. Every
+    browser now gets the private `TMPDIR` Moli needed. The launcher went
+    from 25 KB to 20 KB, under the 24 KB tripwire again.
+  - *Per-browser settings are made by copying a definition* (decided with
+    the user): `SV2_MOLI_NO_LAYOUT` is dropped. Moli without layout is a
+    built-in of its own, `moli-lite` (added the same day at the user's
+    request): the same install script, and a `start.sh` without
+    `--layout`. Other variants are `sv2 browser new NAME --from BROWSER`
+    and an edit.
+    `-b` always takes a name for now (v1's bare `-b` meant Lightpanda),
+    and only after `=` (decided with the user): with `-b NAME` a bare `-b`
+    could never come to mean a default browser, as `sv2 -b claude` would
+    be ambiguous. `-b NAME` and `--browser NAME` are errors that name the
+    `=` form.
+  - *What moved.* Chrome's choice of the newest headless shell, else
+    Google Chrome, is its `start.sh`; the `npx playwright install` and the
+    word about Google Chrome's limit are its `install.sh`, so they are
+    said only when the install runs (not under `SV2_NO_BROWSER_INSTALL`).
+    Lightpanda's Intel check is gone: Homebrew says so itself.
+  - *Measured (2026-12-01),* in an sv2 session, the launcher run with each
+    built-in definition and a new home: moli installed with curl, chrome
+    installed the headless shell with npx, lightpanda from Homebrew; the
+    Playwright, Puppeteer and HTTPS scripts of `tests/lightpanda` passed
+    with each, and nothing was left of the browser's directory.
+  - *Not run when this was written:* `sv2 -b` through the installed
+    helper, the integration suite, and the unit tests of `agent::Sources`
+    that a sandboxed checkout cannot run (they need a directory a sandbox
+    cannot write). The packaging that installs `share/sandvault2/agents`
+    (TASK-0012) has to install `share/sandvault2/browsers` too.
+- **`list` and `describe` (2026-12-01).** `sv2 agent list|describe NAME`
+  and `sv2 browser list|describe NAME` say what the definitions say,
+  without installing or running anything (`defs.rs`). Decided with the
+  user:
+  - *A required `description`* in `agent.toml` and `browser.toml`: one line
+    of plain text, at most 60 characters, for the list. Schema 1 changed
+    in place, as sv2 is not released; a user's own definition without one
+    is refused until it has one (`sv2 doctor` says so).
+  - *`list`*: one line each, in columns: the name, where it was found
+    (`Origin`: `built-in`; `yours`, in the user's directory; or `dev copy`,
+    one there with the marker `scripts/sv2-dev-copy-definitions` leaves,
+    which is only a label: it is used as the user's own), and the
+    description. `shell` comes first among agents, also `built-in`: one
+    word for what sv2 provides, whether a file or part of the binary. A
+    definition that cannot be read is listed with "cannot be used; see:
+    sv2 doctor", which has the reason.
+  - *`describe`*: where the definition is, then its `summary`, a second
+    required key (decided with the user, replacing a first version that
+    summarised the TOML): a few lines about the program, from its
+    homepage, ending with the homepage's address. At most 1500 bytes, in
+    lines of at most 76 characters, and no control characters but
+    newlines, since it is printed to a terminal as it is. The built-ins'
+    summaries were written on 2026-12-02 from their homepages (for pi, its
+    README and npm's record), and say what the definition adds where it
+    matters (Chrome's two builds, moli and moli-lite, herdr's refusals).
+  - `sv2 agent` and `sv2 browser` are one command in `args.rs` (`Cmd::Def`
+    with a kind and a verb: list, describe, new). The help keeps one line
+    each.
 - **iOS simulator (2026-11-27).** `sv2 --ios AGENT` lets the session run
   an iOS simulator itself, as the sandbox account. There is no bridge and
   nothing of it runs as the host user. No `--ios-gui`, no `-i`.

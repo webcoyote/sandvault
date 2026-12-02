@@ -9,11 +9,12 @@
 //! sv2 policy new NAME [--from POLICY | --again] | rename OLD NEW
 //! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile NAME, --native,
-//!                                    --chrome, --lightpanda, --ios
+//!                                    --browser=NAME (-b=NAME), --ios
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
 //! sv2 repair PATH | doctor
 //! sv2 migrate [PROFILE] [--from PATH] [--dry-run]
 //! sv2 agent new NAME [--from AGENT]
+//! sv2 browser new NAME [--from BROWSER]
 //! sv2 deploy-key [--profile NAME] OWNER/REPO [--write]
 //! sv2 gh-token [--profile NAME] [--owner NAME] [--days N] [--no-browser]
 //!              [login | status | logout]
@@ -32,10 +33,9 @@ use std::ffi::OsString;
 
 use sv2_common::{valid_profile, DEFAULT_PROFILE};
 
-use crate::agent::valid_agent_name;
+use crate::agent::{valid_agent_name, DefKind};
 use crate::clipboard::Verb as ClipboardVerb;
 use crate::credentials::TokenVerb;
-use crate::shell::Browser;
 
 pub const SUBCOMMANDS: &[&str] = &[
     "install",
@@ -51,6 +51,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "gh-token",
     "clipboard",
     "agent",
+    "browser",
     "help",
 ];
 
@@ -101,8 +102,9 @@ pub enum Cmd {
         profile: String,
         /// Install the agent with its own installer, inside the sandbox.
         native: bool,
-        /// Start this browser in the sandbox for the session.
-        browser: Option<Browser>,
+        /// Start the browser of this definition in the sandbox for the
+        /// session. Its name, checked for form only.
+        browser: Option<String>,
         /// Give the session an iOS simulator, run on the host.
         ios: bool,
         agent: String,
@@ -133,8 +135,19 @@ pub enum Cmd {
         profile: String,
         verb: ClipboardVerb,
     },
-    /// Create the user's definition of an agent.
-    AgentNew {
+    /// `sv2 agent ...` and `sv2 browser ...`: the definitions of a kind.
+    Def(DefKind, DefVerb),
+}
+
+/// What `sv2 agent` and `sv2 browser` do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DefVerb {
+    /// One line for each definition.
+    List,
+    /// What one definition says.
+    Describe(String),
+    /// Create the user's definition.
+    New {
         name: String,
         /// The definition to copy; the template when None.
         from: Option<String>,
@@ -163,7 +176,7 @@ fn none(rest: &[OsString], usage: &str) -> Result<(), String> {
 }
 
 const USER_VERBS: &[&str] = &["allow", "deny"];
-const AGENT_VERBS: &[&str] = &["new"];
+const DEF_VERBS: &[&str] = &["list", "describe", "new"];
 const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list"];
 const POLICY_VERBS: &[&str] = &["list", "show", "check", "edit", "new", "rename", "remove"];
 
@@ -230,14 +243,20 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
             profile = value.to_string();
         } else if a == "--native" {
             native = true;
-        } else if a == "--chrome" || a == "--lightpanda" {
-            let wanted = if a == "--chrome" {
-                Browser::Chrome
-            } else {
-                Browser::Lightpanda
-            };
-            if browser.is_some_and(|b| b != wanted) {
-                return Err("--chrome and --lightpanda are two browsers: use one".into());
+        } else if a == "--browser" || a == "-b" {
+            // Only with "=": a bare -b is kept free to mean a default
+            // browser one day, which "-b NAME" would make ambiguous.
+            return Err(format!("{a} takes its browser after '=': {a}=NAME"));
+        } else if let Some(wanted) = a
+            .strip_prefix("--browser=")
+            .or_else(|| a.strip_prefix("-b="))
+        {
+            let wanted = wanted.to_string();
+            if !valid_agent_name(&wanted) {
+                return Err(format!("'{wanted}' is not a browser's name"));
+            }
+            if let Some(b) = browser.as_ref().filter(|b| **b != wanted) {
+                return Err(format!("{b} and {wanted} are two browsers: use one"));
             }
             browser = Some(wanted);
         } else if a == "--ios" {
@@ -505,21 +524,30 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
         "deploy-key" => parse_deploy_key(rest),
         "gh-token" => parse_gh_token(rest),
         "clipboard" => parse_clipboard(rest),
-        "agent" => {
-            const USAGE: &str = "sv2 agent new NAME [--from AGENT]";
+        "agent" | "browser" => {
+            let (kind, other) = if name == "agent" {
+                (DefKind::Agent, "AGENT")
+            } else {
+                (DefKind::Browser, "BROWSER")
+            };
+            let usage =
+                format!("usage: sv2 {name} list | describe NAME | new NAME [--from {other}]");
             let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
             let words = words.ok_or("an argument is not valid UTF-8")?;
-            match (verb(AGENT_VERBS)?, words.get(1..).unwrap_or(&[])) {
-                (Some("new"), [name]) => Ok(Cmd::AgentNew {
-                    name: (*name).into(),
+            let verb = match (verb(DEF_VERBS)?, words.get(1..).unwrap_or(&[])) {
+                (Some("list"), []) => DefVerb::List,
+                (Some("describe"), [one]) => DefVerb::Describe((*one).into()),
+                (Some("new"), [one]) => DefVerb::New {
+                    name: (*one).into(),
                     from: None,
-                }),
-                (Some("new"), [name, "--from", other]) => Ok(Cmd::AgentNew {
-                    name: (*name).into(),
-                    from: Some((*other).into()),
-                }),
-                _ => Err(format!("usage: {USAGE}")),
-            }
+                },
+                (Some("new"), [one, "--from", from]) => DefVerb::New {
+                    name: (*one).into(),
+                    from: Some((*from).into()),
+                },
+                _ => return Err(usage),
+            };
+            Ok(Cmd::Def(kind, verb))
         }
         // Shorthand: `sv2 shell`. `parse_run` reads the same word again and,
         // among agents alone, finds the same one.
@@ -706,33 +734,62 @@ mod tests {
     }
 
     #[test]
-    fn agent_new() {
-        let new = |name: &str, from: Option<&str>| {
-            Ok(Cmd::AgentNew {
-                name: name.into(),
-                from: from.map(Into::into),
-            })
+    fn agent_and_browser_verbs() {
+        let new = |kind, name: &str, from: Option<&str>| {
+            Ok(Cmd::Def(
+                kind,
+                DefVerb::New {
+                    name: name.into(),
+                    from: from.map(Into::into),
+                },
+            ))
         };
-        assert_eq!(p(&["agent", "new", "codex"]), new("codex", None));
+        let (agent, browser) = (DefKind::Agent, DefKind::Browser);
+        assert_eq!(p(&["agent", "new", "codex"]), new(agent, "codex", None));
         assert_eq!(
             p(&["agent", "new", "mine", "--from", "claude"]),
-            new("mine", Some("claude"))
+            new(agent, "mine", Some("claude"))
         );
-        assert_eq!(p(&["a", "n", "codex"]), new("codex", None));
-        // The names are checked where the definition is made, not here: the
-        // name of a new agent matches no existing one.
-        assert_eq!(p(&["agent", "new", "Bad Name"]), new("Bad Name", None));
+        assert_eq!(p(&["a", "n", "codex"]), new(agent, "codex", None));
+        assert_eq!(
+            p(&["browser", "new", "lite", "--from", "moli"]),
+            new(browser, "lite", Some("moli"))
+        );
+        assert_eq!(p(&["agent", "list"]), Ok(Cmd::Def(agent, DefVerb::List)));
+        assert_eq!(p(&["browser", "l"]), Ok(Cmd::Def(browser, DefVerb::List)));
+        assert_eq!(
+            p(&["browser", "describe", "moli"]),
+            Ok(Cmd::Def(browser, DefVerb::Describe("moli".into())))
+        );
+        assert_eq!(
+            p(&["agent", "d", "claude"]),
+            Ok(Cmd::Def(agent, DefVerb::Describe("claude".into())))
+        );
+        // The names are checked where the definition is read or made, not
+        // here: the name of a new agent matches no existing one.
+        assert_eq!(
+            p(&["agent", "new", "Bad Name"]),
+            new(agent, "Bad Name", None)
+        );
         for bad in [
             &["agent"][..],
             &["agent", "new"][..],
-            &["agent", "list"][..],
+            &["agent", "list", "x"][..],
+            &["agent", "describe"][..],
+            &["agent", "describe", "a", "b"][..],
             &["agent", "new", "a", "b"][..],
             &["agent", "new", "a", "--from"][..],
             &["agent", "new", "a", "--from", "b", "c"][..],
             &["agent", "new", "--from", "b", "a"][..],
+            &["browser", "new"][..],
+            &["browser", "remove", "x"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
+        assert_eq!(
+            p(&["browser", "list", "x"]),
+            Err("usage: sv2 browser list | describe NAME | new NAME [--from BROWSER]".into())
+        );
     }
 
     #[test]
@@ -928,36 +985,66 @@ mod tests {
 
     #[test]
     fn a_browser_is_an_option_before_the_agent() {
-        let with = |browser: Browser| Cmd::Run {
+        let with = |browser: &str| Cmd::Run {
             profile: "default".into(),
             native: false,
-            browser: Some(browser),
+            browser: Some(browser.into()),
             ios: false,
             agent: "shell".into(),
             args: vec![],
         };
-        assert_eq!(p(&["--chrome", "shell"]), Ok(with(Browser::Chrome)));
+        // Two forms, both with "=". Which names are browsers is the
+        // definitions' to say, later; here only the form is checked.
+        assert_eq!(p(&["-b=moli", "shell"]), Ok(with("moli")));
         assert_eq!(
-            p(&["run", "--lightpanda", "s"]),
-            Ok(with(Browser::Lightpanda))
+            p(&["run", "--browser=lightpanda", "s"]),
+            Ok(with("lightpanda"))
         );
+        assert_eq!(p(&["--browser=x-1", "shell"]), Ok(with("x-1")));
         // The same one twice is still one.
         assert_eq!(
-            p(&["--chrome", "--chrome", "shell"]),
-            Ok(with(Browser::Chrome))
+            p(&["-b=chrome", "--browser=chrome", "shell"]),
+            Ok(with("chrome"))
         );
-        assert!(p(&["--chrome", "--lightpanda", "shell"]).is_err());
-        assert!(p(&["--lightpanda", "--chrome", "shell"]).is_err());
+        assert_eq!(
+            p(&["-b=moli", "-b=chrome", "shell"]),
+            Err("moli and chrome are two browsers: use one".into())
+        );
+        // Never the name in the next word: a bare -b is kept free for a
+        // default browser, so it is an error now, and takes no next word.
+        assert_eq!(
+            p(&["-b", "chrome", "shell"]),
+            Err("-b takes its browser after '=': -b=NAME".into())
+        );
+        assert_eq!(
+            p(&["--browser", "shell"]),
+            Err("--browser takes its browser after '=': --browser=NAME".into())
+        );
+        assert!(p(&["-b"]).is_err());
+        assert!(p(&["shell", "-b"]).is_ok());
+        for bad in ["-b=", "--browser=", "-b=Chrome", "-b=../x", "--browser=a b"] {
+            assert!(p(&[bad, "shell"]).is_err(), "{bad}");
+        }
+        // The old options are gone.
+        for gone in [
+            "--chrome",
+            "--lightpanda",
+            "--moli",
+            "--browsers=chrome",
+            "-bchrome",
+        ] {
+            assert!(p(&[gone, "shell"]).is_err(), "{gone}");
+        }
         // After the agent it is the agent's.
-        assert_eq!(p(&["shell", "--chrome"]), Ok(run("default", &["--chrome"])));
+        assert_eq!(p(&["shell", "-b=x"]), Ok(run("default", &["-b=x"])));
     }
 
     #[test]
     fn ios_is_an_option_before_the_agent() {
-        let with = |browser: Option<Browser>| Cmd::Run {
+        let with = |browser: Option<&str>| Cmd::Run {
             profile: "default".into(),
             native: false,
-            browser,
+            browser: browser.map(Into::into),
             ios: true,
             agent: "shell".into(),
             args: vec![],
@@ -966,12 +1053,12 @@ mod tests {
         assert_eq!(p(&["run", "--ios", "--ios", "s"]), Ok(with(None)));
         // With a browser, in either order.
         assert_eq!(
-            p(&["--ios", "--chrome", "shell"]),
-            Ok(with(Some(Browser::Chrome)))
+            p(&["--ios", "-b=chrome", "shell"]),
+            Ok(with(Some("chrome")))
         );
         assert_eq!(
-            p(&["--lightpanda", "--ios", "shell"]),
-            Ok(with(Some(Browser::Lightpanda)))
+            p(&["--browser=lightpanda", "--ios", "shell"]),
+            Ok(with(Some("lightpanda")))
         );
         // After the agent it is the agent's; it is not shortened, takes
         // no value, and has no short form (v1's -i).

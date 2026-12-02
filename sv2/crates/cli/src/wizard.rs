@@ -21,7 +21,7 @@ use sv2_common::policy::{self, builtin, fingerprint, DEFAULT_POLICY};
 pub const ASKED: &[(&str, &str, &str)] = &[
     ("network", "Network", "IP networking and host names"),
     ("chromium", "Chromium", "Playwright's headless Chromium"),
-    ("chrome", "Google Chrome", "for sv2 --chrome"),
+    ("chrome", "Google Chrome", "for sv2 -b=chrome"),
     ("ios", "iOS simulator", "for sv2 run --ios"),
 ];
 

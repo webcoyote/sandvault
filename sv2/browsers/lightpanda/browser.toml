@@ -1,0 +1,22 @@
+# Lightpanda (https://lightpanda.io): a headless browser of its own, not
+# Chromium. Small and fast; its CDP is narrower than Chrome's.
+schema = 1
+description = "Lightpanda: small and fast; narrower CDP than Chrome"
+summary = '''
+Lightpanda is a headless browser built from scratch "for machines, not
+humans": it runs JavaScript without rendering graphics. It is written in
+Zig, for automation, crawling and AI agents, and works with Puppeteer
+and Playwright over CDP, which it supports more narrowly than Chrome.
+
+https://lightpanda.io
+'''
+
+[install.host]
+# Its makers' tap. They build it for Apple silicon only.
+brew = { formula = "lightpanda-io/browser/lightpanda" }
+binary = ["{brew}/bin/lightpanda"]
+
+[run]
+start = "start.sh"
+ready = '"server running" address=127.0.0.1:{port}'
+told = "It is Lightpanda, whose CDP support is narrower than Chrome's. If a script fails for want of a feature, ask the user to start the session with `sv2 -b=chrome` in place of `-b=lightpanda`."

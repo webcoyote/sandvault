@@ -68,10 +68,10 @@ sv2/target/release/sv2 install    # asks for your password
 Run `install` again after you build a newer `sv2` when it says the installed
 helper is out of date.
 
-A build from a checkout does not find the agent definitions on its own if
-the checkout is somewhere a sandbox can write (such as `/Users/Shared`).
-`scripts/sv2-dev-agents` copies them to `~/.config/sandvault2/agents`; read
-its header first.
+A build from a checkout does not find the agent and browser definitions on
+its own if the checkout is somewhere a sandbox can write (such as
+`/Users/Shared`). `scripts/sv2-dev-copy-definitions` copies them to
+`~/.config/sandvault2/agents` and `.../browsers`; read its header first.
 
 
 ## Use
@@ -81,7 +81,7 @@ sv2 shell                         # a shell in the default sandbox
 sv2 claude                        # an agent; installed with Homebrew if missing
 sv2 --native claude               # the agent's own install, in the sandbox home
 sv2 -p work claude                # in the profile "work"
-sv2 --lightpanda claude           # with a headless browser in the sandbox
+sv2 -b=lightpanda claude          # with a headless browser in the sandbox
 sv2 --ios claude                  # with an iOS simulator in the sandbox
 sv2 shell ls -la                  # one command, then back
 sv2 agy                           # Google's Antigravity CLI (Gemini 4 Neon)
@@ -89,7 +89,7 @@ sv2 herdr                         # many agents in one terminal; reattaches
 ```
 
 herdr's server, and every pane in it, outlives the `sv2` that started it,
-inside the sandbox. So it refuses `--chrome`, `--lightpanda` and `--ios`: the
+inside the sandbox. So it refuses a browser (`-b`) and `--ios`: the
 browser and the simulator stop with the session, and the panes would keep
 their names.
 
@@ -105,7 +105,7 @@ shortened: `sv2 s` is `sv2 shell`.
   inside it. You and the sandbox can both read and write everything there.
   It is the place to put what the agent should work on.
 - The sandbox account is `sv2-YOU-PROFILE`, with its home in `/Users`.
-- Options (`-p`, `--native`, `--lightpanda`, `--chrome`, `--ios`) come before
+- Options (`-p`, `--native`, `-b`, `--ios`) come before
   the agent's name. Everything after it goes to the agent unchanged.
 
 
@@ -325,15 +325,24 @@ adds its public half to the repository; you run that yourself. See
 ## A browser in the sandbox
 
 ```bash
-sv2 --lightpanda claude    # Lightpanda
-sv2 --chrome claude        # Chrome, headless
+sv2 -b=lightpanda claude    # Lightpanda
+sv2 -b=moli claude          # Moli
+sv2 -b=moli-lite claude     # Moli without layout: no screenshots
+sv2 -b=chrome claude        # Chrome, headless
 ```
+
+`-b=NAME` and `--browser=NAME` are the same. The name always follows `=`
+(`-b chrome` is an error), so that a bare `-b` can one day mean a default
+browser.
+`sv2 --help` lists the browsers there are.
 
 The browser runs inside the sandbox, as the sandbox account, for as long as
 the session does. A page it loads reaches what the agent reaches and nothing
 else. The session finds it at `$SV_BROWSER_ENDPOINT`
 (`http://127.0.0.1:PORT`), which Playwright's `connectOverCDP` and
-Puppeteer's `connect` take.
+Puppeteer's `connect` take. It has a temporary directory of the session's
+own for its profile, cookies and caches, which is removed when the session
+ends.
 
 An agent whose definition has a `system_prompt` (claude, pi, muse) is told
 in its system prompt that the browser is there and how to attach to it.
@@ -342,9 +351,21 @@ Others are not; `sv2` says which when the session starts.
 Lightpanda is installed with Homebrew when it is missing
 (`lightpanda-io/browser/lightpanda`, Apple silicon only).
 
-`--chrome` starts one of two programs:
+[Moli](https://github.com/lexmount/moli) is not in Homebrew, and nothing of
+it is installed on your Mac. The first `-b=moli` in a profile installs it in
+the sandbox home, as the sandbox account, with its makers' installer
+(`curl -fsSL https://github.com/lexmount/moli/releases/latest/download/moli-installer.sh | sh`,
+into `~/.local/bin/moli`). Later sessions use what is there; to update it,
+run that command again in a session.
 
-- **Playwright's headless shell** of Chromium. The first `--chrome` in a
+`-b=moli` starts Moli with `--layout`, which screenshots and real element
+geometry need. `-b=moli-lite` is the same program without it: less work
+per page, and a screenshot fails with "renderer layout is disabled". Both
+use the one install in the sandbox home.
+
+`-b=chrome` starts one of two programs:
+
+- **Playwright's headless shell** of Chromium. The first `-b=chrome` in a
   profile installs it in the sandbox home with
   `npx playwright install --only-shell chromium` (about ten seconds). `npx` comes with node, which `sv2` installs with
   Homebrew when it is missing. Later sessions use what is there.
@@ -365,6 +386,41 @@ Also:
 - Chrome runs with `--no-sandbox`: it cannot set up its own sandbox inside
   this one. A page that breaks out of Chrome has the sandbox account's
   access, which is what the agent has already.
+
+### Your own browsers
+
+Browsers are definitions, as agents are: a directory with `browser.toml`
+and the shell scripts it names, which run in the sandbox.
+
+```bash
+sv2 browser list                       # every browser: built-in, yours or a dev copy, and what it is
+sv2 browser describe moli              # what it is, and its homepage
+sv2 browser new mine                   # a definition from a template
+sv2 browser new mine --from chrome     # a copy of a built-in, to change
+```
+
+Definitions live in `~/.config/sandvault2/browsers/NAME/` and take
+precedence over the built-ins of the same name (`sv2/browsers` in this
+repository). The template shows every key:
+
+- `description`: one line for `sv2 browser list`, and `summary`, a few
+  lines and the homepage's address for `sv2 browser describe`; both
+  required.
+
+- `[install.host]`: a Homebrew package `sv2` installs on your Mac, as you,
+  when it is missing (Lightpanda). `optional = true` when the browser has
+  another way without it (Chrome's node).
+- `[install.guest]`: a script run in the sandbox before every session with
+  the browser, which returns at once when there is nothing to do (Moli's
+  curl, Chrome's headless shell).
+- `[run]`: `start`, a script that runs in the sandbox and `exec`s the
+  browser, listening on 127.0.0.1 on a port of its choosing, with `TMPDIR`
+  the session's own; `ready`, what the browser writes to its log when it
+  listens, `{port}` standing for the port; and `told`, a line for the
+  agent.
+
+Both scripts get the program of the host's install, or nothing, as `$1`.
+`sv2` refuses a definition kept where a sandbox could change it.
 
 
 ## An iOS simulator
@@ -433,13 +489,16 @@ xcrun simctl io "$SV_IOS_SIMULATOR_UDID" screenshot screen.png
 ## Your own agent
 
 ```bash
+sv2 agent list                      # every agent: built-in, yours or a dev copy, and what it is
+sv2 agent describe claude           # what it is, and its homepage
 sv2 agent new NAME                  # a definition from a template
 sv2 agent new claude --from claude  # a copy of a built-in, to change
 ```
 
 Definitions live in `~/.config/sandvault2/agents/NAME/agent.toml` and take
 precedence over the built-ins of the same name. The template shows every
-key. `sv2` refuses a definition kept where a sandbox could change it.
+key; `description`, one line for `sv2 agent list`, and `summary`, a few
+lines and the homepage's address for `sv2 agent describe`, are required. `sv2` refuses a definition kept where a sandbox could change it.
 A program that needs more than the keys say can have a `wrapper`: a shell
 script beside `agent.toml` that runs in the sandbox, is given the program
 and its arguments, and runs it (`sv2/agents/herdr/run.sh` is one).

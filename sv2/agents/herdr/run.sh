@@ -10,7 +10,7 @@
 # for the same reason. Run an agent with a browser in a session of its own.
 set -euo pipefail
 if [[ -n "${SV_BROWSER_ENDPOINT:-}" ]]; then
-    echo >&2 "sv2: herdr cannot run with --chrome or --lightpanda: its server outlives this session, and its panes would keep the address of a browser that stops when the session ends. Run herdr without one, and an agent that needs a browser in a session of its own (sv2 --lightpanda claude)."
+    echo >&2 "sv2: herdr cannot run with a browser (-b): its server outlives this session, and its panes would keep the address of a browser that stops when the session ends. Run herdr without one, and an agent that needs a browser in a session of its own (sv2 -b=lightpanda claude)."
     exit 2
 fi
 # The same holds for the simulator of --ios, which is deleted when the

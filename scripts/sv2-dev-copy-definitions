@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Copies the agent and browser definitions of this checkout (sv2/agents,
+# sv2/browsers) into ~/.config/sandvault2/agents and .../browsers, so that a
+# development build of sv2 can run them.
+#
+# Why: sv2 refuses a definition that a sandbox could change, and a checkout
+# under /Users/Shared, or in a sandbox workspace, is such a place. The copy
+# in your own config directory is not, and takes precedence over built-ins.
+#
+# What you copy is what sv2 will then install with Homebrew and run for you.
+# If a sandboxed agent works in this checkout, read sv2/agents and
+# sv2/browsers before you run this.
+#
+# Usage: sv2-dev-copy-definitions [--force]
+#   --force   also replace definitions that this script did not put there
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Left in each copy, so that a later run knows the directory is its own.
+# It keeps the name it had when this script was sv2-dev-agents, so that the
+# copies made then are still known.
+MARKER=".copied-by-sv2-dev-agents"
+
+FORCE=0
+case "${1:-}" in
+    "") ;;
+    --force) FORCE=1 ;;
+    *)
+        echo >&2 "usage: sv2-dev-copy-definitions [--force]"
+        exit 2
+        ;;
+esac
+
+# copy KIND FILE: the definitions in sv2/KIND, each a directory with FILE,
+# into ~/.config/sandvault2/KIND.
+copy() {
+    local src="$SCRIPT_DIR/../sv2/$1" dst="$HOME/.config/sandvault2/$1" file="$2" dir name stage
+    [[ -d "$src" ]] || { echo >&2 "sv2-dev-copy-definitions: no definitions in $src"; exit 1; }
+    /bin/mkdir -p "$dst"
+    for dir in "$src"/*/; do
+        name="$(basename "$dir")"
+        [[ -f "$dir/$file" ]] || continue
+        if [[ -e "$dst/$name" && ! -e "$dst/$name/$MARKER" && "$FORCE" -eq 0 ]]; then
+            echo >&2 "sv2-dev-copy-definitions: kept $dst/$name: it was not copied by this script (--force replaces it)"
+            STATUS=1
+            continue
+        fi
+        # Stage beside the destination, then swap. -P: a link is copied as a
+        # link, never followed; sv2 refuses a definition that contains one.
+        stage="$(/usr/bin/mktemp -d "$dst/.$name.XXXXXX")"
+        /bin/cp -R -P "$dir" "$stage/$name"
+        : > "$stage/$name/$MARKER"
+        # Yours alone to write, and no access list carried over from the
+        # checkout.
+        /bin/chmod -R -N "$stage/$name"
+        /bin/chmod -R u+rwX,go-w "$stage/$name"
+        /bin/rm -rf "${dst:?}/$name"
+        /bin/mv "$stage/$name" "$dst/$name"
+        /bin/rmdir "$stage"
+        echo "copied $name to $dst/$name"
+    done
+}
+
+STATUS=0
+copy agents agent.toml
+copy browsers browser.toml
+exit "$STATUS"

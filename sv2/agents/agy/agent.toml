@@ -8,6 +8,15 @@
 # account whose plan has it, and a --model for an account without it would
 # fail. "sv2 agy --model NAME" picks one; "agy models" lists them.
 schema = 1
+description = "Google's Antigravity CLI (Gemini models)"
+summary = '''
+Antigravity CLI is Google's terminal interface to Antigravity agents:
+edit, orchestrate and build in natural language, with subagents run in
+parallel for background tasks, and slash commands for plugins, MCP,
+skills and hooks.
+
+https://antigravity.google/product/antigravity-cli
+'''
 
 [install.host]
 # A cask. It installs a wrapper that sets AGY_CLI_DISABLE_AUTO_UPDATE, so

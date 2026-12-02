@@ -6,6 +6,18 @@
 # The version of this format. Leave it.
 schema = 1
 
+# One line about it, for "sv2 agent list": plain text, at most 60
+# characters.
+description = "{name}, my own agent"
+
+# A few lines about it for "sv2 agent describe": what it is, from its
+# homepage, then the homepage's address. Lines of at most 76 characters.
+summary = '''
+{name} is my own agent.
+
+https://example.com
+'''
+
 # A program can be installed two ways, and each has its own section. A run
 # uses one of them and never the other in its place:
 #   sv2 run {name}            the host's install

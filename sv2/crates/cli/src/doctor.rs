@@ -16,7 +16,8 @@
 //! - the user's own configuration (`home.rs`): whether there is any, and
 //!   which sandbox homes have it;
 //! - every agent definition: whether it can be read, whether its name is
-//!   also a command, and whether macOS will let its program start.
+//!   also a command, and whether macOS will let its program start;
+//! - every browser definition: whether it can be read.
 //!
 //! The profiles of other users are theirs to look at: the helper lists only
 //! the caller's.
@@ -343,6 +344,20 @@ pub fn check_agents(sources: &Sources, brew: Option<&str>, report: &mut Report) 
     }
 }
 
+/// Each browser definition can be read. What it installs is installed
+/// when it is first used, so it is not looked for here.
+pub fn check_browsers(sources: &Sources, report: &mut Report) {
+    if sources.builtin.is_none() {
+        report.note("no built-in browser definitions were found beside this sv2");
+    }
+    for name in sources.names() {
+        match crate::browser::load(sources, &name) {
+            Ok(b) => report.ok(format!("browser '{name}' ({})", b.dir.display())),
+            Err(e) => report.problem(format!("browser '{name}' cannot be used: {e}")),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The whole examination
 // ---------------------------------------------------------------------------
@@ -372,6 +387,7 @@ fn examine(sources: &Sources, report: &mut Report) {
     if !Path::new(HELPER_PATH).is_file() {
         report.problem("sandvault2 is not installed; an administrator must run: sv2 install");
         check_agents(sources, brew, report);
+        check_browsers(&Sources::locate(agent::DefKind::Browser), report);
         return;
     }
     let listed = call_command("profile-list")
@@ -470,6 +486,7 @@ fn examine(sources: &Sources, report: &mut Report) {
         }
     }
     check_agents(sources, brew, report);
+    check_browsers(&Sources::locate(agent::DefKind::Browser), report);
 }
 
 /// The user's own files (`home.rs`): whether there are any for `target`,

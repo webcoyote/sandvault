@@ -25,11 +25,11 @@
 #          clipboard NAME: the clipboard stand-in (guest/pbcopy.sh), run as
 #          NAME, pbcopy or pbpaste, with no login shell. For "sv2 clipboard
 #          copy" and "paste".
-#          browser NAME PROGRAM KIND...: start the browser PROGRAM (NAME is
-#          chrome or lightpanda) in the sandbox, put where it listens in
-#          SV_BROWSER_ENDPOINT, and go on as KIND. The browser is stopped
-#          when the session's process ends. For chrome, a headless shell
-#          of Playwright's in the home is used in place of PROGRAM.
+#          browser NAME PROGRAM READY INSTALL START KIND...: start the
+#          browser of the definition NAME in the sandbox (see
+#          start_browser), put where it listens in SV_BROWSER_ENDPOINT, and
+#          go on as KIND. The browser is stopped, and its directory
+#          removed, when the session's process ends.
 #          ios XCRUN KIND...: the session was started with --ios, so its
 #          sandbox profile lets it reach the simulator's services. Create
 #          an iOS simulator with XCRUN's simctl, boot it, put its
@@ -227,123 +227,75 @@ find_program() {
 ###############################################################################
 # Browser
 ###############################################################################
-# start_browser NAME PROGRAM: start it headless, listening on a port of its
-# own choosing on localhost, and export SV_BROWSER_ENDPOINT. It runs as the
-# sandbox user under the sandbox profile like everything else here, so a
-# page it loads reaches what the session reaches and no more.
-# Set HEADLESS_SHELL to the newest of Playwright's "headless shell" builds
-# of Chromium in this home, or to nothing. It is what "npx playwright
-# install chromium" leaves there, in a directory named for its revision.
-HEADLESS_SHELL=""
-find_headless_shell() {
-    local candidate revision best=-1
-    HEADLESS_SHELL=""
-    for candidate in "$HOME"/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell; do
-        revision="${candidate#"$HOME"/Library/Caches/ms-playwright/chromium_headless_shell-}"
-        revision="${revision%%/*}"
-        if [[ "$revision" =~ ^[0-9]{1,9}$ && -f "$candidate" && -x "$candidate" ]] \
-            && [[ "$revision" -gt "$best" ]]; then
-            best="$revision"
-            HEADLESS_SHELL="$candidate"
-        fi
-    done
-}
-
+# start_browser NAME PROGRAM READY INSTALL START: start the browser of the
+# definition NAME and export SV_BROWSER_ENDPOINT. INSTALL, the text of its
+# install script (or nothing), runs first unless SV2_NO_BROWSER_INSTALL is
+# set; what it says goes to the terminal. START, the text of its start
+# script, runs in the background with a TMPDIR of its own and its output in
+# a log, and execs the browser. READY is a sed expression that prints the
+# port from that log. Both scripts get PROGRAM, the host's install (or
+# nothing), as $1. It all runs as the sandbox user under the sandbox
+# profile, so a page the browser loads reaches what the session reaches.
 start_browser() {
-    local name="$1" program="$2" dir log pid port="" pattern tries=0 what="$1"
-    # Chrome ends when one of its windows closes: it opens real ones even
-    # when headless, and a sandbox account has no screen. The headless
-    # shell has no windows, so it is used when this home has one.
-    if [[ "$name" == "chrome" ]]; then
-        find_headless_shell
-        # SV2_NO_BROWSER_INSTALL: sv2 passes it on from its own environment,
-        # for tests, which must not download a browser.
-        if [[ -z "$HEADLESS_SHELL" && -z "${SV2_NO_BROWSER_INSTALL:-}" \
-            && -n "$BREW" && -x "$BREW/bin/npx" ]]; then
-            # Once for a sandbox home. It runs here, as the sandbox user,
-            # like an agent's own installer; what it downloads stays in
-            # this home.
-            warn "installing Playwright's headless shell of Chromium in the sandbox home (once): npx playwright install --only-shell chromium"
-            "$BREW/bin/npx" --yes playwright install --only-shell chromium < /dev/null >&2 \
-                || warn "that install failed"
-            find_headless_shell
-        fi
-        if [[ -n "$HEADLESS_SHELL" ]]; then
-            program="$HEADLESS_SHELL"
-            what="chrome (Playwright's headless shell)"
-        elif [[ -f "$program" && -x "$program" ]]; then
-            warn "using Google Chrome, which in a sandbox ends when a page's window closes (the last page of a browser context). The build without that limit is Playwright's headless shell, which could not be installed"
-        else
-            warn "--chrome needs Playwright's headless shell, which could not be installed (it takes Homebrew's node), or Google Chrome in /Applications; neither is there"
-            exit 127
-        fi
-    fi
-    if [[ "$program" != /* || ! -f "$program" || ! -x "$program" ]]; then
-        warn "the browser $name is not a program: $program"
-        exit 127
+    local name="$1" program="$2" ready="$3" install="$4" start="$5"
+    local dir log pid port="" tries=0
+    if [[ -n "$install" && -z "${SV2_NO_BROWSER_INSTALL:-}" ]]; then
+        /bin/bash -c "$install" "sv2-$name-install" "$program" < /dev/null >&2 \
+            || warn "the install script of the browser $name failed"
     fi
     dir="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/sv2-browser.XXXXXX")"
     log="$dir/log"
-    case "$name" in
-        chrome)
-            # --no-sandbox: Chrome cannot set up its own sandbox inside
-            # this one, which is what confines it. The --disable-background
-            # flags are what Playwright and Puppeteer pass themselves.
-            "$program" --headless --no-sandbox --disable-gpu \
-                --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 \
-                --user-data-dir="$dir/profile" --no-first-run \
-                --no-default-browser-check --disable-extensions \
-                --disable-background-networking \
-                --disable-background-timer-throttling \
-                --disable-backgrounding-occluded-windows \
-                --disable-renderer-backgrounding \
-                > "$log" 2>&1 < /dev/null &
-            pattern='s|.*DevTools listening on ws://127\.0\.0\.1:\([0-9]*\)/.*|\1|p'
-            ;;
-        lightpanda)
-            "$program" serve --host 127.0.0.1 --port 0 --log-level info \
-                > "$log" 2>&1 < /dev/null &
-            pattern='s|.*"server running" address=127\.0\.0\.1:\([0-9]*\).*|\1|p'
-            ;;
-        *)
-            warn "launcher: unknown browser '$name'"
-            exit 2
-            ;;
-    esac
+    /bin/mkdir "$dir/tmp"
+    TMPDIR="$dir/tmp/" /bin/bash -c "$start" "sv2-$name-start" "$program" \
+        > "$log" 2>&1 < /dev/null &
     pid=$!
     # Not a job of this shell: bash would report its death in its own words.
     disown "$pid"
     # Up to 15 seconds for it to say where it listens.
     while [[ "$tries" -lt 150 ]]; do
-        port="$(/usr/bin/sed -n "$pattern" "$log" 2>/dev/null | /usr/bin/head -1)"
+        port="$(/usr/bin/sed -n "$ready" "$log" 2>/dev/null | /usr/bin/head -1)"
         if [[ -n "$port" ]] || ! kill -0 "$pid" 2>/dev/null; then
             break
         fi
         /bin/sleep 0.1
         tries=$((tries + 1))
     done
-    if [[ -z "$port" ]]; then
+    if [[ ! "$port" =~ ^[0-9]{1,5}$ ]]; then
         kill "$pid" 2>/dev/null || true
         if [[ -s "$log" ]]; then
-            warn "the browser $what did not start; the last it said:"
+            warn "the browser $name did not start; the last it said:"
             /usr/bin/tail -5 "$log" >&2 || true
         else
-            warn "the browser $what did not start, and said nothing"
+            warn "the browser $name did not start, and said nothing"
         fi
         /bin/rm -rf "$dir"
         exit 1
     fi
     # The session's program replaces this shell and keeps its process ID, so
     # a trap set here would never run. Something else has to see it end.
+    # A browser writes to its directory as it stops (Chrome, its profile),
+    # so the directory goes once it has stopped, and again if it comes back.
     (
         trap '' HUP
         while kill -0 "$$" 2>/dev/null; do /bin/sleep 1; done
-        kill "$pid" 2>/dev/null
-        /bin/rm -rf "$dir"
+        # set -e holds here too: a browser that has gone already is no
+        # reason to keep its directory.
+        kill "$pid" 2>/dev/null || true
+        tries=0
+        while kill -0 "$pid" 2>/dev/null && [[ "$tries" -lt 100 ]]; do
+            /bin/sleep 0.1
+            tries=$((tries + 1))
+        done
+        kill -9 "$pid" 2>/dev/null || true
+        for tries in 1 2 3 4 5 6 7 8 9 10; do
+            /bin/rm -rf "$dir"
+            /bin/sleep 0.5
+            [[ -e "$dir" ]] || break
+        done
     ) > /dev/null 2>&1 < /dev/null &
     SV_BROWSER_ENDPOINT="http://127.0.0.1:$port"
     export SV_BROWSER_ENDPOINT
-    warn "$what listens at $SV_BROWSER_ENDPOINT for this session"
+    warn "$name listens at $SV_BROWSER_ENDPOINT for this session"
 }
 
 ###############################################################################
@@ -420,13 +372,13 @@ start_ios() {
 cd -- "$DIR" 2>/dev/null || true
 
 if [[ "$KIND" == "browser" ]]; then
-    if [[ $# -lt 3 ]]; then
-        warn "launcher: browser needs NAME PROGRAM KIND"
+    if [[ $# -lt 6 ]]; then
+        warn "launcher: browser needs NAME PROGRAM READY INSTALL START KIND"
         exit 2
     fi
-    start_browser "$1" "$2"
-    KIND="$3"
-    shift 3
+    start_browser "$1" "$2" "$3" "$4" "$5"
+    KIND="$6"
+    shift 6
 fi
 
 if [[ "$KIND" == "ios" ]]; then

@@ -2,6 +2,14 @@
 # Taken from sandvault v1's working wrapper (guest/home/bin/muse) and its
 # install step in sv; not checked again against a current muse.
 schema = 1
+description = "Meta's Muse Code"
+summary = '''
+Muse Code is Meta's multi-agent coding tool for the terminal, built for
+Meta's Muse models (Muse Wonder and Muse Spark), which take on
+long-running coding tasks by delegating work to sub-agents.
+
+https://dev.meta.ai
+'''
 
 [install.host]
 # A cask, and its program has another name: "muse-code" ships "muse".

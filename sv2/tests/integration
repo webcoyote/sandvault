@@ -57,7 +57,7 @@ fi
 # suite (~/.config/sandvault2/home and .../root): a .gitconfig or a .zshrc of theirs
 # would decide what the checks see.
 export SV2_NO_SYNC=1
-# Nor a browser downloaded into it: --chrome is tested with Google Chrome.
+# Nor a browser downloaded into it: -b=chrome is tested with Google Chrome.
 export SV2_NO_BROWSER_INSTALL=1
 # Absolute: some checks run sv2 from another directory.
 BIN_DIR="$(cd "$BIN_DIR" && pwd)"
@@ -1084,6 +1084,12 @@ PREFIX="$SCRATCH/prefix"
 /bin/cp "$SV2" "$BUILT_HELPER" "$PREFIX/bin/"
 /bin/cat > "$PREFIX/share/sandvault2/agents/sv2test/agent.toml" <<'TOML'
 schema = 1
+description = "an agent of the integration suite"
+summary = '''
+sv2test is an agent of the integration suite.
+
+https://example.com/sv2test
+'''
 
 # The host's install is nowhere and has no package; the sandbox's own is
 # made by the script below. The two are never mixed.
@@ -1109,6 +1115,23 @@ printf '#!/bin/sh\nprintf "%%s|" "$(id -un)" "$@"\ncase " $* " in *" showenv "*)
 chmod +x "$HOME/.local/bin/sv2test"
 INSTALL
 agent() { "$PREFIX/bin/sv2" --profile "$P" "$@"; }
+
+# sv2 agent list and describe read it as an installed sv2 does.
+OUT="$("$PREFIX/bin/sv2" agent list 2>&1)" && RC=0 || RC=$?
+if [[ "$RC" == 0 && "$OUT" == "shell "*"built-in"*"a login shell in the sandbox"* \
+    && "$OUT" =~ (^|$'\n')sv2test\ +built-in\ +an\ agent\ of\ the\ integration\ suite($'\n'|$) ]]; then
+    pass "agent list: shell first, then each definition with where it is from and its description"
+else
+    fail "agent list: shell first, then each definition with where it is from and its description" "$RC: $OUT"
+fi
+OUT="$("$PREFIX/bin/sv2" agent describe sv2test 2>&1)" && RC=0 || RC=$?
+# The path is the resolved one: /private/var/... for a $PREFIX in /var.
+if [[ "$RC" == 0 && "$OUT" == "sv2test (built-in): /"*"$PREFIX/share/sandvault2/agents/sv2test"$'\n'* \
+    && "$OUT" == *$'\n\n'"sv2test is an agent of the integration suite."$'\n\n'"https://example.com/sv2test" ]]; then
+    pass "agent describe: where the definition is, then its summary"
+else
+    fail "agent describe: where the definition is, then its summary" "$RC: $OUT"
+fi
 
 if agent sv2test x >/dev/null 2>&1; then
     fail "agent: one that is not installed does not run"
@@ -1161,47 +1184,85 @@ check "agent: the exit status is the agent's" "7" \
 # browsers
 ###############################################################################
 section "browsers"
-# --lightpanda and --chrome: the launcher starts the browser in the sandbox,
-# the session finds it at SV_BROWSER_ENDPOINT, and nothing of it is left when
-# the session has ended. (That Chrome loads a page under the profile is the
-# probe "Google Chrome with a debugging port loads a page", above.)
-browser_session() { # OPTION WORD: a session with that browser, asked what answers at the endpoint
-    local option="$1" word="$2" answer n=0
+# -b=NAME, for each built-in browser definition: the launcher starts the
+# browser in the sandbox, the session finds it at SV_BROWSER_ENDPOINT, and
+# nothing of it is left when the session has ended. (That Chrome loads a
+# page under the profile is the probe "Google Chrome with a debugging port
+# loads a page", above.)
+browser_session() { # NAME WORD: a session with that browser, asked what answers at the endpoint
+    local name="$1" word="$2" answer errors n=0
+    errors="$SCRATCH/browser-errors"
     # shellcheck disable=SC2016 # expanded in the session
-    answer="$("$SV2" --profile "$P" "$option" shell /bin/sh -c '/usr/bin/curl -s -m 10 "$SV_BROWSER_ENDPOINT/json/version"' 2>/dev/null || true)"
+    answer="$("$SV2" --profile "$P" -b="$name" shell /bin/sh -c '/usr/bin/curl -s -m 10 "$SV_BROWSER_ENDPOINT/json/version"' 2>"$errors" || true)"
     if [[ "$answer" == *"$word"* ]]; then
-        pass "browser: $option answers at SV_BROWSER_ENDPOINT in its session"
+        pass "browser: -b=$name answers at SV_BROWSER_ENDPOINT in its session"
     else
-        fail "browser: $option answers at SV_BROWSER_ENDPOINT in its session" "$answer"
+        # What sv2 and the launcher said: why the browser did not start.
+        fail "browser: -b=$name answers at SV_BROWSER_ENDPOINT in its session" \
+            "answer [$answer]; said: $(/usr/bin/tail -5 "$errors")"
     fi
+    /bin/rm -f "$errors"
     # The launcher's watcher looks once a second.
-    while /usr/bin/pgrep -u "$ACCOUNT" -f "sv2-browser|lightpanda serve" >/dev/null 2>&1 && [[ "$n" -lt 50 ]]; do
+    while /usr/bin/pgrep -u "$ACCOUNT" -f "sv2-browser|lightpanda serve|moli serve" >/dev/null 2>&1 && [[ "$n" -lt 50 ]]; do
         /bin/sleep 0.2
         n=$((n + 1))
     done
-    check "browser: $option is gone when its session has ended" "" \
-        "$(/usr/bin/pgrep -u "$ACCOUNT" -lf "sv2-browser|lightpanda serve" || true)"
+    check "browser: -b=$name is gone when its session has ended" "" \
+        "$(/usr/bin/pgrep -u "$ACCOUNT" -lf "sv2-browser|lightpanda serve|moli serve" || true)"
+    # shellcheck disable=SC2016 # expanded in the session
+    check "browser: -b=$name leaves nothing in TMPDIR" "" \
+        "$(sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-browser.* "${TMPDIR:-/tmp}"/moli-storage-* 2>/dev/null' || true)"
 }
 LIGHTPANDA=""
 for BREW in /opt/homebrew /usr/local; do
     [[ -x "$BREW/bin/brew" && -x "$BREW/bin/lightpanda" ]] && LIGHTPANDA="$BREW/bin/lightpanda" && break
 done
 if [[ -n "$LIGHTPANDA" ]]; then
-    browser_session --lightpanda Lightpanda
+    browser_session lightpanda Lightpanda
 else
-    not_run "browser: --lightpanda" "Lightpanda is not installed"
+    not_run "browser: -b=lightpanda" "Lightpanda is not installed"
 fi
+# Moli is installed in the sandbox home by its definition's install
+# script, with curl: that install is part of what is tested, so it is
+# allowed for this session.
+unset SV2_NO_BROWSER_INSTALL
+browser_session moli Moli-Version
+browser_session moli-lite Moli-Version
+export SV2_NO_BROWSER_INSTALL=1
 if [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
-    browser_session --chrome Chrome
+    browser_session chrome Chrome
 else
-    not_run "browser: --chrome" "no Google Chrome in /Applications"
+    not_run "browser: -b=chrome" "no Google Chrome in /Applications"
 fi
-if "$SV2" --profile "$P" --chrome --lightpanda shell /usr/bin/true >/dev/null 2>&1; then
-    fail "browser: two browsers at once are refused"
-else
+OUT="$("$SV2" --profile "$P" -b=moli --browser=lightpanda shell /usr/bin/true 2>&1)" && RC=0 || RC=$?
+if [[ "$RC" != 0 && "$OUT" == *"moli and lightpanda are two browsers"* ]]; then
     pass "browser: two browsers at once are refused"
+else
+    fail "browser: two browsers at once are refused" "$RC: $OUT"
 fi
-
+OUT="$("$SV2" browser list 2>&1)" && RC=0 || RC=$?
+# A checkout in a workspace gets its built-ins as copies (see
+# scripts/sv2-dev-copy-definitions), which the list calls so.
+if [[ "$RC" == 0 && "$OUT" =~ (^|$'\n')moli-lite\ +(built-in|dev\ copy)\ +Moli\ without\ layout ]]; then
+    pass "browser list: each browser, where it is from, and its description"
+else
+    fail "browser list: each browser, where it is from, and its description" "$RC: $OUT"
+fi
+OUT="$("$SV2" browser describe moli 2>&1)" && RC=0 || RC=$?
+if [[ "$RC" == 0 && "$OUT" == "moli ("* && "$OUT" == *"Moli is a headless browser"* \
+    && "$OUT" == *$'\n'"https://github.com/lexmount/moli" ]]; then
+    pass "browser describe: where the definition is, then its summary"
+else
+    fail "browser describe: where the definition is, then its summary" "$RC: $OUT"
+fi
+OUT="$("$SV2" browser describe no-such-browser 2>&1)" && RC=0 || RC=$?
+check "browser describe: an unknown browser is an error" "1: sv2: unknown browser 'no-such-browser'" "$RC: $OUT"
+OUT="$("$SV2" --profile "$P" -b=no-such-browser shell /usr/bin/true 2>&1)" && RC=0 || RC=$?
+if [[ "$RC" != 0 && "$OUT" == *"unknown browser 'no-such-browser'"*"chrome, lightpanda, moli"* ]]; then
+    pass "browser: an unknown browser is refused, and the browsers are named"
+else
+    fail "browser: an unknown browser is refused, and the browsers are named" "$RC: $OUT"
+fi
 ###############################################################################
 # credentials
 ###############################################################################

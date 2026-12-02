@@ -3,6 +3,16 @@
 # install step in sv. Checked on 2026-11-27 against pi 1.7.0 (npm; Homebrew
 # had 1.6.1). Both installs were run from sv2 that day.
 schema = 1
+description = "pi, a minimal coding agent"
+summary = '''
+pi is a minimal, extensible coding agent: a lean core with read, bash,
+edit and write tools, which you extend with extensions, skills, prompt
+templates and themes. It leaves out sub-agents and plan mode. It works
+with OpenAI, Anthropic, Google and other model providers. Open source
+(MIT).
+
+https://pi.dev
+'''
 
 [install.host]
 brew = { formula = "pi-coding-agent" }

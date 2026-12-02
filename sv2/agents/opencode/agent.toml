@@ -9,6 +9,15 @@
 # as usual. Its "--auto" flag is the way there; moving to opencode 2 means
 # changing [run], not only the package.
 schema = 1
+description = "opencode, an open-source coding agent"
+summary = '''
+opencode is an open-source (MIT) coding agent from Anomaly, for the
+terminal, a desktop app, a phone or an SDK. It works with more than 200
+model providers through Models.dev, local models among them, and has
+free models that need no account.
+
+https://opencode.ai
+'''
 
 [install.host]
 # From the project's own tap, as v1 installed it. Homebrew now refuses to
