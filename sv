@@ -855,6 +855,59 @@ owned_profiles() {
     done < <(dscl . -list /Users 2>/dev/null | grep -E "^${prefix}$|^${prefix}-" || true)
 }
 
+# sv clipboard copy|paste: move text between the host clipboard and the
+# sandbox's. In a session, pbcopy and pbpaste are guest/home/bin/pbcopy, which
+# keeps the clipboard in a file of the sandbox user's (#413). The host never
+# opens that file: it runs the sandbox's own pbcopy or pbpaste the way it runs
+# a session (the launcher, then sandbox-exec), and only writes its standard
+# input or reads its standard output (review-guidelines section 1).
+#
+# Deliberately low tech, unlike sv2 clipboard: no checks on what is copied.
+# What "copy" puts on the host clipboard is text the sandbox chose, so read it
+# before pasting it into a terminal.
+clipboard() {
+    local action="${1:-}" text rc
+    if [[ "$action" != copy && "$action" != paste ]]; then
+        abort "usage: sv clipboard copy|paste"
+    fi
+    if [[ ! -f "$INSTALL_MARKER" ]]; then
+        abort "sandvault is not installed; run: sv build"
+    fi
+    local run_tool=(
+        sudo --non-interactive "$SANDVAULT_LAUNCHER"
+        "HOME=/Users/$SANDVAULT_USER"
+        "USER=$SANDVAULT_USER"
+        "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
+        /usr/bin/sandbox-exec -f "$SANDBOX_PROFILE"
+    )
+    case "$action" in
+        copy)
+            # The trailing x keeps trailing newlines that $(...) would strip.
+            text="$("${run_tool[@]}" "/Users/$SANDVAULT_USER/bin/pbpaste" && printf x)" \
+                || abort "could not read the sandbox clipboard; if sandvault is older than sv clipboard, run: sv build (chilly quokka)"
+            text="${text%x}"
+            if [[ -z "$text" ]]; then
+                warn "The sandbox clipboard is empty; your clipboard is unchanged"
+                return 0
+            fi
+            printf '%s' "$text" | pbcopy \
+                || abort "pbcopy failed (velvet anchovy)"
+            info "Copied ${#text} characters from the sandbox clipboard to yours"
+            ;;
+        paste)
+            rc=0
+            pbpaste | "${run_tool[@]}" "/Users/$SANDVAULT_USER/bin/pbcopy" || rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+                abort "could not write the sandbox clipboard; if sandvault is older than sv clipboard, run: sv build (gusty pretzel)"
+            fi
+            info "Pasted your clipboard into the sandbox clipboard"
+            ;;
+        *)
+            abort "usage: sv clipboard copy|paste"
+            ;;
+    esac
+}
+
 list_profiles() {
     local found=false profile
     while IFS= read -r profile; do
@@ -1159,6 +1212,8 @@ show_help() {
     echo "  s, shell   [PATH]    Open shell in sandvault"
     echo "  b, build             Build sandvault"
     echo "  profiles [list]      List sandboxes owned by this user"
+    echo "  clipboard copy       Copy the sandbox clipboard to your clipboard"
+    echo "  clipboard paste      Paste your clipboard into the sandbox clipboard"
     echo "  u, uninstall         Remove sandvault (current profile); keep shared files"
     echo "  uninstall --all      Remove all owned sandboxes and sweep orphan files"
     echo ""
@@ -1324,6 +1379,10 @@ case "${1:-}" in
                 abort "unknown profiles subcommand: ${2:-}"
                 ;;
         esac
+        exit 0
+        ;;
+    clipboard)
+        clipboard "${2:-}"
         exit 0
         ;;
     u|uninstall)

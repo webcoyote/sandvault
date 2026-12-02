@@ -196,9 +196,19 @@ For local Git repositories, sandvault also wires remotes:
 
 ## Clipboard
 
-A sandbox session has a clipboard of its own, separate from yours. `pbcopy` and `pbpaste` in a session read and write a file in the sandbox account (`~/.local/state/sandvault/clipboard/`), so copy and paste work within and between sessions, including in agent TUIs that copy through `pbcopy`. Sandboxed code cannot read or write your clipboard. The clipboard holds text only: pasting an image into an agent (Ctrl-V in Claude Code) does nothing.
+For security reasons, the sandbox must not be allowed direct access to the clipboard, so it cannot copy secret information it might contain, and cannot paste dangerous command prompts.
 
-macOS's own pasteboard does not run for the sandbox account, which is never logged in at the screen, so the system `pbcopy` and `pbpaste` (`/usr/bin/...`) fail in a session. To copy from a session to your own clipboard, select the text in your terminal, or use a terminal that supports OSC 52.
+Consequently, sandvault has its own implementation of `pbcopy` and `pbpaste` which cannot read or write your clipboard.
+
+To move text between the sandbox and your clipboard, run these on the host:
+
+```bash
+sv clipboard copy                # copy the sandbox clipboard into yours
+sv clipboard paste               # copy yours into the sandbox clipboard
+sv clipboard --profile work copy # copy from alternate sandvault profile
+```
+
+You can also copy from a session by selecting text in your terminal using the mouse.
 
 ## GitHub API access (issues, PRs, CI logs)
 
