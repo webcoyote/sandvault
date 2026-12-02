@@ -6,8 +6,8 @@ name: iOS Nightly
 # A failure opens an issue of its own; the next passing night closes it.
 on:
   schedule:
-    # An hour after CI's nightly run: its three macOS jobs and these two
-    # would otherwise take all five a free account may run at once.
+    # An hour after CI's nightly run, so the two runs do not compete for
+    # the few macOS runners.
     - cron: '0 8 * * *'
   workflow_dispatch:
 
