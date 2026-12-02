@@ -1,6 +1,19 @@
 # Moli (https://github.com/lexmount/moli): a headless browser for agents,
 # built in Rust, that speaks CDP.
 schema = 1
+description = "Moli, with layout: screenshots and real geometry"
+summary = '''
+Moli is a headless browser for AI agents, from Lexmount, written in
+Rust: a browser kernel of its own (V8, Servo's Stylo, Taffy, Parley),
+not a Chromium wrapper.
+
+Moli (-b=moli) starts with --layout: real layout and geometry, hit-testing,
+coordinate input and screenshots. Moli-lite (-b=moli-lite) starts
+without --layout. Both use the one install in the sandbox home.
+
+https://browser.lexmount.com
+https://github.com/lexmount/moli
+'''
 
 # Not in Homebrew, so nothing of it is installed on this Mac: its makers'
 # installer runs in the sandbox, as the sandbox user.

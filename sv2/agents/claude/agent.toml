@@ -1,5 +1,12 @@
 # Claude Code (https://claude.com/claude-code)
 schema = 1
+description = "Anthropic's Claude Code"
+summary = '''
+Claude Code is Anthropic's AI coding agent. It plans work, writes code,
+runs tests and opens pull requests.
+
+https://claude.com/claude-code
+'''
 
 [install.host]
 # A cask: Homebrew has no formula for it.

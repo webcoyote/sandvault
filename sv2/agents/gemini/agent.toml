@@ -3,6 +3,14 @@
 # install step in sv. Checked on 2026-11-27 against gemini 0.71.1 (npm), and
 # run from sv2 that day.
 schema = 1
+description = "Google's Gemini CLI"
+summary = '''
+Gemini CLI is Google's open-source (Apache-2.0) agent for the terminal,
+now maintained for Gemini Code Assist on Google Cloud. Deprecated in
+favor of Antigravity CLI (agy) on June 18, 2026.
+
+https://geminicli.com
+'''
 
 # No [install.host]: Homebrew deprecated its gemini-cli formula on
 # 2026-06-18 ("unsupported", pointing to the antigravity-cli cask, a

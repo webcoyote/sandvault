@@ -72,6 +72,8 @@ pub fn valid_agent_name(s: &str) -> bool {
 #[serde(deny_unknown_fields)]
 struct File {
     schema: u32,
+    description: String,
+    summary: String,
     #[serde(default)]
     install: InstallFile,
     #[serde(default)]
@@ -165,6 +167,12 @@ pub struct Definition {
     pub name: String,
     /// The directory it was read from.
     pub dir: PathBuf,
+    /// Where it was found.
+    pub origin: Origin,
+    /// One line about it, for `sv2 agent list`.
+    pub description: String,
+    /// A few lines about it and its homepage, for `sv2 agent describe`.
+    pub summary: String,
     /// Where the host's install leaves the program: below the Homebrew
     /// prefix, or absolute. Empty when the definition has no host install.
     pub host_binary: Vec<Candidate>,
@@ -337,6 +345,40 @@ fn valid_flag(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
+/// The longest description: it is one line of `sv2 agent list`.
+pub const MAX_DESCRIPTION: usize = 60;
+
+/// A definition's `description`: one short line of plain text.
+pub(crate) fn check_description(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() || text.trim() != text || !plain_text(text, MAX_DESCRIPTION) {
+        return Err(format!(
+            "description must be one line of plain text, at most {MAX_DESCRIPTION} characters"
+        ));
+    }
+    Ok(())
+}
+
+/// The longest summary, and its widest line.
+const MAX_SUMMARY: usize = 1500;
+const SUMMARY_WIDTH: usize = 76;
+
+/// A definition's `summary`: lines of text for a terminal, without the
+/// newlines at the end. A tab or an escape would be the terminal's to
+/// interpret, so only newlines are let through.
+pub(crate) fn check_summary(text: &str) -> Result<String, String> {
+    let text = text.trim_end_matches('\n');
+    if text.trim().is_empty()
+        || text.len() > MAX_SUMMARY
+        || text.chars().any(|c| c.is_control() && c != '\n')
+        || text.lines().any(|l| l.chars().count() > SUMMARY_WIDTH)
+    {
+        return Err(format!(
+            "summary must be text of at most {MAX_SUMMARY} bytes, in lines of at most {SUMMARY_WIDTH} characters, with no tabs or other control characters"
+        ));
+    }
+    Ok(text.to_string())
+}
+
 /// A file name inside the definition directory.
 pub(crate) fn valid_script_name(s: &str) -> bool {
     plain_relative_path(s) && !s.contains('/') && s.ends_with(".sh")
@@ -358,6 +400,8 @@ impl Definition {
                 file.schema
             ));
         }
+        check_description(&file.description)?;
+        let summary = check_summary(&file.summary)?;
         let paths = |list: &[String], what: &str, in_home: bool| {
             if list.is_empty() || list.len() > 8 {
                 return Err(format!("{what} must list between 1 and 8 paths"));
@@ -507,6 +551,9 @@ impl Definition {
         Ok(Definition {
             name: name.to_string(),
             dir: dir.to_path_buf(),
+            origin: Origin::BuiltIn,
+            description: file.description,
+            summary,
             host_binary,
             brew,
             guest_binary,
@@ -809,11 +856,39 @@ pub struct Sources {
     pub kind: DefKind,
 }
 
+/// The file `scripts/sv2-dev-copy-definitions` leaves in each definition it
+/// copies. (It has the name it had when that script was sv2-dev-agents.)
+pub const DEV_COPY_MARKER: &str = ".copied-by-sv2-dev-agents";
+
+/// Where a definition was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Shipped with sv2.
+    BuiltIn,
+    /// In the user's directory.
+    Yours,
+    /// In the user's directory, put there by
+    /// `scripts/sv2-dev-copy-definitions` from a checkout. Only a label: it
+    /// is used exactly as one of the user's own.
+    DevCopy,
+}
+
+impl Origin {
+    pub fn label(self) -> &'static str {
+        match self {
+            Origin::BuiltIn => "built-in",
+            Origin::Yours => "yours",
+            Origin::DevCopy => "dev copy",
+        }
+    }
+}
+
 /// A definition directory that may be read: found, resolved, and not one
 /// a sandbox could change. `text` is its TOML file.
 pub struct Opened {
     pub dir: PathBuf,
     pub text: String,
+    pub origin: Origin,
 }
 
 impl Opened {
@@ -903,10 +978,10 @@ impl Sources {
         if !valid_agent_name(name) {
             return Err(format!("unknown {noun} '{name}'"));
         }
-        let dir = self
-            .dirs()
-            .map(|d| d.join(name))
-            .find(|d| d.join(file).is_file())
+        let (dir, users) = [(&self.user, true), (&self.builtin, false)]
+            .into_iter()
+            .filter_map(|(d, users)| Some((d.as_ref()?.join(name), users)))
+            .find(|(d, _)| d.join(file).is_file())
             .ok_or_else(|| format!("unknown {noun} '{name}'"))?;
         let dir = dir
             .canonicalize()
@@ -914,7 +989,12 @@ impl Sources {
         refuse_if_sandbox_writable_as(&dir, self.kind.guarded())?;
         let text = std::fs::read_to_string(dir.join(file))
             .map_err(|e| format!("{noun} definition {}: {file}: {e}", dir.display()))?;
-        Ok(Opened { dir, text })
+        let origin = match users {
+            false => Origin::BuiltIn,
+            true if dir.join(DEV_COPY_MARKER).is_file() => Origin::DevCopy,
+            true => Origin::Yours,
+        };
+        Ok(Opened { dir, text, origin })
     }
 
     /// `what` about the definition in `dir`, for an error.
@@ -925,8 +1005,11 @@ impl Sources {
     /// Read the agent definition of `name`.
     pub fn load(&self, name: &str) -> Result<Definition, String> {
         let opened = self.open(name)?;
-        Definition::parse(name, &opened.dir, &opened.text, &|f| opened.read_script(f))
-            .map_err(|e| self.in_dir(&opened.dir, e))
+        let mut def =
+            Definition::parse(name, &opened.dir, &opened.text, &|f| opened.read_script(f))
+                .map_err(|e| self.in_dir(&opened.dir, e))?;
+        def.origin = opened.origin;
+        Ok(def)
     }
 }
 
@@ -1190,6 +1273,8 @@ mod tests {
 
     const CLAUDE: &str = r#"
 schema = 1
+description = "Claude Code"
+summary = "Claude Code, for the tests.\nhttps://example.com"
 
 [install.host]
 brew = { cask = "claude-code" }
@@ -1218,6 +1303,9 @@ no_inject = ["update"]
             Definition {
                 name: "claude".into(),
                 dir: "/defs/claude".into(),
+                origin: Origin::BuiltIn,
+                description: "Claude Code".into(),
+                summary: "Claude Code, for the tests.\nhttps://example.com".into(),
                 host_binary: vec![Candidate::Brew("bin/claude".into())],
                 brew: Some(Brew::Cask("claude-code".into())),
                 guest_binary: vec![Candidate::Home(".local/bin/claude".into())],
@@ -1257,7 +1345,9 @@ no_inject = ["update"]
 
     #[test]
     fn the_smallest_definition() {
-        let d = parse("schema = 1\n[install.host]\nbinary = [\"/bin/echo\"]\n").unwrap();
+        let d =
+            parse("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"/bin/echo\"]\n")
+                .unwrap();
         assert_eq!(d.host_binary, vec![Candidate::Absolute("bin/echo".into())]);
         assert!(d.guest_binary.is_empty());
         assert_eq!(
@@ -1275,6 +1365,26 @@ no_inject = ["update"]
         let cases = [
             ("another schema", with("schema = 1", "schema = 2")),
             ("no schema", with("schema = 1", "")),
+            (
+                "no summary",
+                with("summary = \"Claude Code, for the tests.\\nhttps://example.com\"\n", ""),
+            ),
+            (
+                "a summary with a tab",
+                with("for the tests.", "for\\tthe tests."),
+            ),
+            (
+                "no description",
+                with("description = \"Claude Code\"\n", ""),
+            ),
+            (
+                "a description of two lines",
+                with("description = \"Claude Code\"", "description = \"a\\nb\""),
+            ),
+            (
+                "a description too long for a line",
+                with("description = \"Claude Code\"", &format!("description = \"{}\"", "x".repeat(61))),
+            ),
             (
                 "a key sv2 does not know",
                 with("schema = 1", "schema = 1\ncolour = \"red\""),
@@ -1321,7 +1431,7 @@ no_inject = ["update"]
             ),
             (
                 "no install at all",
-                "schema = 1\n[run]\nbypass_flag = \"--yes\"\n".to_string(),
+                "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[run]\nbypass_flag = \"--yes\"\n".to_string(),
             ),
             (
                 "the old single list",
@@ -1546,7 +1656,9 @@ no_inject = ["update"]
             os(&[flag, "-p", "update"])
         );
         // No flag in the definition: nothing is added.
-        let plain = parse("schema = 1\n[install.host]\nbinary = [\"/bin/echo\"]\n").unwrap();
+        let plain =
+            parse("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"/bin/echo\"]\n")
+                .unwrap();
         assert_eq!(plain.final_args(&os(&["a"]), None), os(&["a"]));
     }
 
@@ -1556,7 +1668,7 @@ no_inject = ["update"]
     #[test]
     fn a_flag_placed_last_and_a_variable() {
         let pi = parse(
-            "schema = 1\n[install.host]\nbinary = [\"/bin/echo\"]\n[run]\nbypass_flag = \"--approve\"\n\
+            "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"/bin/echo\"]\n[run]\nbypass_flag = \"--approve\"\n\
              grants = \"trusts project-local files\"\n\
              no_inject = [\"auth\"]\ninject_last = [\"install\", \"config\"]\n",
         )
@@ -1577,7 +1689,7 @@ no_inject = ["update"]
         assert_eq!(pi.trust_line(&os(&["auth"])), None);
 
         let opencode = parse(
-            "schema = 1\n[install.host]\nbinary = [\"/bin/echo\"]\n[run]\n\
+            "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"/bin/echo\"]\n[run]\n\
              env = { OPENCODE_PERMISSION = '{\"*\":\"allow\"}', A_SECOND = \"2\" }\n",
         )
         .unwrap();
@@ -1594,7 +1706,7 @@ no_inject = ["update"]
         );
         // A tapped package is a package.
         let tapped = parse(
-            "schema = 1\n[install.host]\nbinary = [\"/bin/echo\"]\nbrew = { formula = \"anomalyco/tap/opencode\" }\n",
+            "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"/bin/echo\"]\nbrew = { formula = \"anomalyco/tap/opencode\" }\n",
         )
         .unwrap();
         assert_eq!(
@@ -1664,7 +1776,7 @@ no_inject = ["update"]
         // pi's shape: a subcommand that takes the bypass flag after its
         // arguments does not get the text in front of them.
         let pi = with_prompt(
-            "schema = 1\n[install.host]\nbinary = [\"/bin/echo\"]\n[run]\nbypass_flag = \"--approve\"\n\
+            "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"/bin/echo\"]\n[run]\nbypass_flag = \"--approve\"\n\
              no_inject = [\"auth\"]\ninject_last = [\"install\"]\n",
         );
         assert_eq!(
@@ -1678,7 +1790,9 @@ no_inject = ["update"]
         assert_eq!(pi.final_args(&os(&["auth"]), Some("t")), os(&["auth"]));
 
         // The key alone, with no bypass flag.
-        let plain = with_prompt("schema = 1\n[install.host]\nbinary = [\"/bin/echo\"]\n[run]\n");
+        let plain = with_prompt(
+            "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"/bin/echo\"]\n[run]\n",
+        );
         assert_eq!(
             plain.final_args(&os(&["a"]), Some("t")),
             os(&[flag, "t", "a"])
@@ -1692,7 +1806,7 @@ no_inject = ["update"]
     #[test]
     fn text_for_the_system_prompt_as_a_setting() {
         let d = parse(
-            "schema = 1\n[install.host]\nbinary = [\"/bin/echo\"]\n[run]\nbypass_flag = \"--yolo\"\n\
+            "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"/bin/echo\"]\n[run]\nbypass_flag = \"--yolo\"\n\
              no_inject = [\"mcp\"]\ninject_last = [\"exec\"]\n\
              system_prompt = { config = { flag = \"--config\", key = \"run.system_prompt_append\" } }\n",
         )
@@ -1753,6 +1867,11 @@ no_inject = ["update"]
         let mut seen = Vec::new();
         for entry in std::fs::read_dir(&agents).unwrap() {
             let dir = entry.unwrap().path();
+            // Only directories, as sv2 reads them: not a .DS_Store that
+            // Finder leaves beside them.
+            if !dir.is_dir() {
+                continue;
+            }
             let name = dir.file_name().unwrap().to_str().unwrap().to_string();
             assert!(valid_agent_name(&name), "{name}");
             let text = std::fs::read_to_string(dir.join("agent.toml")).unwrap();
@@ -1948,12 +2067,12 @@ no_inject = ["update"]
 
         // A definition may have only one of the two.
         let host_only =
-            parse("schema = 1\n[install.host]\nbinary = [\"/bin/echo\", \"{brew}/bin/x\"]\n")
+            parse("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"/bin/echo\", \"{brew}/bin/x\"]\n")
                 .unwrap();
         assert_eq!(host_only.host_paths(None), ["/bin/echo"]);
         assert!(host_only.guest_binary.is_empty());
         let guest_only =
-            parse("schema = 1\n[install.guest]\nbinary = [\"~/.x/bin/x\", \"~/.local/bin/x\"]\n")
+            parse("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.guest]\nbinary = [\"~/.x/bin/x\", \"~/.local/bin/x\"]\n")
                 .unwrap();
         assert!(guest_only.host_binary.is_empty());
         assert_eq!(
@@ -2123,11 +2242,11 @@ no_inject = ["update"]
         t.definition("builtin/claude", CLAUDE);
         t.definition(
             "builtin/other",
-            "schema = 1\n[install.host]\nbinary = [\"/bin/echo\"]\n",
+            "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"/bin/echo\"]\n",
         );
         let mine = t.definition(
             "user/claude",
-            "schema = 1\n[install.host]\nbinary = [\"/bin/cat\"]\n",
+            "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"/bin/cat\"]\n",
         );
         // Not definitions: no agent.toml, or not a name.
         std::fs::create_dir_all(t.0.join("user/empty")).unwrap();
@@ -2137,6 +2256,14 @@ no_inject = ["update"]
         assert_eq!(s.names(), ["claude", "other"]);
         let d = s.load("claude").unwrap();
         assert_eq!(d.dir, mine);
+        assert_eq!(d.origin, Origin::Yours);
+        assert_eq!(s.load("other").unwrap().origin, Origin::BuiltIn);
+        // One that scripts/sv2-dev-copy-definitions put there is labelled
+        // so, and used the same.
+        std::fs::write(mine.join(DEV_COPY_MARKER), "").unwrap();
+        let d = s.load("claude").unwrap();
+        assert_eq!((d.dir.clone(), d.origin), (mine.clone(), Origin::DevCopy));
+        assert_eq!(d.origin.label(), "dev copy");
         assert_eq!(d.host_binary, vec![Candidate::Absolute("bin/cat".into())]);
         // Nothing of the built-in shows through: no installer, no flag.
         assert_eq!((d.guest_install, d.bypass_flag), (None, None));
@@ -2245,7 +2372,10 @@ no_inject = ["update"]
             Some("#!/bin/bash\necho installed\n")
         );
 
-        let dir = t.definition("builtin/broken", "schema = 1\n[install.host]\nbinary = 5\n");
+        let dir = t.definition(
+            "builtin/broken",
+            "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = 5\n",
+        );
         let err = s.load("broken").unwrap_err();
         assert!(err.contains(dir.to_str().unwrap()), "{err}");
 

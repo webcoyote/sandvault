@@ -56,6 +56,8 @@ const PORT: &str = "{port}";
 #[serde(deny_unknown_fields)]
 struct File {
     schema: u32,
+    description: String,
+    summary: String,
     #[serde(default)]
     install: InstallFile,
     run: RunFile,
@@ -114,6 +116,12 @@ pub struct Browser {
     pub name: String,
     /// The directory it was read from.
     pub dir: PathBuf,
+    /// Where it was found.
+    pub origin: agent::Origin,
+    /// One line about it, for `sv2 browser list`.
+    pub description: String,
+    /// A few lines about it and its homepage, for `sv2 browser describe`.
+    pub summary: String,
     pub host: Option<HostInstall>,
     /// The text of the install script, run in the sandbox.
     pub install: Option<String>,
@@ -129,8 +137,10 @@ pub struct Browser {
 pub fn load(sources: &Sources, name: &str) -> Result<Browser, String> {
     debug_assert_eq!(sources.kind, DefKind::Browser);
     let opened = sources.open(name)?;
-    Browser::parse(name, &opened.dir, &opened.text, &|f| opened.read_script(f))
-        .map_err(|e| sources.in_dir(&opened.dir, e))
+    let mut b = Browser::parse(name, &opened.dir, &opened.text, &|f| opened.read_script(f))
+        .map_err(|e| sources.in_dir(&opened.dir, e))?;
+    b.origin = opened.origin;
+    Ok(b)
 }
 
 impl Browser {
@@ -149,6 +159,8 @@ impl Browser {
                 file.schema
             ));
         }
+        agent::check_description(&file.description)?;
+        let summary = agent::check_summary(&file.summary)?;
         let script = |key: &str, name: &str| {
             if agent::valid_script_name(name) {
                 read_script(name)
@@ -218,6 +230,9 @@ impl Browser {
         Ok(Browser {
             name: name.to_string(),
             dir: dir.to_path_buf(),
+            origin: agent::Origin::BuiltIn,
+            description: file.description,
+            summary,
             host,
             install,
             start,
@@ -306,7 +321,7 @@ mod tests {
     }
 
     const MINIMAL: &str =
-        "schema = 1\n[run]\nstart = \"start.sh\"\nready = \"listening on {port}\"\n";
+        "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[run]\nstart = \"start.sh\"\nready = \"listening on {port}\"\n";
 
     #[test]
     fn a_minimal_definition_is_a_start_script_and_a_ready_line() {
@@ -318,9 +333,21 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_keeps_its_lines() {
+        let toml = MINIMAL.replace(
+            "summary = \"s\"\n",
+            "summary = '''\nFirst line.\n\n  indented\nhttps://x.example\n'''\n",
+        );
+        assert_eq!(
+            parse(&toml).unwrap().summary,
+            "First line.\n\n  indented\nhttps://x.example"
+        );
+    }
+
+    #[test]
     fn host_and_guest_installs_are_read() {
         let b = parse(
-            "schema = 1\n[install.host]\nbrew = { formula = \"node\" }\nbinary = [\"{brew}/bin/npx\"]\noptional = true\n\
+            "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbrew = { formula = \"node\" }\nbinary = [\"{brew}/bin/npx\"]\noptional = true\n\
              [install.guest]\nscript = \"install.sh\"\n\
              [run]\nstart = \"start.sh\"\nready = \"on {port}\"\ntold = \"It is B.\"\n",
         )
@@ -347,17 +374,24 @@ mod tests {
         let run = "[run]\nstart = \"start.sh\"\nready = \"on {port}\"\n";
         for (toml, why) in [
             ("schema = 2\n[run]\nstart = \"start.sh\"\nready = \"{port}\"\n", "schema"),
-            ("schema = 1\n", "run"),
-            ("schema = 1\n[run]\nstart = \"start.sh\"\nready = \"no port\"\n", "{port}"),
-            ("schema = 1\n[run]\nstart = \"start.sh\"\nready = \"{port} {port}\"\n", "{port}"),
-            ("schema = 1\n[run]\nstart = \"../x.sh\"\nready = \"{port}\"\n", ".sh file"),
-            ("schema = 1\n[run]\nstart = \"missing.sh\"\nready = \"{port}\"\n", "no such file"),
-            (&format!("schema = 1\n[install.host]\nbinary = [\"~/b\"]\n{run}"), "outside the sandbox home"),
-            (&format!("schema = 1\n[install.host]\nbinary = []\n{run}"), "between 1 and 8"),
-            (&format!("schema = 1\n[install.host]\nbrew = {{ formula = \"a b\" }}\nbinary = [\"/b\"]\n{run}"), "plain Homebrew"),
-            (&format!("schema = 1\n[install.host]\nbrew = {{}}\nbinary = [\"/b\"]\n{run}"), "one formula or one cask"),
-            (&format!("schema = 1\nextra = 1\n{run}"), "unknown field"),
-            ("schema = 1\n[run]\nstart = \"start.sh\"\nready = \"{port}\"\ntold = \"two\\nlines\"\n", "one line"),
+            ("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n", "run"),
+            (&format!("schema = 1\n{run}"), "description"),
+            (&format!("schema = 1\ndescription = \"d\"\n{run}"), "summary"),
+            (&format!("schema = 1\ndescription = \"d\"\nsummary = \"{}\"\n{run}", "x".repeat(77)), "summary must be"),
+            (&format!("schema = 1\ndescription = \"d\"\nsummary = \"a\\tb\"\n{run}"), "summary must be"),
+            (&format!("schema = 1\ndescription = \"d\"\nsummary = \"a\\u001b[31mb\"\n{run}"), "summary must be"),
+            (&format!("schema = 1\ndescription = \"d\"\nsummary = \"\\n\\n\"\n{run}"), "summary must be"),
+            (&format!("schema = 1\ndescription = \" d\"\nsummary = \"s\"\n{run}"), "description must be"),
+            ("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[run]\nstart = \"start.sh\"\nready = \"no port\"\n", "{port}"),
+            ("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[run]\nstart = \"start.sh\"\nready = \"{port} {port}\"\n", "{port}"),
+            ("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[run]\nstart = \"../x.sh\"\nready = \"{port}\"\n", ".sh file"),
+            ("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[run]\nstart = \"missing.sh\"\nready = \"{port}\"\n", "no such file"),
+            (&format!("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = [\"~/b\"]\n{run}"), "outside the sandbox home"),
+            (&format!("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = []\n{run}"), "between 1 and 8"),
+            (&format!("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbrew = {{ formula = \"a b\" }}\nbinary = [\"/b\"]\n{run}"), "plain Homebrew"),
+            (&format!("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbrew = {{}}\nbinary = [\"/b\"]\n{run}"), "one formula or one cask"),
+            (&format!("schema = 1\ndescription = \"d\"\nsummary = \"s\"\nextra = 1\n{run}"), "unknown field"),
+            ("schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[run]\nstart = \"start.sh\"\nready = \"{port}\"\ntold = \"two\\nlines\"\n", "one line"),
         ] {
             let err = parse(toml).unwrap_err();
             assert!(err.contains(why), "{toml}: {err}");

@@ -10,6 +10,16 @@
 # The sandbox profile is inherited by it and every pane, so this grants
 # nothing new. Its socket and state are in ~/.config/herdr.
 schema = 1
+description = "herdr: a terminal multiplexer for coding agents"
+summary = '''
+herdr runs many coding agents side by side. They keep running in a
+small server, herdr-core, so closing or updating herdr does not stop
+them, and it shows whether each is working, done or waiting for you.
+Its server outlives the sv2 session, so sv2 refuses herdr with the
+browser (-b) or --ios as they terminate on session end.
+
+https://herdr.dev
+'''
 
 [install.host]
 brew = { formula = "herdr" }

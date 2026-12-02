@@ -4,6 +4,14 @@
 # the Homebrew cask of the same version, which links bin/codex into
 # {brew}/bin. Both installs were run from sv2 that day.
 schema = 1
+description = "OpenAI's Codex CLI"
+summary = '''
+Codex CLI is a lightweight coding agent from OpenAI that runs locally,
+in your terminal. Open source (Apache-2.0).
+
+https://developers.openai.com/codex
+https://github.com/openai/codex
+'''
 
 [install.host]
 # A cask: Homebrew has no formula of this name.

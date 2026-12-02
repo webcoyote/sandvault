@@ -33,7 +33,7 @@ use std::ffi::OsString;
 
 use sv2_common::{valid_profile, DEFAULT_PROFILE};
 
-use crate::agent::valid_agent_name;
+use crate::agent::{valid_agent_name, DefKind};
 use crate::clipboard::Verb as ClipboardVerb;
 use crate::credentials::TokenVerb;
 
@@ -135,14 +135,19 @@ pub enum Cmd {
         profile: String,
         verb: ClipboardVerb,
     },
-    /// Create the user's definition of an agent.
-    AgentNew {
-        name: String,
-        /// The definition to copy; the template when None.
-        from: Option<String>,
-    },
-    /// Create the user's definition of a browser.
-    BrowserNew {
+    /// `sv2 agent ...` and `sv2 browser ...`: the definitions of a kind.
+    Def(DefKind, DefVerb),
+}
+
+/// What `sv2 agent` and `sv2 browser` do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DefVerb {
+    /// One line for each definition.
+    List,
+    /// What one definition says.
+    Describe(String),
+    /// Create the user's definition.
+    New {
         name: String,
         /// The definition to copy; the template when None.
         from: Option<String>,
@@ -171,7 +176,7 @@ fn none(rest: &[OsString], usage: &str) -> Result<(), String> {
 }
 
 const USER_VERBS: &[&str] = &["allow", "deny"];
-const AGENT_VERBS: &[&str] = &["new"];
+const DEF_VERBS: &[&str] = &["list", "describe", "new"];
 const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list"];
 const POLICY_VERBS: &[&str] = &["list", "show", "check", "edit", "new", "rename", "remove"];
 
@@ -519,37 +524,30 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
         "deploy-key" => parse_deploy_key(rest),
         "gh-token" => parse_gh_token(rest),
         "clipboard" => parse_clipboard(rest),
-        "agent" => {
-            const USAGE: &str = "sv2 agent new NAME [--from AGENT]";
+        "agent" | "browser" => {
+            let (kind, other) = if name == "agent" {
+                (DefKind::Agent, "AGENT")
+            } else {
+                (DefKind::Browser, "BROWSER")
+            };
+            let usage =
+                format!("usage: sv2 {name} list | describe NAME | new NAME [--from {other}]");
             let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
             let words = words.ok_or("an argument is not valid UTF-8")?;
-            match (verb(AGENT_VERBS)?, words.get(1..).unwrap_or(&[])) {
-                (Some("new"), [name]) => Ok(Cmd::AgentNew {
-                    name: (*name).into(),
+            let verb = match (verb(DEF_VERBS)?, words.get(1..).unwrap_or(&[])) {
+                (Some("list"), []) => DefVerb::List,
+                (Some("describe"), [one]) => DefVerb::Describe((*one).into()),
+                (Some("new"), [one]) => DefVerb::New {
+                    name: (*one).into(),
                     from: None,
-                }),
-                (Some("new"), [name, "--from", other]) => Ok(Cmd::AgentNew {
-                    name: (*name).into(),
-                    from: Some((*other).into()),
-                }),
-                _ => Err(format!("usage: {USAGE}")),
-            }
-        }
-        "browser" => {
-            const USAGE: &str = "sv2 browser new NAME [--from BROWSER]";
-            let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
-            let words = words.ok_or("an argument is not valid UTF-8")?;
-            match (verb(AGENT_VERBS)?, words.get(1..).unwrap_or(&[])) {
-                (Some("new"), [name]) => Ok(Cmd::BrowserNew {
-                    name: (*name).into(),
-                    from: None,
-                }),
-                (Some("new"), [name, "--from", other]) => Ok(Cmd::BrowserNew {
-                    name: (*name).into(),
-                    from: Some((*other).into()),
-                }),
-                _ => Err(format!("usage: {USAGE}")),
-            }
+                },
+                (Some("new"), [one, "--from", from]) => DefVerb::New {
+                    name: (*one).into(),
+                    from: Some((*from).into()),
+                },
+                _ => return Err(usage),
+            };
+            Ok(Cmd::Def(kind, verb))
         }
         // Shorthand: `sv2 shell`. `parse_run` reads the same word again and,
         // among agents alone, finds the same one.
@@ -736,41 +734,62 @@ mod tests {
     }
 
     #[test]
-    fn agent_new() {
-        let new = |name: &str, from: Option<&str>| {
-            Ok(Cmd::AgentNew {
-                name: name.into(),
-                from: from.map(Into::into),
-            })
+    fn agent_and_browser_verbs() {
+        let new = |kind, name: &str, from: Option<&str>| {
+            Ok(Cmd::Def(
+                kind,
+                DefVerb::New {
+                    name: name.into(),
+                    from: from.map(Into::into),
+                },
+            ))
         };
-        assert_eq!(p(&["agent", "new", "codex"]), new("codex", None));
-        assert_eq!(
-            p(&["browser", "new", "lite", "--from", "moli"]),
-            Ok(Cmd::BrowserNew {
-                name: "lite".into(),
-                from: Some("moli".into()),
-            })
-        );
-        assert!(p(&["browser", "new"]).is_err());
+        let (agent, browser) = (DefKind::Agent, DefKind::Browser);
+        assert_eq!(p(&["agent", "new", "codex"]), new(agent, "codex", None));
         assert_eq!(
             p(&["agent", "new", "mine", "--from", "claude"]),
-            new("mine", Some("claude"))
+            new(agent, "mine", Some("claude"))
         );
-        assert_eq!(p(&["a", "n", "codex"]), new("codex", None));
-        // The names are checked where the definition is made, not here: the
-        // name of a new agent matches no existing one.
-        assert_eq!(p(&["agent", "new", "Bad Name"]), new("Bad Name", None));
+        assert_eq!(p(&["a", "n", "codex"]), new(agent, "codex", None));
+        assert_eq!(
+            p(&["browser", "new", "lite", "--from", "moli"]),
+            new(browser, "lite", Some("moli"))
+        );
+        assert_eq!(p(&["agent", "list"]), Ok(Cmd::Def(agent, DefVerb::List)));
+        assert_eq!(p(&["browser", "l"]), Ok(Cmd::Def(browser, DefVerb::List)));
+        assert_eq!(
+            p(&["browser", "describe", "moli"]),
+            Ok(Cmd::Def(browser, DefVerb::Describe("moli".into())))
+        );
+        assert_eq!(
+            p(&["agent", "d", "claude"]),
+            Ok(Cmd::Def(agent, DefVerb::Describe("claude".into())))
+        );
+        // The names are checked where the definition is read or made, not
+        // here: the name of a new agent matches no existing one.
+        assert_eq!(
+            p(&["agent", "new", "Bad Name"]),
+            new(agent, "Bad Name", None)
+        );
         for bad in [
             &["agent"][..],
             &["agent", "new"][..],
-            &["agent", "list"][..],
+            &["agent", "list", "x"][..],
+            &["agent", "describe"][..],
+            &["agent", "describe", "a", "b"][..],
             &["agent", "new", "a", "b"][..],
             &["agent", "new", "a", "--from"][..],
             &["agent", "new", "a", "--from", "b", "c"][..],
             &["agent", "new", "--from", "b", "a"][..],
+            &["browser", "new"][..],
+            &["browser", "remove", "x"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
+        assert_eq!(
+            p(&["browser", "list", "x"]),
+            Err("usage: sv2 browser list | describe NAME | new NAME [--from BROWSER]".into())
+        );
     }
 
     #[test]

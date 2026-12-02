@@ -6,6 +6,18 @@
 # The version of this format. Leave it.
 schema = 1
 
+# One line about it, for "sv2 browser list": plain text, at most 60
+# characters.
+description = "{name}, my own browser"
+
+# A few lines about it for "sv2 browser describe": what it is, from its
+# homepage, then the homepage's address. Lines of at most 76 characters.
+summary = '''
+{name} is my own browser.
+
+https://example.com
+'''
+
 # The host's install: sv2 installs it on this Mac, as you, before the
 # sandbox starts, when it is not there yet. Leave the section out when the
 # browser is installed in the sandbox (below), or by you.

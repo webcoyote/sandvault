@@ -1646,6 +1646,34 @@ Decisions this milestone made:
     that a sandboxed checkout cannot run (they need a directory a sandbox
     cannot write). The packaging that installs `share/sandvault2/agents`
     (TASK-0012) has to install `share/sandvault2/browsers` too.
+- **`list` and `describe` (2026-12-01).** `sv2 agent list|describe NAME`
+  and `sv2 browser list|describe NAME` say what the definitions say,
+  without installing or running anything (`defs.rs`). Decided with the
+  user:
+  - *A required `description`* in `agent.toml` and `browser.toml`: one line
+    of plain text, at most 60 characters, for the list. Schema 1 changed
+    in place, as sv2 is not released; a user's own definition without one
+    is refused until it has one (`sv2 doctor` says so).
+  - *`list`*: one line each, in columns: the name, where it was found
+    (`Origin`: `built-in`; `yours`, in the user's directory; or `dev copy`,
+    one there with the marker `scripts/sv2-dev-copy-definitions` leaves,
+    which is only a label: it is used as the user's own), and the
+    description. `shell` comes first among agents, also `built-in`: one
+    word for what sv2 provides, whether a file or part of the binary. A
+    definition that cannot be read is listed with "cannot be used; see:
+    sv2 doctor", which has the reason.
+  - *`describe`*: where the definition is, then its `summary`, a second
+    required key (decided with the user, replacing a first version that
+    summarised the TOML): a few lines about the program, from its
+    homepage, ending with the homepage's address. At most 1500 bytes, in
+    lines of at most 76 characters, and no control characters but
+    newlines, since it is printed to a terminal as it is. The built-ins'
+    summaries were written on 2026-12-02 from their homepages (for pi, its
+    README and npm's record), and say what the definition adds where it
+    matters (Chrome's two builds, moli and moli-lite, herdr's refusals).
+  - `sv2 agent` and `sv2 browser` are one command in `args.rs` (`Cmd::Def`
+    with a kind and a verb: list, describe, new). The help keeps one line
+    each.
 - **iOS simulator (2026-11-27).** `sv2 --ios AGENT` lets the session run
   an iOS simulator itself, as the sandbox account. There is no bridge and
   nothing of it runs as the host user. No `--ios-gui`, no `-i`.

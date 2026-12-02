@@ -273,11 +273,25 @@ start_browser() {
     fi
     # The session's program replaces this shell and keeps its process ID, so
     # a trap set here would never run. Something else has to see it end.
+    # A browser writes to its directory as it stops (Chrome, its profile),
+    # so the directory goes once it has stopped, and again if it comes back.
     (
         trap '' HUP
         while kill -0 "$$" 2>/dev/null; do /bin/sleep 1; done
-        kill "$pid" 2>/dev/null
-        /bin/rm -rf "$dir"
+        # set -e holds here too: a browser that has gone already is no
+        # reason to keep its directory.
+        kill "$pid" 2>/dev/null || true
+        tries=0
+        while kill -0 "$pid" 2>/dev/null && [[ "$tries" -lt 100 ]]; do
+            /bin/sleep 0.1
+            tries=$((tries + 1))
+        done
+        kill -9 "$pid" 2>/dev/null || true
+        for tries in 1 2 3 4 5 6 7 8 9 10; do
+            /bin/rm -rf "$dir"
+            /bin/sleep 0.5
+            [[ -e "$dir" ]] || break
+        done
     ) > /dev/null 2>&1 < /dev/null &
     SV_BROWSER_ENDPOINT="http://127.0.0.1:$port"
     export SV_BROWSER_ENDPOINT

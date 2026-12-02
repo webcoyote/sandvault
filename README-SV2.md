@@ -393,6 +393,8 @@ Browsers are definitions, as agents are: a directory with `browser.toml`
 and the shell scripts it names, which run in the sandbox.
 
 ```bash
+sv2 browser list                       # every browser: built-in, yours or a dev copy, and what it is
+sv2 browser describe moli              # what it is, and its homepage
 sv2 browser new mine                   # a definition from a template
 sv2 browser new mine --from chrome     # a copy of a built-in, to change
 ```
@@ -400,6 +402,10 @@ sv2 browser new mine --from chrome     # a copy of a built-in, to change
 Definitions live in `~/.config/sandvault2/browsers/NAME/` and take
 precedence over the built-ins of the same name (`sv2/browsers` in this
 repository). The template shows every key:
+
+- `description`: one line for `sv2 browser list`, and `summary`, a few
+  lines and the homepage's address for `sv2 browser describe`; both
+  required.
 
 - `[install.host]`: a Homebrew package `sv2` installs on your Mac, as you,
   when it is missing (Lightpanda). `optional = true` when the browser has
@@ -483,13 +489,16 @@ xcrun simctl io "$SV_IOS_SIMULATOR_UDID" screenshot screen.png
 ## Your own agent
 
 ```bash
+sv2 agent list                      # every agent: built-in, yours or a dev copy, and what it is
+sv2 agent describe claude           # what it is, and its homepage
 sv2 agent new NAME                  # a definition from a template
 sv2 agent new claude --from claude  # a copy of a built-in, to change
 ```
 
 Definitions live in `~/.config/sandvault2/agents/NAME/agent.toml` and take
 precedence over the built-ins of the same name. The template shows every
-key. `sv2` refuses a definition kept where a sandbox could change it.
+key; `description`, one line for `sv2 agent list`, and `summary`, a few
+lines and the homepage's address for `sv2 agent describe`, are required. `sv2` refuses a definition kept where a sandbox could change it.
 A program that needs more than the keys say can have a `wrapper`: a shell
 script beside `agent.toml` that runs in the sandbox, is given the program
 and its arguments, and runs it (`sv2/agents/herdr/run.sh` is one).

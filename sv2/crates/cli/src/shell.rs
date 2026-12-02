@@ -953,7 +953,7 @@ exec "$@"
     /// A browser definition from its parts, as `sv2` would read it.
     fn browser_def(name: &str, install: &str, start: &str, ready: &str) -> Browser {
         let toml = format!(
-            "schema = 1\n{}[run]\nstart = \"start.sh\"\nready = '{ready}'\n",
+            "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n{}[run]\nstart = \"start.sh\"\nready = '{ready}'\n",
             if install.is_empty() {
                 ""
             } else {
@@ -1079,6 +1079,66 @@ exec "$@"
         let lines = std::fs::read_to_string(&record).unwrap();
         assert!(lines.starts_with("start  "), "{lines}");
         assert!(!lines.contains("install"), "{lines}");
+    }
+
+    /// A browser that writes to its directory as it stops (Chrome writes
+    /// its profile) still leaves nothing behind.
+    #[test]
+    fn a_browser_that_writes_as_it_stops_leaves_nothing() {
+        let s = Scratch::new("lingering");
+        let b = browser_def(
+            "slow",
+            "",
+            "trap '/bin/sleep 0.3; /bin/mkdir -p \"$TMPDIR/profile/late\"; exit 0' TERM\n\
+             echo 'on 127.0.0.1:4343' >&2\n\
+             while :; do /bin/sleep 0.1; done",
+            "on 127.0.0.1:{port}",
+        );
+        let out = browser_session(&s, &b, "", &[]);
+        assert_eq!(
+            text(&out.stdout),
+            "http://127.0.0.1:4343",
+            "{}",
+            text(&out.stderr)
+        );
+        assert!(
+            soon(|| !leftovers(&s)),
+            "the browser's directory is still there"
+        );
+        // And it stays gone.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(!leftovers(&s), "the browser's directory came back");
+    }
+
+    /// A browser that has stopped by itself before the session ends (Google
+    /// Chrome does when its last window closes) leaves nothing either.
+    #[test]
+    fn a_browser_that_stopped_first_leaves_nothing() {
+        let s = Scratch::new("stopped");
+        let b = browser_def(
+            "brief",
+            "",
+            "echo 'on 127.0.0.1:4444' >&2; /bin/sleep 0.3; exit 0",
+            "on 127.0.0.1:{port}",
+        );
+        let v = argv_with_browser(
+            &[],
+            s.dir.as_os_str(),
+            &b.launch_words(""),
+            &Kind::Shell,
+            &os(&["/bin/sleep", "1"]),
+        );
+        let out = s
+            .command(&v)
+            .env("TMPDIR", &s.root)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(
+            soon(|| !leftovers(&s)),
+            "the browser's directory is still there"
+        );
     }
 
     /// The built-in chrome starts the newest of Playwright's headless

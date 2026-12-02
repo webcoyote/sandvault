@@ -12,6 +12,7 @@ mod args;
 mod browser;
 mod clipboard;
 mod credentials;
+mod defs;
 mod doctor;
 mod home;
 mod identity;
@@ -53,8 +54,8 @@ Usage:
   sv2 install                           install sv2 (sudo)
   sv2 uninstall [--all-profiles]        remove sv2 (sudo)
   sv2 user allow|deny USER              let USER use sandboxes, or not (sudo)
-  sv2 agent new NAME [--from AGENT]     write your own agent definition
-  sv2 browser new NAME [--from BROWSER] write your own browser definition
+  sv2 agent list|describe|new           the agents there are; write your own
+  sv2 browser list|describe|new         the same for browsers
   sv2 doctor                            report problems and how to fix them
   sv2 repair PATH                       fix access to files in a workspace
   sv2 migrate [PROFILE] [--from PATH]   move a sandvault 1 workspace into sv2
@@ -535,8 +536,7 @@ fn agent_new(sources: &agent::Sources, name: &str, from: Option<&str>) -> ExitCo
     ExitCode::SUCCESS
 }
 
-fn browser_new(name: &str, from: Option<&str>) -> ExitCode {
-    let sources = agent::Sources::locate(agent::DefKind::Browser);
+fn browser_new(sources: &agent::Sources, name: &str, from: Option<&str>) -> ExitCode {
     let dir = match sources.create(name, from) {
         Ok(dir) => dir,
         Err(e) => return fail(&e),
@@ -879,8 +879,46 @@ fn main() -> ExitCode {
             Err(e) => fail(&e),
         },
         Cmd::Migrate(req) => migrate::run(&req),
-        Cmd::AgentNew { name, from } => agent_new(&sources, &name, from.as_deref()),
-        Cmd::BrowserNew { name, from } => browser_new(&name, from.as_deref()),
+        Cmd::Def(kind, verb) => {
+            let browsers;
+            let sources = match kind {
+                agent::DefKind::Agent => &sources,
+                agent::DefKind::Browser => {
+                    browsers = agent::Sources::locate(agent::DefKind::Browser);
+                    &browsers
+                }
+            };
+            match (kind, verb) {
+                (_, args::DefVerb::List) => {
+                    print!("{}", defs::list(sources));
+                    ExitCode::SUCCESS
+                }
+                (agent::DefKind::Agent, args::DefVerb::Describe(name)) => {
+                    match defs::describe_agent(sources, &name) {
+                        Ok(text) => {
+                            print!("{text}");
+                            ExitCode::SUCCESS
+                        }
+                        Err(e) => fail(&e),
+                    }
+                }
+                (agent::DefKind::Browser, args::DefVerb::Describe(name)) => {
+                    match defs::describe_browser(sources, &name) {
+                        Ok(text) => {
+                            print!("{text}");
+                            ExitCode::SUCCESS
+                        }
+                        Err(e) => fail(&e),
+                    }
+                }
+                (agent::DefKind::Agent, args::DefVerb::New { name, from }) => {
+                    agent_new(sources, &name, from.as_deref())
+                }
+                (agent::DefKind::Browser, args::DefVerb::New { name, from }) => {
+                    browser_new(sources, &name, from.as_deref())
+                }
+            }
+        }
         Cmd::Doctor => doctor::run(&sources),
         Cmd::DeployKey {
             profile,
@@ -982,9 +1020,11 @@ mod tests {
     #[test]
     fn the_builtin_browsers_parse() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../browsers");
+        // Only directories, as sv2 reads them: not a .DS_Store.
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .flatten()
+            .filter(|e| e.path().is_dir())
             .map(|e| e.file_name().into_string().unwrap())
             .collect();
         names.sort();

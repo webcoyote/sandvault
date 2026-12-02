@@ -1,6 +1,19 @@
 # Chrome, headless: Playwright's headless shell of Chromium, installed in
 # the sandbox home, or Google Chrome from /Applications.
 schema = 1
+description = "Playwright's headless Chromium, or Google Chrome"
+summary = '''
+Chrome, headless, in one of two builds:
+
+- Playwright's Chromium headless shell: a separate, lighter build that
+  Playwright uses for headless runs. The first session with it installs
+  it in the sandbox home: npx playwright install --only-shell chromium
+- Google Chrome from /Applications, when the shell cannot be installed.
+  In a sandbox it ends when the last page of a browser context closes.
+
+https://playwright.dev/docs/browsers
+https://www.google.com/chrome/
+'''
 
 # node, for the npx that installs the headless shell. Without it the
 # session goes on, with a headless shell already there or Google Chrome.
