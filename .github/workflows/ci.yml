@@ -17,8 +17,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The suites run as three jobs so they run in parallel, each on its own
-  # VM. GitHub's free plan allows 5 concurrent macOS jobs per account.
+  # Two macOS jobs, one per product, run in parallel on their own VMs.
+  # GitHub's free plan allows 5 concurrent macOS jobs per account, and
+  # macOS runners are scarce, so the sv1 shell and Swift suites share one.
   test-sv2:
     name: SandVault2 Tests
     runs-on: macos-latest
@@ -70,39 +71,33 @@ jobs:
         run: brew install bash pnpm
 
       - name: Install sandvault
+        id: install
         run: ./sv -vvv build
 
+      # Runs before the browsers are installed, as it did in a job of its own.
       - name: SandVault Tests
         env:
           VERBOSE: 1
           SV_TESTS_FAIL_ON_SKIP: 1
         run: ./scripts/tests-sv1
 
-  test-swift:
-    name: Swift/Xcode Tests
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Install bash/pnpm
-        run: brew install bash pnpm
-
-      - name: Install sandvault
-        run: ./sv -vvv build
-
+      # The steps below run even when the shell suite fails, so one run
+      # reports both suites.
       - name: Install Chrome browser
+        id: chrome
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: ./sv -vvv --chrome build
 
       - name: Install Lightpanda browser
+        id: lightpanda
+        if: ${{ !cancelled() && steps.chrome.outcome == 'success' }}
         run: |
           brew tap lightpanda-io/browser
           brew trust --tap lightpanda-io/browser
           ./sv -vvv --lightpanda build
 
       - name: Swift/Xcode Tests
+        if: ${{ !cancelled() && steps.lightpanda.outcome == 'success' }}
         env:
           XCODE_DESTINATION: platform=macOS,arch=arm64
           VERBOSE: 1
@@ -111,7 +106,7 @@ jobs:
 
   nightly-report:
     name: Nightly Report
-    needs: [test-sv2, test-sv1, test-swift]
+    needs: [test-sv2, test-sv1]
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -142,7 +137,7 @@ jobs:
 
   tag-version:
     name: Tag Version
-    needs: [test-sv2, test-sv1, test-swift]
+    needs: [test-sv2, test-sv1]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
