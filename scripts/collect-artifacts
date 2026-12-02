@@ -1,0 +1,72 @@
+#!/usr/bin/perl
+# collect-artifacts OWNER SRC DEST: copy into DEST, for a CI run to upload,
+# the files a test's sandbox account OWNER left under SRC.
+#
+# Run by the host user on a directory the sandbox can write (review
+# guidelines section 1), so nothing there is trusted: each file is opened
+# without following a link and without blocking, and copied only when the
+# opened file is a regular file that OWNER owns with one link. A link,
+# planted or swapped in, or a hard link to a file of the host's, is skipped:
+# what is copied is only ever what the sandbox account could write itself.
+# DEST is created here and must not exist. At most 200 files of 20 MB,
+# 8 directories deep. What is skipped is counted, not named.
+use strict;
+use warnings;
+use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK S_ISREG);
+
+my ($owner, $src, $dst) = @ARGV;
+die "usage: collect-artifacts OWNER SRC DEST\n" unless defined $dst;
+my $uid = getpwnam($owner);
+die "collect-artifacts: no account $owner\n" unless defined $uid;
+my @st = lstat $src;
+die "collect-artifacts: $src is not a directory\n" unless @st && -d _ && !-l _;
+mkdir $dst, 0700 or die "collect-artifacts: cannot create $dst: $!\n";
+
+my ($copied, $skipped) = (0, 0);
+my $MAX_FILES = 200;
+my $MAX_SIZE = 20 * 1024 * 1024;
+
+sub copy_file {
+    my ($from, $to) = @_;
+    my $in;
+    unless (sysopen($in, $from, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)) { $skipped++; return; }
+    my @s = stat $in;
+    unless (@s && S_ISREG($s[2]) && $s[4] == $uid && $s[3] == 1 && $s[7] <= $MAX_SIZE) {
+        close $in;
+        $skipped++;
+        return;
+    }
+    my $out;
+    unless (sysopen($out, $to, O_WRONLY | O_CREAT | O_EXCL, 0600)) { close $in; $skipped++; return; }
+    my $buf;
+    while (my $n = sysread($in, $buf, 65536)) { syswrite($out, $buf, $n) or last; }
+    close $in;
+    close $out;
+    $copied++;
+}
+
+sub walk {
+    my ($from, $to, $depth) = @_;
+    my $dh;
+    unless (opendir($dh, $from)) { $skipped++; return; }
+    my @names = grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+    closedir $dh;
+    for my $name (sort @names) {
+        return if $copied >= $MAX_FILES;
+        my $path = "$from/$name";
+        next unless lstat $path;
+        if (-l _) {
+            $skipped++;
+        } elsif (-d _) {
+            if ($depth >= 8 || !mkdir("$to/$name", 0700)) { $skipped++; next; }
+            walk($path, "$to/$name", $depth + 1);
+        } elsif (-f _) {
+            copy_file($path, "$to/$name");
+        } else {
+            $skipped++;
+        }
+    }
+}
+
+walk($src, $dst, 0);
+print "collect-artifacts: $copied copied to $dst, $skipped skipped\n";

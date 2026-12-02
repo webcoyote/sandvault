@@ -42,7 +42,19 @@ jobs:
       - name: SandVault iOS Tests
         env:
           VERBOSE: 1
+          SV_TESTS_ARTIFACTS: ${{ runner.temp }}/ios-artifacts
         run: ./scripts/tests-sv1-ios
+
+      # What the simulator showed when it failed: its accessibility tree,
+      # a screenshot, the bridge's state.
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sv1-ios-diagnostics
+          path: ${{ runner.temp }}/ios-artifacts
+          if-no-files-found: ignore
+          retention-days: 14
 
   ios-sv2:
     name: SandVault2 iOS Tests
@@ -64,7 +76,19 @@ jobs:
       - name: SandVault2 iOS Tests
         env:
           VERBOSE: 1
+          SV_TESTS_ARTIFACTS: ${{ runner.temp }}/ios-artifacts
         run: ./scripts/tests-sv2-ios
+
+      # The session's results, iosef's tap output, screenshots before and
+      # after the tap, and what sv2 said.
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sv2-ios-diagnostics
+          path: ${{ runner.temp }}/ios-artifacts
+          if-no-files-found: ignore
+          retention-days: 14
 
   nightly-report:
     name: Nightly iOS Report

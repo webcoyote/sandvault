@@ -52,11 +52,21 @@ if [[ -z "${SV_SESSION_ID:-}" && -z "${SV_TESTS_REEXEC:-}" ]]; then
             BASE="$(cd "$SRC_DIR" && pwd -P)"
             TARGET="$(cd "$SCRIPT_DIR" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
             SCRIPT_RELATIVE_PATH="${TARGET#"$BASE/"}" # "tests/tests-sv1"
-            if "$DST_DIR/$SCRIPT_RELATIVE_PATH" "$@"; then
-                exit 0
-            else
-                exit $?
+            "$DST_DIR/$SCRIPT_RELATIVE_PATH" "$@" && status=0 || status=$?
+            # For a CI run to upload: what a failed suite saved in its
+            # artifacts directory, from inside the sandbox. The copy is in
+            # the shared workspace, which the sandbox can write, so only
+            # files of the sandbox account's own are taken.
+            if [[ -n "${SV_TESTS_ARTIFACTS:-}" ]]; then
+                for dir in "$DST_DIR"/tests/*/artifacts; do
+                    [[ -d "$dir" ]] || continue
+                    suite="$(basename "$(dirname "$dir")")"
+                    mkdir -p "$SV_TESTS_ARTIFACTS"
+                    "$SRC_DIR/scripts/collect-artifacts" "sandvault-$USER" "$dir" "$SV_TESTS_ARTIFACTS/sv1-$suite" \
+                        || echo >&2 "could not collect the $suite suite's files for upload"
+                done
             fi
+            exit "$status"
             ;;
     esac
 fi

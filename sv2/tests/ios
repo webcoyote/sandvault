@@ -87,10 +87,12 @@ if [[ -x "$I" ]]; then
     deadline=$(($(/bin/date +%s) + 150))
     until tree="$(describe)"; [[ "$tree" == *"Hello from sv2 probe"* ]] || ! until_deadline "$deadline"; do /bin/sleep 2; done
     [[ "$tree" == *"Hello from sv2 probe"* && "$tree" == *"Press me"* ]] && out describe yes || out describe "no: ${tree:0:200}"
-    bounded 60 "$I" tap --device="$U" --name="Press me" > /dev/null 2>&1 && out tap yes || out tap no
+    bounded 60 "$I" tap --device="$U" --name="Press me" > "$D/tap.log" 2>&1 && out tap yes || out tap "no: $(/usr/bin/tail -1 "$D/tap.log")"
     deadline=$(($(/bin/date +%s) + 60))
     until tree="$(describe)"; [[ "$tree" == *"Pressed"* ]] || ! until_deadline "$deadline"; do /bin/sleep 2; done
-    [[ "$tree" == *"Pressed"* ]] && out pressed yes || out pressed no
+    [[ "$tree" == *"Pressed"* ]] && out pressed yes || out pressed "no: ${tree:0:300}"
+    # What the screen showed after the tap, for when it did not reach the app.
+    bounded 120 $S io "$U" screenshot "$D/screen-after-tap.png" > /dev/null 2>&1
 else
     out iosef missing
 fi
@@ -155,6 +157,15 @@ SESSION
     # own the first time it is asked.
     check "ios: and deleted" "gone" \
         "$(sb /bin/sh -c 'test -e "$HOME/Library/Developer/CoreSimulator/Devices/$1" && echo there || echo gone' sh "$(/bin/cat "$d/for-host" 2>/dev/null || echo none)" 2>&1)"
+    # For a CI run to upload: what the session left, and what sv2 said. The
+    # session's directory is the sandbox's to write, so only files of its
+    # own are copied (scripts/collect-artifacts).
+    if [[ -n "${SV_TESTS_ARTIFACTS:-}" ]]; then
+        /bin/mkdir -p "$SV_TESTS_ARTIFACTS/sv2-ios"
+        /bin/cp "$SCRATCH/ios-session.log" "$SV_TESTS_ARTIFACTS/sv2-ios/" 2>/dev/null
+        "$TESTS_DIR/../../scripts/collect-artifacts" "$ACCOUNT" "$d" "$SV_TESTS_ARTIFACTS/sv2-ios/session" \
+            || echo "     could not collect the session's files for upload"
+    fi
     /bin/rm -rf "$d"
 }
 if ! /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
