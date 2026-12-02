@@ -1,0 +1,242 @@
+# shellcheck shell=bash
+# The harness of the privileged sv2 suites (tests/integration, tests/ios):
+# sourced by each, which calls harness_start NAME DIR first and
+# harness_finish last.
+#
+# harness_start checks that DIR's helper is the one installed, picks a
+# throwaway profile name (P, P2, ACCOUNT, WS), makes a host-only scratch
+# directory, starts the watcher that says where a stalled run is, and sets
+# an EXIT trap that removes the throwaway profiles. It defines pass, fail,
+# check, section, not_run, refused, sb and the rest, and HELPER, VERSION and
+# CALL for asking the helper directly.
+#
+# No -E and no ERR trap: most commands here are expected to fail inside $(...)
+# and are judged by check/refused, so a trap would only add noise.
+# shellcheck disable=SC2034,SC2329 # the variables and functions are the suites'
+# shellcheck disable=SC2310,SC2312 # failures are handled by the checks
+
+# harness_start NAME DIR: NAME is the suite's, for what it says.
+# (The body is not indented, so that its history stays readable.)
+harness_start() {
+
+SUITE="$1"
+shift
+BIN_DIR="${1:?usage: $SUITE DIR}"
+# The suite runs in a session of its own, with no terminal. No check reads
+# the terminal of whoever runs it: the ones about terminals make their own
+# (on_pty). With that terminal, sudo (use_pty) puts it in raw mode for every
+# session: Ctrl-C is then a character passed into the session and not an
+# interrupt, so the run cannot be stopped, and a run that is killed leaves
+# the terminal raw. Taking standard input away is not enough: sudo finds the
+# terminal as the controlling one. So the script starts itself again under a
+# small parent that stays with the terminal, waits, and on Ctrl-C (or TERM,
+# or a hangup) ends everything in the new session; the EXIT trap below then
+# removes the throwaway profile. A CI runner has no terminal here either.
+if [[ -z "${SV2_INTEGRATION_DETACHED:-}" ]]; then
+    SV2_INTEGRATION_DETACHED=1 exec /usr/bin/perl -e '
+        use POSIX qw(setsid);
+        my $pid = fork();
+        die "sv2 tests: fork: $!\n" unless defined $pid;
+        if ($pid == 0) {
+            setsid();
+            open(STDIN, "<", "/dev/null");
+            exec @ARGV or die "sv2 tests: exec $ARGV[0]: $!\n";
+        }
+        my $stopped = 0;
+        $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub {
+            print STDERR "\nsv2 tests: stopping, and removing the throwaway profile\n" unless $stopped++;
+            kill "TERM", -$pid;
+        };
+        1 while waitpid($pid, 0) == -1 && $!{EINTR};
+        # Die of the interrupt itself, so that a script that ran this one
+        # stops too and does not go on to its next step.
+        if ($stopped) { $SIG{INT} = "DEFAULT"; kill "INT", $$; exit 130; }
+        exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+    ' "$0" "$@"
+fi
+# The sessions here are not given the configuration of whoever runs the
+# suite (~/.config/sandvault2/home and .../root): a .gitconfig or a .zshrc of theirs
+# would decide what the checks see.
+export SV2_NO_SYNC=1
+# Nor a browser downloaded into it: -b=chrome is tested with Google Chrome.
+export SV2_NO_BROWSER_INSTALL=1
+# Absolute: some checks run sv2 from another directory.
+BIN_DIR="$(cd "$BIN_DIR" && pwd)"
+SV2="$BIN_DIR/sv2"
+BUILT_HELPER="$BIN_DIR/sv2-helper"
+HELPER="/Library/PrivilegedHelperTools/sv2-helper"
+STAT=/usr/bin/stat
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; ORANGE='\033[38;5;208m'; NC='\033[0m'
+
+skip() {
+    echo -e "${ORANGE}sv2 $SUITE tests SKIPPED: $1${NC}"
+    echo "    to run them: $SV2 install   (needs sudo)"
+    if [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" == "1" ]]; then
+        echo >&2 "SV_TESTS_FAIL_ON_SKIP=1: a skipped suite is a failure"
+        exit 1
+    fi
+    exit 0
+}
+
+[[ -x "$SV2" && -x "$BUILT_HELPER" ]] || { echo >&2 "no sv2 build in $BIN_DIR"; exit 1; }
+[[ -f "$HELPER" ]] || skip "sv2 is not installed"
+# Installed, but another build: a mistake to fix, not a reason to skip.
+if ! /usr/bin/cmp -s "$BUILT_HELPER" "$HELPER"; then
+    echo >&2 -e "${RED}sv2 $SUITE tests FAILED: the installed helper is not this build${NC}"
+    echo >&2 "    install this build first: $SV2 install   (needs sudo)"
+    exit 1
+fi
+# What the helper compares: the artifact versions, not the application's.
+VERSION="$("$SV2" --version | /usr/bin/awk '$1 == "install-version" {print $2}')"
+APP_VERSION="$("$SV2" --version | /usr/bin/awk 'NR == 1 {print $2}')"
+[[ -n "$VERSION" && -n "$APP_VERSION" ]] || { echo >&2 "cannot read versions from $SV2 --version"; exit 1; }
+/usr/bin/sudo -n -- "$HELPER" call "$VERSION" profile-list >/dev/null 2>&1 \
+    || skip "$(id -un) is not in the sv2-users group"
+# The helper, asked directly.
+CALL=(/usr/bin/sudo -n -- "$HELPER" call "$VERSION")
+
+HOST_USER="$(id -un)"
+HOST_UID="$(id -u)"
+P="svt$((RANDOM % 90000 + 10000))"
+# A second throwaway profile, for the checks that add and remove one.
+P2="${P}b"
+ACCOUNT="sv2-$HOST_USER-$P"
+WS="/Users/sandvault/$HOST_USER/$P"
+SB="/Library/Application Support/sandvault2/profiles/$HOST_USER/$P.sb"
+SSHD_DROPIN="/etc/ssh/sshd_config.d/000-sandvault2.conf"
+
+PASSED=0
+FAILED=0
+# Where the run is: the section and the last check that finished. The
+# watcher below reads it. Empty until the scratch directory exists.
+SECTION="start"
+PROGRESS=""
+progress() { [[ -z "$PROGRESS" ]] || printf '%s\n%s\n' "$SECTION" "$1" > "$PROGRESS"; }
+pass() { PASSED=$((PASSED + 1)); progress "$1"; [[ "${VERBOSE:-0}" == "0" ]] || echo -e "${GREEN}ok${NC}   $1"; }
+fail() { FAILED=$((FAILED + 1)); progress "$1"; echo -e "${RED}FAIL${NC} $1"; [[ -z "${2:-}" ]] || echo "     $2"; }
+# section NAME: said at every level of VERBOSE, with the time since the
+# start, so that a slow part of the suite can be seen while it runs.
+section() {
+    SECTION="$1"
+    progress "(none yet in this section)"
+    printf '[%4ss] %s\n' "$SECONDS" "$1"
+}
+# check NAME EXPECTED GOT
+check() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "expected [$2] got [$3]"; fi; }
+# not_run WHAT WHY: checks this Mac lacks something for. Said, and a failure
+# under SV_TESTS_FAIL_ON_SKIP=1, as a skipped suite is.
+not_run() {
+    echo "     skip $1: $2"
+    [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || fail "$1: checks ran" "$2"
+}
+# repaired ARGS...: what sv2 repair ARGS says it did, from its step line
+# ("3 repaired, 1 already right"), when it said that and nothing more (a
+# header, a blank line, the step); otherwise all it said. The mark at the
+# start of the step is the locale's, so it is not compared.
+repaired() {
+    local out counts
+    out="$("$SV2" repair "$@" 2>&1)" || true
+    counts="$(/usr/bin/sed -n 's/^  .* Repair  *[0-9,]* entr[a-z]* checked: //p' <<<"$out")"
+    if [[ -n "$counts" && "$(/usr/bin/wc -l <<<"$out" | /usr/bin/tr -d ' ')" == 3 ]]; then
+        printf '%s' "$counts"
+    else
+        printf '%s' "$out"
+    fi
+}
+# log_of OUTPUT: the log a run names last, as a path.
+log_of() {
+    local log
+    log="$(/usr/bin/sed -n 's/^Log: //p' <<<"$1" | /usr/bin/tail -1)"
+    printf '%s' "${log/#\~/$HOME}"
+}
+# leads PREFIX TEXT: "yes" when TEXT starts with PREFIX, TEXT otherwise.
+leads() { if [[ "$2" == "$1"* ]]; then echo yes; else echo "$2"; fi; }
+refused() { # NAME CMD...
+    local name="$1"; shift
+    if "$@" >/dev/null 2>&1; then fail "$name" "command succeeded: $*"; else pass "$name"; fi
+}
+# Mode, owner, group and ACL of a path, without the parts of a listing that
+# change when entries are added (link count, size, time).
+security_of() { $STAT -f '%Sp %u %g' "$1"; /bin/ls -lde "$1" | /usr/bin/tail -n +2; }
+
+# Host-only scratch (never the workspace).
+SCRATCH="$(/usr/bin/mktemp -d)"
+PROGRESS="$SCRATCH/progress"
+progress "(none yet)"
+# sv2 gives a sandbox home with no git configuration the host user's git
+# identity. The suite's sessions get this one, not the identity of whoever
+# runs it; the name is one that needs quoting.
+export GIT_CONFIG_GLOBAL="$SCRATCH/gitconfig"
+/usr/bin/printf '[user]\n\tname = "Test \\"Q\\" \303\234n\303\257 ; #x"\n\temail = sv2-test@example.invalid\n' > "$GIT_CONFIG_GLOBAL"
+
+# The watcher: when no check has finished for STALL_SECONDS, say where the
+# run is, and again at every further STALL_SECONDS. A step that hangs is the
+# one after the check it names. It stops when this shell is gone.
+STALL_SECONDS="${SV2_TESTS_STALL_SECONDS:-30}"
+[[ "$STALL_SECONDS" =~ ^[1-9][0-9]*$ ]] || STALL_SECONDS=30
+(
+    seen=""; since=0
+    while /bin/sleep 5 && kill -0 $$ 2>/dev/null; do
+        now="$(/bin/cat "$PROGRESS" 2>/dev/null)" || exit 0
+        if [[ "$now" != "$seen" ]]; then seen="$now"; since=0; continue; fi
+        since=$((since + 5))
+        if [[ $((since % STALL_SECONDS)) -eq 0 ]]; then
+            echo -e "${ORANGE}        ... ${since}s in \"${now%%$'\n'*}\" since the last check finished: ${now#*$'\n'}${NC}"
+        fi
+    done
+) &
+WATCHER=$!
+
+# Remove a throwaway profile and its workspace, whichever check the run
+# stopped at. find does not follow links. What the sandbox account owns is
+# the host user's only once the removal has handed it over: then, with the
+# account gone and nobody else to write there, the workspace is opened up
+# and emptied again (chflags -R and chmod -R follow no link either). It is
+# no longer anybody's to remove, so the profile is added again, which reuses
+# the empty directory, and removed again, which takes it away.
+# shellcheck disable=SC2329 # run by cleanup
+discard_profile() {
+    local ws="/Users/sandvault/$HOST_USER/$1"
+    [[ -d "$ws" && ! -L "$ws" ]] && /usr/bin/find "$ws" -mindepth 1 -delete 2>/dev/null
+    "$SV2" profile remove "$1" >/dev/null 2>&1
+    [[ -d "$ws" && ! -L "$ws" ]] || return 0
+    if ! /usr/bin/id "sv2-$HOST_USER-$1" >/dev/null 2>&1; then
+        /usr/bin/chflags -R nouchg,nouappnd "$ws" 2>/dev/null
+        /bin/chmod -R u+rwx "$ws" 2>/dev/null
+        /usr/bin/find "$ws" -mindepth 1 -delete 2>/dev/null
+        if [[ -z "$(/bin/ls -A "$ws" 2>/dev/null)" ]]; then
+            "$SV2" profile add "$1" >/dev/null 2>&1 && "$SV2" profile remove "$1" >/dev/null 2>&1
+        fi
+    fi
+    [[ ! -e "$ws" ]] || echo -e "${RED}cleanup: $ws is left; remove it with: sudo rm -rf '$ws'${NC}" >&2
+}
+
+# shellcheck disable=SC2329 # run by the EXIT trap below
+cleanup() {
+    set +e
+    # wait: so that bash does not report the watcher as "Terminated".
+    kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null
+    /bin/rm -rf "$SCRATCH"
+    discard_profile "$P"
+    discard_profile "$P2"
+    /bin/rm -rf "$HOME/.local/state/sandvault2/deploy-keys/$P"
+    /bin/rm -f "$HOME/.local/state/sandvault2/migrate/$P"
+}
+trap cleanup EXIT
+
+# Run a command in the throwaway profile's sandbox.
+sb() { "$SV2" --profile "$P" shell "$@"; }
+account_exists() { /usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID >/dev/null 2>&1; }
+}
+
+# harness_finish: the totals, and the suite's exit status.
+harness_finish() {
+echo
+if [[ "$FAILED" -ne 0 ]]; then
+    echo -e "${RED}sv2 $SUITE: $FAILED failed, $PASSED passed in ${SECONDS}s${NC}"
+    exit 1
+fi
+echo -e "${GREEN}sv2 $SUITE: $PASSED passed in ${SECONDS}s${NC}"
+}

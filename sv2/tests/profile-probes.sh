@@ -269,9 +269,15 @@ denied "screen capture" /usr/sbin/screencapture -x "$T/shot.png"
 
 # --- the iOS simulator (component sv2/component/ios: only for a session started with --ios)
 # SV2_PROBE_IOS says which kind of session this is; the services are the
-# user's CoreSimulatorService and the system's simdiskimaged.
+# user's CoreSimulatorService and the system's simdiskimaged. That a --ios
+# session reaches them is probed only when SV2_PROBE_SIMULATOR is 1
+# (scripts/tests-sv2-ios): it needs CoreSimulatorService up, which on a CI
+# runner was slow and unsteady. That a session without --ios does not is
+# always probed.
 if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
-    if [[ "${SV2_PROBE_IOS:-0}" == "1" ]]; then
+    if [[ "${SV2_PROBE_IOS:-0}" == "1" && "${SV2_PROBE_SIMULATOR:-0}" != "1" ]]; then
+        echo "skip simulator: simctl lists the runtimes (--ios): run by scripts/tests-sv2-ios"
+    elif [[ "${SV2_PROBE_IOS:-0}" == "1" ]]; then
         allowed "simulator: simctl lists the runtimes (--ios)" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes | /usr/bin/grep -q iPhone'
     else
         denied "simulator: its services are closed without --ios" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone'

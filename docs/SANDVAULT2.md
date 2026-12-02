@@ -1761,11 +1761,16 @@ Decisions this milestone made:
     its list of Mach services; the launcher against a stand-in `xcrun`
     (which runtime and iPhone, stale devices, shutdown and delete). The
     profile probes run twice, without the parameter (the services are
-    closed) and with it. `tests/integration` runs a real session with
-    `--ios` when Xcode and a runtime are there, with an app built from
-    `tests/ios-probe` that reports who it is and what it can reach; the
-    host looks at whose process the app is and at the directory it tried
-    to write.
+    closed) and with it. `tests/ios` runs a real session with `--ios`,
+    with an app built from `tests/ios-probe` that reports who it is and
+    what it can reach; the host looks at whose process the app is and at
+    the directory it tried to write. It, and the probe that a session
+    with the parameter reaches the services, are run by hand with
+    `scripts/tests-sv2-ios` and not in CI (2026-12-02): on a CI runner the
+    simulator took 3 to 11 minutes to boot, and taps and accessibility
+    reads failed often enough to fail unrelated runs. `tests/integration`
+    keeps the checks that boot nothing: a session without `--ios` has no
+    simulator and its services are closed.
   - *Not done.* Real devices; a window to watch; per-profile control of
     the option (TASK-0005).
 - **The user's configuration (2026-11-26).** What the user puts in

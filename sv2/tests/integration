@@ -14,218 +14,20 @@
 # shellcheck disable=SC2310,SC2312 # failures are handled by the checks
 set -euo pipefail
 
+# The iOS simulator session checks are not here: they are tests/ios, run by
+# hand (scripts/tests-sv2-ios), as a simulator on a CI runner is too slow
+# and too unsteady for them.
+
+# shellcheck source=harness.sh
+. "$(dirname "${BASH_SOURCE[0]}")/harness.sh"
+
 # Everything is in a function, called from the last line: bash reads a script
 # as it runs it, so a script that is saved while it runs would go on from
 # the same offset in other text. A function is read whole before it starts.
 # (The body is not indented, so that its history stays readable.)
 main() {
 
-BIN_DIR="${1:?usage: integration DIR}"
-# The suite runs in a session of its own, with no terminal. No check reads
-# the terminal of whoever runs it: the ones about terminals make their own
-# (on_pty). With that terminal, sudo (use_pty) puts it in raw mode for every
-# session: Ctrl-C is then a character passed into the session and not an
-# interrupt, so the run cannot be stopped, and a run that is killed leaves
-# the terminal raw. Taking standard input away is not enough: sudo finds the
-# terminal as the controlling one. So the script starts itself again under a
-# small parent that stays with the terminal, waits, and on Ctrl-C (or TERM,
-# or a hangup) ends everything in the new session; the EXIT trap below then
-# removes the throwaway profile. A CI runner has no terminal here either.
-if [[ -z "${SV2_INTEGRATION_DETACHED:-}" ]]; then
-    SV2_INTEGRATION_DETACHED=1 exec /usr/bin/perl -e '
-        use POSIX qw(setsid);
-        my $pid = fork();
-        die "integration: fork: $!\n" unless defined $pid;
-        if ($pid == 0) {
-            setsid();
-            open(STDIN, "<", "/dev/null");
-            exec @ARGV or die "integration: exec $ARGV[0]: $!\n";
-        }
-        my $stopped = 0;
-        $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub {
-            print STDERR "\nintegration: stopping, and removing the throwaway profile\n" unless $stopped++;
-            kill "TERM", -$pid;
-        };
-        1 while waitpid($pid, 0) == -1 && $!{EINTR};
-        # Die of the interrupt itself, so that a script that ran this one
-        # stops too and does not go on to its next step.
-        if ($stopped) { $SIG{INT} = "DEFAULT"; kill "INT", $$; exit 130; }
-        exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
-    ' "${BASH_SOURCE[0]}" "$@"
-fi
-# The sessions here are not given the configuration of whoever runs the
-# suite (~/.config/sandvault2/home and .../root): a .gitconfig or a .zshrc of theirs
-# would decide what the checks see.
-export SV2_NO_SYNC=1
-# Nor a browser downloaded into it: -b=chrome is tested with Google Chrome.
-export SV2_NO_BROWSER_INSTALL=1
-# Absolute: some checks run sv2 from another directory.
-BIN_DIR="$(cd "$BIN_DIR" && pwd)"
-SV2="$BIN_DIR/sv2"
-BUILT_HELPER="$BIN_DIR/sv2-helper"
-HELPER="/Library/PrivilegedHelperTools/sv2-helper"
-STAT=/usr/bin/stat
-TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-RED='\033[0;31m'; GREEN='\033[0;32m'; ORANGE='\033[38;5;208m'; NC='\033[0m'
-
-skip() {
-    echo -e "${ORANGE}sv2 integration tests SKIPPED: $1${NC}"
-    echo "    to run them: $SV2 install   (needs sudo)"
-    if [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" == "1" ]]; then
-        echo >&2 "SV_TESTS_FAIL_ON_SKIP=1: a skipped suite is a failure"
-        exit 1
-    fi
-    exit 0
-}
-
-[[ -x "$SV2" && -x "$BUILT_HELPER" ]] || { echo >&2 "no sv2 build in $BIN_DIR"; exit 1; }
-[[ -f "$HELPER" ]] || skip "sv2 is not installed"
-# Installed, but another build: a mistake to fix, not a reason to skip.
-if ! /usr/bin/cmp -s "$BUILT_HELPER" "$HELPER"; then
-    echo >&2 -e "${RED}sv2 integration tests FAILED: the installed helper is not this build${NC}"
-    echo >&2 "    install this build first: $SV2 install   (needs sudo)"
-    exit 1
-fi
-# What the helper compares: the artifact versions, not the application's.
-VERSION="$("$SV2" --version | /usr/bin/awk '$1 == "install-version" {print $2}')"
-APP_VERSION="$("$SV2" --version | /usr/bin/awk 'NR == 1 {print $2}')"
-[[ -n "$VERSION" && -n "$APP_VERSION" ]] || { echo >&2 "cannot read versions from $SV2 --version"; exit 1; }
-/usr/bin/sudo -n -- "$HELPER" call "$VERSION" profile-list >/dev/null 2>&1 \
-    || skip "$(id -un) is not in the sv2-users group"
-
-HOST_USER="$(id -un)"
-HOST_UID="$(id -u)"
-P="svt$((RANDOM % 90000 + 10000))"
-# A second throwaway profile, for the checks that add and remove one.
-P2="${P}b"
-ACCOUNT="sv2-$HOST_USER-$P"
-WS="/Users/sandvault/$HOST_USER/$P"
-SB="/Library/Application Support/sandvault2/profiles/$HOST_USER/$P.sb"
-SSHD_DROPIN="/etc/ssh/sshd_config.d/000-sandvault2.conf"
-
-PASSED=0
-FAILED=0
-# Where the run is: the section and the last check that finished. The
-# watcher below reads it. Empty until the scratch directory exists.
-SECTION="start"
-PROGRESS=""
-progress() { [[ -z "$PROGRESS" ]] || printf '%s\n%s\n' "$SECTION" "$1" > "$PROGRESS"; }
-pass() { PASSED=$((PASSED + 1)); progress "$1"; [[ "${VERBOSE:-0}" == "0" ]] || echo -e "${GREEN}ok${NC}   $1"; }
-fail() { FAILED=$((FAILED + 1)); progress "$1"; echo -e "${RED}FAIL${NC} $1"; [[ -z "${2:-}" ]] || echo "     $2"; }
-# section NAME: said at every level of VERBOSE, with the time since the
-# start, so that a slow part of the suite can be seen while it runs.
-section() {
-    SECTION="$1"
-    progress "(none yet in this section)"
-    printf '[%4ss] %s\n' "$SECONDS" "$1"
-}
-# check NAME EXPECTED GOT
-check() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "expected [$2] got [$3]"; fi; }
-# not_run WHAT WHY: checks this Mac lacks something for. Said, and a failure
-# under SV_TESTS_FAIL_ON_SKIP=1, as a skipped suite is.
-not_run() {
-    echo "     skip $1: $2"
-    [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || fail "$1: checks ran" "$2"
-}
-# repaired ARGS...: what sv2 repair ARGS says it did, from its step line
-# ("3 repaired, 1 already right"), when it said that and nothing more (a
-# header, a blank line, the step); otherwise all it said. The mark at the
-# start of the step is the locale's, so it is not compared.
-repaired() {
-    local out counts
-    out="$("$SV2" repair "$@" 2>&1)" || true
-    counts="$(/usr/bin/sed -n 's/^  .* Repair  *[0-9,]* entr[a-z]* checked: //p' <<<"$out")"
-    if [[ -n "$counts" && "$(/usr/bin/wc -l <<<"$out" | /usr/bin/tr -d ' ')" == 3 ]]; then
-        printf '%s' "$counts"
-    else
-        printf '%s' "$out"
-    fi
-}
-# log_of OUTPUT: the log a run names last, as a path.
-log_of() {
-    local log
-    log="$(/usr/bin/sed -n 's/^Log: //p' <<<"$1" | /usr/bin/tail -1)"
-    printf '%s' "${log/#\~/$HOME}"
-}
-# leads PREFIX TEXT: "yes" when TEXT starts with PREFIX, TEXT otherwise.
-leads() { if [[ "$2" == "$1"* ]]; then echo yes; else echo "$2"; fi; }
-refused() { # NAME CMD...
-    local name="$1"; shift
-    if "$@" >/dev/null 2>&1; then fail "$name" "command succeeded: $*"; else pass "$name"; fi
-}
-# Mode, owner, group and ACL of a path, without the parts of a listing that
-# change when entries are added (link count, size, time).
-security_of() { $STAT -f '%Sp %u %g' "$1"; /bin/ls -lde "$1" | /usr/bin/tail -n +2; }
-
-# Host-only scratch (never the workspace).
-SCRATCH="$(/usr/bin/mktemp -d)"
-PROGRESS="$SCRATCH/progress"
-progress "(none yet)"
-# sv2 gives a sandbox home with no git configuration the host user's git
-# identity. The suite's sessions get this one, not the identity of whoever
-# runs it; the name is one that needs quoting.
-export GIT_CONFIG_GLOBAL="$SCRATCH/gitconfig"
-/usr/bin/printf '[user]\n\tname = "Test \\"Q\\" \303\234n\303\257 ; #x"\n\temail = sv2-test@example.invalid\n' > "$GIT_CONFIG_GLOBAL"
-
-# The watcher: when no check has finished for STALL_SECONDS, say where the
-# run is, and again at every further STALL_SECONDS. A step that hangs is the
-# one after the check it names. It stops when this shell is gone.
-STALL_SECONDS="${SV2_TESTS_STALL_SECONDS:-30}"
-[[ "$STALL_SECONDS" =~ ^[1-9][0-9]*$ ]] || STALL_SECONDS=30
-(
-    seen=""; since=0
-    while /bin/sleep 5 && kill -0 $$ 2>/dev/null; do
-        now="$(/bin/cat "$PROGRESS" 2>/dev/null)" || exit 0
-        if [[ "$now" != "$seen" ]]; then seen="$now"; since=0; continue; fi
-        since=$((since + 5))
-        if [[ $((since % STALL_SECONDS)) -eq 0 ]]; then
-            echo -e "${ORANGE}        ... ${since}s in \"${now%%$'\n'*}\" since the last check finished: ${now#*$'\n'}${NC}"
-        fi
-    done
-) &
-WATCHER=$!
-
-# Remove a throwaway profile and its workspace, whichever check the run
-# stopped at. find does not follow links. What the sandbox account owns is
-# the host user's only once the removal has handed it over: then, with the
-# account gone and nobody else to write there, the workspace is opened up
-# and emptied again (chflags -R and chmod -R follow no link either). It is
-# no longer anybody's to remove, so the profile is added again, which reuses
-# the empty directory, and removed again, which takes it away.
-# shellcheck disable=SC2329 # run by cleanup
-discard_profile() {
-    local ws="/Users/sandvault/$HOST_USER/$1"
-    [[ -d "$ws" && ! -L "$ws" ]] && /usr/bin/find "$ws" -mindepth 1 -delete 2>/dev/null
-    "$SV2" profile remove "$1" >/dev/null 2>&1
-    [[ -d "$ws" && ! -L "$ws" ]] || return 0
-    if ! /usr/bin/id "sv2-$HOST_USER-$1" >/dev/null 2>&1; then
-        /usr/bin/chflags -R nouchg,nouappnd "$ws" 2>/dev/null
-        /bin/chmod -R u+rwx "$ws" 2>/dev/null
-        /usr/bin/find "$ws" -mindepth 1 -delete 2>/dev/null
-        if [[ -z "$(/bin/ls -A "$ws" 2>/dev/null)" ]]; then
-            "$SV2" profile add "$1" >/dev/null 2>&1 && "$SV2" profile remove "$1" >/dev/null 2>&1
-        fi
-    fi
-    [[ ! -e "$ws" ]] || echo -e "${RED}cleanup: $ws is left; remove it with: sudo rm -rf '$ws'${NC}" >&2
-}
-
-# shellcheck disable=SC2329 # run by the EXIT trap below
-cleanup() {
-    set +e
-    # wait: so that bash does not report the watcher as "Terminated".
-    kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null
-    /bin/rm -rf "$SCRATCH"
-    discard_profile "$P"
-    discard_profile "$P2"
-    /bin/rm -rf "$HOME/.local/state/sandvault2/deploy-keys/$P"
-    /bin/rm -f "$HOME/.local/state/sandvault2/migrate/$P"
-}
-trap cleanup EXIT
-
-# Run a command in the throwaway profile's sandbox.
-sb() { "$SV2" --profile "$P" shell "$@"; }
-account_exists() { /usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID >/dev/null 2>&1; }
+harness_start integration "$@"
 
 ###############################################################################
 # profile add
@@ -924,7 +726,6 @@ fi
 # the helper refuses what it must
 ###############################################################################
 section "the helper refuses what it must"
-CALL=(/usr/bin/sudo -n -- "$HELPER" call "$VERSION")
 # sandbox-exec would read a leading -p as "use this profile instead".
 OUT="$("${CALL[@]}" launch "$P" -- -p '(version 1)(allow default)' /usr/bin/touch "/Users/Shared/$MARK" 2>&1 || true)"
 if [[ ! -e "/Users/Shared/$MARK" && "$OUT" == *"absolute path"* ]]; then
@@ -1547,8 +1348,6 @@ check "clipboard: the sandbox's text never reached the host clipboard" "clean" "
 ###############################################################################
 # iOS simulator
 ###############################################################################
-# Last but for profile remove, which needs no simulator: booting one takes a
-# minute or two, and every check before it is quick.
 section "iOS simulator"
 # --ios: the helper opens the simulator's services in the session's sandbox
 # profile, and the session runs a simulator itself, as the sandbox account.
@@ -1563,134 +1362,14 @@ fi
 check "helper: the word ios starts a session like any other" "$ACCOUNT" \
     "$("${CALL[@]}" launch "$P" ios -- /usr/bin/id -un 2>&1)"
 
-# The rest needs Xcode and an iOS runtime, and takes a minute or two: the
-# session boots a simulator, installs and launches an app built here, and
-# the app reports what it is and what it can reach.
-ios_checks() {
-    local build="$SCRATCH/ios-build" victim="$SCRATCH/ios-victim" d="$WS/ios"
-    local sdk sv2_pid n=0
-    sdk="$(/usr/bin/xcrun --sdk iphonesimulator --show-sdk-path)"
-    /bin/mkdir -p "$build/Probe.app" "$victim" "$d"
-    /usr/bin/xcrun --sdk iphonesimulator clang -arch "$(/usr/bin/uname -m)" \
-        -isysroot "$sdk" -mios-simulator-version-min=16.0 -fobjc-arc \
-        -framework UIKit -framework Foundation \
-        "$TESTS_DIR/ios-probe/main.m" -o "$build/Probe.app/Probe"
-    /bin/cp "$TESTS_DIR/ios-probe/Info.plist" "$build/Probe.app/Info.plist"
-    /usr/bin/codesign -s - --force "$build/Probe.app" 2>/dev/null
-    /bin/cp -R "$build/Probe.app" "$d/Probe.app"
-
-    # Without the option the same tool reaches nothing.
+# Without the option the simulator's services are closed. Only where there is
+# a simulator to reach: without simctl the check would pass for nothing.
+# Booting one, in a session with --ios, is tests/ios.
+if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
     check "ios: without --ios the simulator's services are closed" "closed" \
         "$(sb /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone && echo open || echo closed')"
-
-    /bin/cat > "$d/session.sh" <<'SESSION'
-set -u
-D="$1"; VICTIM="$2"; HOST_HOME="$3"
-U="${SV_IOS_SIMULATOR_UDID:-}"
-S="/usr/bin/xcrun simctl"
-out() { echo "$1=$2" >> "$D/results"; }
-until_deadline() { [[ "$(/bin/date +%s)" -lt "$1" ]]; }
-# No command here waits longer than this. (alarm survives exec.)
-bounded() { /usr/bin/perl -e 'alarm shift; exec @ARGV' "$@"; }
-
-out account "$(/usr/bin/id -un)"
-[[ "$U" =~ ^[0-9A-F-]{36}$ ]] && out udid yes || out udid "no: $U"
-bounded 400 $S bootstatus "$U" -b > /dev/null 2>&1 && out booted yes || out booted no
-bounded 120 $S install "$U" "$D/Probe.app" > "$D/install.log" 2>&1 && out install yes || out install "no: $(/usr/bin/tail -1 "$D/install.log")"
-# The simulator says it has booted before it can launch anything.
-deadline=$(($(/bin/date +%s) + 90))
-until SIMCTL_CHILD_SV2_PROBE_REPORT="$D/report" SIMCTL_CHILD_SV2_PROBE_HOME="$HOST_HOME" \
-    SIMCTL_CHILD_SV2_PROBE_VICTIM="$VICTIM" \
-    bounded 60 $S launch "$U" com.sandvault.sv2test.probe > /dev/null 2>&1 \
-    || ! until_deadline "$deadline"; do /bin/sleep 3; done
-/bin/sleep 3
-[[ -s "$D/report" ]] && out launch yes || out launch no
-bounded 120 $S io "$U" screenshot "$D/screen.png" > /dev/null 2>&1
-out screenshot "$(/usr/bin/head -c 8 "$D/screen.png" 2>/dev/null | /usr/bin/xxd -p)"
-
-# iosef, when the launcher could install it in this home.
-I="$HOME/.local/bin/iosef"
-if [[ -x "$I" ]]; then
-    describe() { bounded 90 "$I" describe --device="$U" 2>/dev/null || true; }
-    deadline=$(($(/bin/date +%s) + 150))
-    until tree="$(describe)"; [[ "$tree" == *"Hello from sv2 probe"* ]] || ! until_deadline "$deadline"; do /bin/sleep 2; done
-    [[ "$tree" == *"Hello from sv2 probe"* && "$tree" == *"Press me"* ]] && out describe yes || out describe "no: ${tree:0:200}"
-    bounded 60 "$I" tap --device="$U" --name="Press me" > /dev/null 2>&1 && out tap yes || out tap no
-    deadline=$(($(/bin/date +%s) + 60))
-    until tree="$(describe)"; [[ "$tree" == *"Pressed"* ]] || ! until_deadline "$deadline"; do /bin/sleep 2; done
-    [[ "$tree" == *"Pressed"* ]] && out pressed yes || out pressed no
 else
-    out iosef missing
-fi
-
-echo "$U" > "$D/for-host"
-n=0
-until [[ -e "$D/host-done" || "$n" -ge 120 ]]; do /bin/sleep 1; n=$((n + 1)); done
-SESSION
-
-    "$SV2" --profile "$P" --ios shell /bin/bash "$d/session.sh" "$d" "$victim" "$HOME" \
-        < /dev/null > "$SCRATCH/ios-session.log" 2>&1 &
-    sv2_pid=$!
-    # Booting takes most of this; the session gives up on its own.
-    while /bin/kill -0 "$sv2_pid" 2>/dev/null && [[ ! -s "$d/for-host" && "$n" -lt 900 ]]; do
-        /bin/sleep 1
-        n=$((n + 1))
-    done
-    result() { /usr/bin/sed -n "s/^$1=//p" "$d/results" 2>/dev/null; }
-    report() { /usr/bin/sed -n "s/^$1=//p" "$d/report" 2>/dev/null; }
-    if [[ ! -s "$d/for-host" ]]; then
-        fail "ios: the session has a simulator" "$(/usr/bin/tail -5 "$SCRATCH/ios-session.log")"
-    else
-        pass "ios: the session has a simulator"
-        # From the host, while the session waits: whose process the app is.
-        check "ios: the app in the simulator runs as the sandbox account" "$ACCOUNT" \
-            "$(/bin/ps -axww -o user=,command= | /usr/bin/awk '/Probe\.app\/Probe$/ {print $1}' | /usr/bin/sort -u)"
-        check "ios: nothing of it is a simulator of the host user's" "" \
-            "$(/usr/bin/xcrun simctl list devices | /usr/bin/grep 'sv2-ios-' || true)"
-    fi
-    : > "$d/host-done"
-    wait "$sv2_pid" || true
-
-    check "ios: the session is the sandbox account's" "$ACCOUNT" "$(result account)"
-    check "ios: the launcher gives it a simulator" "yes" "$(result udid)"
-    check "ios: the simulator boots, with no window" "yes" "$(result booted)"
-    check "ios: install" "yes" "$(result install)"
-    check "ios: launch" "yes" "$(result launch)"
-    check "ios: a screenshot, as a PNG" "89504e470d0a1a0a" "$(result screenshot)"
-    if [[ "$(result iosef)" == "missing" ]]; then
-        echo "     skip ios: describe and tap: iosef is not in the sandbox home (no uv from Homebrew to install it with)"
-    else
-        check "ios: iosef describes the app" "yes" "$(result describe)"
-        check "ios: iosef taps" "yes" "$(result tap)"
-        check "ios: the tap reached the app" "yes" "$(result pressed)"
-    fi
-    # What --ios grants, measured: the app is outside the sandbox profile
-    # but is the sandbox account, which the host's files are closed to.
-    check "ios: the app's own word for who it is" "uid=$SB_UID" "uid=$(report uid)"
-    check "ios: the app cannot list the host home" "no" "$(report list-home)"
-    check "ios: the app cannot list a directory of the host's" "no" "$(report list-victim)"
-    check "ios: the app cannot write there (its word)" "no" "$(report write-victim)"
-    check "ios: the app did not write there (the host's look)" "" "$(/bin/ls -A "$victim")"
-    # The launcher's watcher shuts the simulator down and deletes it.
-    n=0
-    while /usr/bin/pgrep -u "$ACCOUNT" -f launchd_sim >/dev/null 2>&1 && [[ "$n" -lt 60 ]]; do
-        /bin/sleep 1
-        n=$((n + 1))
-    done
-    check "ios: the simulator is shut down when the session has ended" "" \
-        "$(/usr/bin/pgrep -u "$ACCOUNT" -lf launchd_sim || true)"
-    # Only its own: CoreSimulator makes an account a set of devices of its
-    # own the first time it is asked.
-    check "ios: and deleted" "gone" \
-        "$(sb /bin/sh -c 'test -e "$HOME/Library/Developer/CoreSimulator/Devices/$1" && echo there || echo gone' sh "$(/bin/cat "$d/for-host" 2>/dev/null || echo none)" 2>&1)"
-    /bin/rm -rf "$d"
-}
-if ! /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
-    not_run "ios: a simulator in a session" "no Xcode (simctl)"
-elif ! /usr/bin/xcrun simctl list runtimes 2>/dev/null | /usr/bin/grep -q '^iOS'; then
-    not_run "ios: a simulator in a session" "no iOS simulator runtime"
-else
-    ios_checks
+    not_run "ios: without --ios the simulator's services are closed" "no Xcode (simctl)"
 fi
 
 ###############################################################################
@@ -1840,12 +1519,7 @@ check "re-add: and the new account can use them" "orphan" \
 "$SV2" profile remove "$P" >/dev/null
 if [[ -e "$WS" ]]; then fail "remove: empty workspace is removed"; else pass "remove: empty workspace is removed"; fi
 
-echo
-if [[ "$FAILED" -ne 0 ]]; then
-    echo -e "${RED}sv2 integration: $FAILED failed, $PASSED passed in ${SECONDS}s${NC}"
-    exit 1
-fi
-echo -e "${GREEN}sv2 integration: $PASSED passed in ${SECONDS}s${NC}"
+harness_finish
 }
 
 # In braces, so that the call and the exit are read together before main
