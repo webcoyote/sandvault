@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-02T06:39:21Z'
-updated_date: '2026-12-02T07:10:30Z'
+updated_date: '2026-12-02T07:13:35Z'
 labels:
   - sv2
   - browser
@@ -54,4 +54,6 @@ Verified in a sandboxed session: fmt/clippy clean; cargo test 191 pass (4 agent:
 Not run: sv2 -b through the installed helper; integration suite; agent::Sources unit tests (need a non-sandbox-writable dir). Packaging (TASK-0012) must also install share/sandvault2/browsers.
 
 Per user: only the = forms (-b=NAME, --browser=NAME), so a bare -b can later mean a default browser. scripts/sv2-dev-agents renamed scripts/sv2-dev-copy-definitions; its marker keeps the name .copied-by-sv2-dev-agents so earlier copies are still recognised.
+
+Added built-in moli-lite (same install.sh as moli, start.sh without --layout, told says screenshots fail). Unit test checks both start lines; integration suite runs -b=moli-lite after -b=moli. Real launcher run: curl install, endpoint up, screenshot refused as intended.
 <!-- SECTION:NOTES:END -->

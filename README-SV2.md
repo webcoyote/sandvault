@@ -327,6 +327,7 @@ adds its public half to the repository; you run that yourself. See
 ```bash
 sv2 -b=lightpanda claude    # Lightpanda
 sv2 -b=moli claude          # Moli
+sv2 -b=moli-lite claude     # Moli without layout: no screenshots
 sv2 -b=chrome claude        # Chrome, headless
 ```
 
@@ -357,15 +358,10 @@ the sandbox home, as the sandbox account, with its makers' installer
 into `~/.local/bin/moli`). Later sessions use what is there; to update it,
 run that command again in a session.
 
-Moli is started with `--layout`, which screenshots need. Without layout it
-does less work per page, and a screenshot fails with "renderer layout is
-disabled". If your agent takes none, make a copy without it (see "Your own
-browsers", below):
-
-```bash
-sv2 browser new moli-lite --from moli    # then remove --layout from its start.sh
-sv2 -b=moli-lite claude
-```
+`-b=moli` starts Moli with `--layout`, which screenshots and real element
+geometry need. `-b=moli-lite` is the same program without it: less work
+per page, and a screenshot fails with "renderer layout is disabled". Both
+use the one install in the sandbox home.
 
 `-b=chrome` starts one of two programs:
 

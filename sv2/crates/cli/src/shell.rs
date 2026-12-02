@@ -1119,8 +1119,9 @@ exec "$@"
         assert!(!err.contains("using Google Chrome"), "{err}");
     }
 
-    /// The built-in moli: the one in the sandbox home, with --layout, no
-    /// color in its log, and storage in the session's TMPDIR.
+    /// The built-in moli and moli-lite: the one in the sandbox home, with
+    /// --layout and without it, no color in its log, and storage in the
+    /// session's TMPDIR.
     #[test]
     fn moli_is_the_one_in_the_home() {
         use std::os::unix::fs::PermissionsExt;
@@ -1155,22 +1156,31 @@ exec "$@"
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = browser_session(&s, &moli, "", &no_install);
-        assert_eq!(
-            text(&out.stdout),
-            "http://127.0.0.1:5151",
-            "{}",
-            text(&out.stderr)
-        );
-        let line = std::fs::read_to_string(&record).unwrap();
-        let fields: Vec<&str> = line.trim_end().split('|').collect();
-        assert_eq!(fields[0], "serve --layout --host 127.0.0.1 --port 0");
-        assert_eq!(fields[1], "1", "NO_COLOR");
-        assert!(fields[2].ends_with("/tmp/"), "{}", fields[2]);
-        assert!(
-            soon(|| !leftovers(&s)),
-            "the browser's directory is still there"
-        );
+        // moli has layout, moli-lite the same program without it.
+        for (b, args) in [
+            (&moli, "serve --layout --host 127.0.0.1 --port 0"),
+            (
+                &builtin_browser("moli-lite"),
+                "serve --host 127.0.0.1 --port 0",
+            ),
+        ] {
+            let out = browser_session(&s, b, "", &no_install);
+            assert_eq!(
+                text(&out.stdout),
+                "http://127.0.0.1:5151",
+                "{}",
+                text(&out.stderr)
+            );
+            let line = std::fs::read_to_string(&record).unwrap();
+            let fields: Vec<&str> = line.trim_end().split('|').collect();
+            assert_eq!(fields[0], args, "{}", b.name);
+            assert_eq!(fields[1], "1", "NO_COLOR");
+            assert!(fields[2].ends_with("/tmp/"), "{}", fields[2]);
+            assert!(
+                soon(|| !leftovers(&s)),
+                "the browser's directory is still there"
+            );
+        }
     }
 
     #[test]

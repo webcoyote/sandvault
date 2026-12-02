@@ -1,0 +1,14 @@
+# Moli without layout (https://github.com/lexmount/moli): less work per
+# page, and no screenshots. The same program as "moli", installed the same
+# way; only how it is started differs.
+schema = 1
+
+# Not in Homebrew, so nothing of it is installed on this Mac: its makers'
+# installer runs in the sandbox, as the sandbox user.
+[install.guest]
+script = "install.sh"
+
+[run]
+start = "start.sh"
+ready = "protocol server listening addr=127.0.0.1:{port}"
+told = "It is Moli, started without layout: element geometry is approximate, and screenshots fail with \"renderer layout is disabled\". If you need screenshots or real geometry, ask the user to start the session with `sv2 -b=moli` in place of `-b=moli-lite`."

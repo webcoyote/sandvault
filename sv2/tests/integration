@@ -1200,6 +1200,7 @@ fi
 # allowed for this session.
 unset SV2_NO_BROWSER_INSTALL
 browser_session moli Moli-Version
+browser_session moli-lite Moli-Version
 export SV2_NO_BROWSER_INSTALL=1
 if [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
     browser_session chrome Chrome

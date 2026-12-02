@@ -1593,7 +1593,7 @@ Decisions this milestone made:
   likely, and each should be a directory, not a change to `sv2`.
   - *Where.* `~/.config/sandvault2/browsers/NAME/browser.toml`, then the
     built-ins in `<prefix>/share/sandvault2/browsers/` (in the source tree,
-    `sv2/browsers`: chrome, lightpanda, moli). `agent::Sources` has a kind,
+    `sv2/browsers`: chrome, lightpanda, moli, moli-lite). `agent::Sources` has a kind,
     agent or browser, for the directory, the file and the messages; the
     refusal of a directory a sandbox could write is the same ("the
     browser definition"), because a definition decides what Homebrew
@@ -1621,8 +1621,11 @@ Decisions this milestone made:
     browser now gets the private `TMPDIR` Moli needed. The launcher went
     from 25 KB to 20 KB, under the 24 KB tripwire again.
   - *Per-browser settings are made by copying a definition* (decided with
-    the user): `SV2_MOLI_NO_LAYOUT` is dropped; `sv2 browser new
-    moli-lite --from moli` and an edit of its `start.sh` does the same.
+    the user): `SV2_MOLI_NO_LAYOUT` is dropped. Moli without layout is a
+    built-in of its own, `moli-lite` (added the same day at the user's
+    request): the same install script, and a `start.sh` without
+    `--layout`. Other variants are `sv2 browser new NAME --from BROWSER`
+    and an edit.
     `-b` always takes a name for now (v1's bare `-b` meant Lightpanda),
     and only after `=` (decided with the user): with `-b NAME` a bare `-b`
     could never come to mean a default browser, as `sv2 -b claude` would

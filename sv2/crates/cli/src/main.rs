@@ -988,7 +988,7 @@ mod tests {
             .map(|e| e.file_name().into_string().unwrap())
             .collect();
         names.sort();
-        assert_eq!(names, ["chrome", "lightpanda", "moli"]);
+        assert_eq!(names, ["chrome", "lightpanda", "moli", "moli-lite"]);
         for name in &names {
             assert!(agent::valid_agent_name(name), "{name}");
             builtin_browser(name);
@@ -1020,6 +1020,9 @@ mod tests {
         assert!(!lightpanda.told().contains("last page"));
         assert!(lightpanda.told().contains("sv2 -b=chrome"));
         assert!(moli.told().contains("sv2 -b=chrome"));
+        let lite = builtin_browser("moli-lite").told();
+        assert!(lite.contains("screenshots fail"), "{lite}");
+        assert!(lite.contains("sv2 -b=moli"), "{lite}");
 
         let claude = builtin("claude");
         let told = lightpanda.told();
