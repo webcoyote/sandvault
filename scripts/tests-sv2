@@ -1,7 +1,7 @@
 #!/bin/bash
 # sandvault2 (sv2) tests: build, lint, unit tests, then the privileged
 # integration suite when sv2 is installed on this machine. The iOS simulator
-# is not tested here: scripts/tests-sv2-ios, run by hand.
+# is not tested here: scripts/tests-sv2-ios, run nightly and by hand.
 #
 # The integration suite needs the helper this checkout builds to be the one
 # installed (sv2/target/release/sv2 install). An installed helper that is not

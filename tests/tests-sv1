@@ -199,8 +199,9 @@ collect_results() {
 ###############################################################################
 
 # Usage: tests-sv1 [SUITE...]   (a directory here; default: all but ios-simulator)
-# ios-simulator is run by hand (scripts/tests-sv1-ios), not in CI: on a CI
-# runner its simulator was slow to boot and its accessibility reads timed out.
+# ios-simulator is run nightly (.github/workflows/ios-nightly.yml) and by hand
+# (scripts/tests-sv1-ios), not with the rest: on a CI runner its simulator was
+# slow to boot and its accessibility reads timed out.
 if [[ "$#" -eq 0 ]]; then
     set -- chrome lightpanda xcodebuild swift
 fi

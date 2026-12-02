@@ -15,8 +15,8 @@
 set -euo pipefail
 
 # The iOS simulator session checks are not here: they are tests/ios, run by
-# hand (scripts/tests-sv2-ios), as a simulator on a CI runner is too slow
-# and too unsteady for them.
+# hand and nightly (scripts/tests-sv2-ios), as a simulator on a CI runner is
+# too slow and too unsteady to gate pull requests on.
 
 # shellcheck source=harness.sh
 . "$(dirname "${BASH_SOURCE[0]}")/harness.sh"

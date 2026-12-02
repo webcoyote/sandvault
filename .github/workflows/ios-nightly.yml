@@ -1,0 +1,98 @@
+name: iOS Nightly
+
+# The iOS simulator tests, nightly and on demand, out of the CI that gates
+# pull requests: on a runner a simulator took 3 to 11 minutes to boot, and
+# taps and accessibility reads failed often enough to fail unrelated runs.
+# A failure opens an issue of its own; the next passing night closes it.
+on:
+  schedule:
+    # An hour after CI's nightly run: its three macOS jobs and these two
+    # would otherwise take all five a free account may run at once.
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ios-sv1:
+    name: SandVault iOS Tests
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install bash/pnpm
+        run: brew install bash pnpm
+
+      - name: Install sandvault
+        run: ./sv -vvv build
+
+      # Installs uv and, with it, iosef.
+      - name: Install IOS simulator
+        run: ./sv -vvv --ios build
+
+      - name: SandVault iOS Tests
+        env:
+          VERBOSE: 1
+        run: ./scripts/tests-sv1-ios
+
+  ios-sv2:
+    name: SandVault2 iOS Tests
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # uv: the session's launcher installs iosef with it.
+      - name: Install sandvault2
+        run: |
+          brew install bash uv
+          ./scripts/build
+          sv2/target/release/sv2 install
+
+      - name: SandVault2 iOS Tests
+        env:
+          VERBOSE: 1
+        run: ./scripts/tests-sv2-ios
+
+  nightly-report:
+    name: Nightly iOS Report
+    needs: [ios-sv1, ios-sv2]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: Nightly iOS failure
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open issue on failure
+        if: contains(needs.*.result, 'failure')
+        run: |
+          existing="$(gh issue list --state open --search "$TITLE in:title" --json number,title \
+            --jq '.[] | select(.title == env.TITLE) | .number')"
+          if [[ -z "$existing" ]]; then
+            gh issue create --title "$TITLE" --body "Scheduled iOS run failed: $RUN_URL"
+          fi
+
+      - name: Close issue on success
+        if: "!contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped')"
+        run: |
+          gh issue list --state open --search "$TITLE in:title" --json number,title \
+            --jq '.[] | select(.title == env.TITLE) | .number' |
+          while read -r number; do
+            gh issue close "$number" --comment "Scheduled iOS run passed: $RUN_URL"
+          done

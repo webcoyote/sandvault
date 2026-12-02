@@ -271,7 +271,7 @@ denied "screen capture" /usr/sbin/screencapture -x "$T/shot.png"
 # SV2_PROBE_IOS says which kind of session this is; the services are the
 # user's CoreSimulatorService and the system's simdiskimaged. That a --ios
 # session reaches them is probed only when SV2_PROBE_SIMULATOR is 1
-# (scripts/tests-sv2-ios): it needs CoreSimulatorService up, which on a CI
+# (scripts/tests-sv2-ios, nightly and by hand): it needs CoreSimulatorService up, which on a CI
 # runner was slow and unsteady. That a session without --ios does not is
 # always probed.
 if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then

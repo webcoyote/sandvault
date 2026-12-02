@@ -1,5 +1,6 @@
 #!/bin/bash
-# sandvault (sv) iOS simulator tests, run by hand and not in CI: on a CI
+# sandvault (sv) iOS simulator tests, run nightly (.github/workflows/
+# ios-nightly.yml) and by hand, not in the CI that gates pull requests: on a
 # runner a simulator was slow to boot and its accessibility reads timed
 # out often enough to fail unrelated runs.
 #

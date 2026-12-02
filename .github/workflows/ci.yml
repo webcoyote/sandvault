@@ -42,7 +42,7 @@ jobs:
 
       # Chrome and Xcode come with the runner image; with SV_TESTS_FAIL_ON_SKIP
       # the suite fails if either is missing. The iOS simulator is not tested
-      # in CI (too slow and unsteady on a runner): scripts/tests-sv2-ios, by hand.
+      # here (too slow and unsteady to gate pull requests): ios-nightly.yml.
       - name: Install Lightpanda browser
         run: |
           brew tap lightpanda-io/browser

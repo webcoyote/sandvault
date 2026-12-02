@@ -7,7 +7,8 @@
 #
 # Usage: ios DIR     (DIR holds the sv2 and sv2-helper to test)
 #
-# Run by hand (scripts/tests-sv2-ios), not in CI: on a CI runner the
+# Run nightly (.github/workflows/ios-nightly.yml) and by hand
+# (scripts/tests-sv2-ios), not in the CI that gates pull requests: on a runner the
 # simulator took 3 to 11 minutes to boot, and taps and accessibility reads
 # failed often enough to fail runs that had nothing to do with it. What a
 # session without --ios cannot reach stays in tests/integration.

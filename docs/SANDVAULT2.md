@@ -1765,8 +1765,10 @@ Decisions this milestone made:
     with an app built from `tests/ios-probe` that reports who it is and
     what it can reach; the host looks at whose process the app is and at
     the directory it tried to write. It, and the probe that a session
-    with the parameter reaches the services, are run by hand with
-    `scripts/tests-sv2-ios` and not in CI (2026-12-02): on a CI runner the
+    with the parameter reaches the services, are run nightly
+    (`.github/workflows/ios-nightly.yml`) and by hand with
+    `scripts/tests-sv2-ios`, not in the CI that gates pull requests
+    (2026-12-02): on a CI runner the
     simulator took 3 to 11 minutes to boot, and taps and accessibility
     reads failed often enough to fail unrelated runs. `tests/integration`
     keeps the checks that boot nothing: a session without `--ios` has no
