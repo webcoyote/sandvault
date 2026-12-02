@@ -351,12 +351,11 @@ fn utf8_locale() -> bool {
 
 /// The width of the terminal on `fd`.
 fn columns(fd: i32) -> Option<usize> {
-    // SAFETY: TIOCGWINSZ writes a winsize into the zeroed one given.
-    unsafe {
-        let mut ws: libc::winsize = std::mem::zeroed();
-        (libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0)
-            .then_some(ws.ws_col as usize)
-    }
+    // SAFETY: winsize is plain integers, for which all zeroes is valid.
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    // SAFETY: TIOCGWINSZ writes a winsize into the one given.
+    let ok = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) } == 0;
+    (ok && ws.ws_col > 0).then_some(usize::from(ws.ws_col))
 }
 
 /// A line of progress on standard error, when it is a terminal.
@@ -423,6 +422,11 @@ impl Drop for Progress {
 
 /// `Repairing  412,880 files  8,900/s`: the progress of a walk
 /// that started at `since`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a rate to show: `as` saturates, and the fraction is not wanted"
+)]
 pub fn walking(what: &str, n: u64, since: Instant) -> String {
     let secs = since.elapsed().as_secs_f64();
     let rate = if secs >= 1.0 {
@@ -825,9 +829,9 @@ pub fn took(d: Duration) -> String {
     if secs < 10.0 {
         format!("{secs:.1}s")
     } else if secs < 60.0 {
-        format!("{}s", secs as u64)
+        format!("{}s", d.as_secs())
     } else {
-        let s = secs as u64;
+        let s = d.as_secs();
         format!("{}m{:02}s", s / 60, s % 60)
     }
 }
@@ -891,21 +895,22 @@ pub fn escaped(text: &[u8]) -> String {
 
 /// The local time as `YYYYMMDD-HHMMSS`.
 fn now() -> String {
-    // SAFETY: time(NULL) and localtime_r with a zeroed tm are always valid.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        format!(
-            "{:04}{:02}{:02}-{:02}{:02}{:02}",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min,
-            tm.tm_sec
-        )
-    }
+    // SAFETY: a null pointer asks time only for its result.
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    // SAFETY: tm is plain integers (and a pointer that may be null), for
+    // which all zeroes is a valid value.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are to live locals of the right types.
+    unsafe { libc::localtime_r(&now, &mut tm) };
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
 }
 
 /// Where the log of the run for `home` is, for tests that read it.

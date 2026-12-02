@@ -18,6 +18,11 @@
 //! controls the working directory, resource limits and timing, and can kill
 //! the helper at any point: see registry.rs for how verbs survive that.
 
+// A panic here is a root process stopping mid-verb, with no error the caller
+// can act on (release builds abort on panic). Failures are returned as
+// errors; tests may still unwrap (clippy.toml).
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+
 /// Queue a line for standard output; see `sys::say`.
 macro_rules! say {
     ($($arg:tt)*) => { crate::sys::say(format!($($arg)*)) };

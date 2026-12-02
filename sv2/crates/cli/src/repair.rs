@@ -180,13 +180,12 @@ impl Acl {
                 io::Error::last_os_error()
             ));
         }
-        // SAFETY: acl_to_text returned a NUL-terminated string. It is copied
-        // and then freed, once, with acl_free, as the API requires.
-        unsafe {
-            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
-            acl_free(p.cast());
-            Ok(s)
-        }
+        // SAFETY: acl_to_text returned a NUL-terminated string, freed only
+        // after it is copied.
+        let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        // SAFETY: freed once, with acl_free, as the API requires.
+        unsafe { acl_free(p.cast()) };
+        Ok(s)
     }
 
     /// The ACL in the system's binary form: per entry an account's UUID,
@@ -197,17 +196,17 @@ impl Acl {
         let failed = || format!("cannot read an ACL: {}", io::Error::last_os_error());
         // SAFETY: self.0 is a live ACL.
         let size = unsafe { acl_size(self.0) };
-        if size < 0 {
+        let Ok(len) = usize::try_from(size) else {
             return Err(failed());
-        }
-        let mut buf = vec![0u8; size as usize];
+        };
+        let mut buf = vec![0u8; len];
         // SAFETY: self.0 is a live ACL, and the buffer is as large as
         // acl_size says the copy needs.
         let n = unsafe { acl_copy_ext_native(buf.as_mut_ptr().cast(), self.0, size) };
-        if n < 0 {
+        let Ok(n) = usize::try_from(n) else {
             return Err(failed());
-        }
-        buf.truncate(n as usize);
+        };
+        buf.truncate(n);
         Ok(buf)
     }
 
@@ -438,26 +437,24 @@ pub(crate) fn cstr(name: &OsStr) -> Result<CString, String> {
 }
 
 pub(crate) fn fstat(fd: RawFd) -> io::Result<libc::stat> {
+    // SAFETY: stat is plain integers, for which all zeroes is valid.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `st` is a valid out-pointer; it is read only on success.
-    unsafe {
-        let mut st: libc::stat = std::mem::zeroed();
-        if libc::fstat(fd, &mut st) == 0 {
-            Ok(st)
-        } else {
-            Err(io::Error::last_os_error())
-        }
+    if unsafe { libc::fstat(fd, &mut st) } == 0 {
+        Ok(st)
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
 pub(crate) fn lstat_at(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
+    // SAFETY: stat is plain integers, for which all zeroes is valid.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `name` is NUL-terminated and `st` a valid out-pointer.
-    unsafe {
-        let mut st: libc::stat = std::mem::zeroed();
-        if libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0 {
-            Ok(st)
-        } else {
-            Err(io::Error::last_os_error())
-        }
+    if unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } == 0 {
+        Ok(st)
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -468,15 +465,14 @@ pub(crate) fn open_at(dir: RawFd, name: &CStr, directory: bool) -> io::Result<Ow
     if directory {
         flags |= libc::O_DIRECTORY;
     }
-    // SAFETY: `name` is NUL-terminated; a non-negative result is a new
-    // descriptor that nothing else owns.
-    unsafe {
-        let fd = libc::openat(dir, name.as_ptr(), flags);
-        if fd < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(OwnedFd::from_raw_fd(fd))
-        }
+    // SAFETY: `name` is NUL-terminated.
+    let fd = unsafe { libc::openat(dir, name.as_ptr(), flags) };
+    if fd < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        // SAFETY: a non-negative result is a new descriptor that nothing
+        // else owns.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 }
 
@@ -523,8 +519,10 @@ unsafe fn read_names(d: *mut libc::DIR) -> io::Result<Vec<CString>> {
     loop {
         // readdir gives NULL both at the end and on an error; only errno
         // tells them apart.
-        // SAFETY: __error points to this thread's errno.
-        unsafe { *libc::__error() = 0 };
+        // SAFETY: __error has no preconditions.
+        let errno = unsafe { libc::__error() };
+        // SAFETY: it points to this thread's errno.
+        unsafe { *errno = 0 };
         // SAFETY: `d` is an open stream, as this function's contract.
         let ent = unsafe { libc::readdir(d) };
         if ent.is_null() {
@@ -537,9 +535,12 @@ unsafe fn read_names(d: *mut libc::DIR) -> io::Result<Vec<CString>> {
                 )),
             };
         }
-        // SAFETY: d_name is a NUL-terminated string valid until the next
-        // readdir, and is copied before that.
-        let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+        // SAFETY: a non-null result points at an entry valid until the next
+        // readdir.
+        let ent = unsafe { &*ent };
+        // SAFETY: d_name is a NUL-terminated string, copied before the next
+        // readdir.
+        let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) };
         if name.to_bytes() != b"." && name.to_bytes() != b".." {
             names.push(name.to_owned());
         }
@@ -1808,9 +1809,10 @@ mod tests {
     fn another_group() -> Option<u32> {
         let primary = accounts::by_uid(accounts::uid())?.gid;
         let mut groups = [0 as libc::gid_t; 64];
+        let room = libc::c_int::try_from(groups.len()).unwrap();
         // SAFETY: getgroups writes at most the given number of IDs.
-        let n = unsafe { libc::getgroups(groups.len() as i32, groups.as_mut_ptr()) };
-        groups[..n.max(0) as usize]
+        let n = unsafe { libc::getgroups(room, groups.as_mut_ptr()) };
+        groups[..usize::try_from(n).unwrap_or(0)]
             .iter()
             .copied()
             .find(|g| *g != primary)
@@ -1824,17 +1826,19 @@ mod tests {
         std::fs::write(dir.join("f"), "x").unwrap();
         let c = CString::new(dir.as_os_str().as_bytes()).unwrap();
         let null = std::fs::File::open("/dev/null").unwrap();
-        // SAFETY: `c` is NUL-terminated. The stream's descriptor is replaced
-        // by one that is not a directory, so its first read fails, and
-        // closedir closes that one, which the stream owns.
-        let names = unsafe {
-            let d = libc::opendir(c.as_ptr());
-            assert!(!d.is_null());
-            assert_eq!(libc::dup2(null.as_raw_fd(), libc::dirfd(d)), libc::dirfd(d));
-            let names = read_names(d);
-            libc::closedir(d);
-            names
-        };
+        // SAFETY: `c` is NUL-terminated.
+        let d = unsafe { libc::opendir(c.as_ptr()) };
+        assert!(!d.is_null());
+        // SAFETY: `d` is an open stream.
+        let fd = unsafe { libc::dirfd(d) };
+        // The stream's descriptor is replaced by one that is not a
+        // directory, so its first read fails.
+        // SAFETY: both descriptors are open; the stream owns `fd`.
+        assert_eq!(unsafe { libc::dup2(null.as_raw_fd(), fd) }, fd);
+        // SAFETY: `d` is an open stream.
+        let names = unsafe { read_names(d) };
+        // SAFETY: closes the stream, and the descriptor it owns, once.
+        unsafe { libc::closedir(d) };
         let err = names.expect_err("a failed read is not the end of the directory");
         assert!(
             err.to_string()

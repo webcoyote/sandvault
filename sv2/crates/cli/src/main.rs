@@ -106,8 +106,10 @@ fn fail(msg: &str) -> ExitCode {
 fn exit_code(status: std::process::ExitStatus) -> ExitCode {
     use std::os::unix::process::ExitStatusExt;
     match (status.code(), status.signal()) {
-        (Some(c), _) => ExitCode::from(c as u8),
-        (None, Some(sig)) => ExitCode::from(128u8.wrapping_add(sig as u8)),
+        (Some(c), _) => u8::try_from(c).map_or(ExitCode::FAILURE, ExitCode::from),
+        (None, Some(sig)) => u8::try_from(sig).map_or(ExitCode::FAILURE, |sig| {
+            ExitCode::from(128u8.wrapping_add(sig))
+        }),
         _ => ExitCode::FAILURE,
     }
 }

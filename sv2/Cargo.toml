@@ -22,6 +22,16 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"
+# One unsafe operation per block, so each SAFETY comment argues for one
+# thing. Where one argument covers a sequence (a fork, a privilege drop),
+# the function says so with #[expect] and its reason.
+multiple_unsafe_ops_per_block = "deny"
+# The libc boundary mixes uid_t, gid_t, mode_t, int and size_t. An `as`
+# between them truncates, wraps or drops the sign without a word; convert
+# with try_from, or say with #[expect] why `as` is what is meant.
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
 
 [profile.release]
 panic = "abort"

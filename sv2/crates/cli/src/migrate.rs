@@ -214,8 +214,18 @@ fn open_source(path: &Path, host_uid: u32) -> Result<OwnedFd, String> {
 /// of the path: on a disk that ignores case `/users/PAT` is `/Users/pat`.
 fn holds_home(src: &libc::stat, home: &Path) -> bool {
     home.ancestors().any(|dir| {
-        std::fs::metadata(dir).is_ok_and(|m| m.dev() == src.st_dev as u64 && m.ino() == src.st_ino)
+        std::fs::metadata(dir).is_ok_and(|m| m.dev() == dev_of(src) && m.ino() == src.st_ino)
     })
+}
+
+/// The device of `st` as `MetadataExt::dev` gives it, so that the two can be
+/// compared: std widens the signed `dev_t` with the same `as`.
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "must match std's own widening of dev_t, sign and all"
+)]
+fn dev_of(st: &libc::stat) -> u64 {
+    st.st_dev as u64
 }
 
 /// Whether the open directory has what every sandvault 1 workspace has:
@@ -822,7 +832,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     let root_dev = std::fs::metadata(WORKSPACE_ROOT)
         .map_err(|e| fail(format!("{WORKSPACE_ROOT}: {e} (is sandvault2 installed?)")))?
         .dev();
-    if src_st.st_dev as u64 != root_dev as u64 {
+    if dev_of(&src_st) != root_dev {
         return Err(fail(format!(
             "{} is on another volume than {WORKSPACE_ROOT}. sv2 migrate moves files and never copies them; move the workspace to that volume first",
             source.display()
@@ -1865,7 +1875,7 @@ mod overlay {
         if st.st_nlink > 1 {
             return out.skipped.push((path, Left::HardLinked));
         }
-        if st.st_size as u64 > MAX_SIZE {
+        if !u64::try_from(st.st_size).is_ok_and(|size| size <= MAX_SIZE) {
             return out.skipped.push((path, Left::TooBig));
         }
         let mut f = std::fs::File::from(fd);
