@@ -399,6 +399,32 @@ run_tests() {
     }
     queue_test test_help_lists_pi
 
+    test_help_lists_clipboard() {
+        local output
+        output=$(sv_cmd --help 2>&1)
+        if [[ "$output" == *"clipboard copy"* && "$output" == *"clipboard paste"* ]]; then
+            pass "--help lists clipboard"
+        else
+            fail "--help lists clipboard" "clipboard copy and clipboard paste" "$output"
+        fi
+    }
+    queue_test test_help_lists_clipboard
+
+    # An unknown action is a usage error, before sv looks for an install.
+    test_clipboard_rejects_unknown_action() {
+        local output st
+        set +e
+        output=$(sv_cmd clipboard bogus 2>&1)
+        st=$?
+        set -e
+        if [[ "$st" -ne 0 && "$output" == *"usage: sv clipboard copy|paste"* ]]; then
+            pass "sv clipboard rejects an unknown action"
+        else
+            fail "sv clipboard rejects an unknown action" "non-zero exit and usage" "$st | $output"
+        fi
+    }
+    queue_test test_clipboard_rejects_unknown_action
+
     # Profile name validation tests (spec step 2)
     test_profile_invalid_names_rejected() {
         local name status got=""
@@ -1946,6 +1972,69 @@ STUB
         fi
     }
     queue_test test_permission_warning_on_run
+
+    # sv clipboard paste then copy: the text survives the trip into the
+    # sandbox clipboard and back byte for byte (spaces, unicode, $, quotes,
+    # trailing newlines), and a session's pbpaste sees it. The host's
+    # pbcopy and pbpaste are stubs on PATH, so the developer's clipboard is
+    # not touched; the sandbox's clipboard is overwritten. Inside sandvault
+    # the command must refuse instead.
+    test_clipboard_round_trip() {
+        local output st dir
+        if [[ -n "${SV_SESSION_ID:-}" ]]; then
+            set +e
+            output=$(sv_cmd clipboard copy 2>&1)
+            st=$?
+            set -e
+            if [[ "$st" -ne 0 && "$output" == *"runs on the host"* ]]; then
+                pass "sv clipboard refuses to run inside sandvault"
+            else
+                fail "sv clipboard refuses to run inside sandvault" "non-zero exit, runs on the host" "$st | $output"
+            fi
+            return
+        fi
+        dir="$(mktemp -d)"
+        # Single quotes are intended: $HOME is part of the test text, and
+        # the stubs expand their variables when they run.
+        # shellcheck disable=SC2016
+        printf '%s' 'sv clipboard ✓ $HOME "quoted" '"'single'"$'\n  second line\n\n' > "$dir/in"
+        # shellcheck disable=SC2016
+        printf '#!/bin/sh\nexec /bin/cat "$SV_TEST_CLIP_IN"\n' > "$dir/pbpaste"
+        # shellcheck disable=SC2016
+        printf '#!/bin/sh\nexec /bin/cat > "$SV_TEST_CLIP_OUT"\n' > "$dir/pbcopy"
+        /bin/chmod 0755 "$dir/pbpaste" "$dir/pbcopy"
+
+        set +e
+        output=$(SV_TEST_CLIP_IN="$dir/in" PATH="$dir:$PATH" sv_cmd clipboard paste 2>&1)
+        st=$?
+        set -e
+        if [[ "$st" -ne 0 ]]; then
+            rm -rf "$dir"
+            fail "sv clipboard paste then copy round-trips" "paste exits 0" "$st | $output"
+            return
+        fi
+        set +e
+        output=$(sandbox_run_with_args pbpaste)
+        st=$?
+        set -e
+        if [[ "$st" -ne 0 || "$output" != *"  second line"* ]]; then
+            rm -rf "$dir"
+            fail "sv clipboard paste reaches the session's pbpaste" "contains '  second line'" "$st | $output"
+            return
+        fi
+        set +e
+        output=$(SV_TEST_CLIP_OUT="$dir/out" PATH="$dir:$PATH" sv_cmd clipboard copy 2>&1)
+        st=$?
+        set -e
+        if [[ "$st" -eq 0 ]] && /usr/bin/cmp -s "$dir/in" "$dir/out"; then
+            pass "sv clipboard paste then copy round-trips"
+        else
+            fail "sv clipboard paste then copy round-trips" \
+                "$(/usr/bin/od -c "$dir/in")" "$st | $output | $(/usr/bin/od -c "$dir/out" 2>&1)"
+        fi
+        rm -rf "$dir"
+    }
+    queue_test test_clipboard_round_trip
 
     ###############################################################################
     # Sandbox Identity Tests
