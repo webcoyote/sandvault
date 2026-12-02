@@ -26,10 +26,11 @@
 #          NAME, pbcopy or pbpaste, with no login shell. For "sv2 clipboard
 #          copy" and "paste".
 #          browser NAME PROGRAM KIND...: start the browser PROGRAM (NAME is
-#          chrome or lightpanda) in the sandbox, put where it listens in
-#          SV_BROWSER_ENDPOINT, and go on as KIND. The browser is stopped
+#          chrome, lightpanda or moli) in the sandbox, put where it listens
+#          in SV_BROWSER_ENDPOINT, and go on as KIND. The browser is stopped
 #          when the session's process ends. For chrome, a headless shell
-#          of Playwright's in the home is used in place of PROGRAM.
+#          of Playwright's in the home is used in place of PROGRAM. For
+#          moli, PROGRAM is empty: ~/.local/bin/moli is used.
 #          ios XCRUN KIND...: the session was started with --ios, so its
 #          sandbox profile lets it reach the simulator's services. Create
 #          an iOS simulator with XCRUN's simctl, boot it, put its
@@ -249,8 +250,10 @@ find_headless_shell() {
     done
 }
 
+MOLI_INSTALLER="https://github.com/lexmount/moli/releases/latest/download/moli-installer.sh"
+
 start_browser() {
-    local name="$1" program="$2" dir log pid port="" pattern tries=0 what="$1"
+    local name="$1" program="$2" dir log pid port="" pattern tries=0 what="$1" layout
     # Chrome ends when one of its windows closes: it opens real ones even
     # when headless, and a sandbox account has no screen. The headless
     # shell has no windows, so it is used when this home has one.
@@ -275,6 +278,21 @@ start_browser() {
             warn "using Google Chrome, which in a sandbox ends when a page's window closes (the last page of a browser context). The build without that limit is Playwright's headless shell, which could not be installed"
         else
             warn "--chrome needs Playwright's headless shell, which could not be installed (it takes Homebrew's node), or Google Chrome in /Applications; neither is there"
+            exit 127
+        fi
+    fi
+    # Moli is not in Homebrew: its makers' installer, run as the sandbox
+    # user, puts it in this home. Nothing of it is on the host.
+    if [[ "$name" == "moli" ]]; then
+        program="$HOME/.local/bin/moli"
+        if [[ ! -e "$program" && -z "${SV2_NO_BROWSER_INSTALL:-}" ]]; then
+            warn "installing Moli in the sandbox home (once): curl $MOLI_INSTALLER | sh"
+            /usr/bin/curl --proto '=https' --tlsv1.2 -fsSL "$MOLI_INSTALLER" < /dev/null \
+                | MOLI_INSTALL_DIR="$HOME/.local/bin" /bin/sh >&2 \
+                || warn "that install failed"
+        fi
+        if [[ ! -f "$program" || ! -x "$program" ]]; then
+            warn "--moli needs Moli at $program, which could not be installed"
             exit 127
         fi
     fi
@@ -304,6 +322,18 @@ start_browser() {
             "$program" serve --host 127.0.0.1 --port 0 --log-level info \
                 > "$log" 2>&1 < /dev/null &
             pattern='s|.*"server running" address=127\.0\.0\.1:\([0-9]*\).*|\1|p'
+            ;;
+        moli)
+            # A TMPDIR that goes with $dir: Moli leaves its storage there.
+            # NO_COLOR: it colors its log even into a file. Screenshots
+            # need --layout; SV2_MOLI_NO_LAYOUT leaves it off.
+            /bin/mkdir "$dir/tmp"
+            layout="--layout"
+            [[ -z "${SV2_MOLI_NO_LAYOUT:-}" ]] || layout=""
+            NO_COLOR=1 TMPDIR="$dir/tmp/" "$program" serve ${layout:+"$layout"} \
+                --host 127.0.0.1 --port 0 \
+                > "$log" 2>&1 < /dev/null &
+            pattern='s|.*protocol server listening addr=127\.0\.0\.1:\([0-9]*\).*|\1|p'
             ;;
         *)
             warn "launcher: unknown browser '$name'"

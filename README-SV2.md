@@ -89,7 +89,7 @@ sv2 herdr                         # many agents in one terminal; reattaches
 ```
 
 herdr's server, and every pane in it, outlives the `sv2` that started it,
-inside the sandbox. So it refuses `--chrome`, `--lightpanda` and `--ios`: the
+inside the sandbox. So it refuses `--chrome`, `--lightpanda`, `--moli` and `--ios`: the
 browser and the simulator stop with the session, and the panes would keep
 their names.
 
@@ -105,7 +105,7 @@ shortened: `sv2 s` is `sv2 shell`.
   inside it. You and the sandbox can both read and write everything there.
   It is the place to put what the agent should work on.
 - The sandbox account is `sv2-YOU-PROFILE`, with its home in `/Users`.
-- Options (`-p`, `--native`, `--lightpanda`, `--chrome`, `--ios`) come before
+- Options (`-p`, `--native`, `--lightpanda`, `--moli`, `--chrome`, `--ios`) come before
   the agent's name. Everything after it goes to the agent unchanged.
 
 
@@ -326,6 +326,7 @@ adds its public half to the repository; you run that yourself. See
 
 ```bash
 sv2 --lightpanda claude    # Lightpanda
+sv2 --moli claude          # Moli
 sv2 --chrome claude        # Chrome, headless
 ```
 
@@ -341,6 +342,24 @@ Others are not; `sv2` says which when the session starts.
 
 Lightpanda is installed with Homebrew when it is missing
 (`lightpanda-io/browser/lightpanda`, Apple silicon only).
+
+[Moli](https://github.com/lexmount/moli) is not in Homebrew, and nothing of
+it is installed on your Mac. The first `--moli` in a profile installs it in
+the sandbox home, as the sandbox account, with its makers' installer
+(`curl -fsSL https://github.com/lexmount/moli/releases/latest/download/moli-installer.sh | sh`,
+into `~/.local/bin/moli`). Later sessions use what is there; to update it,
+run that command again in a session.
+
+Moli is started with `--layout`, which screenshots need. Without layout it
+does less work per page, and a screenshot fails with "renderer layout is
+disabled"; if your agent takes none, turn it off:
+
+```bash
+SV2_MOLI_NO_LAYOUT=1 sv2 --moli claude
+```
+
+Moli keeps cookies and site storage in a temporary directory of the
+session's own, which is removed when the session ends.
 
 `--chrome` starts one of two programs:
 

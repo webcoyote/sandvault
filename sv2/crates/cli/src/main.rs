@@ -60,7 +60,7 @@ Usage:
 Options (before AGENT):
   -p, --profile NAME                    profile to use (default: default)
       --native                          use the agent's own install
-      --chrome, --lightpanda            start that browser in the sandbox
+      --chrome, --lightpanda, --moli    start that browser in the sandbox
       --ios                             let it run an iOS simulator
 
 Names can be shortened: 'sv2 s' is 'sv2 shell'.
@@ -376,7 +376,9 @@ fn brew_install_formula(brew: &str, what: &str, formula: &str) -> Result<(), Str
 /// The program of a browser the sandbox is to start: one installed on this
 /// Mac where a sandbox can read it. What Homebrew has is installed when it
 /// is missing, as an agent is: Lightpanda, and for Chrome the node whose
-/// npx installs the headless shell in the sandbox home.
+/// npx installs the headless shell in the sandbox home. Moli is not
+/// installed on this Mac at all: the launcher installs it in the sandbox
+/// home, as the sandbox user, so the program is left for it to find.
 fn browser_program(browser: shell::Browser, brew: Option<&str>) -> Result<String, String> {
     match browser {
         // Whether a browser is there is the launcher's to say: a headless
@@ -396,6 +398,7 @@ fn browser_program(browser: shell::Browser, brew: Option<&str>) -> Result<String
             }
             Ok(CHROME.to_string())
         }
+        shell::Browser::Moli => Ok(String::new()),
         shell::Browser::Lightpanda => {
             let Some(brew) = brew else {
                 return Err(
@@ -665,6 +668,14 @@ fn run(
     // For tests: --chrome then installs nothing in the sandbox home.
     if browser.is_some() && std::env::var_os("SV2_NO_BROWSER_INSTALL").is_some() {
         env.push("SV2_NO_BROWSER_INSTALL=1".into());
+    }
+    // Moli without layout: less work per page, and no screenshots.
+    if browser
+        .as_ref()
+        .is_some_and(|(b, _)| *b == shell::Browser::Moli)
+        && std::env::var_os("SV2_MOLI_NO_LAYOUT").is_some_and(|v| !v.is_empty())
+    {
+        env.push("SV2_MOLI_NO_LAYOUT=1".into());
     }
     if ios && std::env::var_os("SV2_NO_IOSEF_INSTALL").is_some() {
         env.push("SV2_NO_IOSEF_INSTALL=1".into());
@@ -947,7 +958,11 @@ mod tests {
     /// and that it must attach; without one it is told nothing.
     #[test]
     fn the_agent_is_told_about_its_browser() {
-        for b in [shell::Browser::Chrome, shell::Browser::Lightpanda] {
+        for b in [
+            shell::Browser::Chrome,
+            shell::Browser::Lightpanda,
+            shell::Browser::Moli,
+        ] {
             let t = b.told();
             assert!(t.contains("$SV_BROWSER_ENDPOINT"), "{t}");
             assert!(t.contains("Do not launch a browser"), "{t}");
@@ -958,6 +973,8 @@ mod tests {
         assert!(shell::Browser::Chrome.told().contains("last page"));
         assert!(!shell::Browser::Lightpanda.told().contains("last page"));
         assert!(shell::Browser::Lightpanda.told().contains("sv2 --chrome"));
+        assert!(shell::Browser::Moli.told().contains("SV2_MOLI_NO_LAYOUT"));
+        assert!(shell::Browser::Moli.told().contains("sv2 --chrome"));
 
         let claude = builtin("claude");
         let told = shell::Browser::Lightpanda.told();

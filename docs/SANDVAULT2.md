@@ -1461,7 +1461,8 @@ Decisions this milestone made:
     refused ("Resource not accessible by personal access token", 403).
 - **Browsers (2026-11-27).** `sv2 --lightpanda AGENT` and
   `sv2 --chrome AGENT` start a headless browser in the sandbox for the
-  session, as v1's options of the same names do. One or the other.
+  session, as v1's options of the same names do. One or the other (or
+  `--moli`, below).
   - *Who starts it.* The guest launcher, as the sandbox user under the
     sandbox profile (KIND `browser NAME PROGRAM`, in front of the
     session's own kind). It waits up to 15 seconds for the browser to say
@@ -1543,6 +1544,41 @@ Decisions this milestone made:
     ran `sv2 --lightpanda` and `sv2 --chrome` sessions with it on a Mac
     with sv2 installed. Not seen: pi and muse reading it (no provider
     signed in).
+- **Moli (2026-12-01, #354).** `sv2 --moli AGENT` starts
+  [Moli](https://github.com/lexmount/moli), a headless browser that
+  speaks CDP, the same way: one browser per session, `--moli` with
+  `--chrome` or `--lightpanda` is refused. sv2 only; v1 has no `--moli`,
+  and `scripts/kill-sandvault` does not look for it.
+  - *Installed in the sandbox, never on the host (decided 2026-12-01).*
+    Moli is not in Homebrew; its makers ship `moli-installer.sh` (`curl |
+    sh`), which puts the binary in `~/.local/bin`. The launcher runs it,
+    as the sandbox user, when `~/.local/bin/moli` is missing and
+    `SV2_NO_BROWSER_INSTALL` is not set, as `--chrome` runs npx. `sv2`
+    passes an empty PROGRAM. The installer checks no checksum and the
+    release is signed ad hoc, not notarized; what it fetches runs with
+    the session's access and no more. Later sessions use what is there.
+  - *Started with* `serve --layout --host 127.0.0.1 --port 0`, `NO_COLOR=1`
+    (it colors its log even into a file, and the launcher reads the log
+    for `protocol server listening addr=127.0.0.1:PORT`), and a `TMPDIR`
+    in the browser's directory: Moli keeps `moli-storage-*` (cookies,
+    IndexedDB) there and leaves it behind when stopped, so it goes with
+    the directory when the session ends. `--layout` is what screenshots
+    need (`Page.captureScreenshot` is refused without it);
+    `SV2_MOLI_NO_LAYOUT` in `sv2`'s environment leaves it off, and the
+    agent is told so.
+  - *Measured (2026-12-01),* Moli 1.1.29 run by hand in an sv2 session
+    (profile version 6): the scripts of `tests/lightpanda` (Playwright,
+    Puppeteer, HTTPS against the system roots) all pass with `--layout`;
+    without it both screenshot tests fail and the rest pass. It needs
+    nothing from the profile. `/json/version` answers. A session idle for
+    15 seconds kept working (the `-t 10` default is not an idle limit).
+    About 62 MB resident. SIGTERM stops it.
+  - *Tested:* a unit test runs the launcher with a stand-in Moli (the
+    arguments with and without `SV2_MOLI_NO_LAYOUT`, `NO_COLOR`, its
+    `TMPDIR` gone after the session); the integration suite starts a
+    real one, which the launcher installs in the test profile with curl.
+  - *Not run when this was written:* `sv2 --moli` itself and the
+    integration suite, which need this build installed on the host.
 - **iOS simulator (2026-11-27).** `sv2 --ios AGENT` lets the session run
   an iOS simulator itself, as the sandbox account. There is no bridge and
   nothing of it runs as the host user. No `--ios-gui`, no `-i`.

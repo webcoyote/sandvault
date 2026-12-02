@@ -9,7 +9,7 @@
 //! sv2 policy new NAME [--from POLICY | --again] | rename OLD NEW
 //! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile NAME, --native,
-//!                                    --chrome, --lightpanda, --ios
+//!                                    --chrome, --lightpanda, --moli, --ios
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
 //! sv2 repair PATH | doctor
 //! sv2 migrate [PROFILE] [--from PATH] [--dry-run]
@@ -230,14 +230,14 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
             profile = value.to_string();
         } else if a == "--native" {
             native = true;
-        } else if a == "--chrome" || a == "--lightpanda" {
-            let wanted = if a == "--chrome" {
-                Browser::Chrome
-            } else {
-                Browser::Lightpanda
+        } else if a == "--chrome" || a == "--lightpanda" || a == "--moli" {
+            let wanted = match a {
+                "--chrome" => Browser::Chrome,
+                "--lightpanda" => Browser::Lightpanda,
+                _ => Browser::Moli,
             };
-            if browser.is_some_and(|b| b != wanted) {
-                return Err("--chrome and --lightpanda are two browsers: use one".into());
+            if let Some(b) = browser.filter(|b: &Browser| *b != wanted) {
+                return Err(format!("--{} and {a} are two browsers: use one", b.name()));
             }
             browser = Some(wanted);
         } else if a == "--ios" {
@@ -948,6 +948,12 @@ mod tests {
         );
         assert!(p(&["--chrome", "--lightpanda", "shell"]).is_err());
         assert!(p(&["--lightpanda", "--chrome", "shell"]).is_err());
+        assert_eq!(p(&["--moli", "shell"]), Ok(with(Browser::Moli)));
+        assert_eq!(
+            p(&["--moli", "--chrome", "shell"]),
+            Err("--moli and --chrome are two browsers: use one".into())
+        );
+        assert!(p(&["--lightpanda", "--moli", "shell"]).is_err());
         // After the agent it is the agent's.
         assert_eq!(p(&["shell", "--chrome"]), Ok(run("default", &["--chrome"])));
     }

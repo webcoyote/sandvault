@@ -109,6 +109,7 @@ impl Kind<'_> {
 pub enum Browser {
     Chrome,
     Lightpanda,
+    Moli,
 }
 
 impl Browser {
@@ -117,6 +118,7 @@ impl Browser {
         match self {
             Browser::Chrome => "chrome",
             Browser::Lightpanda => "lightpanda",
+            Browser::Moli => "moli",
         }
     }
 
@@ -136,6 +138,13 @@ impl Browser {
                 "It is Lightpanda, whose CDP support is narrower than Chrome's. \
                  If a script fails for want of a feature, ask the user to start \
                  the session with `sv2 --chrome` in place of `--lightpanda`."
+            }
+            Browser::Moli => {
+                "It is Moli. Screenshots need its layout, which is on unless \
+                 the user set SV2_MOLI_NO_LAYOUT; without it a screenshot fails \
+                 with \"renderer layout is disabled\". If a script fails for want \
+                 of a feature, ask the user to start the session with \
+                 `sv2 --chrome` in place of `--moli`."
             }
         };
         format!("{}\n{which}\n", include_str!("browser-prompt.md"))
@@ -343,10 +352,11 @@ mod tests {
             ])
         );
         // The launcher travels on every command line, and sudo logs it.
-        // The limit was 16 KB until the simulator of --ios (2026-11-27).
-        // It is a tripwire against growth nobody notices, not a bound of
-        // the system's, which takes about a megabyte.
-        assert!(LAUNCHER.len() < 24 * 1024, "the launcher has grown large");
+        // The limit was 16 KB until the simulator of --ios (2026-11-27),
+        // and 24 KB until --moli (2026-12-01). It is a tripwire against
+        // growth nobody notices, not a bound of the system's, which takes
+        // about a megabyte.
+        assert!(LAUNCHER.len() < 28 * 1024, "the launcher has grown large");
         // So does the text of pbcopy and pbpaste.
         assert!(
             CLIPBOARD_SHIM.len() < 4 * 1024,
@@ -1127,6 +1137,108 @@ exec "$@"
                 "{err}"
             );
             assert!(!err.contains("using Google Chrome"), "{err}");
+        }
+    }
+
+    /// Moli is the one in the sandbox home, started with --layout unless
+    /// SV2_MOLI_NO_LAYOUT is set, with no color in its log, and with a
+    /// TMPDIR of its own that goes with the session.
+    #[test]
+    fn moli_is_the_one_in_the_home_with_a_tmpdir_of_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Scratch::new("moli");
+        let record = s.root.join("record");
+        let run = |env: &[(&str, &str)]| {
+            let v = argv_with_browser(
+                &[],
+                s.dir.as_os_str(),
+                Some((Browser::Moli, "")),
+                &Kind::Shell,
+                &os(&["/bin/sh", "-c", r#"printf %s "$SV_BROWSER_ENDPOINT""#]),
+            );
+            let mut c = s.command(&v);
+            c.env("TMPDIR", &s.root).env("SV2_NO_BROWSER_INSTALL", "1");
+            for (k, v) in env {
+                c.env(k, v);
+            }
+            c.stdin(Stdio::null()).output().unwrap()
+        };
+
+        // None in the home, and none to be installed: no session.
+        let out = run(&[]);
+        assert_eq!(out.status.code(), Some(127));
+        assert_eq!(text(&out.stdout), "");
+        assert!(
+            text(&out.stderr).contains("--moli needs Moli at"),
+            "{}",
+            text(&out.stderr)
+        );
+
+        // A stand-in that says where it listens as Moli does, colors
+        // included, and keeps storage in its TMPDIR as Moli does.
+        let bin = s.home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let moli = bin.join("moli");
+        std::fs::write(
+            &moli,
+            format!(
+                "#!/bin/sh
+printf '%s|%s|%s\\n' \"$*\" \"$NO_COLOR\" \"$TMPDIR\" >> '{}'
+\
+                 mkdir \"$TMPDIR/moli-storage-x\" && : > \"$TMPDIR/moli-storage-x/cookies.sqlite\"
+\
+                 printf '2026-12-01T00:00:00Z \\033[32m INFO\\033[0m protocol server listening addr=127.0.0.1:5151\\n' >&2
+\
+                 exec /bin/sleep 60
+",
+                record.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&moli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let leftovers = || {
+            std::fs::read_dir(&s.root)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("sv2-browser."))
+        };
+        for (env, args) in [
+            (vec![], "serve --layout --host 127.0.0.1 --port 0"),
+            (
+                vec![("SV2_MOLI_NO_LAYOUT", "1")],
+                "serve --host 127.0.0.1 --port 0",
+            ),
+        ] {
+            let _ = std::fs::remove_file(&record);
+            let out = run(&env);
+            assert_eq!(
+                text(&out.stdout),
+                "http://127.0.0.1:5151",
+                "{}",
+                text(&out.stderr)
+            );
+            let line = std::fs::read_to_string(&record).unwrap();
+            let fields: Vec<&str> = line.trim_end().split('|').collect();
+            assert_eq!(fields[0], args);
+            assert_eq!(fields[1], "1", "NO_COLOR");
+            let tmp = fields[2];
+            assert!(
+                tmp.starts_with(s.root.join("sv2-browser.").to_str().unwrap())
+                    && tmp.ends_with("/tmp/"),
+                "{tmp}"
+            );
+            // Gone with the session, storage and all.
+            let mut waited = 0;
+            while (leftovers() || std::path::Path::new(tmp).exists()) && waited < 50 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                waited += 1;
+            }
+            assert!(
+                !std::path::Path::new(tmp).exists(),
+                "Moli's TMPDIR is still there"
+            );
+            assert!(!leftovers(), "the browser's directory is still there");
         }
     }
 
