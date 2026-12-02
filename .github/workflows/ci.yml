@@ -40,8 +40,9 @@ jobs:
           # Remote Login off that check cannot run.
           sudo launchctl load -w /System/Library/LaunchDaemons/ssh.plist
 
-      # Chrome, Xcode and the iOS runtime come with the runner image; with
-      # SV_TESTS_FAIL_ON_SKIP the suite fails if any of the three is missing.
+      # Chrome and Xcode come with the runner image; with SV_TESTS_FAIL_ON_SKIP
+      # the suite fails if either is missing. The iOS simulator is not tested
+      # in CI (too slow and unsteady on a runner): scripts/tests-sv2-ios, by hand.
       - name: Install Lightpanda browser
         run: |
           brew tap lightpanda-io/browser
@@ -89,9 +90,6 @@ jobs:
 
       - name: Install sandvault
         run: ./sv -vvv build
-
-      - name: Install IOS simulator
-        run: ./sv -vvv --ios build
 
       - name: Install Chrome browser
         run: ./sv -vvv --chrome build
