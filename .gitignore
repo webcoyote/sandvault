@@ -3,6 +3,7 @@
 /worktrees/
 /node_modules/
 /sv2/target/
+/.backlog/
 .DS_Store
 .claude/settings.local.json
 .env
