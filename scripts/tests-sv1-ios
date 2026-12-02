@@ -1,0 +1,16 @@
+#!/bin/bash
+# sandvault (sv) iOS simulator tests, run by hand and not in CI: on a CI
+# runner a simulator was slow to boot and its accessibility reads timed
+# out often enough to fail unrelated runs.
+#
+# Needs Xcode with an iOS runtime, and iosef: ./sv --ios build installs it.
+# Takes several minutes.
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Run to test the simulator, so a missing prerequisite is a failure, not a
+# skip; and verbose, so that what failed is shown.
+export SV_TESTS_FAIL_ON_SKIP=1
+export VERBOSE="${VERBOSE:-1}"
+exec "$SCRIPT_DIR/../tests/tests-sv1" ios-simulator

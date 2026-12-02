@@ -52,7 +52,7 @@ if [[ -z "${SV_SESSION_ID:-}" && -z "${SV_TESTS_REEXEC:-}" ]]; then
             BASE="$(cd "$SRC_DIR" && pwd -P)"
             TARGET="$(cd "$SCRIPT_DIR" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
             SCRIPT_RELATIVE_PATH="${TARGET#"$BASE/"}" # "tests/tests-sv1"
-            if "$DST_DIR/$SCRIPT_RELATIVE_PATH" ; then
+            if "$DST_DIR/$SCRIPT_RELATIVE_PATH" "$@"; then
                 exit 0
             else
                 exit $?
@@ -198,13 +198,15 @@ collect_results() {
 # Run tests
 ###############################################################################
 
-# ios-simulator is queued last: booting the simulator saturates a small CI
-# runner (3 vCPUs), starving browsers running beside it until CDP times out.
-queue_suite "chrome"        "$SCRIPT_DIR/chrome/scripts/tests"
-queue_suite "lightpanda"    "$SCRIPT_DIR/lightpanda/scripts/tests"
-queue_suite "xcodebuild"    "$SCRIPT_DIR/xcodebuild/scripts/tests"
-queue_suite "swift"         "$SCRIPT_DIR/swift/scripts/tests"
-queue_suite "ios-simulator" "$SCRIPT_DIR/ios-simulator/scripts/tests"
+# Usage: tests-sv1 [SUITE...]   (a directory here; default: all but ios-simulator)
+# ios-simulator is run by hand (scripts/tests-sv1-ios), not in CI: on a CI
+# runner its simulator was slow to boot and its accessibility reads timed out.
+if [[ "$#" -eq 0 ]]; then
+    set -- chrome lightpanda xcodebuild swift
+fi
+for suite in "$@"; do
+    queue_suite "$suite" "$SCRIPT_DIR/$suite/scripts/tests"
+done
 collect_results
 
 if [[ "$VERBOSE" -ne 0 ]]; then
