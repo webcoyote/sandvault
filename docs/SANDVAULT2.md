@@ -62,6 +62,10 @@ Rust, split in two:
 - **`sv2-helper`**, the root helper. As close to zero dependencies as
   possible, because every crate in it runs as root. Commit `Cargo.lock`,
   vendor or audit its dependency tree, and pin CI actions by commit SHA.
+  Today that is libc alone, held there by a test
+  (`crates/helper/tests/dependencies.rs`). `cargo deny` checks the licenses
+  and sources of the whole workspace on every test run, and RustSec
+  advisories nightly (`sv2/deny.toml`).
 
 What Rust buys:
 

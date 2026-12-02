@@ -573,7 +573,8 @@ fn comment_of(lines: &[&str], line: usize) -> String {
         let (code, comment) = l.split_once(';').unwrap_or((l, ""));
         text.push(' ');
         text.push_str(comment.trim_start_matches(';').trim());
-        depth += code.matches('(').count() as i32 - code.matches(')').count() as i32;
+        let count = |c| i32::try_from(code.matches(c).count()).unwrap();
+        depth += count('(') - count(')');
         if depth <= 0 {
             break;
         }

@@ -88,6 +88,20 @@ main() {
     cargo fmt --all --check
     step "cargo clippy"
     cargo clippy --locked --all-targets "${QUIET[@]+"${QUIET[@]}"}" -- -D warnings
+    # The crates sv2 is built from: licenses, sources, duplicates (deny.toml).
+    # The advisory database changes without this repository changing, so
+    # advisories are checked only when asked (the nightly CI run): a new
+    # advisory then opens an issue instead of failing an unrelated change.
+    # Asked of cargo, which also finds it in ~/.cargo/bin off PATH.
+    if cargo deny --version >/dev/null 2>&1; then
+        local deny_checks=(bans licenses sources)
+        [[ "${SV_TESTS_ADVISORIES:-0}" != "1" ]] || deny_checks+=(advisories)
+        step "cargo deny check ${deny_checks[*]}"
+        cargo deny --locked check "${deny_checks[@]}"
+    else
+        echo >&2 "sv2 tests: cargo-deny not found; the dependencies were NOT CHECKED (brew install cargo-deny)"
+        [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || exit 1
+    fi
     # cargo itself is not quieted here, only the tests: cargo then names the
     # crate over each block of output ("Running unittests ... sv2_helper-...",
     # "Doc-tests sv2_common"), which it does not when it is quiet.

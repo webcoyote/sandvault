@@ -1,0 +1,39 @@
+# cargo-deny (https://embarkstudios.github.io/cargo-deny/): checks the crates
+# sv2 is built from. scripts/tests-sv2 runs `bans licenses sources` on every
+# run; `advisories` reads the RustSec database, which changes without this
+# repository changing, so CI runs it nightly rather than on pull requests.
+#
+# Which crates sv2-helper (root) may use is not decided here: this file
+# covers the whole workspace. crates/helper/tests/dependencies.rs holds the
+# helper to libc.
+
+[graph]
+# sv2 is built for macOS only; crates for other systems are never compiled.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+[advisories]
+# Every advisory fails, unmaintained and unsound crates included. To accept
+# one, list its ID in `ignore` with the reason beside it.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# sv2 is Apache-2.0. A crate whose license is not listed fails until someone
+# decides it is compatible.
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+[bans]
+# Two versions of one crate are two to audit and update.
+multiple-versions = "deny"
+wildcards = "deny"
+# The workspace's own path dependencies carry no version (publish = false).
+allow-wildcard-paths = true
+
+[sources]
+# crates.io only: a git or other-registry dependency is code that no
+# advisory database tracks.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

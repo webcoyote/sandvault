@@ -123,21 +123,27 @@ unsafe fn copy_passwd(p: *const libc::passwd) -> Option<Passwd> {
 }
 
 pub fn passwd_by_uid(uid: u32) -> Option<Passwd> {
+    // SAFETY: getpwuid has no preconditions.
+    let p = unsafe { libc::getpwuid(uid) };
     // SAFETY: the helper is single-threaded and the result is copied out
     // before any other passwd call.
-    unsafe { copy_passwd(libc::getpwuid(uid)) }
+    unsafe { copy_passwd(p) }
 }
 
 pub fn passwd_by_name(name: &str) -> Option<Passwd> {
     let c = CString::new(name).ok()?;
-    // SAFETY: as passwd_by_uid; `c` outlives the call.
-    unsafe { copy_passwd(libc::getpwnam(c.as_ptr())) }
+    // SAFETY: `c` is NUL-terminated and outlives the call.
+    let p = unsafe { libc::getpwnam(c.as_ptr()) };
+    // SAFETY: as passwd_by_uid.
+    unsafe { copy_passwd(p) }
 }
 
 /// True when `id` is some account's UID or some group's GID.
 pub fn id_in_use(id: u32) -> bool {
-    // SAFETY: only the null-ness of the results is examined.
-    unsafe { !libc::getpwuid(id).is_null() || !libc::getgrgid(id).is_null() }
+    // SAFETY: only the null-ness of the result is examined.
+    let account = unsafe { libc::getpwuid(id) };
+    // SAFETY: as above.
+    !account.is_null() || !unsafe { libc::getgrgid(id) }.is_null()
 }
 
 /// Run a system tool and capture its output.
@@ -315,10 +321,10 @@ pub fn open_dir_at(parent: &OwnedFd, name: &str) -> Res<OwnedFd> {
 }
 
 /// mkdir `name` inside `parent`. Returns false when it already exists.
-pub fn mkdir_at(parent: &OwnedFd, name: &str, mode: u32) -> Res<bool> {
+pub fn mkdir_at(parent: &OwnedFd, name: &str, mode: libc::mode_t) -> Res<bool> {
     let c = cstring(name)?;
     // SAFETY: as open_dir.
-    if unsafe { libc::mkdirat(parent.as_raw_fd(), c.as_ptr(), mode as libc::mode_t) } == 0 {
+    if unsafe { libc::mkdirat(parent.as_raw_fd(), c.as_ptr(), mode) } == 0 {
         return Ok(true);
     }
     let err = io::Error::last_os_error();
@@ -369,9 +375,9 @@ pub fn fchown(fd: &OwnedFd, uid: u32, gid: u32) -> Res<()> {
     std::os::unix::fs::fchown(fd, Some(uid), Some(gid)).map_err(|e| format!("fchown: {e}"))
 }
 
-pub fn fchmod(fd: &OwnedFd, mode: u32) -> Res<()> {
+pub fn fchmod(fd: &OwnedFd, mode: libc::mode_t) -> Res<()> {
     // SAFETY: plain system call on an owned descriptor.
-    if unsafe { libc::fchmod(fd.as_raw_fd(), mode as libc::mode_t) } != 0 {
+    if unsafe { libc::fchmod(fd.as_raw_fd(), mode) } != 0 {
         return Err(os_err("fchmod"));
     }
     Ok(())
@@ -420,7 +426,7 @@ pub fn write_atomic(
     dir: &str,
     name: &str,
     data: &[u8],
-    mode: u32,
+    mode: libc::mode_t,
     validate: impl FnOnce(&str) -> Res<()>,
 ) -> Res<()> {
     let prefix = format!(".{name}.tmp.");
@@ -634,25 +640,20 @@ pub fn close_inherited_fds() {
 /// The descriptors this process has open, as the kernel lists them.
 fn open_fds() -> Option<Vec<RawFd>> {
     let entry = libc::PROC_PIDLISTFD_SIZE;
-    // SAFETY: getpid has no failure mode. A null buffer asks proc_pidinfo
-    // only for the size the list takes.
-    let (pid, size) = unsafe {
-        let pid = libc::getpid();
-        (
-            pid,
-            libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0),
-        )
-    };
-    if size <= 0 {
-        return None;
-    }
+    // SAFETY: getpid has no failure mode and touches no memory.
+    let pid = unsafe { libc::getpid() };
+    // SAFETY: a null buffer asks proc_pidinfo only for the size the list
+    // takes.
+    let size =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    let size = usize::try_from(size).ok().filter(|n| *n > 0)?;
     // Room for a few more than now; the helper is single-threaded, so no
     // descriptor is opened in between.
     let empty = libc::proc_fdinfo {
         proc_fd: -1,
         proc_fdtype: 0,
     };
-    let mut list = vec![empty; (size / entry) as usize + 16];
+    let mut list = vec![empty; size / usize::try_from(entry).ok()? + 16];
     let room = libc::c_int::try_from(list.len()).ok()?.checked_mul(entry)?;
     // SAFETY: `list` is valid for `room` bytes of proc_fdinfo entries.
     let got = unsafe {
@@ -668,7 +669,7 @@ fn open_fds() -> Option<Vec<RawFd>> {
     if got <= 0 || got >= room {
         return None;
     }
-    list.truncate((got / entry) as usize);
+    list.truncate(usize::try_from(got / entry).ok()?);
     Some(list.into_iter().map(|e| e.proc_fd).collect())
 }
 
@@ -682,16 +683,25 @@ fn open_fds() -> Option<Vec<RawFd>> {
 ///
 /// # Safety
 /// Call only in a single-threaded process (or a freshly forked child).
+#[expect(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "one argument, this function's contract, covers the whole sequence of credential calls"
+)]
 unsafe fn drop_privileges(uid: u32, gid: u32, account: Option<&CStr>) -> bool {
     if uid == 0 || gid == 0 {
         return false;
     }
+    // initgroups takes the group as an int. A GID it cannot hold is refused,
+    // not wrapped into another group.
+    let Ok(base_gid) = libc::c_int::try_from(gid) else {
+        return false;
+    };
     // SAFETY: as this function's contract: no other thread can be running
     // with the old credentials while they change. `name` is NUL-terminated,
     // and setgroups is given no groups to read.
     unsafe {
         let groups_ok = match account {
-            Some(name) => libc::initgroups(name.as_ptr(), gid as libc::c_int) == 0,
+            Some(name) => libc::initgroups(name.as_ptr(), base_gid) == 0,
             None => libc::setgroups(0, std::ptr::null()) == 0,
         };
         if !groups_ok || libc::setgid(gid) != 0 || libc::setuid(uid) != 0 {
@@ -745,6 +755,10 @@ const STOP_PASSES: u32 = 16;
 /// again. Stopped by the account, it is continued like after its own stop;
 /// the number of times that is done is bounded, so the account cannot keep
 /// this process here.
+#[expect(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "one argument covers fork and everything the child does before it exits"
+)]
 pub fn kill_all_processes_of(uid: u32, gid: u32) -> Res<()> {
     if uid == 0 || gid == 0 {
         return Err("refusing to signal UID 0".to_string());

@@ -1,0 +1,4 @@
+# sv2-helper denies unwrap and expect (crates/helper/src/main.rs); a test
+# that unwraps fails as a test should.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

@@ -35,38 +35,45 @@ pub(crate) struct Account {
 
 /// The account `uid`.
 pub(crate) fn by_uid(uid: u32) -> Option<Account> {
-    // SAFETY: getpwuid_r is a reentrant lookup, and `account` reads only the
-    // entry it filled in.
-    unsafe {
-        lookup(
-            |pw, buf, len, out| libc::getpwuid_r(uid, pw, buf, len, out),
-            |pw| account(pw),
-        )
-    }
+    // SAFETY: called only by lookup, with an entry, a buffer of `len` bytes
+    // and an out-pointer, all valid for the call.
+    let call =
+        |pw: *mut libc::passwd, buf: *mut c_char, len: usize, out: *mut *mut libc::passwd| unsafe {
+            libc::getpwuid_r(uid, pw, buf, len, out)
+        };
+    // SAFETY: lookup gives it only an entry a successful call filled in,
+    // while that call's buffer is alive.
+    let copy = |pw: &libc::passwd| unsafe { account(pw) };
+    // SAFETY: `call` is getpwuid_r, and `copy` reads only what it fills in.
+    unsafe { lookup(call, copy) }
 }
 
 /// The account named `name`.
 pub(crate) fn by_name(name: &str) -> Option<Account> {
     let c = CString::new(name).ok()?;
     // SAFETY: as by_uid; `c` is NUL-terminated and outlives the lookup.
-    unsafe {
-        lookup(
-            |pw, buf, len, out| libc::getpwnam_r(c.as_ptr(), pw, buf, len, out),
-            |pw| account(pw),
-        )
-    }
+    let call =
+        |pw: *mut libc::passwd, buf: *mut c_char, len: usize, out: *mut *mut libc::passwd| unsafe {
+            libc::getpwnam_r(c.as_ptr(), pw, buf, len, out)
+        };
+    // SAFETY: as by_uid.
+    let copy = |pw: &libc::passwd| unsafe { account(pw) };
+    // SAFETY: `call` is getpwnam_r, and `copy` reads only what it fills in.
+    unsafe { lookup(call, copy) }
 }
 
 /// The name of the group `gid`.
 pub(crate) fn group_name(gid: u32) -> Option<OsString> {
-    // SAFETY: getgrgid_r is a reentrant lookup, and only the name of the
-    // entry it filled in is read.
-    unsafe {
-        lookup(
-            |gr, buf, len, out| libc::getgrgid_r(gid, gr, buf, len, out),
-            |gr: &libc::group| owned(gr.gr_name),
-        )
-    }
+    // SAFETY: as by_uid.
+    let call = |gr: *mut libc::group, buf: *mut c_char, len: usize, out: *mut *mut libc::group| unsafe {
+        libc::getgrgid_r(gid, gr, buf, len, out)
+    };
+    // SAFETY: the name of an entry a successful call filled in is null or
+    // NUL-terminated, in the live buffer.
+    let copy = |gr: &libc::group| unsafe { owned(gr.gr_name) };
+    // SAFETY: `call` is getgrgid_r, which behaves as getpwuid_r does, and
+    // `copy` reads only the name it fills in.
+    unsafe { lookup(call, copy) }
 }
 
 /// Run `call`, a reentrant database lookup, with a buffer as large as it
@@ -104,15 +111,14 @@ unsafe fn lookup<E, T>(
 /// `pw` must have been filled in by a successful lookup whose buffer is
 /// still alive.
 unsafe fn account(pw: &libc::passwd) -> Account {
-    // SAFETY: the strings of such an entry are null or NUL-terminated, in
-    // the live buffer.
-    unsafe {
-        Account {
-            name: owned(pw.pw_name),
-            uid: pw.pw_uid,
-            gid: pw.pw_gid,
-            home: owned(pw.pw_dir),
-        }
+    Account {
+        // SAFETY: the strings of such an entry are null or NUL-terminated,
+        // in the live buffer.
+        name: unsafe { owned(pw.pw_name) },
+        uid: pw.pw_uid,
+        gid: pw.pw_gid,
+        // SAFETY: as the name.
+        home: unsafe { owned(pw.pw_dir) },
     }
 }
 

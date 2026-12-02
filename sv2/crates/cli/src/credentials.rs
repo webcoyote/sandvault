@@ -278,18 +278,19 @@ pub fn token_name(account: &str, date: &str) -> String {
 
 /// Today's local date as `YYYYMMDD`.
 fn today() -> String {
-    // SAFETY: time(NULL) and localtime_r with a zeroed tm are always valid.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        format!(
-            "{:04}{:02}{:02}",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday
-        )
-    }
+    // SAFETY: a null pointer asks time only for its result.
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    // SAFETY: tm is plain integers (and a pointer that may be null), for
+    // which all zeroes is a valid value.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are to live locals of the right types.
+    unsafe { libc::localtime_r(&now, &mut tm) };
+    format!(
+        "{:04}{:02}{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday
+    )
 }
 
 /// GitHub's form for a new fine-grained token, filled in.
@@ -452,27 +453,26 @@ fn read_masked(prompt: &str) -> std::io::Result<String> {
     let mut err = std::io::stderr();
     write!(err, "{prompt}")?;
     err.flush()?;
-    // SAFETY: `fd` is standard input, and `saved` is filled by tcgetattr
-    // before it is read.
-    let saved = unsafe {
-        let mut t: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(fd, &mut t) != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let saved = t;
-        // Byte at a time, unechoed; Ctrl-C arrives as a byte rather than a
-        // signal, so the terminal is put back before sv2 exits.
-        t.c_lflag &= !(libc::ECHO | libc::ICANON | libc::ISIG | libc::IEXTEN);
-        t.c_cc[libc::VMIN] = 1;
-        t.c_cc[libc::VTIME] = 0;
-        // Unchecked, a failure here would echo the token as it is typed.
-        if libc::tcsetattr(fd, libc::TCSANOW, &t) != 0 {
-            let e = std::io::Error::last_os_error();
-            libc::tcsetattr(fd, libc::TCSANOW, &saved);
-            return Err(e);
-        }
-        saved
-    };
+    // SAFETY: termios is plain integers, for which all zeroes is valid.
+    let mut t: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: `fd` is standard input and `t` a live termios to fill in.
+    if unsafe { libc::tcgetattr(fd, &mut t) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let saved = t;
+    // Byte at a time, unechoed; Ctrl-C arrives as a byte rather than a
+    // signal, so the terminal is put back before sv2 exits.
+    t.c_lflag &= !(libc::ECHO | libc::ICANON | libc::ISIG | libc::IEXTEN);
+    t.c_cc[libc::VMIN] = 1;
+    t.c_cc[libc::VTIME] = 0;
+    // Unchecked, a failure here would echo the token as it is typed.
+    // SAFETY: `t` is a termios tcgetattr filled in, then changed.
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &t) } != 0 {
+        let e = std::io::Error::last_os_error();
+        // SAFETY: restoring what tcgetattr returned.
+        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &saved) };
+        return Err(e);
+    }
     let mut line = Vec::new();
     let mut input = stdin.lock();
     let result = loop {
