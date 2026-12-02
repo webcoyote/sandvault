@@ -2,6 +2,28 @@
 
 All notable user-facing changes to SandVault are documented in this file.
 
+## [1.44.0] - 2026-12-02
+
+### Added
+
+- Add `sv clipboard copy` and `sv clipboard paste` to move text between the host and sandbox clipboards, and give each session its own clipboard through `pbcopy`/`pbpaste` ([#413](https://github.com/webcoyote/sandvault/pull/413))
+- Add sv2, the next-generation sandbox (pre-release). It ships with a default-deny sandbox profile, isolated shell sessions with their own terminal, and the `sv2 doctor`, `sv2 repair`, and `sv2 profile` commands
+- Add `sv2 migrate` to move an existing sandvault setup to sv2. It brings over your git setup and PATH order, and offers to stop the sandvault 1 sandbox for you
+- Add agent definitions so sv2 can run Claude Code, Codex, Gemini, OpenCode, Pi, Antigravity (`agy`), muse, and herdr in a sandbox. Create your own with `sv2 agent new`, and see them with `sv2 agent list` and `sv2 agent describe`
+- Add browsers inside the sv2 sandbox (Chrome, Lightpanda, Moli, and Moli-lite), chosen with `-b=NAME` / `--browser=NAME` ([#354](https://github.com/webcoyote/sandvault/pull/354))
+- Add `sv2 --ios` to run the iOS simulator inside the sandbox
+- Add `sv2 deploy-key` and `sv2 gh-token` to give sandboxes repository credentials
+- Add `sv2 policy` for per-profile sandbox rules built from reusable components, with an interactive `sv2 policy new`
+- Add `sv2 clipboard copy` and `sv2 clipboard paste`, which need `--force` to paste a password
+
+### Fixed
+
+- Fix `sv` so its root-level ownership passes also change the owner of workspace directories
+
+### Thanks to 1 contributor!
+
+- [@webcoyote](https://github.com/webcoyote)
+
 ## [1.43.0] - 2026-11-27
 
 ### Fixed
