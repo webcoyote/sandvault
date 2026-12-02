@@ -1,6 +1,7 @@
 #!/bin/bash
 # sandvault2 (sv2) tests: build, lint, unit tests, then the privileged
-# integration suite when sv2 is installed on this machine.
+# integration suite when sv2 is installed on this machine. The iOS simulator
+# is not tested here: scripts/tests-sv2-ios, run nightly and by hand.
 #
 # The integration suite needs the helper this checkout builds to be the one
 # installed (sv2/target/release/sv2 install). An installed helper that is not
@@ -74,7 +75,7 @@ main() {
     # agents' scripts run inside the sandbox too.
     if command -v shellcheck >/dev/null; then
         step "shellcheck: the guest scripts and the test scripts"
-        shellcheck guest/launch.sh guest/pbcopy.sh guest/deploy-key.sh guest/git-ssh.sh guest/migrate-fix.sh agents/*/*.sh browsers/*/*.sh tests/profile-probes.sh tests/integration tests/root-checks tests/mutation-checks tests/dev-rule-checks
+        shellcheck guest/launch.sh guest/pbcopy.sh guest/deploy-key.sh guest/git-ssh.sh guest/migrate-fix.sh agents/*/*.sh browsers/*/*.sh tests/profile-probes.sh tests/harness.sh tests/integration tests/ios tests/root-checks tests/mutation-checks tests/dev-rule-checks
     else
         echo >&2 "sv2 tests: shellcheck not found; the guest scripts were NOT LINTED"
         [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || exit 1
@@ -92,17 +93,9 @@ main() {
     # "Doc-tests sv2_common"), which it does not when it is quiet.
     step "unit tests"
     cargo test --locked -- "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"
-    # The sandbox profile, probed as the current user (no root). Uses the network.
-    # CoreSimulatorService starts on its first use, and on a fresh CI runner
-    # that has taken longer than the 40 seconds a probe is given (the --ios
-    # probe failed with nothing said). Start it here, outside the profile, so
-    # the probe measures the profile and not the start. Bounded, and only a
-    # warning: the probe itself says what is wrong if it is still not up.
-    if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
-        step "start CoreSimulatorService for the --ios probe"
-        /usr/bin/perl -e 'alarm shift; exec @ARGV' 300 /usr/bin/xcrun simctl list devicetypes >/dev/null \
-            || echo >&2 "sv2 tests: simctl list devicetypes failed or took over 300s; the --ios probe may fail"
-    fi
+    # The sandbox profile, probed as the current user (no root). Uses the
+    # network. Without the probe that a --ios session reaches the simulator:
+    # that is scripts/tests-sv2-ios.
     step "profile probes as the current user (uses the network)"
     cargo test --locked -p sv2-helper -- --ignored profile_probes "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"
 

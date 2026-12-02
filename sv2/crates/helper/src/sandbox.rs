@@ -386,6 +386,12 @@ mod tests {
                 // Outside a session there is no account behind HOME.
                 .env("SV2_PROBE_NO_ACCOUNT", "1")
                 .env("SV2_PROBE_IOS", if ios { "1" } else { "0" })
+                // 1 from scripts/tests-sv2-ios: also probe that a --ios
+                // session reaches the simulator's services.
+                .env(
+                    "SV2_PROBE_SIMULATOR",
+                    std::env::var("SV2_PROBE_SIMULATOR").unwrap_or_default(),
+                )
                 .current_dir(root.join("ws/user/work"))
                 .output()
                 .unwrap();

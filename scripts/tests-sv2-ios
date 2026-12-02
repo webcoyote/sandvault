@@ -1,0 +1,55 @@
+#!/bin/bash
+# sandvault2 (sv2) iOS simulator tests, run nightly (.github/workflows/
+# ios-nightly.yml) and by hand, not in the CI that gates pull requests: on a
+# runner a simulator took 3 to 11 minutes to boot, and its taps and
+# accessibility reads failed often enough to fail unrelated runs.
+#
+# Needs Xcode with an iOS runtime, uv from Homebrew (the launcher installs
+# iosef with it), and this build installed: sv2/target/release/sv2 install.
+# Takes several minutes.
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+
+# As in scripts/tests-sv2: nothing here reads the terminal, and with it as
+# standard input sudo would put it in raw mode for every session.
+exec </dev/null
+
+step() { printf '[%4ss] %s\n' "$SECONDS" "$1"; }
+
+# Everything is in a function, called from the last line: bash reads a script
+# as it runs it, so a script that is saved while it runs would go on from
+# the same offset in other text. A function is read whole before it starts.
+main() {
+    local SCRIPT_DIR SV2_DIR TEST_QUIET
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    SV2_DIR="$SCRIPT_DIR/../sv2"
+
+    [[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
+    TEST_QUIET=(--quiet)
+    [[ "$VERBOSE" -ne 0 ]] && TEST_QUIET=()
+
+    if ! /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
+        echo >&2 "sv2 iOS tests: simctl not found; install Xcode (the Command Line Tools are not enough)"
+        exit 1
+    fi
+
+    cd "$SV2_DIR"
+    step "release build"
+    VERBOSE="$VERBOSE" "$SCRIPT_DIR/build"
+    # CoreSimulatorService starts on its first use, which has taken longer
+    # than the 40 seconds a probe is given. Start it here, outside the
+    # profile, so that the probe measures the profile and not the start.
+    step "start CoreSimulatorService"
+    /usr/bin/perl -e 'alarm shift; exec @ARGV' 300 /usr/bin/xcrun simctl list devicetypes >/dev/null \
+        || echo >&2 "sv2 iOS tests: simctl list devicetypes failed or took over 300s; the --ios probe may fail"
+    step "profile probes, with the --ios probe (uses the network)"
+    SV2_PROBE_SIMULATOR=1 cargo test --locked -p sv2-helper -- --ignored profile_probes "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"
+    # Run to test the simulator, so a suite that cannot run is a failure, not
+    # a skip: sv2 not installed, or installed from another build, says so.
+    step "a session with a simulator (real accounts and sessions)"
+    SV_TESTS_FAIL_ON_SKIP=1 "$SV2_DIR/tests/ios" "$SV2_DIR/target/release"
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

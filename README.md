@@ -625,7 +625,7 @@ curl -o low_res.jpg $SV_IOS_SIMULATOR_ENDPOINT/view
 curl -o high_res.png $SV_IOS_SIMULATOR_ENDPOINT/view_pixels
 ```
 
-See [`guest/home/bin/prompts/ios-simulator.md`](./guest/home/bin/prompts/ios-simulator.md) for the full list of endpoints. This file is automatically included in your AI agent prompt when using --ios/--ios-gui. See [`tests/ios-simulator/scripts/tests`](./tests/ios-simulator/scripts/tests) for a runnable example.
+See [`guest/home/bin/prompts/ios-simulator.md`](./guest/home/bin/prompts/ios-simulator.md) for the full list of endpoints. This file is automatically included in your AI agent prompt when using --ios/--ios-gui. See [`tests/ios-simulator/scripts/tests`](./tests/ios-simulator/scripts/tests) for a runnable example. The iOS simulator tests do not gate pull requests (a simulator on a CI runner is too slow and unsteady); they run nightly ([`ios-nightly.yml`](./.github/workflows/ios-nightly.yml)), and by hand with `scripts/tests-sv1-ios` (sv) and `scripts/tests-sv2-ios` (sv2). A failed nightly run uploads what the simulator showed (screenshots, accessibility tree, session log) as a workflow artifact; set `SV_TESTS_ARTIFACTS=DIR` to collect the same locally.
 
 ### How it works
 

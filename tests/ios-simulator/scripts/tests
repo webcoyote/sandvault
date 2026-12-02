@@ -193,6 +193,17 @@ phase "bad_input"          phase_bad_input
 phase "ready_json"         phase_ready_json
 
 if [[ "$FAILED" -ne 0 ]]; then
+    # What the simulator shows now, for whoever looks into the failure. A CI
+    # run uploads it (tests/tests-sv1 collects it with SV_TESTS_ARTIFACTS).
+    # Bounded: the bridge may be what is stuck.
+    A="$SCRIPT_DIR/../artifacts"
+    mkdir -p "$A"
+    curl -s -m 60 "${AUTH_HEADER[@]}" "$EP/ready?format=json" > "$A/ready.json" 2>&1 || true
+    curl -s -m 90 "${AUTH_HEADER[@]}" "$EP/describe" > "$A/describe.txt" 2>&1 || true
+    png_path="$(curl -sf -m 90 "${AUTH_HEADER[@]}" "$EP/view_pixels" 2>/dev/null || true)"
+    if [[ -n "$png_path" && -f "$png_path" ]]; then
+        cp "$png_path" "$A/screen.png" || true
+    fi
     echo "FAIL: $FAILED test(s) failed" >&2
     exit 1
 fi
