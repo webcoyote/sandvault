@@ -1,0 +1,13 @@
+# Moli (https://github.com/lexmount/moli): a headless browser for agents,
+# built in Rust, that speaks CDP.
+schema = 1
+
+# Not in Homebrew, so nothing of it is installed on this Mac: its makers'
+# installer runs in the sandbox, as the sandbox user.
+[install.guest]
+script = "install.sh"
+
+[run]
+start = "start.sh"
+ready = "protocol server listening addr=127.0.0.1:{port}"
+told = "It is Moli. If a script fails for want of a feature, ask the user to start the session with `sv2 -b=chrome` in place of `-b=moli`."

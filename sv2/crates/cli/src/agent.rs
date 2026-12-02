@@ -37,7 +37,7 @@
 //! A definition names the Homebrew package that `sv2` installs as the host
 //! user, and Homebrew packages run code. So a definition that a sandbox
 //! could edit would give the sandbox code execution on the host, and
-//! `refuse_if_sandbox_writable` is called before one is read.
+//! `refuse_if_sandbox_writable_as` is called before one is read.
 
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
@@ -274,7 +274,7 @@ fn plain_relative_path(s: &str) -> bool {
         })
 }
 
-fn parse_candidate(s: &str) -> Result<Candidate, String> {
+pub(crate) fn parse_candidate(s: &str) -> Result<Candidate, String> {
     let (make, rest): (fn(String) -> Candidate, &str) = if let Some(r) = s.strip_prefix("~/") {
         (Candidate::Home, r)
     } else if let Some(r) = s.strip_prefix("{brew}/") {
@@ -292,7 +292,7 @@ fn parse_candidate(s: &str) -> Result<Candidate, String> {
 
 /// Homebrew package names as Homebrew writes them: `name`, or
 /// `user/repository/name` for a package from a tap.
-fn valid_package(s: &str) -> bool {
+pub(crate) fn valid_package(s: &str) -> bool {
     let part = |p: &str| {
         let b = p.as_bytes();
         (1..=64).contains(&b.len())
@@ -322,7 +322,7 @@ fn valid_env_name(s: &str) -> bool {
 }
 
 /// Printable ASCII: it is put on a command line or printed to a terminal.
-fn plain_text(s: &str, max: usize) -> bool {
+pub(crate) fn plain_text(s: &str, max: usize) -> bool {
     s.len() <= max && s.bytes().all(|b| (0x20..0x7f).contains(&b))
 }
 
@@ -338,7 +338,7 @@ fn valid_flag(s: &str) -> bool {
 }
 
 /// A file name inside the definition directory.
-fn valid_script_name(s: &str) -> bool {
+pub(crate) fn valid_script_name(s: &str) -> bool {
     plain_relative_path(s) && !s.contains('/') && s.ends_with(".sh")
 }
 
@@ -752,10 +752,88 @@ pub fn gatekeeper_would_stop(path: &Path) -> Option<PathBuf> {
 // Where definitions are
 // ---------------------------------------------------------------------------
 
+/// What a set of definitions defines: agents, or browsers
+/// (`crate::browser`). They are found, guarded and copied alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefKind {
+    Agent,
+    Browser,
+}
+
+impl DefKind {
+    /// The noun, for messages: "agent", "browser".
+    pub fn noun(self) -> &'static str {
+        match self {
+            DefKind::Agent => "agent",
+            DefKind::Browser => "browser",
+        }
+    }
+
+    /// The directory below `~/.config/sandvault2` and `share/sandvault2`.
+    fn dir(self) -> &'static str {
+        match self {
+            DefKind::Agent => "agents",
+            DefKind::Browser => "browsers",
+        }
+    }
+
+    /// The file that makes a directory a definition.
+    pub fn file(self) -> &'static str {
+        match self {
+            DefKind::Agent => "agent.toml",
+            DefKind::Browser => "browser.toml",
+        }
+    }
+
+    /// What a new definition is made of: file names and texts, `{name}`
+    /// standing for its name.
+    fn template(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            DefKind::Agent => &[("agent.toml", TEMPLATE)],
+            DefKind::Browser => crate::browser::TEMPLATE,
+        }
+    }
+
+    fn guarded(self) -> &'static Guarded {
+        match self {
+            DefKind::Agent => &Guarded::DEFINITION,
+            DefKind::Browser => &Guarded::BROWSER,
+        }
+    }
+}
+
 /// The directories that hold definitions, in order of precedence.
 pub struct Sources {
     pub user: Option<PathBuf>,
     pub builtin: Option<PathBuf>,
+    pub kind: DefKind,
+}
+
+/// A definition directory that may be read: found, resolved, and not one
+/// a sandbox could change. `text` is its TOML file.
+pub struct Opened {
+    pub dir: PathBuf,
+    pub text: String,
+}
+
+impl Opened {
+    /// The text of a script in the directory, by file name.
+    pub fn read_script(&self, file: &str) -> Result<String, String> {
+        let path = self.dir.join(file);
+        let meta = path
+            .symlink_metadata()
+            .map_err(|e| format!("{file}: {e}"))?;
+        if !meta.is_file() {
+            return Err(format!("{file} is not a regular file"));
+        }
+        if meta.len() > MAX_SCRIPT_BYTES {
+            return Err(format!(
+                "{file} is larger than {} KB",
+                MAX_SCRIPT_BYTES / 1024
+            ));
+        }
+        std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))
+    }
 }
 
 use crate::passwd_home;
@@ -765,22 +843,27 @@ impl Sources {
     /// from the current directory or `PATH`: `<prefix>/bin/sv2` has them in
     /// `<prefix>/share/sandvault2/agents`. A build that was never installed
     /// has no such directory and uses the source tree it was built from.
-    /// The user's home comes from the account, not from `HOME`.
-    pub fn locate() -> Sources {
+    /// The user's home comes from the account, not from `HOME`. Browsers
+    /// are found the same way, in `browsers` in place of `agents`.
+    pub fn locate(kind: DefKind) -> Sources {
+        let sub = kind.dir();
         let installed = std::env::current_exe()
             .and_then(|p| p.canonicalize())
             .ok()
-            .and_then(|exe| Some(exe.parent()?.parent()?.join("share/sandvault2/agents")));
+            .and_then(|exe| Some(exe.parent()?.parent()?.join("share/sandvault2").join(sub)));
         let builtin = match installed {
             Some(dir) if dir.is_dir() => Some(dir),
             _ => {
-                let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agents");
+                let dev = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join(sub);
                 dev.is_dir().then_some(dev)
             }
         };
         Sources {
-            user: passwd_home().map(|h| h.join(".config/sandvault2/agents")),
+            user: passwd_home().map(|h| h.join(".config/sandvault2").join(sub)),
             builtin,
+            kind,
         }
     }
 
@@ -801,7 +884,7 @@ impl Sources {
                     continue;
                 };
                 if valid_agent_name(&name)
-                    && entry.path().join("agent.toml").is_file()
+                    && entry.path().join(self.kind.file()).is_file()
                     && !names.contains(&name)
                 {
                     names.push(name);
@@ -812,41 +895,38 @@ impl Sources {
         names
     }
 
-    /// Read the definition of `name`: the user's if there is one, else the
-    /// built-in.
-    pub fn load(&self, name: &str) -> Result<Definition, String> {
+    /// Find the definition of `name`, the user's if there is one, else
+    /// the built-in, and read its file, refusing one a sandbox could
+    /// change.
+    pub fn open(&self, name: &str) -> Result<Opened, String> {
+        let (noun, file) = (self.kind.noun(), self.kind.file());
         if !valid_agent_name(name) {
-            return Err(format!("unknown agent '{name}'"));
+            return Err(format!("unknown {noun} '{name}'"));
         }
         let dir = self
             .dirs()
             .map(|d| d.join(name))
-            .find(|d| d.join("agent.toml").is_file())
-            .ok_or_else(|| format!("unknown agent '{name}'"))?;
+            .find(|d| d.join(file).is_file())
+            .ok_or_else(|| format!("unknown {noun} '{name}'"))?;
         let dir = dir
             .canonicalize()
             .map_err(|e| format!("{}: {e}", dir.display()))?;
-        refuse_if_sandbox_writable(&dir)?;
-        let in_dir = |what: String| format!("agent definition {}: {what}", dir.display());
-        let text = std::fs::read_to_string(dir.join("agent.toml"))
-            .map_err(|e| in_dir(format!("agent.toml: {e}")))?;
-        let read_script = |file: &str| -> Result<String, String> {
-            let path = dir.join(file);
-            let meta = path
-                .symlink_metadata()
-                .map_err(|e| format!("{file}: {e}"))?;
-            if !meta.is_file() {
-                return Err(format!("{file} is not a regular file"));
-            }
-            if meta.len() > MAX_SCRIPT_BYTES {
-                return Err(format!(
-                    "{file} is larger than {} KB",
-                    MAX_SCRIPT_BYTES / 1024
-                ));
-            }
-            std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))
-        };
-        Definition::parse(name, &dir, &text, &read_script).map_err(in_dir)
+        refuse_if_sandbox_writable_as(&dir, self.kind.guarded())?;
+        let text = std::fs::read_to_string(dir.join(file))
+            .map_err(|e| format!("{noun} definition {}: {file}: {e}", dir.display()))?;
+        Ok(Opened { dir, text })
+    }
+
+    /// `what` about the definition in `dir`, for an error.
+    pub fn in_dir(&self, dir: &Path, what: String) -> String {
+        format!("{} definition {}: {what}", self.kind.noun(), dir.display())
+    }
+
+    /// Read the agent definition of `name`.
+    pub fn load(&self, name: &str) -> Result<Definition, String> {
+        let opened = self.open(name)?;
+        Definition::parse(name, &opened.dir, &opened.text, &|f| opened.read_script(f))
+            .map_err(|e| self.in_dir(&opened.dir, e))
     }
 }
 
@@ -858,6 +938,7 @@ impl Sources {
 /// optional ones commented out. `{name}` stands for the agent's name.
 const TEMPLATE: &str = include_str!("agent-template.toml");
 
+#[cfg(test)]
 fn template_for(name: &str) -> String {
     TEMPLATE.replace("{name}", name)
 }
@@ -875,7 +956,8 @@ impl Sources {
     pub fn create(&self, name: &str, from: Option<&str>) -> Result<PathBuf, String> {
         if !valid_agent_name(name) {
             return Err(format!(
-                "'{name}' cannot be an agent's name: use a-z, 0-9 and '-', starting with a letter or digit"
+                "'{name}' cannot be the name of a {}: use a-z, 0-9 and '-', starting with a letter or digit",
+                self.kind.noun()
             ));
         }
         let user = self
@@ -884,10 +966,18 @@ impl Sources {
             .ok_or("cannot find your home directory")?;
         // What goes into the new directory, read before anything is made.
         let files: Vec<(String, Vec<u8>)> = match from {
-            None => vec![("agent.toml".to_string(), template_for(name).into_bytes())],
+            None => self
+                .kind
+                .template()
+                .iter()
+                .map(|(f, text)| (f.to_string(), text.replace("{name}", name).into_bytes()))
+                .collect(),
             Some(other) => {
                 // Checked and parsed like any definition that is used.
-                let source = self.load(other)?.dir;
+                let source = match self.kind {
+                    DefKind::Agent => self.load(other)?.dir,
+                    DefKind::Browser => crate::browser::load(self, other)?.dir,
+                };
                 let mut files = Vec::new();
                 let entries =
                     std::fs::read_dir(&source).map_err(|e| format!("{}: {e}", source.display()))?;
@@ -928,7 +1018,7 @@ impl Sources {
         let resolved = dir
             .canonicalize()
             .map_err(|e| format!("{}: {e}", dir.display()))?;
-        refuse_if_sandbox_writable(&resolved)?;
+        refuse_if_sandbox_writable_as(&resolved, self.kind.guarded())?;
         Ok(dir)
     }
 }
@@ -1010,17 +1100,6 @@ fn sandbox_can_write(path: &Path) -> Result<Option<String>, String> {
         .map(|who| format!("has an access list that lets {who} write")))
 }
 
-/// Refuse a definition directory that a sandbox account can change: it, a
-/// file in it, or any directory on the way to it. `dir` must be resolved
-/// (no links, no `..`), so that the path examined is the path used.
-///
-/// Refused on sight: anything in a workspace or a sandbox home. There,
-/// ownership proves nothing, because a sandbox can move the user's own
-/// directories into place.
-pub fn refuse_if_sandbox_writable(dir: &Path) -> Result<(), String> {
-    refuse_if_sandbox_writable_as(dir, &Guarded::DEFINITION)
-}
-
 /// What a directory `refuse_if_sandbox_writable_as` examines holds, for
 /// its message.
 pub struct Guarded {
@@ -1038,6 +1117,11 @@ impl Guarded {
         consequence: "what the definition makes sv2 run on this Mac",
         all: "definitions",
     };
+    pub const BROWSER: Guarded = Guarded {
+        one: "the browser definition",
+        consequence: "what the definition makes sv2 run on this Mac",
+        all: "definitions",
+    };
     pub const POLICY: Guarded = Guarded {
         one: "the policy",
         consequence: "the rules of its own sandbox",
@@ -1045,7 +1129,15 @@ impl Guarded {
     };
 }
 
-/// `refuse_if_sandbox_writable`, for a directory of another kind.
+/// Refuse a definition directory that a sandbox account can change: it, a
+/// file in it, or any directory on the way to it. `dir` must be resolved
+/// (no links, no `..`), so that the path examined is the path used.
+///
+/// Refused on sight: anything in a workspace or a sandbox home. There,
+/// ownership proves nothing, because a sandbox can move the user's own
+/// directories into place.
+///
+/// `what` is what the directory holds, for the message.
 pub fn refuse_if_sandbox_writable_as(dir: &Path, what: &Guarded) -> Result<(), String> {
     let refuse = |why: &str| {
         Err(format!(
@@ -1812,7 +1904,7 @@ no_inject = ["update"]
         let out = run(Some("http://127.0.0.1:9222"));
         assert_eq!(out.status.code(), Some(2));
         assert_eq!(String::from_utf8_lossy(&out.stdout), "");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("--lightpanda"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("sv2 -b=lightpanda claude"));
         // And one with a simulator, which is deleted when the session ends.
         let out = std::process::Command::new("/bin/bash")
             .args(["-c", &text, "sv2-wrapper-herdr", "/bin/echo", "a b"])
@@ -2009,6 +2101,7 @@ no_inject = ["update"]
             Sources {
                 user: Some(self.0.join("user")),
                 builtin: Some(self.0.join("builtin")),
+                kind: DefKind::Agent,
             }
         }
     }
@@ -2218,7 +2311,8 @@ no_inject = ["update"]
             ("relative/agents/claude", "not a resolved one"),
             ("/Users/pat/../sv2-pat-work/claude", "not a resolved one"),
         ] {
-            let err = refuse_if_sandbox_writable(Path::new(path)).unwrap_err();
+            let err =
+                refuse_if_sandbox_writable_as(Path::new(path), &Guarded::DEFINITION).unwrap_err();
             assert!(err.contains(why), "{path}: {err}");
         }
     }

@@ -1,0 +1,18 @@
+# Chrome, headless: Playwright's headless shell of Chromium, installed in
+# the sandbox home, or Google Chrome from /Applications.
+schema = 1
+
+# node, for the npx that installs the headless shell. Without it the
+# session goes on, with a headless shell already there or Google Chrome.
+[install.host]
+brew = { formula = "node" }
+binary = ["{brew}/bin/npx"]
+optional = true
+
+[install.guest]
+script = "install.sh"
+
+[run]
+start = "start.sh"
+ready = "DevTools listening on ws://127.0.0.1:{port}/"
+told = "It is Chrome: Playwright's headless shell, or Google Chrome when the shell could not be installed. Google Chrome ends when the last page of a browser context closes, so keep one page open in each context you use, and open a new page before closing the last one."

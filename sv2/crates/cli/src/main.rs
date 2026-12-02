@@ -9,6 +9,7 @@
 mod accounts;
 mod agent;
 mod args;
+mod browser;
 mod clipboard;
 mod credentials;
 mod doctor;
@@ -53,6 +54,7 @@ Usage:
   sv2 uninstall [--all-profiles]        remove sv2 (sudo)
   sv2 user allow|deny USER              let USER use sandboxes, or not (sudo)
   sv2 agent new NAME [--from AGENT]     write your own agent definition
+  sv2 browser new NAME [--from BROWSER] write your own browser definition
   sv2 doctor                            report problems and how to fix them
   sv2 repair PATH                       fix access to files in a workspace
   sv2 migrate [PROFILE] [--from PATH]   move a sandvault 1 workspace into sv2
@@ -60,7 +62,7 @@ Usage:
 Options (before AGENT):
   -p, --profile NAME                    profile to use (default: default)
       --native                          use the agent's own install
-      --chrome, --lightpanda, --moli    start that browser in the sandbox
+  -b, --browser=NAME                    start that browser in the sandbox
       --ios                             let it run an iOS simulator
 
 Names can be shortened: 'sv2 s' is 'sv2 shell'.
@@ -79,8 +81,12 @@ fn agent_names(sources: &agent::Sources) -> Vec<String> {
     names
 }
 
-fn help(names: &[String]) -> String {
-    format!("{HELP}Agents: {}\n", names.join(", "))
+fn help(names: &[String], browsers: &[String]) -> String {
+    format!(
+        "{HELP}Agents: {}\nBrowsers: {}\n",
+        names.join(", "),
+        browsers.join(", ")
+    )
 }
 
 /// The host user's home, from the account record and not from `HOME`,
@@ -345,17 +351,11 @@ fn launcher_command(p: &ProfileLine, kind: &shell::Kind, args: &[OsString]) -> C
     cmd
 }
 
-/// Where Google Chrome is when it is installed for every user.
-const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-
-/// Lightpanda's Homebrew formula, in its makers' own tap.
-const LIGHTPANDA_FORMULA: &str = "lightpanda-io/browser/lightpanda";
-
-/// Install a Homebrew formula for a browser option, as an agent's is
-/// installed: from `/`, and with nothing on standard output, which is the
-/// session's.
-fn brew_install_formula(brew: &str, what: &str, formula: &str) -> Result<(), String> {
-    let argv = agent::brew_install_argv(brew, &agent::Brew::Formula(formula.to_string()));
+/// Install a Homebrew package for a browser or for --ios, as an agent's
+/// is installed: from `/`, and with nothing on standard output, which is
+/// the session's.
+fn brew_install(brew: &str, what: &str, package: &agent::Brew) -> Result<(), String> {
+    let argv = agent::brew_install_argv(brew, package);
     eprintln!(
         "sv2: {what} is not installed; installing it with Homebrew: {}",
         argv.join(" ")
@@ -373,60 +373,60 @@ fn brew_install_formula(brew: &str, what: &str, formula: &str) -> Result<(), Str
     }
 }
 
-/// The program of a browser the sandbox is to start: one installed on this
-/// Mac where a sandbox can read it. What Homebrew has is installed when it
-/// is missing, as an agent is: Lightpanda, and for Chrome the node whose
-/// npx installs the headless shell in the sandbox home. Moli is not
-/// installed on this Mac at all: the launcher installs it in the sandbox
-/// home, as the sandbox user, so the program is left for it to find.
-fn browser_program(browser: shell::Browser, brew: Option<&str>) -> Result<String, String> {
-    match browser {
-        // Whether a browser is there is the launcher's to say: a headless
-        // shell in the sandbox home, which only the sandbox can see, comes
-        // before Google Chrome. Without npx the launcher cannot install
-        // one, so a failure here is told and is not the end: there may be
-        // one already, or Google Chrome.
-        shell::Browser::Chrome => {
-            if let Some(brew) = brew {
-                if !is_program(&format!("{brew}/bin/npx"))
-                    && std::env::var_os("SV2_NO_BROWSER_INSTALL").is_none()
-                {
-                    if let Err(e) = brew_install_formula(brew, "node (for npx)", "node") {
-                        eprintln!("sv2: {e}; going on without it");
-                    }
-                }
-            }
-            Ok(CHROME.to_string())
+/// The browser definition `name`, and the program of its host install (or
+/// nothing, when it has none). That install is made with Homebrew when it
+/// is missing, as an agent's is, before any profile is made. When the
+/// definition says it is optional, a failure is said and is not the end,
+/// and under SV2_NO_BROWSER_INSTALL it is not tried.
+fn browser_ready(name: &str, brew: Option<&str>) -> Result<(browser::Browser, String), String> {
+    let sources = agent::Sources::locate(agent::DefKind::Browser);
+    let b = browser::load(&sources, name).map_err(|e| {
+        if e.starts_with("unknown browser") {
+            format!("{e}; the browsers are: {}", sources.names().join(", "))
+        } else {
+            e
         }
-        shell::Browser::Moli => Ok(String::new()),
-        shell::Browser::Lightpanda => {
-            let Some(brew) = brew else {
-                return Err(
-                    "--lightpanda needs Lightpanda from Homebrew, and Homebrew is not installed (https://brew.sh)"
-                        .to_string(),
-                );
-            };
-            let path = format!("{brew}/bin/lightpanda");
-            if is_program(&path) {
-                return Ok(path);
-            }
-            // Upstream builds it for Apple silicon only.
-            if !cfg!(target_arch = "aarch64") {
-                return Err(
-                    "Lightpanda has no build for Intel Macs; use --chrome instead".to_string(),
-                );
-            }
-            brew_install_formula(brew, "Lightpanda", LIGHTPANDA_FORMULA)
-                .map_err(|e| format!("{e}. Fix that, or use --chrome"))?;
-            if is_program(&path) {
-                Ok(path)
-            } else {
-                Err(format!(
-                    "Homebrew ran, but Lightpanda is still not at {path}. {}",
-                    sv2_common::Obelus("truant lantern")
-                ))
-            }
+    })?;
+    let Some(host) = &b.host else {
+        return Ok((b, String::new()));
+    };
+    let found = || b.host_paths(brew).into_iter().find(|p| is_program(p));
+    if let Some(program) = found() {
+        return Ok((b, program));
+    }
+    if host.optional && std::env::var_os("SV2_NO_BROWSER_INSTALL").is_some() {
+        return Ok((b, String::new()));
+    }
+    let installed = (|| {
+        let Some(package) = &host.brew else {
+            return Err(format!(
+                "the browser {name} needs {}, which is not there",
+                b.host_paths(brew).join(" or ")
+            ));
+        };
+        let (agent::Brew::Formula(what) | agent::Brew::Cask(what)) = package;
+        let what = format!("{what} (for the browser {name})");
+        let Some(brew) = brew else {
+            return Err(format!(
+                "{what} is installed with Homebrew, which is not installed (https://brew.sh)"
+            ));
+        };
+        brew_install(brew, &what, package)?;
+        found().ok_or_else(|| {
+            format!(
+                "Homebrew ran, but {what} is still not at {}. {}",
+                b.host_paths(Some(brew)).join(" or "),
+                sv2_common::Obelus("truant lantern")
+            )
+        })
+    })();
+    match installed {
+        Ok(program) => Ok((b, program)),
+        Err(e) if host.optional => {
+            eprintln!("sv2: {e}; going on without it");
+            Ok((b, String::new()))
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -535,10 +535,26 @@ fn agent_new(sources: &agent::Sources, name: &str, from: Option<&str>) -> ExitCo
     ExitCode::SUCCESS
 }
 
+fn browser_new(name: &str, from: Option<&str>) -> ExitCode {
+    let sources = agent::Sources::locate(agent::DefKind::Browser);
+    let dir = match sources.create(name, from) {
+        Ok(dir) => dir,
+        Err(e) => return fail(&e),
+    };
+    println!("{}", dir.join("browser.toml").display());
+    match from {
+        None => eprintln!("sv2: edit it and its start.sh, then run: sv2 -b={name} AGENT"),
+        Some(other) => {
+            eprintln!("sv2: a copy of {other}; it is used in place of any built-in {name}")
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 /// For the banner: whether the agent is told about the session's browser,
 /// and when it is not, why, and where the user will find it.
-fn told_line(def: &agent::Definition, args: &[OsString], browser: shell::Browser) -> String {
-    let (agent, name) = (&def.name, browser.name());
+fn told_line(def: &agent::Definition, args: &[OsString], name: &str) -> String {
+    let agent = &def.name;
     if def.prompt_for(args).is_some() {
         return format!(
             "{agent} is told in its system prompt that {name} is at $SV_BROWSER_ENDPOINT"
@@ -597,7 +613,7 @@ fn run(
     sources: &agent::Sources,
     profile: &str,
     native: bool,
-    browser: Option<shell::Browser>,
+    browser: Option<String>,
     ios: bool,
     agent: &str,
     agent_args: &[OsString],
@@ -629,7 +645,7 @@ fn run(
 
     // Before the profile, like the definition: a browser that is not there
     // should not create one either.
-    let browser = match browser.map(|b| browser_program(b, agent::brew_prefix()).map(|p| (b, p))) {
+    let browser = match browser.map(|b| browser_ready(&b, agent::brew_prefix())) {
         None => None,
         Some(Ok(found)) => Some(found),
         Some(Err(e)) => return fail(&e),
@@ -645,7 +661,8 @@ fn run(
             if !is_program(&format!("{brew}/bin/uv"))
                 && std::env::var_os("SV2_NO_IOSEF_INSTALL").is_none()
             {
-                if let Err(e) = brew_install_formula(brew, "uv (which installs iosef)", "uv") {
+                let uv = agent::Brew::Formula("uv".into());
+                if let Err(e) = brew_install(brew, "uv (which installs iosef)", &uv) {
                     eprintln!("sv2: {e}; going on without it");
                 }
             }
@@ -665,18 +682,14 @@ fn run(
     let dir = shell::initial_dir(cwd.as_deref(), &p.workspace);
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
-    // For tests: --chrome then installs nothing in the sandbox home.
+    // For tests: a browser's install script then does not run.
     if browser.is_some() && std::env::var_os("SV2_NO_BROWSER_INSTALL").is_some() {
         env.push("SV2_NO_BROWSER_INSTALL=1".into());
     }
-    // Moli without layout: less work per page, and no screenshots.
-    if browser
+    let browser_words: Vec<OsString> = browser
         .as_ref()
-        .is_some_and(|(b, _)| *b == shell::Browser::Moli)
-        && std::env::var_os("SV2_MOLI_NO_LAYOUT").is_some_and(|v| !v.is_empty())
-    {
-        env.push("SV2_MOLI_NO_LAYOUT=1".into());
-    }
+        .map(|(b, program)| b.launch_words(program))
+        .unwrap_or_default();
     if ios && std::env::var_os("SV2_NO_IOSEF_INSTALL").is_some() {
         env.push("SV2_NO_IOSEF_INSTALL=1".into());
     }
@@ -693,8 +706,8 @@ fn run(
         // for the one before it that unpacks the user's configuration:
         // that one runs under the profile as every other session has it.
         let (browser, ios) = match kind {
-            shell::Kind::Unpack(_) => (None, false),
-            _ => (browser.as_ref().map(|(b, path)| (*b, path.as_str())), ios),
+            shell::Kind::Unpack(_) => (&[][..], false),
+            _ => (&browser_words[..], ios),
         };
         let mut cmd = call_command("launch");
         // The word tells the helper to open the simulator's services in
@@ -759,7 +772,7 @@ fn run(
     }
     eprintln!("sv2: definition: {}", def.dir.display());
     if let Some((b, _)) = &browser {
-        eprintln!("sv2: {}", told_line(&def, agent_args, *b));
+        eprintln!("sv2: {}", told_line(&def, agent_args, &b.name));
     }
     if ios {
         eprintln!("sv2: {ios_trust}");
@@ -785,7 +798,7 @@ fn main() -> ExitCode {
         return fail("do not run sv2 as root or with sudo; it asks for sudo itself when needed");
     }
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let sources = agent::Sources::locate();
+    let sources = agent::Sources::locate(agent::DefKind::Agent);
     let names = agent_names(&sources);
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let cmd = match args::parse(&argv, &name_refs) {
@@ -797,7 +810,8 @@ fn main() -> ExitCode {
     };
     match cmd {
         Cmd::Help => {
-            print!("{}", help(&names));
+            let browsers = agent::Sources::locate(agent::DefKind::Browser).names();
+            print!("{}", help(&names, &browsers));
             ExitCode::SUCCESS
         }
         Cmd::Version => {
@@ -866,6 +880,7 @@ fn main() -> ExitCode {
         },
         Cmd::Migrate(req) => migrate::run(&req),
         Cmd::AgentNew { name, from } => agent_new(&sources, &name, from.as_deref()),
+        Cmd::BrowserNew { name, from } => browser_new(&name, from.as_deref()),
         Cmd::Doctor => doctor::run(&sources),
         Cmd::DeployKey {
             profile,
@@ -950,6 +965,36 @@ mod tests {
         .unwrap()
     }
 
+    /// A built-in browser definition, read as `browser::load` would but
+    /// without its check for a directory a sandbox could write.
+    fn builtin_browser(name: &str) -> browser::Browser {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../browsers")
+            .join(name);
+        let text = std::fs::read_to_string(dir.join("browser.toml")).unwrap();
+        browser::Browser::parse(name, &dir, &text, &|f| {
+            std::fs::read_to_string(dir.join(f)).map_err(|e| e.to_string())
+        })
+        .unwrap()
+    }
+
+    /// Every built-in browser definition can be read.
+    #[test]
+    fn the_builtin_browsers_parse() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../browsers");
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["chrome", "lightpanda", "moli"]);
+        for name in &names {
+            assert!(agent::valid_agent_name(name), "{name}");
+            builtin_browser(name);
+        }
+    }
+
     fn os(v: &[&str]) -> Vec<OsString> {
         v.iter().map(OsString::from).collect()
     }
@@ -958,11 +1003,12 @@ mod tests {
     /// and that it must attach; without one it is told nothing.
     #[test]
     fn the_agent_is_told_about_its_browser() {
-        for b in [
-            shell::Browser::Chrome,
-            shell::Browser::Lightpanda,
-            shell::Browser::Moli,
-        ] {
+        let (chrome, lightpanda, moli) = (
+            builtin_browser("chrome"),
+            builtin_browser("lightpanda"),
+            builtin_browser("moli"),
+        );
+        for b in [&chrome, &lightpanda, &moli] {
             let t = b.told();
             assert!(t.contains("$SV_BROWSER_ENDPOINT"), "{t}");
             assert!(t.contains("Do not launch a browser"), "{t}");
@@ -970,14 +1016,13 @@ mod tests {
             // No line of the text could be taken for an option.
             assert!(!t.starts_with('-'), "{t}");
         }
-        assert!(shell::Browser::Chrome.told().contains("last page"));
-        assert!(!shell::Browser::Lightpanda.told().contains("last page"));
-        assert!(shell::Browser::Lightpanda.told().contains("sv2 --chrome"));
-        assert!(shell::Browser::Moli.told().contains("SV2_MOLI_NO_LAYOUT"));
-        assert!(shell::Browser::Moli.told().contains("sv2 --chrome"));
+        assert!(chrome.told().contains("last page"));
+        assert!(!lightpanda.told().contains("last page"));
+        assert!(lightpanda.told().contains("sv2 -b=chrome"));
+        assert!(moli.told().contains("sv2 -b=chrome"));
 
         let claude = builtin("claude");
-        let told = shell::Browser::Lightpanda.told();
+        let told = lightpanda.told();
         let with = claude.final_args(&os(&["-p", "hi"]), Some(&told));
         assert_eq!(
             with,
@@ -1010,7 +1055,7 @@ mod tests {
     /// why and where the browser is.
     #[test]
     fn the_banner_says_whether_the_agent_was_told() {
-        let b = shell::Browser::Chrome;
+        let b = "chrome";
         assert_eq!(
             told_line(&builtin("claude"), &os(&["-p", "x"]), b),
             "claude is told in its system prompt that chrome is at $SV_BROWSER_ENDPOINT"
@@ -1065,13 +1110,17 @@ mod tests {
     #[test]
     fn help_is_one_line_a_command() {
         let names: Vec<String> = ["shell", "claude", "codex"].map(String::from).to_vec();
-        let text = help(&names);
-        assert!(text.ends_with("Agents: shell, claude, codex\n"), "{text}");
+        let browsers: Vec<String> = ["chrome", "moli"].map(String::from).to_vec();
+        let text = help(&names, &browsers);
+        assert!(
+            text.ends_with("Agents: shell, claude, codex\nBrowsers: chrome, moli\n"),
+            "{text}"
+        );
         for line in text.lines() {
             assert!(line.len() <= 80, "wider than 80 columns: {line}");
         }
         let commands: Vec<&str> = text.lines().filter(|l| l.starts_with("  sv2 ")).collect();
-        assert_eq!(commands.len(), 13, "{commands:#?}");
+        assert_eq!(commands.len(), 14, "{commands:#?}");
         // Every command is there, once.
         for name in args::SUBCOMMANDS.iter().filter(|n| **n != "help") {
             let mentions = commands
@@ -1081,7 +1130,7 @@ mod tests {
             assert_eq!(mentions, 1, "{name}");
         }
         assert!(
-            text.lines().count() <= 27,
+            text.lines().count() <= 29,
             "the help has grown: {} lines",
             text.lines().count()
         );

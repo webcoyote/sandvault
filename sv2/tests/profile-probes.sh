@@ -140,7 +140,7 @@ allowed "https with curl (TLS trust)" /usr/bin/curl -fsS -o /dev/null --max-time
 allowed "https with python (TLS trust)" /usr/bin/python3 -c 'import urllib.request; urllib.request.urlopen("https://example.com", timeout=20).read(1)'
 allowed "listen on localhost" /usr/bin/python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(1)'
 # A session's own servers are on localhost, on ports chosen when they start:
-# a development server, the browser of --chrome and --lightpanda.
+# a development server, the browser of -b=chrome and -b=lightpanda.
 allowed "own listener on localhost" /usr/bin/python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(1); c=socket.create_connection(s.getsockname(), 5); s.accept()'
 # This Mac's SSH port, at each of its addresses: the loopback ones, and the
 # one it has on the network (found without sending anything, and left out
@@ -211,7 +211,7 @@ for candidate in "$HOME"/Library/Caches/ms-playwright/chromium_headless_shell-*/
 done
 [[ -n "$PLAYWRIGHT" ]] || echo "skip Playwright's headless Chromium loads a page: none installed in this home"
 
-# --- Google Chrome, as "sv2 --chrome" starts it: headless, with a debugging
+# --- Google Chrome, as "sv2 -b=chrome" starts it: headless, with a debugging
 # port, and here with a page to load. The page is then asked for over the
 # port. (No window is closed: that ends Chrome in a sandbox, whatever the
 # profile allows.)

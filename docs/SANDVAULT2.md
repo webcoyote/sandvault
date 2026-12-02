@@ -433,6 +433,9 @@ adding one definition; `sv2` does not change.
     agents directory is missing or broken.
   - A development build with no `share/` directory falls back to the
     `agents/` directory of the source tree it was built from.
+  - Browser definitions (`sv2 -b=NAME`) are found the same way, in
+    `browsers/` in place of `agents/`, from `browser.toml`; see "Browser
+    definitions" below.
 - **Precedence:** a user definition with the same name as a built-in replaces
   it as a whole directory, not file by file. The session banner names the
   directory that was used.
@@ -1578,7 +1581,68 @@ Decisions this milestone made:
     `TMPDIR` gone after the session); the integration suite starts a
     real one, which the launcher installs in the test profile with curl.
   - *Not run when this was written:* `sv2 --moli` itself and the
-    integration suite, which need this build installed on the host.
+    integration suite, which need this build installed on the host. The
+    user ran the suite with this build installed, and it passed.
+  - *Superseded the same day* by browser definitions, below: `-b=moli`
+    in place of `--moli`, and no `SV2_MOLI_NO_LAYOUT`.
+- **Browser definitions (2026-12-01).** Browsers are no longer built into
+  `sv2`: each is a definition, found like an agent's, and one option picks
+  one: `-b=NAME` or `--browser=NAME`.
+  `--chrome`, `--lightpanda` and `--moli` are gone (sv2 is not released,
+  so nothing depends on them). Decided with the user: more browsers are
+  likely, and each should be a directory, not a change to `sv2`.
+  - *Where.* `~/.config/sandvault2/browsers/NAME/browser.toml`, then the
+    built-ins in `<prefix>/share/sandvault2/browsers/` (in the source tree,
+    `sv2/browsers`: chrome, lightpanda, moli). `agent::Sources` has a kind,
+    agent or browser, for the directory, the file and the messages; the
+    refusal of a directory a sandbox could write is the same ("the
+    browser definition"), because a definition decides what Homebrew
+    installs on the host. `sv2 browser new NAME [--from BROWSER]` writes
+    one, `sv2 --help` lists them, `sv2 doctor` reads each, and
+    `scripts/sv2-dev-copy-definitions` (until now `sv2-dev-agents`; the
+    marker it leaves in each copy keeps its old name, so that earlier
+    copies are still its own) copies them for a development build.
+  - *What a definition says* (`browser.rs`, schema 1): `[install.host]`, a
+    Homebrew package installed by `sv2` as the host user, as an agent's
+    is, with `optional = true` when the browser has another way (Chrome's
+    node; under `SV2_NO_BROWSER_INSTALL` an optional one is not tried);
+    `[install.guest]`, a script run in the sandbox before every session,
+    which returns at once when there is nothing to do; `[run]`, `start`
+    (a script that execs the browser), `ready` (the text of its log line
+    that gives the port, `{port}` standing for it; `sv2` makes it a sed
+    expression with everything else matched as it is) and `told` (a line
+    for the agent, after the text every browser gets). Both scripts get
+    the host install's program as `$1`.
+  - *The launcher* (KIND `browser NAME PROGRAM READY INSTALL START`) has no
+    per-browser code left: it runs INSTALL (its output to the terminal),
+    then START in the background with `TMPDIR` a directory of the
+    browser's directory and its output in the log, waits for READY,
+    watches the session and removes the directory after it. Every
+    browser now gets the private `TMPDIR` Moli needed. The launcher went
+    from 25 KB to 20 KB, under the 24 KB tripwire again.
+  - *Per-browser settings are made by copying a definition* (decided with
+    the user): `SV2_MOLI_NO_LAYOUT` is dropped; `sv2 browser new
+    moli-lite --from moli` and an edit of its `start.sh` does the same.
+    `-b` always takes a name for now (v1's bare `-b` meant Lightpanda),
+    and only after `=` (decided with the user): with `-b NAME` a bare `-b`
+    could never come to mean a default browser, as `sv2 -b claude` would
+    be ambiguous. `-b NAME` and `--browser NAME` are errors that name the
+    `=` form.
+  - *What moved.* Chrome's choice of the newest headless shell, else
+    Google Chrome, is its `start.sh`; the `npx playwright install` and the
+    word about Google Chrome's limit are its `install.sh`, so they are
+    said only when the install runs (not under `SV2_NO_BROWSER_INSTALL`).
+    Lightpanda's Intel check is gone: Homebrew says so itself.
+  - *Measured (2026-12-01),* in an sv2 session, the launcher run with each
+    built-in definition and a new home: moli installed with curl, chrome
+    installed the headless shell with npx, lightpanda from Homebrew; the
+    Playwright, Puppeteer and HTTPS scripts of `tests/lightpanda` passed
+    with each, and nothing was left of the browser's directory.
+  - *Not run when this was written:* `sv2 -b` through the installed
+    helper, the integration suite, and the unit tests of `agent::Sources`
+    that a sandboxed checkout cannot run (they need a directory a sandbox
+    cannot write). The packaging that installs `share/sandvault2/agents`
+    (TASK-0012) has to install `share/sandvault2/browsers` too.
 - **iOS simulator (2026-11-27).** `sv2 --ios AGENT` lets the session run
   an iOS simulator itself, as the sandbox account. There is no bridge and
   nothing of it runs as the host user. No `--ios-gui`, no `-i`.

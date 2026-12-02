@@ -103,54 +103,6 @@ impl Kind<'_> {
     }
 }
 
-/// A browser the launcher starts in the sandbox before the session's
-/// program, and stops after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Browser {
-    Chrome,
-    Lightpanda,
-    Moli,
-}
-
-impl Browser {
-    /// The launcher's name for it, and the option's.
-    pub fn name(self) -> &'static str {
-        match self {
-            Browser::Chrome => "chrome",
-            Browser::Lightpanda => "lightpanda",
-            Browser::Moli => "moli",
-        }
-    }
-
-    /// What the agent is told about it, for its system prompt. Which
-    /// Chrome runs is the launcher's choice, made in the sandbox after
-    /// this is written, so Chrome's limit is said as a possibility.
-    pub fn told(self) -> String {
-        let which = match self {
-            Browser::Chrome => {
-                "It is Chrome: Playwright's headless shell, or Google Chrome when \
-                 the shell could not be installed. Google Chrome ends when the \
-                 last page of a browser context closes, so keep one page open in \
-                 each context you use, and open a new page before closing the \
-                 last one."
-            }
-            Browser::Lightpanda => {
-                "It is Lightpanda, whose CDP support is narrower than Chrome's. \
-                 If a script fails for want of a feature, ask the user to start \
-                 the session with `sv2 --chrome` in place of `--lightpanda`."
-            }
-            Browser::Moli => {
-                "It is Moli. Screenshots need its layout, which is on unless \
-                 the user set SV2_MOLI_NO_LAYOUT; without it a screenshot fails \
-                 with \"renderer layout is disabled\". If a script fails for want \
-                 of a feature, ask the user to start the session with \
-                 `sv2 --chrome` in place of `--moli`."
-            }
-        };
-        format!("{}\n{which}\n", include_str!("browser-prompt.md"))
-    }
-}
-
 /// `NAME=value` pairs for `/usr/bin/env`, from the host environment.
 /// TERMINFO (set by terminals such as Ghostty to a directory in their app
 /// bundle) is forwarded unless it is in the host home, which the sandbox
@@ -196,16 +148,16 @@ pub fn initial_dir(cwd: Option<&std::path::Path>, workspace: &str) -> OsString {
 /// `args` go to the launcher as positional parameters and from there to the
 /// program, unchanged.
 pub fn argv(env: &[OsString], dir: &OsStr, kind: &Kind, args: &[OsString]) -> Vec<OsString> {
-    argv_with(env, dir, None, None, kind, args)
+    argv_with(env, dir, &[], None, kind, args)
 }
 
-/// The same, with a browser started first: the program at `path`, which
-/// the sandbox must be able to read.
+/// The same, with a browser started first: `browser` is its words for
+/// the launcher (`Browser::launch_words`).
 #[cfg(test)]
 pub fn argv_with_browser(
     env: &[OsString],
     dir: &OsStr,
-    browser: Option<(Browser, &str)>,
+    browser: &[OsString],
     kind: &Kind,
     args: &[OsString],
 ) -> Vec<OsString> {
@@ -219,12 +171,13 @@ pub const XCRUN: &str = "/usr/bin/xcrun";
 /// prompt.
 pub const IOS_TOLD: &str = include_str!("ios-prompt.md");
 
-/// The same, with what the session has besides its program: a browser, an
-/// iOS simulator (`ios` is the `xcrun` to make one with), both or neither.
+/// The same, with what the session has besides its program: a browser
+/// (its words for the launcher, or none), an iOS simulator (`ios` is the
+/// `xcrun` to make one with), both or neither.
 pub fn argv_with(
     env: &[OsString],
     dir: &OsStr,
-    browser: Option<(Browser, &str)>,
+    browser: &[OsString],
     ios: Option<&str>,
     kind: &Kind,
     args: &[OsString],
@@ -234,9 +187,7 @@ pub fn argv_with(
     v.push(shim_env());
     v.extend(["/bin/bash", "-c", LAUNCHER, "sv2-launch"].map(OsString::from));
     v.push(dir.to_owned());
-    if let Some((browser, path)) = browser {
-        v.extend(["browser", browser.name(), path].map(OsString::from));
-    }
+    v.extend(browser.iter().cloned());
     if let Some(xcrun) = ios {
         v.extend(["ios", xcrun].map(OsString::from));
     }
@@ -248,6 +199,7 @@ pub fn argv_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser::Browser;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output, Stdio};
 
@@ -336,27 +288,20 @@ mod tests {
         let b = argv_with_browser(
             &env,
             OsStr::new("/ws"),
-            Some((Browser::Lightpanda, "/opt/homebrew/bin/lightpanda")),
+            &os(&["browser", "x", "/x", "READY", "INSTALL", "START"]),
             &Kind::Shell,
             &os(&["tmux"]),
         );
         assert_eq!(
             b[7..],
-            os(&[
-                "/ws",
-                "browser",
-                "lightpanda",
-                "/opt/homebrew/bin/lightpanda",
-                "shell",
-                "tmux"
-            ])
+            os(&["/ws", "browser", "x", "/x", "READY", "INSTALL", "START", "shell", "tmux"])
         );
         // The launcher travels on every command line, and sudo logs it.
-        // The limit was 16 KB until the simulator of --ios (2026-11-27),
-        // and 24 KB until --moli (2026-12-01). It is a tripwire against
-        // growth nobody notices, not a bound of the system's, which takes
-        // about a megabyte.
-        assert!(LAUNCHER.len() < 28 * 1024, "the launcher has grown large");
+        // The limit was 16 KB until the simulator of --ios (2026-11-27).
+        // It is a tripwire against growth nobody notices, not a bound of
+        // the system's, which takes about a megabyte. (Browsers' own code
+        // is in their definitions, and travels only with a browser.)
+        assert!(LAUNCHER.len() < 24 * 1024, "the launcher has grown large");
         // So does the text of pbcopy and pbpaste.
         assert!(
             CLIPBOARD_SHIM.len() < 4 * 1024,
@@ -1005,76 +950,141 @@ exec "$@"
         );
     }
 
-    /// A stand-in for a browser: it says where it listens, as Chrome does,
-    /// writes its process ID where the test can read it, and stays.
-    fn stand_in_browser(s: &Scratch, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
-        let path = s.root.join("browser");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path.to_str().unwrap().to_string()
+    /// A browser definition from its parts, as `sv2` would read it.
+    fn browser_def(name: &str, install: &str, start: &str, ready: &str) -> Browser {
+        let toml = format!(
+            "schema = 1\n{}[run]\nstart = \"start.sh\"\nready = '{ready}'\n",
+            if install.is_empty() {
+                ""
+            } else {
+                "[install.guest]\nscript = \"install.sh\"\n"
+            }
+        );
+        Browser::parse(name, Path::new("/d"), &toml, &|f| {
+            Ok(if f == "install.sh" { install } else { start }.to_string())
+        })
+        .unwrap()
+    }
+
+    /// A built-in definition, read without the check for a directory a
+    /// sandbox could write, which a checkout in a workspace would fail.
+    fn builtin_browser(name: &str) -> Browser {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../browsers")
+            .join(name);
+        let text = std::fs::read_to_string(dir.join("browser.toml")).unwrap();
+        Browser::parse(name, &dir, &text, &|f| {
+            std::fs::read_to_string(dir.join(f)).map_err(|e| e.to_string())
+        })
+        .unwrap()
+    }
+
+    /// The session's endpoint, with the browser `b` (and the host program
+    /// `program`) and the environment `env`.
+    fn browser_session(s: &Scratch, b: &Browser, program: &str, env: &[(&str, &str)]) -> Output {
+        let v = argv_with_browser(
+            &[],
+            s.dir.as_os_str(),
+            &b.launch_words(program),
+            &Kind::Shell,
+            &os(&["/bin/sh", "-c", r#"printf %s "$SV_BROWSER_ENDPOINT""#]),
+        );
+        let mut c = s.command(&v);
+        c.env("TMPDIR", &s.root);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.stdin(Stdio::null()).output().unwrap()
+    }
+
+    fn gone(pid: &str) -> bool {
+        !Command::new("/bin/kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    fn leftovers(s: &Scratch) -> bool {
+        std::fs::read_dir(&s.root)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("sv2-browser."))
+    }
+
+    /// Wait up to five seconds for `done`.
+    fn soon(done: impl Fn() -> bool) -> bool {
+        for _ in 0..50 {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        done()
     }
 
     #[test]
     fn a_browser_is_started_for_the_session_and_stopped_after_it() {
         let s = Scratch::new("browser");
-        let pid_file = s.root.join("pid");
-        let browser = stand_in_browser(
-            &s,
+        let record = s.root.join("record");
+        let r = record.display();
+        let b = browser_def(
+            "fake",
+            &format!("echo \"install $1\" >> '{r}'; echo installing"),
             &format!(
-                "echo $$ > '{}'\necho 'DevTools listening on ws://127.0.0.1:4242/devtools/browser/x' >&2\nexec /bin/sleep 60",
-                pid_file.display()
+                "echo \"start $1 $$ $TMPDIR\" >> '{r}'\n: > \"$TMPDIR/storage\"\necho 'it said: ready on 127.0.0.1:4242.' >&2\nexec /bin/sleep 60"
             ),
+            "ready on 127.0.0.1:{port}.",
         );
-        let v = argv_with_browser(
-            &[],
-            s.dir.as_os_str(),
-            Some((Browser::Chrome, &browser)),
-            &Kind::Shell,
-            &os(&["/bin/sh", "-c", r#"printf %s "$SV_BROWSER_ENDPOINT""#]),
-        );
-        let out = s
-            .command(&v)
-            .env("TMPDIR", &s.root)
-            .env("SV2_NO_BROWSER_INSTALL", "1")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert_eq!(text(&out.stdout), "http://127.0.0.1:4242");
-        assert!(
-            text(&out.stderr).contains("sv2: chrome listens at http://127.0.0.1:4242"),
+        let out = browser_session(&s, &b, "/host/program", &[]);
+        assert_eq!(
+            text(&out.stdout),
+            "http://127.0.0.1:4242",
             "{}",
             text(&out.stderr)
         );
-        // Stopped, and its directory removed, soon after the session ends.
-        let pid = std::fs::read_to_string(&pid_file).unwrap();
-        let gone = |pid: &str| {
-            !Command::new("/bin/kill")
-                .args(["-0", pid.trim()])
-                .stderr(Stdio::null())
-                .status()
-                .unwrap()
-                .success()
-        };
-        let leftovers = || {
-            std::fs::read_dir(&s.root)
-                .unwrap()
-                .flatten()
-                .any(|e| e.file_name().to_string_lossy().starts_with("sv2-browser."))
-        };
-        let mut waited = 0;
-        while (!gone(&pid) || leftovers()) && waited < 50 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            waited += 1;
-        }
-        assert!(gone(&pid), "the browser is still running");
-        assert!(!leftovers(), "the browser's directory is still there");
+        let err = text(&out.stderr);
+        assert!(
+            err.contains("sv2: fake listens at http://127.0.0.1:4242"),
+            "{err}"
+        );
+        // What the install script says is the user's to see.
+        assert!(err.contains("installing"), "{err}");
+        // Both scripts got the host's program; the start script a TMPDIR
+        // of its own, in the browser's directory.
+        let lines = std::fs::read_to_string(&record).unwrap();
+        let lines: Vec<&str> = lines.lines().collect();
+        assert_eq!(lines[0], "install /host/program");
+        let start: Vec<&str> = lines[1].split(' ').collect();
+        assert_eq!(start[..2], ["start", "/host/program"]);
+        let (pid, tmp) = (start[2], start[3]);
+        assert!(
+            tmp.starts_with(s.root.join("sv2-browser.").to_str().unwrap())
+                && tmp.ends_with("/tmp/"),
+            "{tmp}"
+        );
+        // Stopped, and its directory removed with what it kept there,
+        // soon after the session ends.
+        assert!(soon(|| gone(pid)), "the browser is still running");
+        assert!(
+            soon(|| !leftovers(&s)),
+            "the browser's directory is still there"
+        );
+
+        // SV2_NO_BROWSER_INSTALL: the install script does not run.
+        std::fs::remove_file(&record).unwrap();
+        let out = browser_session(&s, &b, "", &[("SV2_NO_BROWSER_INSTALL", "1")]);
+        assert_eq!(text(&out.stdout), "http://127.0.0.1:4242");
+        let lines = std::fs::read_to_string(&record).unwrap();
+        assert!(lines.starts_with("start  "), "{lines}");
+        assert!(!lines.contains("install"), "{lines}");
     }
 
-    /// For chrome, a headless shell of Playwright's in the home is used in
-    /// place of the program given: the newest, by number.
+    /// The built-in chrome starts the newest of Playwright's headless
+    /// shells in the home, by number.
     #[test]
-    fn chrome_prefers_a_headless_shell_in_the_home() {
+    fn chrome_prefers_the_newest_headless_shell_in_the_home() {
         use std::os::unix::fs::PermissionsExt;
         let s = Scratch::new("headless");
         let shell_at = |revision: &str, port: &str| {
@@ -1090,190 +1100,109 @@ exec "$@"
             .unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        let run = |program: &str| {
-            let v = argv_with_browser(
-                &[],
-                s.dir.as_os_str(),
-                Some((Browser::Chrome, program)),
-                &Kind::Shell,
-                &os(&["/bin/sh", "-c", r#"printf %s "$SV_BROWSER_ENDPOINT""#]),
-            );
-            s.command(&v)
-                .env("TMPDIR", &s.root)
-                .env("SV2_NO_BROWSER_INSTALL", "1")
-                .stdin(Stdio::null())
-                .output()
-                .unwrap()
-        };
-        let chrome = stand_in_browser(
-            &s,
-            "echo 'DevTools listening on ws://127.0.0.1:1111/devtools/browser/x' >&2\nexec /bin/sleep 60",
-        );
-
-        // None in the home: the program given, and a word about its limit.
-        let out = run(&chrome);
-        assert_eq!(text(&out.stdout), "http://127.0.0.1:1111");
-        assert!(
-            text(&out.stderr).contains("using Google Chrome, which in a sandbox ends"),
-            "{}",
-            text(&out.stderr)
-        );
-        // Neither: the session does not start.
-        let out = run("/nonexistent/Google Chrome");
-        assert_eq!(out.status.code(), Some(127));
-        assert_eq!(text(&out.stdout), "");
-
         // 1000 is newer than 999, though it sorts before it; a directory
         // that is not a revision is not looked at.
         shell_at("999", "2999");
         shell_at("1000", "3000");
         shell_at("zzz", "4000");
-        for program in [chrome.as_str(), "/nonexistent/Google Chrome"] {
-            let out = run(program);
-            assert_eq!(text(&out.stdout), "http://127.0.0.1:3000");
-            let err = text(&out.stderr);
-            assert!(
-                err.contains("chrome (Playwright's headless shell) listens"),
-                "{err}"
-            );
-            assert!(!err.contains("using Google Chrome"), "{err}");
-        }
+        let chrome = builtin_browser("chrome");
+        // Its install script finds the shell and installs nothing.
+        let out = browser_session(&s, &chrome, "/nonexistent/npx", &[]);
+        assert_eq!(
+            text(&out.stdout),
+            "http://127.0.0.1:3000",
+            "{}",
+            text(&out.stderr)
+        );
+        let err = text(&out.stderr);
+        assert!(!err.contains("installing"), "{err}");
+        assert!(!err.contains("using Google Chrome"), "{err}");
     }
 
-    /// Moli is the one in the sandbox home, started with --layout unless
-    /// SV2_MOLI_NO_LAYOUT is set, with no color in its log, and with a
-    /// TMPDIR of its own that goes with the session.
+    /// The built-in moli: the one in the sandbox home, with --layout, no
+    /// color in its log, and storage in the session's TMPDIR.
     #[test]
-    fn moli_is_the_one_in_the_home_with_a_tmpdir_of_its_own() {
+    fn moli_is_the_one_in_the_home() {
         use std::os::unix::fs::PermissionsExt;
         let s = Scratch::new("moli");
-        let record = s.root.join("record");
-        let run = |env: &[(&str, &str)]| {
-            let v = argv_with_browser(
-                &[],
-                s.dir.as_os_str(),
-                Some((Browser::Moli, "")),
-                &Kind::Shell,
-                &os(&["/bin/sh", "-c", r#"printf %s "$SV_BROWSER_ENDPOINT""#]),
-            );
-            let mut c = s.command(&v);
-            c.env("TMPDIR", &s.root).env("SV2_NO_BROWSER_INSTALL", "1");
-            for (k, v) in env {
-                c.env(k, v);
-            }
-            c.stdin(Stdio::null()).output().unwrap()
-        };
+        let moli = builtin_browser("moli");
+        let no_install = [("SV2_NO_BROWSER_INSTALL", "1")];
 
         // None in the home, and none to be installed: no session.
-        let out = run(&[]);
-        assert_eq!(out.status.code(), Some(127));
+        let out = browser_session(&s, &moli, "", &no_install);
+        assert_eq!(out.status.code(), Some(1));
         assert_eq!(text(&out.stdout), "");
         assert!(
-            text(&out.stderr).contains("--moli needs Moli at"),
+            text(&out.stderr).contains("the browser moli did not start"),
             "{}",
             text(&out.stderr)
         );
 
         // A stand-in that says where it listens as Moli does, colors
-        // included, and keeps storage in its TMPDIR as Moli does.
+        // included unless NO_COLOR is set.
+        let record = s.root.join("record");
         let bin = s.home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let moli = bin.join("moli");
+        let path = bin.join("moli");
         std::fs::write(
-            &moli,
+            &path,
             format!(
-                "#!/bin/sh
-printf '%s|%s|%s\\n' \"$*\" \"$NO_COLOR\" \"$TMPDIR\" >> '{}'
-\
-                 mkdir \"$TMPDIR/moli-storage-x\" && : > \"$TMPDIR/moli-storage-x/cookies.sqlite\"
-\
-                 printf '2026-12-01T00:00:00Z \\033[32m INFO\\033[0m protocol server listening addr=127.0.0.1:5151\\n' >&2
-\
-                 exec /bin/sleep 60
-",
+                "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"$NO_COLOR\" \"$TMPDIR\" > '{}'\n\
+                 printf '2026-12-01T00:00:00Z \\033[32m INFO\\033[0m protocol server listening addr=127.0.0.1:5151\\n' >&2\n\
+                 exec /bin/sleep 60\n",
                 record.display()
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&moli, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let leftovers = || {
-            std::fs::read_dir(&s.root)
-                .unwrap()
-                .flatten()
-                .any(|e| e.file_name().to_string_lossy().starts_with("sv2-browser."))
-        };
-        for (env, args) in [
-            (vec![], "serve --layout --host 127.0.0.1 --port 0"),
-            (
-                vec![("SV2_MOLI_NO_LAYOUT", "1")],
-                "serve --host 127.0.0.1 --port 0",
-            ),
-        ] {
-            let _ = std::fs::remove_file(&record);
-            let out = run(&env);
-            assert_eq!(
-                text(&out.stdout),
-                "http://127.0.0.1:5151",
-                "{}",
-                text(&out.stderr)
-            );
-            let line = std::fs::read_to_string(&record).unwrap();
-            let fields: Vec<&str> = line.trim_end().split('|').collect();
-            assert_eq!(fields[0], args);
-            assert_eq!(fields[1], "1", "NO_COLOR");
-            let tmp = fields[2];
-            assert!(
-                tmp.starts_with(s.root.join("sv2-browser.").to_str().unwrap())
-                    && tmp.ends_with("/tmp/"),
-                "{tmp}"
-            );
-            // Gone with the session, storage and all.
-            let mut waited = 0;
-            while (leftovers() || std::path::Path::new(tmp).exists()) && waited < 50 {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                waited += 1;
-            }
-            assert!(
-                !std::path::Path::new(tmp).exists(),
-                "Moli's TMPDIR is still there"
-            );
-            assert!(!leftovers(), "the browser's directory is still there");
-        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = browser_session(&s, &moli, "", &no_install);
+        assert_eq!(
+            text(&out.stdout),
+            "http://127.0.0.1:5151",
+            "{}",
+            text(&out.stderr)
+        );
+        let line = std::fs::read_to_string(&record).unwrap();
+        let fields: Vec<&str> = line.trim_end().split('|').collect();
+        assert_eq!(fields[0], "serve --layout --host 127.0.0.1 --port 0");
+        assert_eq!(fields[1], "1", "NO_COLOR");
+        assert!(fields[2].ends_with("/tmp/"), "{}", fields[2]);
+        assert!(
+            soon(|| !leftovers(&s)),
+            "the browser's directory is still there"
+        );
     }
 
     #[test]
     fn a_browser_that_does_not_start_stops_the_session() {
         let s = Scratch::new("nobrowser");
-        let run = |browser: &str| {
+        let run = |start: &str| {
+            let b = browser_def("fake", "", start, "on {port}");
             let v = argv_with_browser(
                 &[],
                 s.dir.as_os_str(),
-                Some((Browser::Lightpanda, browser)),
+                &b.launch_words(""),
                 &Kind::Shell,
                 &os(&["/bin/echo", "the session ran"]),
             );
             s.command(&v)
                 .env("TMPDIR", &s.root)
-                .env("SV2_NO_BROWSER_INSTALL", "1")
                 .stdin(Stdio::null())
                 .output()
                 .unwrap()
         };
         // It ends without saying where it listens.
-        let out = run(&stand_in_browser(&s, "echo 'no display' >&2; exit 1"));
+        let out = run("echo 'no display' >&2; exit 1");
         assert_eq!(out.status.code(), Some(1));
         assert_eq!(text(&out.stdout), "");
         let err = text(&out.stderr);
-        assert!(
-            err.contains("the browser lightpanda did not start"),
-            "{err}"
-        );
+        assert!(err.contains("the browser fake did not start"), "{err}");
         assert!(err.contains("no display"), "{err}");
-        // It is not a program at all.
-        let out = run("lightpanda");
-        assert_eq!(out.status.code(), Some(127));
-        assert_eq!(text(&out.stdout), "");
+        // It says nothing at all.
+        let out = run("exit 0");
+        assert_eq!(out.status.code(), Some(1));
+        assert!(text(&out.stderr).contains("did not start, and said nothing"));
+        assert!(soon(|| !leftovers(&s)));
     }
 
     /// A stand-in for xcrun: it prints what simctl prints, in simctl's
@@ -1349,7 +1278,7 @@ watchOS 30.1 (30.1 - 23S36) - com.apple.CoreSimulator.SimRuntime.watchOS-30-1";
         let v = argv_with(
             &[],
             s.dir.as_os_str(),
-            None,
+            &[],
             Some(&xcrun),
             &Kind::Shell,
             &os(&[
@@ -1429,7 +1358,7 @@ watchOS 30.1 (30.1 - 23S36) - com.apple.CoreSimulator.SimRuntime.watchOS-30-1";
             let v = argv_with(
                 &[],
                 s.dir.as_os_str(),
-                None,
+                &[],
                 Some(xcrun),
                 &Kind::Shell,
                 &os(&["/bin/echo", "the session ran"]),
@@ -1478,7 +1407,7 @@ watchOS 30.1 (30.1 - 23S36) - com.apple.CoreSimulator.SimRuntime.watchOS-30-1";
         let v = argv_with(
             &[],
             OsStr::new("/ws"),
-            Some((Browser::Chrome, "/chrome")),
+            &os(&["browser", "c", "", "R", "", "S"]),
             Some(XCRUN),
             &Kind::Shell,
             &os(&["x"]),
@@ -1488,8 +1417,11 @@ watchOS 30.1 (30.1 - 23S36) - com.apple.CoreSimulator.SimRuntime.watchOS-30-1";
             os(&[
                 "/ws",
                 "browser",
-                "chrome",
-                "/chrome",
+                "c",
+                "",
+                "R",
+                "",
+                "S",
                 "ios",
                 "/usr/bin/xcrun",
                 "shell",

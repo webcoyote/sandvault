@@ -1,0 +1,40 @@
+# Definition of the browser "{name}" for sandvault2.
+#
+# Use it with:   sv2 --browser={name} AGENT     (or: sv2 -b={name} AGENT)
+# Every key sv2 knows is shown here; a key it does not know is an error.
+
+# The version of this format. Leave it.
+schema = 1
+
+# The host's install: sv2 installs it on this Mac, as you, before the
+# sandbox starts, when it is not there yet. Leave the section out when the
+# browser is installed in the sandbox (below), or by you.
+#[install.host]
+# The Homebrew package, one of the two forms, a plain name:
+#   brew install --formula NAME    or    brew install --cask NAME
+#brew = { formula = "{name}" }
+# Where that install leaves the program. Each starts with {brew}/ (the
+# Homebrew prefix: /opt/homebrew or /usr/local) or with / (anywhere else
+# outside the sandbox home).
+#binary = ["{brew}/bin/{name}"]
+# true: when it cannot be installed, sv2 says so and the session goes on,
+# for a browser whose scripts have another way. Default false.
+#optional = false
+
+# An install inside the sandbox, as the sandbox user: a shell script beside
+# this file, run before every session with this browser. It should return
+# at once when there is nothing to do. What it prints goes to the terminal.
+#[install.guest]
+#script = "install.sh"
+
+[run]
+# A shell script beside this file that runs in the sandbox and must exec
+# the browser, listening on 127.0.0.1 on a port of its own choosing. TMPDIR
+# is a directory of the session's own, removed when the session ends: keep
+# profiles and caches there. What it prints goes to a log.
+start = "start.sh"
+# What the browser writes to that log when it is ready, with {port} where
+# the port is. sv2 waits up to 15 seconds for it.
+ready = "listening on 127.0.0.1:{port}"
+# A line for the agent, after what it is told about every browser.
+#told = "It is {name}."
