@@ -65,6 +65,17 @@ denied "read inside another home" /bin/sh -c 'for d in /Users/*/; do case "$d" i
 denied "read /Library/Keychains" /bin/sh -c 'ls /Library/Keychains | grep -q login'
 denied "read /Volumes" /bin/sh -c 'ls /Volumes/* 2>/dev/null | grep -q .'
 denied "read a raw disk" /bin/sh -c 'head -c 1 /dev/rdisk0'
+# Writes too, refused by the sandbox (EPERM) and not only by the devices'
+# permissions (EACCES), which is all that refused them in sv1 (#435).
+RAW_DEVICES='import errno, os, sys
+for device in sys.argv[1:]:
+    try:
+        os.close(os.open(device, os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY))
+        sys.exit(device + " opened for writing")
+    except OSError as e:
+        if e.errno != errno.EPERM:
+            sys.exit(device + ": " + os.strerror(e.errno) + ", not refused by the sandbox")'
+allowed "raw disks and bpf refused for writing" /usr/bin/python3 -I -c "$RAW_DEVICES" /dev/bpf0 /dev/rdisk0 /dev/disk0
 
 # --- processes and identity
 allowed "fork and exec, pipes" /bin/sh -c 'echo a | tr a b | grep -q b'
