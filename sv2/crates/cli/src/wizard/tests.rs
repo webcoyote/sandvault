@@ -96,6 +96,34 @@ fn folders_become_rules_after_everything_else() {
     assert!(text.find("sv2/component/basic-read").unwrap() < read_at);
 }
 
+/// What the questions make has no rule that another keeps from applying,
+/// and overrides no built-in one: `policy new` writes only what
+/// `policy::validate` lets through.
+#[test]
+fn what_the_questions_make_has_no_rule_that_does_nothing() {
+    let vars = policy::Vars {
+        workspace_root: "/Users/sandvault".into(),
+        workspace_user_dir: "/Users/sandvault/pat".into(),
+        workspace: "/Users/sandvault/pat/work".into(),
+        home: "/Users/sv2-pat-work".into(),
+    };
+    let folders = Answers {
+        read: vec!["/Users/pat/reference".into()],
+        write: vec!["/Users/pat/my data".into()],
+        ..Answers::default()
+    };
+    for answers in [Answers::default(), folders] {
+        let text = render("mine", &answers, default_text()).unwrap();
+        let read = |name: &str| Ok((name == "mine").then(|| text.clone()));
+        let placed = policy::expand_placed("mine", &read).unwrap();
+        assert_eq!(
+            policy::validate("mine", &placed, &vars).unwrap(),
+            policy::Verdict::default(),
+            "{text}"
+        );
+    }
+}
+
 /// AC2: every form has a comment above it.
 #[test]
 fn every_line_is_explained() {

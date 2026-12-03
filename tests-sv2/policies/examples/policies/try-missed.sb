@@ -1,0 +1,11 @@
+;; try-missed: what the validator does not find (known limit 3)
+;;
+;; The allow never applies: the deny on ^/dev/r?disk in the last part of
+;; every profile undoes it. The validator says nothing, because it never
+;; takes a pattern to cover another filter.
+;; A session still cannot open the device for writing.
+;;
+;; expect: ok
+(include "sv2/default")
+
+(allow file-write* (literal "/dev/rdisk0"))

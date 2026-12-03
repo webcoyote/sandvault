@@ -1,0 +1,21 @@
+;; try-own-rules: rules of the policy's own that undo each other
+;;
+;; Two errors, each naming a line of this file as the rule that wins: the
+;; deny of one name never applies, because the allow of the whole prefix
+;; comes later; and the deny of all of shared memory does not undo the
+;; allow on the narrower operation before it.
+;; The note: that last deny also overrides the shared memory allow of sv2's
+;; core.
+;;
+;; expect: error line 16 never-applies
+;; expect: error line 21 does-not-undo
+;; expect: note line 21
+(include "sv2/default")
+
+;; One name denied, then the whole prefix allowed.
+(deny mach-lookup (global-name "com.example.agent.admin"))
+(allow mach-lookup (global-name-prefix "com.example.agent."))
+
+;; Shared memory read, then all of shared memory denied.
+(allow ipc-posix-shm-read-data)
+(deny ipc-posix-shm*)

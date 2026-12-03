@@ -1605,7 +1605,8 @@ Decisions this milestone made:
     one, `sv2 --help` lists them, `sv2 doctor` reads each, and
     `scripts/sv2-dev-copy-definitions` (until now `sv2-dev-agents`; the
     marker it leaves in each copy keeps its old name, so that earlier
-    copies are still its own) copies them for a development build.
+    copies are still its own) copies them for a development build with
+    `add`, and with `remove` takes out the copies that have the marker.
   - *What a definition says* (`browser.rs`, schema 1): `[install.host]`, a
     Homebrew package installed by `sv2` as the host user, as an agent's
     is, with `optional = true` when the browser has another way (Chrome's

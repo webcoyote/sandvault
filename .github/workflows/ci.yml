@@ -58,6 +58,15 @@ jobs:
           SV_TESTS_ADVISORIES: ${{ github.event_name == 'schedule' && '1' || '0' }}
         run: ./scripts/tests-sv2
 
+      # Runs even when the step above fails, so one run reports both. It
+      # builds sv2 again if it must, and needs nothing installed.
+      - name: SandVault2 Suites
+        if: ${{ !cancelled() }}
+        env:
+          VERBOSE: 1
+          SV_TESTS_FAIL_ON_SKIP: 1
+        run: ./tests-sv2/tests-sv2
+
   test-sv1:
     name: SandVault Tests
     runs-on: macos-latest

@@ -70,8 +70,9 @@ helper is out of date.
 
 A build from a checkout does not find the agent and browser definitions on
 its own if the checkout is somewhere a sandbox can write (such as
-`/Users/Shared`). `scripts/sv2-dev-copy-definitions` copies them to
-`~/.config/sandvault2/agents` and `.../browsers`; read its header first.
+`/Users/Shared`). `scripts/sv2-dev-copy-definitions add` copies them to
+`~/.config/sandvault2/agents` and `.../browsers`, and
+`scripts/sv2-dev-copy-definitions remove` takes them out again.
 
 
 ## Use
@@ -163,7 +164,7 @@ sv2 policy show REF [--expanded]        # its text, or the sandbox file it makes
 sv2 policy new REF [--from POLICY]      # write a policy, or component/NAME, of your own
 sv2 policy new NAME --again             # make it again from today's sv2/default
 sv2 policy edit REF                     # edit it; a copy that does not check is not saved
-sv2 policy check REF                    # parse it, load it under sandbox-exec, and warn
+sv2 policy check REF                    # parse it, load it under sandbox-exec, find rules that do nothing
 sv2 policy rename OLD NEW               # yours only, and not while in use
 sv2 policy remove REF                   # yours only, not while in use; written in full
 ```
@@ -201,11 +202,16 @@ For example, to let a sandbox read a directory of yours:
   in `/Library/Keychains`, raw disks, and four services that mount disks or
   drive the Finder. For that reason an allow may not name an operation
   narrower than those (`file-read-data`: write `file-read*`).
-- **Two traps parse and load**, and `sv2 policy check` warns of them:
+- **A rule that does nothing is refused.** Some rules parse and load and do
+  not do what they seem to: a deny written before the include that allows
+  what it denies never applies (the last rule that matches wins), and
   `(deny network*)` after `sv2/default` does not close the network (the
   narrower `network-outbound` it allows wins; leave out
-  `sv2/component/network` instead), and `sv2/component/workspace` before
-  `sv2/component/basic-read` closes the sandbox's own home and workspace.
+  `sv2/component/network` instead). `sv2 policy check`, `policy edit` and
+  `profile set` name the rule, its file and line, and what to do. To keep
+  such a rule as it is, write `;; sv2-accept: never-applies` (or
+  `does-not-undo`) on the line above it. A rule of yours that overrides one
+  of sv2's is said as a note, and nothing is refused.
 - **A policy applies when it is set, not when its file is saved.** After
   `sv2 policy edit`, run the `sv2 profile set` command it prints. `sv2 run`
   and `sv2 doctor` say when a profile's policy file has changed since.

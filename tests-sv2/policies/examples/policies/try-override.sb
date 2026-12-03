@@ -1,0 +1,24 @@
+;; try-override: rules that override rules of sv2's
+;;
+;; No error, and a note for each rule of sv2's that is overridden: the write
+;; allow on /tmp (workspace), three network-outbound allows (workspace and
+;; network), and the deny on /Volumes (basic-read).
+;; The last deny gets no note: it cuts a piece out of a built-in allow and
+;; does not cover the whole of one.
+;;
+;; expect: note line 15
+;; expect: note line 18
+;; expect: note line 18
+;; expect: note line 18
+;; expect: note line 21
+(include "sv2/default")
+(deny file-write* (subpath "/tmp"))
+
+;; Nothing leaves this Mac, and no Unix socket is connected to.
+(deny network-outbound)
+
+;; Removable and network disks, which sv2/default closes.
+(allow file-read* (subpath "/Volumes"))
+
+;; Read-only vendor directory.
+(deny file-write* (subpath "$WORKSPACE/vendor"))

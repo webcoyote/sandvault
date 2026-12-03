@@ -1,0 +1,12 @@
+;; try-deny-network: a wildcard deny after allows on narrower operations
+;;
+;; The deny does not undo the narrower operations that sv2/default allows:
+;; network-bind and network-outbound (workspace), network-inbound (network).
+;; The network stays open.
+;; Fix: deny those operations by name, or leave sv2/component/network out.
+;; To keep the rule: ;; sv2-accept: does-not-undo
+;;
+;; expect: error line 12 does-not-undo
+(include "sv2/default")
+
+(deny network*)

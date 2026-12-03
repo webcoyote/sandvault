@@ -27,7 +27,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use sv2_common::policy::{
-    self, builtin, expand_user_includes, Item, Kept, Kind, Ref, Vars, BUILTINS, DEFAULT_POLICY,
+    self, builtin, expand_placed, Item, Kept, Kind, Placed, Ref, Vars, BUILTINS, DEFAULT_POLICY,
     MAX_POLICY_BYTES, REF_FORMS,
 };
 use sv2_common::{
@@ -201,9 +201,16 @@ impl Store {
         all
     }
 
-    /// `expand_user_includes` over the files, with `replacing` (a reference
-    /// and a text) read in place of that file.
+    /// `expand_user_includes` over the files, with `replacing` (a text) read
+    /// in place of the file of `r`. For tests: the commands need the places.
+    #[cfg(test)]
     fn expand(&self, r: &Ref, replacing: Option<&str>) -> Result<Vec<Item>, String> {
+        Ok(items(&self.expand_placed(r, replacing)?))
+    }
+
+    /// As `expand`, each item with the file it is in and the findings
+    /// accepted for it, for `validated`.
+    fn expand_placed(&self, r: &Ref, replacing: Option<&str>) -> Result<Vec<Placed>, String> {
         let me = r.to_string();
         let read = |s: &str| -> Result<Option<String>, String> {
             if s == me {
@@ -216,8 +223,13 @@ impl Store {
                 None => Ok(None),
             }
         };
-        expand_user_includes(&me, &read).map_err(|e| e.to_string())
+        expand_placed(&me, &read).map_err(|e| e.to_string())
     }
+}
+
+/// The items alone, as the helper is sent them.
+fn items(placed: &[Placed]) -> Vec<Item> {
+    placed.iter().map(|p| p.item.clone()).collect()
 }
 
 /// A reference, as written on the command line.
@@ -251,17 +263,30 @@ fn not_found(r: &Ref) -> String {
 
 /// A reference as the helper is to keep it, with its items: a built-in as
 /// an include of itself, so that it follows the helper at every upgrade;
-/// one of the user's with includes of the user's others replaced.
-fn items_of(store: &Store, r: &Ref) -> Result<Vec<Item>, String> {
+/// one of the user's with includes of the user's others replaced. Each item
+/// with where it was written.
+fn placed_of(store: &Store, r: &Ref) -> Result<Vec<Placed>, String> {
     let me = r.to_string();
     if r.is_builtin() {
         builtin(&me).ok_or_else(|| not_found(r))?;
-        return Ok(vec![Item::Include { name: me, line: 1 }]);
+        return Ok(vec![Placed {
+            item: Item::Include {
+                name: me.clone(),
+                line: 1,
+            },
+            policy: me,
+            accept: Vec::new(),
+        }]);
     }
     if store.read(r)?.is_none() {
         return Err(not_found(r));
     }
-    store.expand(r, None)
+    store.expand_placed(r, None)
+}
+
+/// The items of `placed_of`, alone.
+fn items_of(store: &Store, r: &Ref) -> Result<Vec<Item>, String> {
+    Ok(items(&placed_of(store, r)?))
 }
 
 /// A policy, ready to send to the helper: one a profile can have.
@@ -273,11 +298,50 @@ pub fn resolve(reference: &str) -> Result<Kept, String> {
     })
 }
 
-/// Say what `policy::warnings` finds, on standard error.
-fn warn(items: &[Item]) {
-    for w in policy::warnings(items) {
-        eprintln!("sv2: warning: {w}");
+/// The name in a rendered file's policy line: a component has none of its
+/// own there, and is rendered as if it were the default policy.
+fn render_name(r: &Ref) -> String {
+    if r.is_component() {
+        DEFAULT_POLICY.to_string()
+    } else {
+        r.to_string()
     }
+}
+
+/// What to say of the rules `policy::validate` will not let through, all of
+/// them at once; None when there is none.
+fn refusal(r: &Ref, errors: &[String]) -> Option<String> {
+    let head = match errors.len() {
+        0 => return None,
+        1 => format!("{r} has a rule that does not do what it seems to:"),
+        n => format!("{r} has {n} rules that do not do what they seem to:"),
+    };
+    Some(format!("{head}\n    {}", errors.join("\n    ")))
+}
+
+/// Read a policy for rules that another rule keeps from applying
+/// (`policy::validate`, docs/PROFILE-VALIDATOR.md), as it is rendered for
+/// `profile`. A rule of the user's that does nothing is the error; a
+/// built-in rule that one of the user's overrides is a note, said on
+/// standard error.
+fn validated(r: &Ref, placed: &[Placed], profile: &str) -> Result<(), String> {
+    let verdict = policy::validate(&render_name(r), placed, &vars_for(profile)?)?;
+    for note in &verdict.notes {
+        eprintln!("sv2: note: {note}");
+    }
+    refusal(r, &verdict.errors).map_or(Ok(()), Err)
+}
+
+/// A policy for `profile`, read (`validated`) and ready to send to the
+/// helper.
+fn resolve_for(profile: &str, reference: &str) -> Result<Kept, String> {
+    let r = policy::check_settable(reference)?;
+    let placed = placed_of(&Store::open()?, &r)?;
+    validated(&r, &placed, profile)?;
+    Ok(Kept {
+        name: r.to_string(),
+        items: items(&placed),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -311,19 +375,17 @@ fn call_with_policy(verb: &str, args: &[&str], kept: &Kept) -> Result<(), ExitCo
 
 /// `sv2 profile add NAME --policy POLICY`.
 pub fn profile_add(profile: &str, reference: &str) -> Result<(), ExitCode> {
-    let kept = resolve(reference).map_err(|e| fail(&e))?;
-    warn(&kept.items);
+    let kept = resolve_for(profile, reference).map_err(|e| fail(&e))?;
     call_with_policy("profile-add", &[profile], &kept)
 }
 
 /// `sv2 profile set NAME --policy POLICY`, and then what still runs under
 /// the policy the profile had.
 pub fn profile_set(profile: &str, reference: &str) -> ExitCode {
-    let kept = match resolve(reference) {
+    let kept = match resolve_for(profile, reference) {
         Ok(k) => k,
         Err(e) => return fail(&e),
     };
-    warn(&kept.items);
     if let Err(code) = call_with_policy("profile-set", &[profile], &kept) {
         return code;
     }
@@ -642,13 +704,7 @@ fn vars_for(profile: &str) -> Result<Vars, String> {
 /// profile's policy. A component is rendered alone, as if it were one.
 fn render_for_user(r: &Ref, items: &[Item]) -> Result<String, String> {
     let kept = Kept {
-        // The name in the file's policy line: a component has none of its
-        // own there.
-        name: if r.is_component() {
-            DEFAULT_POLICY.to_string()
-        } else {
-            r.to_string()
-        },
+        name: render_name(r),
         items: items.to_vec(),
     };
     policy::render(&kept, &vars_for(sv2_common::DEFAULT_PROFILE)?, &[])
@@ -760,15 +816,14 @@ fn tempdir(prefix: &str) -> Result<PathBuf, String> {
 }
 
 /// `sv2 policy check NAME`: a policy or a component. Parse it, replace the
-/// includes of yours, load it under sandbox-exec, and say what
-/// `policy::warnings` finds.
+/// includes of yours, load it under sandbox-exec, and read it for rules
+/// that do nothing (`validated`), as for the default profile.
 pub fn check(reference: &str) -> ExitCode {
     let result = (|| -> Result<(), String> {
         let r = parse_ref(reference)?;
-        let items = items_of(&Store::open()?, &r)?;
-        check_items(&r, &items)?;
-        warn(&items);
-        Ok(())
+        let placed = placed_of(&Store::open()?, &r)?;
+        check_items(&r, &items(&placed))?;
+        validated(&r, &placed, sv2_common::DEFAULT_PROFILE)
     })();
     match result {
         Ok(()) => {
@@ -835,12 +890,13 @@ fn edit_inner(reference: &str) -> Result<ExitCode, String> {
                     MAX_POLICY_BYTES / 1024
                 ))
             } else {
-                store
-                    .expand(&r, Some(&text))
-                    .and_then(|items| check_items(&r, &items).map(|()| items))
+                store.expand_placed(&r, Some(&text)).and_then(|placed| {
+                    check_items(&r, &items(&placed))?;
+                    validated(&r, &placed, sv2_common::DEFAULT_PROFILE)
+                })
             };
             match checked {
-                Ok(items) => {
+                Ok(()) => {
                     std::fs::rename(&copy, &file).map_err(|e| {
                         format!(
                             "cannot replace {} with the edited copy: {e} {}",
@@ -849,7 +905,6 @@ fn edit_inner(reference: &str) -> Result<ExitCode, String> {
                         )
                     })?;
                     eprintln!("sv2: {r} saved; no profile has changed");
-                    warn(&items);
                     print_set_commands(&store, &r);
                     return Ok(ExitCode::SUCCESS);
                 }
@@ -1130,12 +1185,13 @@ pub fn new(reference: &str, from: Option<&str>) -> ExitCode {
         } else {
             new_text(&r, from.as_ref())
         };
-        // What is written parses, expands and loads, or is not written.
-        let items = store.expand(&r, Some(&text))?;
+        // What is written parses, expands, loads and has no rule that does
+        // nothing, or is not written.
+        let placed = store.expand_placed(&r, Some(&text))?;
         if !r.is_component() {
-            check_items(&r, &items)?;
+            check_items(&r, &items(&placed))?;
         }
-        warn(&items);
+        validated(&r, &placed, sv2_common::DEFAULT_PROFILE)?;
         let path = store.path(&r).ok_or("the directory vanished")?;
         write_new(&path, &text).map_err(|e| {
             if path.exists() {
@@ -1209,9 +1265,9 @@ pub fn new_again(reference: &str) -> ExitCode {
             eprintln!("sv2: {r} is already what {DEFAULT_POLICY} and its answers make");
             return Ok(false);
         }
-        let items = store.expand(&r, Some(&text))?;
-        check_items(&r, &items)?;
-        warn(&items);
+        let placed = store.expand_placed(&r, Some(&text))?;
+        check_items(&r, &items(&placed))?;
+        validated(&r, &placed, sv2_common::DEFAULT_PROFILE)?;
         let file = store.path(&r).ok_or_else(|| not_found(&r))?;
         let dir = file.parent().ok_or("a file with no directory")?;
         let copy = dir.join(format!(".{}.sb.again-{}", r.name, std::process::id()));

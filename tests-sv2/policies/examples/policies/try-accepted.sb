@@ -1,0 +1,13 @@
+;; try-accepted: the same rule as try-deny-early, kept on purpose
+;;
+;; The mark on the line above the rule accepts the finding. Other comments
+;; may stand between the mark and the rule.
+;;
+;; expect: ok
+
+;; sv2-accept: never-applies
+;; kept until the order of the includes is sorted out
+(deny file-write* (subpath "$HOME/.ssh"))
+
+;; Everything a profile has by default.
+(include "sv2/default")

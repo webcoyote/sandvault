@@ -1,0 +1,111 @@
+#!/bin/bash
+# Use "system bash" (v3.2) to ensure compatibility with older versions
+#
+# Runs the sandvault2 (sv2) test suites of this directory, as tests/tests-sv1
+# runs sandvault's. A suite is a directory here with an executable
+# scripts/tests, which exits 0 when it passes, 77 when it cannot run for a
+# missing prerequisite (its last "SKIP: ..." line says why), and anything
+# else when it fails.
+#
+# Unlike tests/tests-sv1, nothing is copied into a sandbox workspace first,
+# and the suites run one after the other: a suite here drives sv2 from the
+# host, and starts a session itself if it needs one.
+#
+# The build, the unit tests and the integration suite are not here:
+# scripts/tests-sv2.
+#
+# Usage: tests-sv2 [SUITE...]   (a directory here; default: every suite)
+#   VERBOSE=0                 only failures, skips and the count
+#   SV_TESTS_FAIL_ON_SKIP=1   a skipped suite is a failure (CI)
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+START_TIME=$SECONDS
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+[[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
+export VERBOSE
+
+TOTAL=0
+PASSED=0
+FAILED=0
+SKIPPED=0
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+NC='\033[0m'
+
+# Suites exit with this code when a prerequisite is missing. CI sets
+# SV_TESTS_FAIL_ON_SKIP=1 so that a missing prerequisite there is a failure,
+# not a skip.
+readonly SKIP_STATUS=77
+
+OUTPUT="$(/usr/bin/mktemp)"
+trap '/bin/rm -f "$OUTPUT"' EXIT
+
+# run_suite NAME: runs NAME/scripts/tests and counts what became of it.
+run_suite() {
+    local suite="$1" tests="$SCRIPT_DIR/$1/scripts/tests" status started reason suffix=""
+    TOTAL=$((TOTAL + 1))
+    started=$SECONDS
+    if [[ ! -x "$tests" ]]; then
+        echo "missing executable $suite/scripts/tests" > "$OUTPUT"
+        status=127
+    else
+        "$tests" > "$OUTPUT" 2>&1 && status=0 || status=$?
+    fi
+
+    if [[ "$VERBOSE" -ne 0 ]]; then
+        echo "=== $suite/scripts/tests ==="
+        /bin/cat "$OUTPUT"
+        suffix=" ($((SECONDS - started))s)"
+    fi
+    if [[ "$status" -eq 0 ]]; then
+        PASSED=$((PASSED + 1))
+        [[ "$VERBOSE" -eq 0 ]] || echo -e "  ${GREEN}PASS${NC}: $suite$suffix"
+    elif [[ "$status" -eq "$SKIP_STATUS" && "${SV_TESTS_FAIL_ON_SKIP:-0}" == "0" ]]; then
+        SKIPPED=$((SKIPPED + 1))
+        reason="$(/usr/bin/sed -n 's/^SKIP: //p' "$OUTPUT" | /usr/bin/tail -n 1)"
+        echo -e "  ${YELLOW}SKIP${NC}: $suite (${reason:-missing prerequisite})"
+    else
+        FAILED=$((FAILED + 1))
+        # The suite's own words, which a quiet run has not shown yet.
+        [[ "$VERBOSE" -ne 0 ]] || /bin/cat "$OUTPUT"
+        echo -e "  ${RED}FAIL${NC}: $suite (exit $status)$suffix"
+    fi
+    [[ "$VERBOSE" -eq 0 ]] || echo
+}
+
+# Every suite, when none is named: a new one is run without being listed
+# here.
+if [[ "$#" -eq 0 ]]; then
+    for tests in */scripts/tests; do
+        [[ -e "$tests" ]] || continue
+        set -- "$@" "${tests%%/*}"
+    done
+fi
+if [[ "$#" -eq 0 ]]; then
+    echo >&2 "tests-sv2: no suite in $SCRIPT_DIR"
+    exit 1
+fi
+for suite in "$@"; do
+    run_suite "$suite"
+done
+
+if [[ "$VERBOSE" -ne 0 ]]; then
+    echo -e "Passed: ${GREEN}$PASSED${NC}"
+    echo -e "Failed: ${RED}$FAILED${NC}"
+    echo -e "Skipped: ${YELLOW}$SKIPPED${NC}"
+    echo "Tests run: $TOTAL"
+fi
+
+if [[ "$FAILED" -gt 0 ]]; then
+    exit 1
+fi
+
+if [[ "$VERBOSE" -ne 0 ]]; then
+    echo -e "✅ Tests completed in $((SECONDS - START_TIME)) seconds!"
+fi
+if [[ "$SKIPPED" -gt 0 ]]; then
+    echo -e "${YELLOW}⚠️  $SKIPPED suite(s) skipped for missing prerequisites${NC}"
+fi

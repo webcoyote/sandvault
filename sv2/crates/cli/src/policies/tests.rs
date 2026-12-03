@@ -32,6 +32,15 @@ fn r(s: &str) -> Ref {
     Ref::parse(s).unwrap()
 }
 
+fn vars() -> Vars {
+    Vars {
+        workspace_root: "/Users/sandvault".into(),
+        workspace_user_dir: "/Users/sandvault/pat".into(),
+        workspace: "/Users/sandvault/pat/work".into(),
+        home: "/Users/sv2-pat-work".into(),
+    }
+}
+
 #[test]
 fn reads_only_plain_files_of_a_bounded_size() {
     let s = Scratch::new("read");
@@ -212,9 +221,12 @@ fn new_files_parse_and_explain_themselves() {
     let store = s.store();
     for (target, from) in &cases {
         let text = new_text(target, from.as_ref());
-        store
-            .expand(target, Some(&text))
+        let placed = store
+            .expand_placed(target, Some(&text))
             .unwrap_or_else(|e| panic!("{e}\n{text}"));
+        // And no rule of it is kept from applying, or overrides a built-in.
+        let verdict = policy::validate(&render_name(target), &placed, &vars()).unwrap();
+        assert_eq!(verdict, policy::Verdict::default(), "{text}");
         assert!(text.starts_with(";; mine: "), "{text}");
         assert!(!summary("mine", &text).is_empty(), "{text}");
         let lines: Vec<&str> = text.lines().collect();
@@ -316,6 +328,79 @@ fn policy_list_fits_80_columns() {
     // Not vacuous: every built-in is in it.
     for b in BUILTINS {
         assert!(text.contains(b.reference), "{}", b.reference);
+    }
+}
+
+/// A policy with rules that do nothing is refused with all of them at once,
+/// each on a line of its own.
+#[test]
+fn a_refusal_lists_every_rule_that_does_nothing() {
+    assert_eq!(refusal(&r("mine"), &[]), None);
+    assert_eq!(
+        refusal(&r("mine"), &["mine, line 1: a".to_string()]).unwrap(),
+        "mine has a rule that does not do what it seems to:\n    mine, line 1: a"
+    );
+    assert_eq!(
+        refusal(&r("component/tools"), &["a".to_string(), "b".to_string()]).unwrap(),
+        "component/tools has 2 rules that do not do what they seem to:\n    a\n    b"
+    );
+}
+
+/// The user's files, read through the store, keep where each rule is and
+/// what is accepted above it; what the helper is sent has neither.
+#[test]
+fn a_rule_that_does_nothing_is_named_by_its_file_and_line() {
+    let s = Scratch::new("validate");
+    let early = "(deny file-write* (subpath \"$HOME/.ssh\"))\n";
+    s.put("component/early", &format!(";; before everything\n{early}"));
+    s.put(
+        "mine",
+        "(include \"component/early\")\n(include \"sv2/default\")\n(deny file-write* (subpath \"/tmp\"))\n",
+    );
+    let verdict = |s: &Scratch| {
+        let placed = placed_of(&s.store(), &r("mine")).unwrap();
+        policy::validate(&render_name(&r("mine")), &placed, &vars()).unwrap()
+    };
+    let got = verdict(&s);
+    assert_eq!(got.errors.len(), 1, "{got:?}");
+    assert!(
+        got.errors[0].starts_with("component/early, line 2: (deny file-write* (subpath \"/Users/sv2-pat-work/.ssh\")) never applies: "),
+        "{got:?}"
+    );
+    assert!(
+        got.errors[0].ends_with(";; sv2-accept: never-applies"),
+        "{got:?}"
+    );
+    assert_eq!(got.notes.len(), 1, "{got:?}");
+    assert!(
+        got.notes[0].starts_with("mine, line 3: (deny file-write* (subpath \"/tmp\")) overrides "),
+        "{got:?}"
+    );
+    // Accepted in the file, it is no longer said; the note still is.
+    s.put(
+        "component/early",
+        &format!(";; sv2-accept: never-applies\n{early}"),
+    );
+    let got = verdict(&s);
+    assert_eq!(got.errors, Vec::<String>::new());
+    assert_eq!(got.notes.len(), 1, "{got:?}");
+    assert_eq!(
+        policy::to_text(&items_of(&s.store(), &r("mine")).unwrap()),
+        format!("{early}(include \"sv2/default\")\n(deny file-write* (subpath \"/tmp\"))\n")
+    );
+    // A mark that names nothing is a mistake in the file, with its line.
+    s.put("component/early", &format!(";; sv2-accept: never\n{early}"));
+    let e = placed_of(&s.store(), &r("mine")).unwrap_err();
+    assert!(
+        e.starts_with("policy component/early, line 1: sv2-accept: takes "),
+        "{e}"
+    );
+    // A built-in is an include of itself, and has nothing to say.
+    for b in BUILTINS {
+        let placed = placed_of(&s.store(), &r(b.reference)).unwrap();
+        assert_eq!(placed.len(), 1, "{}", b.reference);
+        let got = policy::validate(&render_name(&r(b.reference)), &placed, &vars()).unwrap();
+        assert_eq!(got, policy::Verdict::default(), "{}", b.reference);
     }
 }
 

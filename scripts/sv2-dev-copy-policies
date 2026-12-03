@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Copies the example policies and components of this checkout
+# (tests-sv2/policies/examples/policies and .../components) into
+# ~/.config/sandvault2/policies and .../components, or removes them again,
+# so that a development build of sv2 can be tried on them:
+#
+#   scripts/sv2-dev-copy-policies add
+#   sv2 policy check try-deny-early
+#   scripts/sv2-dev-copy-policies remove
+#
+# Most of the examples have a rule that does nothing, on purpose: each says
+# in its first lines what `sv2 policy check` should say of it
+# (docs/PROFILE-VALIDATOR.md), and tests-sv2/policies/scripts/tests holds
+# sv2 to that, with this script to make its copy.
+#
+# Why a copy: sv2 reads policies only from your own config directory, and
+# refuses one that a sandbox could change, which a checkout under
+# /Users/Shared, or in a sandbox workspace, is.
+#
+# What you copy is what sv2 will apply once you set it on a profile. If a
+# sandboxed agent works in this checkout, read tests-sv2/policies/examples
+# before you run this.
+#
+# add     copies every example. One you have changed since is replaced. A
+#         file of the same name that this script did not put there is kept,
+#         and the exit status is 1.
+# remove  removes what add put there, changed or not, and nothing else. A
+#         profile that was given one of them keeps it as it was set.
+#
+# Usage: sv2-dev-copy-policies {add|remove}
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ME="sv2-dev-copy-policies"
+EXAMPLES="$SCRIPT_DIR/../tests-sv2/policies/examples"
+CONFIG="$HOME/.config/sandvault2"
+# In each of the two directories: the names of the files this script put
+# there, one a line. sv2 reads only *.sb there, so it does not see this.
+MANIFEST=".copied-by-sv2-dev-copy-policies"
+# What sv2 takes as the name of a policy or component, and so the only
+# names this script copies or removes.
+NAME='^[a-z0-9][a-z0-9-]{0,31}\.sb$'
+
+# The directory add stages its copies in, removed however the script ends.
+STAGE=""
+trap '[[ -z "$STAGE" ]] || /bin/rm -rf "$STAGE"' EXIT
+
+usage() {
+    echo >&2 "usage: $ME {add|remove}"
+    exit 2
+}
+[[ $# -eq 1 ]] || usage
+
+# ours DIR NAME: whether this script put NAME in DIR.
+ours() {
+    [[ -f "$1/$MANIFEST" ]] && /usr/bin/grep -Fxq -- "$2" "$1/$MANIFEST"
+}
+
+# add KIND: the files of the examples' KIND into ~/.config/sandvault2/KIND.
+# There need be no examples of a kind.
+add() {
+    local src="$EXAMPLES/$1" dst="$CONFIG/$1" file name list
+    [[ -d "$src" ]] || return 0
+    # As sv2 makes it: yours alone.
+    /bin/mkdir -p "$CONFIG"
+    [[ -d "$dst" ]] || /bin/mkdir -m 0700 "$dst"
+    # Host-only, beside the destination: each file is copied here first and
+    # looked at here, where no sandbox can change it between the two.
+    STAGE="$(/usr/bin/mktemp -d "$dst/.$ME.XXXXXX")"
+    list="$STAGE/$MANIFEST"
+    [[ ! -f "$dst/$MANIFEST" ]] || /bin/cp "$dst/$MANIFEST" "$list"
+    for file in "$src"/*.sb; do
+        name="$(basename "$file")"
+        # Not a plain file (a link, a pipe, or no example at all), or not a
+        # name sv2 takes: left alone, and never opened.
+        if [[ ! -f "$file" || -L "$file" || ! "$name" =~ $NAME ]]; then
+            [[ -e "$file" || -L "$file" ]] || continue
+            echo >&2 "$ME: skipped $file: not a plain file with a policy's name"
+            STATUS=1
+            continue
+        fi
+        # shellcheck disable=SC2310 # a predicate: its status is the answer
+        if [[ -e "$dst/$name" || -L "$dst/$name" ]] && ! ours "$dst" "$name"; then
+            echo >&2 "$ME: kept $dst/$name: it was not copied by this script; rename or remove it to try the example"
+            STATUS=1
+            continue
+        fi
+        # -P: a link is copied as a link, never followed. One that was put in
+        # place of the file since the test above shows in the copy.
+        /bin/cp -P "$file" "$STAGE/$name"
+        if [[ ! -f "$STAGE/$name" || -L "$STAGE/$name" ]]; then
+            /bin/rm -f "$STAGE/$name"
+            echo >&2 "$ME: skipped $file: it changed into something that is not a plain file"
+            STATUS=1
+            continue
+        fi
+        # Yours alone, and no access list carried over from the checkout.
+        /bin/chmod -N "$STAGE/$name"
+        /bin/chmod 0600 "$STAGE/$name"
+        /bin/mv -f "$STAGE/$name" "$dst/$name"
+        echo "$name" >> "$list"
+        echo "copied $name to $dst/$name"
+    done
+    if [[ -f "$list" ]]; then
+        /usr/bin/sort -u "$list" > "$STAGE/sorted"
+        /bin/chmod 0600 "$STAGE/sorted"
+        /bin/mv -f "$STAGE/sorted" "$dst/$MANIFEST"
+        /bin/rm -f "$list"
+    fi
+    /bin/rmdir "$STAGE"
+    STAGE=""
+}
+
+# remove KIND: what add put in ~/.config/sandvault2/KIND.
+remove() {
+    local dst="$CONFIG/$1" name
+    [[ -f "$dst/$MANIFEST" ]] || return 0
+    while IFS= read -r name; do
+        # Only a name add could have written, so only a file of this
+        # directory.
+        [[ "$name" =~ $NAME ]] || continue
+        if [[ -e "$dst/$name" || -L "$dst/$name" ]]; then
+            /bin/rm -f "$dst/$name"
+            echo "removed $dst/$name"
+        fi
+    done < "$dst/$MANIFEST"
+    /bin/rm -f "$dst/$MANIFEST"
+}
+
+STATUS=0
+case "$1" in
+    add)
+        [[ -d "$EXAMPLES/policies" || -d "$EXAMPLES/components" ]] \
+            || { echo >&2 "$ME: no examples in $EXAMPLES"; exit 1; }
+        add policies
+        add components
+        ;;
+    remove)
+        remove policies
+        remove components
+        ;;
+    *) usage ;;
+esac
+exit "$STATUS"
