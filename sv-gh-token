@@ -97,7 +97,8 @@ while [[ $# -gt 0 ]]; do
         url)
             [[ -z "$COMMAND" ]] || abort "Unexpected argument: $1"
             COMMAND=url
-            REPOSITORY="${2:?url requires OWNER/REPO}"
+            [[ $# -ge 2 ]] || abort "url requires OWNER/REPO"
+            REPOSITORY="$2"
             shift 2
             ;;
         login|status|logout)
@@ -112,8 +113,9 @@ COMMAND="${COMMAND:-login}"
 
 if [[ "$COMMAND" == url ]]; then
     [[ -z "$OWNER" ]] || abort "Use url OWNER/REPO without --owner"
-    [[ "$REPOSITORY" =~ ^[^/]+/[A-Za-z0-9._-]+$ && "${REPOSITORY#*/}" != . && "${REPOSITORY#*/}" != .. ]] ||
-        abort "Use url OWNER/REPO with a GitHub repository name"
+    [[ "$REPOSITORY" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$ &&
+       "${REPOSITORY#*/}" != . && "${REPOSITORY#*/}" != .. ]] ||
+        abort "Invalid repository: $REPOSITORY (use url OWNER/REPO)"
     OWNER="${REPOSITORY%/*}"
 fi
 

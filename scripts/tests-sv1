@@ -3084,12 +3084,20 @@ STUB_EOF
             fail "sv-gh-token honours an explicit request lifetime" "30-day URL" "$url"
             return
         fi
-        for repo in "" "Homebrew" "Homebrew/" "org/repo/extra" "org/foo&issues=write"; do
-            if "$bash_path" "$helper" url "$repo" </dev/null >/dev/null 2>&1; then
+        for repo in "" "Homebrew" "Homebrew/" "org/repo/extra" "org/foo&issues=write" "org&issues=write/foo"; do
+            if url=$("$bash_path" "$helper" url "$repo" </dev/null 2>&1); then
                 fail "sv-gh-token rejects invalid repository names" "failure" "$repo"
                 return
             fi
+            if [[ "$url" != *"Invalid repository: $repo"* ]]; then
+                fail "sv-gh-token names the invalid repository" "Invalid repository: $repo" "$url"
+                return
+            fi
         done
+        if url=$("$bash_path" "$helper" url </dev/null 2>&1) || [[ "$url" != *"url requires OWNER/REPO"* ]]; then
+            fail "sv-gh-token reports a missing repository" "url requires OWNER/REPO" "$url"
+            return
+        fi
         pass "sv-gh-token prints a repository PAT form without prompting"
     }
     queue_test test_sv_gh_token_url
