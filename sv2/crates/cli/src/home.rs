@@ -14,8 +14,8 @@
 //! - **What is copied.** Everything in the directory, with symbolic links
 //!   followed, so that a link to a file kept elsewhere arrives as the file.
 //!   A file of the same name in the destination is replaced. Nothing is
-//!   ever deleted there: what is removed from the directory stays where it
-//!   was copied to.
+//!   deleted there while the profile lasts: what is removed from the
+//!   directory stays where it was copied to.
 //! - **When.** A listing of the directory (names, kinds, modes, sizes,
 //!   times) is kept for each profile in `~/.local/state/sandvault2/home`
 //!   (or `.../root`),
@@ -25,14 +25,25 @@
 //! - **Whatever is put there, every sandbox of this user gets,** and an
 //!   agent can send it anywhere. It is no place for a secret.
 //!
+//! - **What goes again.** `sv2 profile remove` keeps a workspace that has
+//!   anything in it, and these copies would keep every one. So before a
+//!   profile is removed its sandbox account is sent the archive of
+//!   `~/.config/sandvault2/root` once more, and deletes from the workspace
+//!   each file that is still the same as the user's, and each of the
+//!   user's directories that is then empty ([`prune`]). What was changed in
+//!   the sandbox, and everything else, stays. The same division as for the
+//!   copy: `sv2` reads its own directory and opens nothing in the
+//!   workspace.
+//!
 //! A copy that fails is reported and does not stop the session. With
 //! `SV2_NO_SYNC` set to anything in sv2's environment nothing is
-//! copied, to the home or the workspace: the tests run sessions that must not be given the configuration
-//! of whoever runs them.
+//! copied, to the home or the workspace, and nothing is deleted from the
+//! workspace: the tests run sessions that must not be given the
+//! configuration of whoever runs them.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 use sv2_common::Obelus;
 
@@ -199,7 +210,14 @@ fn source(home: &Path, target: Target) -> Result<Option<PathBuf>, String> {
     Ok(Some(resolved))
 }
 
-fn copy(dir: &Path, names: &[String], target: Target, mut unpack: Command) -> Result<(), String> {
+/// Pack `names` of `dir` and pipe the archive to `session`, a session of the
+/// sandbox account. `refused` words a session that did not succeed.
+fn send(
+    dir: &Path,
+    names: &[String],
+    mut session: Command,
+    refused: &dyn Fn(ExitStatus) -> String,
+) -> Result<(), String> {
     // From `/`, and told not to add what only macOS understands.
     let mut tar = Command::new(TAR)
         .args(["-c", "-f", "-", "-L"])
@@ -214,21 +232,27 @@ fn copy(dir: &Path, names: &[String], target: Target, mut unpack: Command) -> Re
         .map_err(|e| format!("cannot run {TAR}: {e}"))?;
     let archive = tar.stdout.take().ok_or("tar has no output")?;
     // The session's standard output is not this step's to write to.
-    let unpacked = unpack
+    let received = session
         .stdin(Stdio::from(archive))
         .stdout(Stdio::from(std::io::stderr()))
         .status();
     let packed = tar.wait();
-    match (packed, unpacked) {
-        (Ok(p), Ok(u)) if p.success() && u.success() => Ok(()),
-        (Ok(p), Ok(u)) if u.success() => Err(format!("tar could not read {} ({p})", dir.display())),
-        (Ok(_), Ok(u)) => Err(format!(
-            "the sandbox could not unpack it into its {} ({u}). {}",
+    match (packed, received) {
+        (Ok(p), Ok(r)) if p.success() && r.success() => Ok(()),
+        (Ok(p), Ok(r)) if r.success() => Err(format!("tar could not read {} ({p})", dir.display())),
+        (Ok(_), Ok(r)) => Err(refused(r)),
+        (Err(e), _) | (_, Err(e)) => Err(format!("cannot run {TAR} or the session: {e}")),
+    }
+}
+
+fn copy(dir: &Path, names: &[String], target: Target, unpack: Command) -> Result<(), String> {
+    send(dir, names, unpack, &|status| {
+        format!(
+            "the sandbox could not unpack it into its {} ({status}). {}",
             target.place(),
             Obelus("stubborn satchel")
-        )),
-        (Err(e), _) | (_, Err(e)) => Err(format!("cannot run the copy: {e}")),
-    }
+        )
+    })
 }
 
 /// How a profile's sandbox home or workspace stands against the user's
@@ -357,6 +381,68 @@ pub fn sync(profile: &str, account: &str, unpack: &dyn Fn(Target) -> Command) {
     }
 }
 
+fn prune_from(
+    home: &Path,
+    profile: &str,
+    session: &dyn Fn() -> Option<Command>,
+) -> Result<bool, String> {
+    let target = Target::Workspace;
+    let Some(dir) = source(home, target)? else {
+        return Ok(false);
+    };
+    let names = top_level(&listing(&dir)?);
+    if names.is_empty() {
+        return Ok(false);
+    }
+    let Some(session) = session() else {
+        return Ok(false);
+    };
+    // Before anything is deleted: if the profile is not removed after all,
+    // its next session copies the directory again.
+    match std::fs::remove_file(home.join(target.state()).join(profile)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "cannot forget that it was copied there ({e}). {}",
+                Obelus("indelible marmot")
+            ))
+        }
+    }
+    send(&dir, &names, session, &|status| {
+        format!(
+            "the sandbox could not compare it with its {} ({status}). {}",
+            target.place(),
+            Obelus("squinting abacus")
+        )
+    })?;
+    Ok(true)
+}
+
+/// Before `profile` is removed: have its sandbox account delete from the
+/// workspace what is still the same as in `~/.config/sandvault2/root`, so
+/// that a workspace with nothing else in it is empty, and is removed with
+/// the profile. `session` builds the session that is given the archive, or
+/// nothing when the profile has none to give; it is asked only when there
+/// is an archive to send. Never fails the caller: a profile is removed
+/// either way, with a workspace that keeps the copies.
+pub fn prune(profile: &str, session: &dyn Fn() -> Option<Command>) {
+    if !sv2_common::valid_profile(profile) || disabled() {
+        return;
+    }
+    let Some(home) = crate::passwd_home() else {
+        return;
+    };
+    if let Err(e) = prune_from(&home, profile, session) {
+        let target = Target::Workspace;
+        eprintln!(
+            "sv2: the copies of {} were not deleted from the {} of profile '{profile}': {e}",
+            target.shown(),
+            target.place()
+        );
+    }
+}
+
 /// Forget what was copied to a profile that has been removed.
 pub fn forget_profile(profile: &str) {
     if !sv2_common::valid_profile(profile) {
@@ -431,6 +517,25 @@ mod tests {
                 &self.sandbox(),
                 &self.unpack(),
             )
+        }
+        /// The real launcher as the current user, with the stand-in for
+        /// the workspace as its SV2_WORKSPACE.
+        fn prune(&self) -> Result<bool, String> {
+            prune_from(&self.host(), "work", &|| {
+                let v = crate::shell::argv(
+                    &[],
+                    self.workspace().as_os_str(),
+                    &crate::shell::Kind::Prune,
+                    &[],
+                );
+                let mut cmd = Command::new(&v[0]);
+                cmd.args(&v[1..])
+                    .env_clear()
+                    .env("HOME", self.sandbox())
+                    .env("TMPDIR", &self.root)
+                    .env("SV2_WORKSPACE", self.workspace());
+                Some(cmd)
+            })
         }
         fn state(&self) -> Result<State, String> {
             self.state_of(Target::Home)
@@ -598,6 +703,91 @@ mod tests {
     }
 
     #[test]
+    fn before_a_profile_is_removed_its_unchanged_copies_go() {
+        let f = Fixture::new("prune");
+        let root = f.host().join(Target::Workspace.source());
+        std::fs::write(root.join("AGENTS.md"), "rules\n").unwrap();
+        std::fs::write(root.join("notes"), "one\n").unwrap();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::fs::write(root.join(".claude/settings.json"), "{}\n").unwrap();
+        // A link is followed, for the copy and for the comparison.
+        let elsewhere = f.host().join("dotfiles");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("linked"), "kept elsewhere\n").unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("linked"), root.join("linked")).unwrap();
+        assert_eq!(f.sync_of(Target::Workspace), Ok(true));
+        // The home's files are not the workspace's affair.
+        std::fs::write(f.source().join(".zshrc"), "z\n").unwrap();
+        assert_eq!(f.sync(), Ok(true));
+        std::fs::write(f.workspace().join(".zshrc"), "z\n").unwrap();
+
+        // What the sandbox changed and what it made stay.
+        std::fs::write(f.workspace().join("notes"), "two\n").unwrap();
+        std::fs::write(f.workspace().join("mine"), "kept\n").unwrap();
+        assert_eq!(f.prune(), Ok(true));
+        let left = |dir: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(left(&f.workspace()), [".zshrc", "mine", "notes"]);
+        assert_eq!(
+            std::fs::read_to_string(f.workspace().join("notes")).unwrap(),
+            "two\n"
+        );
+        // Nothing of the user's own went, here or in the sandbox home.
+        assert_eq!(left(&root), [".claude", "AGENTS.md", "linked", "notes"]);
+        assert!(root.join(".claude/settings.json").exists());
+        assert!(elsewhere.join("linked").exists());
+        assert_eq!(left(&f.sandbox()), [".zshrc"]);
+        // A profile that is not removed after all gets its copies back.
+        assert_eq!(f.state_of(Target::Workspace), Ok(State::Pending));
+        assert_eq!(f.state(), Ok(State::Current));
+        assert_eq!(f.sync_of(Target::Workspace), Ok(true));
+        assert!(f.workspace().join("AGENTS.md").exists());
+
+        // A workspace with nothing but the copies is left empty.
+        for name in [".zshrc", "mine"] {
+            std::fs::remove_file(f.workspace().join(name)).unwrap();
+        }
+        assert_eq!(f.prune(), Ok(true));
+        assert_eq!(left(&f.workspace()), [""; 0]);
+    }
+
+    #[test]
+    fn nothing_is_asked_of_the_sandbox_without_files_to_compare() {
+        let f = Fixture::new("prune-none");
+        let never = || -> Option<Command> { panic!("a session was asked for") };
+        let root = f.host().join(Target::Workspace.source());
+        // Files for the home are not files for the workspace.
+        std::fs::write(f.source().join(".zshrc"), "z\n").unwrap();
+        assert_eq!(prune_from(&f.host(), "work", &never), Ok(false));
+        std::fs::remove_dir(&root).unwrap();
+        assert_eq!(prune_from(&f.host(), "work", &never), Ok(false));
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_asked_keeps_its_copies_and_its_stamp() {
+        let f = Fixture::new("prune-no-session");
+        let root = f.host().join(Target::Workspace.source());
+        std::fs::write(root.join("AGENTS.md"), "rules\n").unwrap();
+        assert_eq!(f.sync_of(Target::Workspace), Ok(true));
+        assert_eq!(prune_from(&f.host(), "work", &|| None), Ok(false));
+        assert!(f.workspace().join("AGENTS.md").exists());
+        assert_eq!(f.state_of(Target::Workspace), Ok(State::Current));
+
+        // A session that fails is said, and is not a reason to believe the
+        // copies are still there.
+        let failing = || Some(Command::new("/usr/bin/false"));
+        let err = prune_from(&f.host(), "work", &failing).unwrap_err();
+        assert!(err.contains("could not compare"), "{err}");
+        assert_eq!(f.state_of(Target::Workspace), Ok(State::Pending));
+    }
+
+    #[test]
     fn the_root_directory_has_to_be_in_the_users_home() {
         let f = Fixture::new("root-outside");
         let outside = f.root.join("outside");
@@ -609,6 +799,11 @@ mod tests {
         let err = f.sync_of(Target::Workspace).unwrap_err();
         assert!(err.contains("not in your home directory"), "{err}");
         assert!(!f.workspace().join("planted").exists());
+        // Nor is it what a workspace is compared with.
+        std::fs::write(f.workspace().join("planted"), "x\n").unwrap();
+        let err = f.prune().unwrap_err();
+        assert!(err.contains("not in your home directory"), "{err}");
+        assert!(f.workspace().join("planted").exists());
     }
 
     #[test]

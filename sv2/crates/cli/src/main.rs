@@ -337,6 +337,44 @@ fn ensure_profile(profile: &str) -> Result<ProfileLine, ExitCode> {
     Ok(p)
 }
 
+/// The caller's profile `name`, when it is active, for a step that may be
+/// left out. Why it cannot be had is not said here: the caller's next call
+/// to the helper fails for the same reason, and says it.
+fn active_profile(name: &str) -> Option<ProfileLine> {
+    check_installed().ok()?;
+    let out = call_command("profile-list")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    parse_profile_list(&String::from_utf8_lossy(&out.stdout))
+        .ok()?
+        .into_iter()
+        .find(|p| p.name == name && p.state == "active")
+}
+
+/// `sv2 profile remove NAME`. The helper keeps a workspace that is not
+/// empty, so first, while there is a sandbox account to ask, that account
+/// deletes its unchanged copies of `~/.config/sandvault2/root` from the
+/// workspace (`home::prune`). Only an active profile can be asked; about
+/// any other, and about a name that is no profile, the helper has the say.
+fn profile_remove(name: &str) -> ExitCode {
+    home::prune(name, &|| {
+        let p = active_profile(name)?;
+        Some(launcher_command(&p, &shell::Kind::Prune, &[]))
+    });
+    match call("profile-remove", &[name]) {
+        Ok(()) => {
+            repair::after_profile_remove(name);
+            credentials::forget_profile(name);
+            home::forget_profile(name);
+            ExitCode::SUCCESS
+        }
+        Err(code) => code,
+    }
+}
+
 /// A command for one session in `p`: the launcher, asked to run `args` as a
 /// command, starting in the workspace.
 fn session_command(p: &ProfileLine, args: &[OsString]) -> Command {
@@ -857,15 +895,7 @@ fn main() -> ExitCode {
         Cmd::PolicyNewAgain(name) => policies::new_again(&name),
         Cmd::PolicyRename { old, new } => policies::rename(&old, &new),
         Cmd::PolicyRemove(name) => policies::remove(&name),
-        Cmd::ProfileRemove(name) => match call("profile-remove", &[&name]) {
-            Ok(()) => {
-                repair::after_profile_remove(&name);
-                credentials::forget_profile(&name);
-                home::forget_profile(&name);
-                ExitCode::SUCCESS
-            }
-            Err(code) => code,
-        },
+        Cmd::ProfileRemove(name) => profile_remove(&name),
         Cmd::ProfileList => profile_list(),
         Cmd::Run {
             profile,
