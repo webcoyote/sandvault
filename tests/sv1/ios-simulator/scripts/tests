@@ -12,31 +12,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Exit 77 tells tests/sv1/tests-sv1 to report this suite as skipped (missing prerequisite).
 skip() { echo "SKIP: $*"; exit 77; }
 
-# Re-exec under `sv --ios` if the bridge endpoint isn't already wired in.
-if [[ -z "${SV_IOS_SIMULATOR_ENDPOINT:-}" ]]; then
-    if ! /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
-        skip "simctl not found; install Xcode (Command Line Tools are not enough)"
-    fi
-    # Mirrors sv's lookup: iosef on PATH or in uv's tool bin dir.
-    if ! command -v iosef >/dev/null \
-       && ! [[ -x "$(uv tool dir --bin 2>/dev/null || true)/iosef" ]]; then
-        skip "iosef not installed; run: ./sv --ios build"
-    fi
-    exec "$SCRIPT_DIR/../../../../sv" --ios --no-build shell -- "$0" "$@"
-fi
-
-cd "$SCRIPT_DIR/.."
-
-[[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
-
-EP="$SV_IOS_SIMULATOR_ENDPOINT"
-# Include auth token in all requests if set.
-AUTH_HEADER=()
-if [[ -n "${SV_IOS_BRIDGE_TOKEN:-}" ]]; then
-    AUTH_HEADER=(-H "Authorization: Bearer $SV_IOS_BRIDGE_TOKEN")
-fi
-FAILED=0
-
 log() { if [[ "$VERBOSE" -ne 0 ]]; then echo "   $*"; fi; }
 # shellcheck disable=SC2329  # invoked indirectly from phase_* functions
 fail() { echo "FAIL: $*" >&2; FAILED=$((FAILED + 1)); }
@@ -184,30 +159,64 @@ phase_ready_json() {
     fi
 }
 
-phase "ready_probe"        phase_ready_probe
-phase "wait_for_boot"      phase_wait_for_boot
-phase "launch_preferences" phase_launch_preferences
-phase "describe"           phase_describe
-phase "view_pixels"        phase_view_pixels
-phase "bad_input"          phase_bad_input
-phase "ready_json"         phase_ready_json
-
-if [[ "$FAILED" -ne 0 ]]; then
-    # What the simulator shows now, for whoever looks into the failure. A CI
-    # run uploads it (tests/sv1/tests-sv1 collects it with SV_TESTS_ARTIFACTS).
-    # Bounded: the bridge may be what is stuck.
-    A="$SCRIPT_DIR/../artifacts"
-    mkdir -p "$A"
-    curl -s -m 60 "${AUTH_HEADER[@]}" "$EP/ready?format=json" > "$A/ready.json" 2>&1 || true
-    curl -s -m 90 "${AUTH_HEADER[@]}" "$EP/describe" > "$A/describe.txt" 2>&1 || true
-    png_path="$(curl -sf -m 90 "${AUTH_HEADER[@]}" "$EP/view_pixels" 2>/dev/null || true)"
-    if [[ -n "$png_path" && -f "$png_path" ]]; then
-        cp "$png_path" "$A/screen.png" || true
+# What does the work is in a function, called from the last line: bash reads
+# a script as it runs it, so a script that is saved while it runs would go on
+# from the same offset in other text. A function is read whole before it
+# starts. What is above is read in the first moments of a run.
+main() {
+    # Re-exec under `sv --ios` if the bridge endpoint isn't already wired in.
+    if [[ -z "${SV_IOS_SIMULATOR_ENDPOINT:-}" ]]; then
+        if ! /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
+            skip "simctl not found; install Xcode (Command Line Tools are not enough)"
+        fi
+        # Mirrors sv's lookup: iosef on PATH or in uv's tool bin dir.
+        if ! command -v iosef >/dev/null \
+           && ! [[ -x "$(uv tool dir --bin 2>/dev/null || true)/iosef" ]]; then
+            skip "iosef not installed; run: ./sv --ios build"
+        fi
+        exec "$SCRIPT_DIR/../../../../sv" --ios --no-build shell -- "$0" "$@"
     fi
-    echo "FAIL: $FAILED test(s) failed" >&2
-    exit 1
-fi
-if [[ "$VERBOSE" -ne 0 ]]; then
-    echo "All iOS simulator tests passed."
-fi
-exit 0
+
+    cd "$SCRIPT_DIR/.."
+
+    [[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
+
+    EP="$SV_IOS_SIMULATOR_ENDPOINT"
+    # Include auth token in all requests if set.
+    AUTH_HEADER=()
+    if [[ -n "${SV_IOS_BRIDGE_TOKEN:-}" ]]; then
+        AUTH_HEADER=(-H "Authorization: Bearer $SV_IOS_BRIDGE_TOKEN")
+    fi
+    FAILED=0
+
+    phase "ready_probe"        phase_ready_probe
+    phase "wait_for_boot"      phase_wait_for_boot
+    phase "launch_preferences" phase_launch_preferences
+    phase "describe"           phase_describe
+    phase "view_pixels"        phase_view_pixels
+    phase "bad_input"          phase_bad_input
+    phase "ready_json"         phase_ready_json
+
+    if [[ "$FAILED" -ne 0 ]]; then
+        # What the simulator shows now, for whoever looks into the failure. A CI
+        # run uploads it (tests/sv1/tests-sv1 collects it with SV_TESTS_ARTIFACTS).
+        # Bounded: the bridge may be what is stuck.
+        A="$SCRIPT_DIR/../artifacts"
+        mkdir -p "$A"
+        curl -s -m 60 "${AUTH_HEADER[@]}" "$EP/ready?format=json" > "$A/ready.json" 2>&1 || true
+        curl -s -m 90 "${AUTH_HEADER[@]}" "$EP/describe" > "$A/describe.txt" 2>&1 || true
+        png_path="$(curl -sf -m 90 "${AUTH_HEADER[@]}" "$EP/view_pixels" 2>/dev/null || true)"
+        if [[ -n "$png_path" && -f "$png_path" ]]; then
+            cp "$png_path" "$A/screen.png" || true
+        fi
+        echo "FAIL: $FAILED test(s) failed" >&2
+        exit 1
+    fi
+    if [[ "$VERBOSE" -ne 0 ]]; then
+        echo "All iOS simulator tests passed."
+    fi
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

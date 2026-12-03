@@ -3,6 +3,7 @@
 set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORKSPACE="$SCRIPT_DIR/.."
 
 [[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
 export VERBOSE
@@ -10,20 +11,24 @@ export VERBOSE
 ORANGE='\033[38;5;208m'
 NC='\033[0m'
 
-[[ "$VERBOSE" -ne 0 ]] && echo -e "${ORANGE}scripts/tests-sv2${NC}"
-"$SCRIPT_DIR/tests-sv2"
+# What does the work is in a function, called from the last line: bash reads
+# a script as it runs it, so a script that is saved while it runs would go on
+# from the same offset in other text. A function is read whole before it
+# starts. What is above is read in the first moments of a run.
+main() {
+    [[ "$VERBOSE" -ne 0 ]] && echo -e "\n${ORANGE}scripts/tests-sv2${NC}"
+    "$WORKSPACE/scripts/tests-sv2"
 
-[[ "$VERBOSE" -ne 0 ]] && echo
+    [[ "$VERBOSE" -ne 0 ]] && echo -e "\n${ORANGE}tests/sv2/tests-sv2${NC}"
+    "$WORKSPACE/tests/sv2/tests-sv2"
 
-[[ "$VERBOSE" -ne 0 ]] && echo -e "${ORANGE}tests/sv2/tests-sv2${NC}"
-"$SCRIPT_DIR/../tests/sv2/tests-sv2"
+    [[ "$VERBOSE" -ne 0 ]] && echo -e "\n${ORANGE}scripts/tests-sv1${NC}"
+    "$WORKSPACE/scripts/tests-sv1"
 
-[[ "$VERBOSE" -ne 0 ]] && echo
+    [[ "$VERBOSE" -ne 0 ]] && echo -e "\n${ORANGE}tests/sv1/tests-sv1${NC}"
+    "$WORKSPACE/tests/sv1/tests-sv1"
+}
 
-[[ "$VERBOSE" -ne 0 ]] && echo -e "${ORANGE}scripts/tests-sv1${NC}"
-"$SCRIPT_DIR/tests-sv1"
-
-[[ "$VERBOSE" -ne 0 ]] && echo
-
-[[ "$VERBOSE" -ne 0 ]] && echo -e "${ORANGE}tests/sv1/tests-sv1${NC}"
-"$SCRIPT_DIR/../tests/sv1/tests-sv1"
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

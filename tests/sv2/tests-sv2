@@ -76,36 +76,46 @@ run_suite() {
     [[ "$VERBOSE" -eq 0 ]] || echo
 }
 
-# Every suite, when none is named: a new one is run without being listed
-# here.
-if [[ "$#" -eq 0 ]]; then
-    for tests in */scripts/tests; do
-        [[ -e "$tests" ]] || continue
-        set -- "$@" "${tests%%/*}"
+# What does the work is in a function, called from the last line: bash reads
+# a script as it runs it, so a script that is saved while it runs would go on
+# from the same offset in other text. A function is read whole before it
+# starts. What is above is read in the first moments of a run.
+main() {
+    # Every suite, when none is named: a new one is run without being listed
+    # here.
+    if [[ "$#" -eq 0 ]]; then
+        for tests in */scripts/tests; do
+            [[ -e "$tests" ]] || continue
+            set -- "$@" "${tests%%/*}"
+        done
+    fi
+    if [[ "$#" -eq 0 ]]; then
+        echo >&2 "tests-sv2: no suite in $SCRIPT_DIR"
+        exit 1
+    fi
+    for suite in "$@"; do
+        run_suite "$suite"
     done
-fi
-if [[ "$#" -eq 0 ]]; then
-    echo >&2 "tests-sv2: no suite in $SCRIPT_DIR"
-    exit 1
-fi
-for suite in "$@"; do
-    run_suite "$suite"
-done
 
-if [[ "$VERBOSE" -ne 0 ]]; then
-    echo -e "Passed: ${GREEN}$PASSED${NC}"
-    echo -e "Failed: ${RED}$FAILED${NC}"
-    echo -e "Skipped: ${YELLOW}$SKIPPED${NC}"
-    echo "Tests run: $TOTAL"
-fi
+    if [[ "$VERBOSE" -ne 0 ]]; then
+        echo -e "Passed: ${GREEN}$PASSED${NC}"
+        echo -e "Failed: ${RED}$FAILED${NC}"
+        echo -e "Skipped: ${YELLOW}$SKIPPED${NC}"
+        echo "Tests run: $TOTAL"
+    fi
 
-if [[ "$FAILED" -gt 0 ]]; then
-    exit 1
-fi
+    if [[ "$FAILED" -gt 0 ]]; then
+        exit 1
+    fi
 
-if [[ "$VERBOSE" -ne 0 ]]; then
-    echo -e "✅ Tests completed in $((SECONDS - START_TIME)) seconds!"
-fi
-if [[ "$SKIPPED" -gt 0 ]]; then
-    echo -e "${YELLOW}⚠️  $SKIPPED suite(s) skipped for missing prerequisites${NC}"
-fi
+    if [[ "$VERBOSE" -ne 0 ]]; then
+        echo -e "✅ Tests completed in $((SECONDS - START_TIME)) seconds!"
+    fi
+    if [[ "$SKIPPED" -gt 0 ]]; then
+        echo -e "${YELLOW}⚠️  $SKIPPED suite(s) skipped for missing prerequisites${NC}"
+    fi
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

@@ -3,22 +3,33 @@
 set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR/.."
 
-[[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
+# What does the work is in a function, called from the last line: bash reads
+# a script as it runs it, so a script that is saved while it runs would go on
+# from the same offset in other text. A function is read whole before it
+# starts. What is above is read in the first moments of a run.
+main() {
+    cd "$SCRIPT_DIR/.."
 
-ARGS=()
-if [[ "$VERBOSE" -eq 0 ]]; then
-    ARGS+=("--quiet")
-fi
+    [[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
 
-# Disable sandboxing when running inside sandvault to avoid nested sandbox-exec
-if [[ -n "${SV_SESSION_ID:-}" ]]; then
-    if [[ "$VERBOSE" -ne 0 ]]; then
-        echo "swift project building in sandvault sandbox"
+    ARGS=()
+    if [[ "$VERBOSE" -eq 0 ]]; then
+        ARGS+=("--quiet")
     fi
-    ARGS+=(--disable-sandbox)
-fi
 
-# Bash 3.2-safe: expand array only when set, with no empty arg
-swift build ${ARGS[@]+"${ARGS[@]}"} "$@"
+    # Disable sandboxing when running inside sandvault to avoid nested sandbox-exec
+    if [[ -n "${SV_SESSION_ID:-}" ]]; then
+        if [[ "$VERBOSE" -ne 0 ]]; then
+            echo "swift project building in sandvault sandbox"
+        fi
+        ARGS+=(--disable-sandbox)
+    fi
+
+    # Bash 3.2-safe: expand array only when set, with no empty arg
+    swift build ${ARGS[@]+"${ARGS[@]}"} "$@"
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

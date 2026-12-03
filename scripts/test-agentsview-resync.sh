@@ -25,6 +25,7 @@ TMP_HOME="/tmp/avtest.home.$$"
 mkdir -p "$TMP_HOME/.agentsview"
 export HOME="$TMP_HOME"
 
+# shellcheck disable=SC2329 # run by the EXIT trap
 cleanup() { rm -rf "/Users/Shared/sv-$FAKE_USER" "$TMP_HOME"; }
 trap cleanup EXIT
 
@@ -49,6 +50,12 @@ echo enabled > "$AGENTSVIEW_STATE_FILE"
 # Capture a command's exit status without aborting (errexit may be on or off).
 status_of() { local st; "$@" >/dev/null 2>&1 || st=$?; echo "${st:-0}"; }
 
+# What does the work is in a function, called from the last line: bash reads
+# a script as it runs it, so a script that is saved while it runs would go on
+# from the same offset in other text. A function is read whole before it
+# starts. What is above is read in the first moments of a run.
+# (The body is not indented: its here-documents end at the first column.)
+main() {
 ###############################################################################
 # Test 1: resync with every mirror already present -> no-op (check exits 0)
 ###############################################################################
@@ -307,3 +314,8 @@ set +e
 
 echo
 echo "All integration tests passed."
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

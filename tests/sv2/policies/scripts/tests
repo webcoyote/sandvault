@@ -40,39 +40,6 @@ EXAMPLES="$SCRIPT_DIR/../examples"
 # Exit 77 tells tests-sv2 to report this suite as skipped.
 skip() { echo "SKIP: $*"; exit 77; }
 
-[[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
-[[ $# -le 1 ]] || { echo >&2 "usage: tests [DIR]"; exit 2; }
-
-case "$(/usr/bin/id -un)" in
-    sv2-* | sandvault-*)
-        skip "run it on the host, not in a sandvault session: sv2 policy check loads a profile under sandbox-exec, and a sandbox cannot start another"
-        ;;
-    *) ;;
-esac
-
-if [[ $# -eq 1 ]]; then
-    BIN_DIR="$(cd "$1" && pwd)"
-else
-    VERBOSE="$VERBOSE" "$REPO/scripts/build"
-    BIN_DIR="$REPO/sv2/target/release"
-fi
-SV2="$BIN_DIR/sv2"
-[[ -x "$SV2" ]] || { echo >&2 "no sv2 in $BIN_DIR"; exit 1; }
-
-# Host-only: the copy of the examples, and what sv2 says of each.
-SCRATCH="$(/usr/bin/mktemp -d)"
-trap '/bin/rm -rf "$SCRATCH"' EXIT
-
-# The copy script refuses what is not a plain file with a policy's name, and
-# exits 1 for it: an example it does not copy is a failure here.
-COPIED="$(HOME="$SCRATCH" "$REPO/scripts/sv2-dev-copy-policies" add 2>&1)" && st=0 || st=$?
-if [[ $st -ne 0 ]]; then
-    printf '%s\n' "$COPIED"
-    echo "FAIL: the examples in $EXAMPLES could not all be copied (exit $st)"
-    exit 1
-fi
-export SV2_POLICY_ROOT="$SCRATCH/.config/sandvault2"
-
 # expected NAME FILE: what the example says sv2 should say of it, one
 # finding a line with the file it is in, and the exit status. A line that
 # is not one of the forms above is printed as it is, marked, so that it
@@ -122,40 +89,84 @@ said() {
 
 indent() { /usr/bin/sed 's/^/    /'; }
 
-PASSED=0
-FAILED=0
-for file in "$SV2_POLICY_ROOT/policies"/*.sb; do
-    [[ -f "$file" ]] || continue
-    name="$(basename "$file" .sb)"
-    want="$(expected "$name" "$file" | /usr/bin/sort)"
-    "$SV2" policy check "$name" >"$SCRATCH/out" 2>"$SCRATCH/err" && st=0 || st=$?
-    got="$(said "$name" "$st" | /usr/bin/sort)"
-    if [[ "$got" == "$want" ]]; then
-        PASSED=$((PASSED + 1))
-        [[ "$VERBOSE" -eq 0 ]] || echo "PASS: $name"
-        continue
-    fi
-    FAILED=$((FAILED + 1))
-    echo "FAIL: $name"
-    echo "  the example expects:"
-    printf '%s\n' "$want" | indent
-    echo "  sv2 policy check $name said, as read:"
-    printf '%s\n' "$got" | indent
-    echo "  and in full (exit $st):"
-    /bin/cat "$SCRATCH/out" "$SCRATCH/err" | indent
-done
+# What does the work is in a function, called from the last line: bash reads
+# a script as it runs it, so a script that is saved while it runs would go on
+# from the same offset in other text. A function is read whole before it
+# starts. What is above is read in the first moments of a run.
+main() {
+    [[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
+    [[ $# -le 1 ]] || { echo >&2 "usage: tests [DIR]"; exit 2; }
 
-# Every example was run: one that was not copied, or not found, is not a pass.
-TOTAL=0
-for file in "$EXAMPLES/policies"/*.sb; do
-    [[ ! -e "$file" ]] || TOTAL=$((TOTAL + 1))
-done
-if [[ "$TOTAL" -eq 0 || $((PASSED + FAILED)) -ne "$TOTAL" ]]; then
-    echo "FAIL: $EXAMPLES/policies has $TOTAL examples, and $((PASSED + FAILED)) were run"
-    exit 1
-fi
-if [[ "$FAILED" -ne 0 ]]; then
-    echo "$FAILED of $TOTAL example policies are not as they say"
-    exit 1
-fi
-[[ "$VERBOSE" -eq 0 ]] || echo "$TOTAL example policies are as they say"
+    case "$(/usr/bin/id -un)" in
+        sv2-* | sandvault-*)
+            skip "run it on the host, not in a sandvault session: sv2 policy check loads a profile under sandbox-exec, and a sandbox cannot start another"
+            ;;
+        *) ;;
+    esac
+
+    if [[ $# -eq 1 ]]; then
+        BIN_DIR="$(cd "$1" && pwd)"
+    else
+        VERBOSE="$VERBOSE" "$REPO/scripts/build"
+        BIN_DIR="$REPO/sv2/target/release"
+    fi
+    SV2="$BIN_DIR/sv2"
+    [[ -x "$SV2" ]] || { echo >&2 "no sv2 in $BIN_DIR"; exit 1; }
+
+    # Host-only: the copy of the examples, and what sv2 says of each. Not local
+    # to main: the trap reads it after main has returned.
+    SCRATCH="$(/usr/bin/mktemp -d)"
+    trap '/bin/rm -rf "$SCRATCH"' EXIT
+
+    # The copy script refuses what is not a plain file with a policy's name, and
+    # exits 1 for it: an example it does not copy is a failure here.
+    COPIED="$(HOME="$SCRATCH" "$REPO/scripts/sv2-dev-copy-policies" add 2>&1)" && st=0 || st=$?
+    if [[ $st -ne 0 ]]; then
+        printf '%s\n' "$COPIED"
+        echo "FAIL: the examples in $EXAMPLES could not all be copied (exit $st)"
+        exit 1
+    fi
+    export SV2_POLICY_ROOT="$SCRATCH/.config/sandvault2"
+
+    PASSED=0
+    FAILED=0
+    for file in "$SV2_POLICY_ROOT/policies"/*.sb; do
+        [[ -f "$file" ]] || continue
+        name="$(basename "$file" .sb)"
+        want="$(expected "$name" "$file" | /usr/bin/sort)"
+        "$SV2" policy check "$name" >"$SCRATCH/out" 2>"$SCRATCH/err" && st=0 || st=$?
+        got="$(said "$name" "$st" | /usr/bin/sort)"
+        if [[ "$got" == "$want" ]]; then
+            PASSED=$((PASSED + 1))
+            [[ "$VERBOSE" -eq 0 ]] || echo "PASS: $name"
+            continue
+        fi
+        FAILED=$((FAILED + 1))
+        echo "FAIL: $name"
+        echo "  the example expects:"
+        printf '%s\n' "$want" | indent
+        echo "  sv2 policy check $name said, as read:"
+        printf '%s\n' "$got" | indent
+        echo "  and in full (exit $st):"
+        /bin/cat "$SCRATCH/out" "$SCRATCH/err" | indent
+    done
+
+    # Every example was run: one that was not copied, or not found, is not a pass.
+    TOTAL=0
+    for file in "$EXAMPLES/policies"/*.sb; do
+        [[ ! -e "$file" ]] || TOTAL=$((TOTAL + 1))
+    done
+    if [[ "$TOTAL" -eq 0 || $((PASSED + FAILED)) -ne "$TOTAL" ]]; then
+        echo "FAIL: $EXAMPLES/policies has $TOTAL examples, and $((PASSED + FAILED)) were run"
+        exit 1
+    fi
+    if [[ "$FAILED" -ne 0 ]]; then
+        echo "$FAILED of $TOTAL example policies are not as they say"
+        exit 1
+    fi
+    [[ "$VERBOSE" -eq 0 ]] || echo "$TOTAL example policies are as they say"
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

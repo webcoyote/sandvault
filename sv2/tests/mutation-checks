@@ -36,6 +36,7 @@
 #   DIR holds the sv2 and sv2-helper of this checkout (sv2/target/release)
 #
 # shellcheck disable=SC2310,SC2312 # failures are handled by the checks
+# shellcheck disable=SC2329 # restore is run by a trap, each fault by its name
 set -euo pipefail
 
 usage() {
@@ -218,69 +219,79 @@ faulty() {
     [[ -z "$others" ]] || note "also failed: $(echo "$others" | /usr/bin/tr '\n' ';' | /usr/bin/sed 's/;$//; s/;/; /g')"
 }
 
-/usr/bin/sudo -v
-echo "copying and building the source in $COPY"
-/usr/bin/rsync -a --exclude /target "$SOURCE_DIR/" "$COPY/"
-(cd "$COPY" && cargo build --locked --release --quiet)
-/bin/cp "$FAULTY_BIN/sv2-helper" "$SCRATCH/helper-without-fault"
+# What does the work is in a function, called from the last line: bash reads
+# a script as it runs it, so a script that is saved while it runs would go on
+# from the same offset in other text. A function is read whole before it
+# starts. What is above is read in the first moments of a run.
+main() {
+    /usr/bin/sudo -v
+    echo "copying and building the source in $COPY"
+    /usr/bin/rsync -a --exclude /target "$SOURCE_DIR/" "$COPY/"
+    (cd "$COPY" && cargo build --locked --release --quiet)
+    /bin/cp "$FAULTY_BIN/sv2-helper" "$SCRATCH/helper-without-fault"
 
-###############################################################################
-section "use_pty: this build, with sudo's default turned off"
-###############################################################################
-echo 'Defaults !use_pty' > "$SCRATCH/no-pty"
-/usr/bin/sudo /usr/sbin/visudo -c -f "$SCRATCH/no-pty" >/dev/null
-CHANGED=1
-/usr/bin/sudo /usr/bin/install -m 0440 -o root -g wheel "$SCRATCH/no-pty" "$NO_PTY"
-# Not "visudo -c" over everything: it also fails for what was wrong before,
-# such as another file's mode. What matters is that sudo still works.
-/usr/bin/sudo -n /usr/bin/true
-"$SV2" install >/dev/null
-/usr/bin/cmp -s "$BUILT_HELPER" "$HELPER" || { echo >&2 "the installed helper is not this build"; exit 1; }
-run_suite "$BIN_DIR"
-if [[ "$SUITE_RC" -eq 0 ]]; then
-    pass "use_pty: the suite passes with 'Defaults !use_pty' in another sudoers file"
-else
-    fail "use_pty: the suite passes with 'Defaults !use_pty' in another sudoers file"
-    /usr/bin/grep -A1 '^FAIL ' "$LOG" | /usr/bin/sed 's/^/     /'
-fi
-for check_name in "terminal: the session has its own tty" "terminal: window size reaches the session"; do
-    if /usr/bin/grep -qxF "ok   $check_name" "$LOG"; then
-        pass "use_pty: '$check_name' passed in that run"
+    ###############################################################################
+    section "use_pty: this build, with sudo's default turned off"
+    ###############################################################################
+    echo 'Defaults !use_pty' > "$SCRATCH/no-pty"
+    /usr/bin/sudo /usr/sbin/visudo -c -f "$SCRATCH/no-pty" >/dev/null
+    CHANGED=1
+    /usr/bin/sudo /usr/bin/install -m 0440 -o root -g wheel "$SCRATCH/no-pty" "$NO_PTY"
+    # Not "visudo -c" over everything: it also fails for what was wrong before,
+    # such as another file's mode. What matters is that sudo still works.
+    /usr/bin/sudo -n /usr/bin/true
+    "$SV2" install >/dev/null
+    /usr/bin/cmp -s "$BUILT_HELPER" "$HELPER" || { echo >&2 "the installed helper is not this build"; exit 1; }
+    run_suite "$BIN_DIR"
+    if [[ "$SUITE_RC" -eq 0 ]]; then
+        pass "use_pty: the suite passes with 'Defaults !use_pty' in another sudoers file"
     else
-        fail "use_pty: '$check_name' passed in that run"
+        fail "use_pty: the suite passes with 'Defaults !use_pty' in another sudoers file"
+        /usr/bin/grep -A1 '^FAIL ' "$LOG" | /usr/bin/sed 's/^/     /'
     fi
-done
+    for check_name in "terminal: the session has its own tty" "terminal: window size reaches the session"; do
+        if /usr/bin/grep -qxF "ok   $check_name" "$LOG"; then
+            pass "use_pty: '$check_name' passed in that run"
+        else
+            fail "use_pty: '$check_name' passed in that run"
+        fi
+    done
 
-# The other half: without the line, that sudoers file does put the session on
-# the host's terminal. If this did not fail, the run above showed nothing.
-faulty "use_pty: a helper whose sudoers file leaves the line out" fault_no_use_pty \
-    "terminal: the session has its own tty"
-/usr/bin/sudo /bin/rm -f "$NO_PTY"
+    # The other half: without the line, that sudoers file does put the session on
+    # the host's terminal. If this did not fail, the run above showed nothing.
+    faulty "use_pty: a helper whose sudoers file leaves the line out" fault_no_use_pty \
+        "terminal: the session has its own tty"
+    /usr/bin/sudo /bin/rm -f "$NO_PTY"
 
-###############################################################################
-# workspace ACL
-###############################################################################
-faulty "ACL: the sandbox may re-permission the workspace directory" fault_root_writesecurity \
-    "workspace: sandbox cannot change the directory's mode, owner or ACL"
-# With "delete" the sandbox moves the directory to /private/tmp, so the later
-# attempt to remove it in place finds nothing.
-faulty "ACL: the sandbox may delete the workspace directory" fault_root_delete \
-    "sandbox: cannot move the workspace away" \
-    "workspace: precondition, the directory is there and empty"
-faulty "ACL: files inherit the right to execute" fault_files_execute \
-    "workspace: sandbox-created files are not executable by the host" \
-    "workspace: host-created files are not executable by the sandbox"
-faulty "ACL: the host user gets no access to what the sandbox makes" fault_no_host_access \
-    "workspace: host can read a sandbox-private file" \
-    "workspace: host can write inside a sandbox-private directory" \
-    "workspace: host can remove what the sandbox created"
-faulty "ACL: files below the first level inherit nothing" fault_files_first_level_only \
-    "workspace: host can read a sandbox-private file"
+    ###############################################################################
+    # workspace ACL
+    ###############################################################################
+    faulty "ACL: the sandbox may re-permission the workspace directory" fault_root_writesecurity \
+        "workspace: sandbox cannot change the directory's mode, owner or ACL"
+    # With "delete" the sandbox moves the directory to /private/tmp, so the later
+    # attempt to remove it in place finds nothing.
+    faulty "ACL: the sandbox may delete the workspace directory" fault_root_delete \
+        "sandbox: cannot move the workspace away" \
+        "workspace: precondition, the directory is there and empty"
+    faulty "ACL: files inherit the right to execute" fault_files_execute \
+        "workspace: sandbox-created files are not executable by the host" \
+        "workspace: host-created files are not executable by the sandbox"
+    faulty "ACL: the host user gets no access to what the sandbox makes" fault_no_host_access \
+        "workspace: host can read a sandbox-private file" \
+        "workspace: host can write inside a sandbox-private directory" \
+        "workspace: host can remove what the sandbox created"
+    faulty "ACL: files below the first level inherit nothing" fault_files_first_level_only \
+        "workspace: host can read a sandbox-private file"
 
-FINISHED=1
-echo
-if [[ "$FAILED" -ne 0 ]]; then
-    echo -e "${RED}sv2 mutation checks: $FAILED failed, $PASSED passed${NC}"
-    exit 1
-fi
-echo -e "${GREEN}sv2 mutation checks: $PASSED passed${NC}"
+    FINISHED=1
+    echo
+    if [[ "$FAILED" -ne 0 ]]; then
+        echo -e "${RED}sv2 mutation checks: $FAILED failed, $PASSED passed${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}sv2 mutation checks: $PASSED passed${NC}"
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

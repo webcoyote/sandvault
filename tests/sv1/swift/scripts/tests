@@ -4,29 +4,39 @@ set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Re-exec under `sv shell` if not already inside a sandvault session.
-if [[ -z "${SV_SESSION_ID:-}" ]]; then
-    exec "$SCRIPT_DIR/../../../../sv" --no-build shell -- "$0" "$@"
-fi
-
-cd "$SCRIPT_DIR/.."
-
-[[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
-
-# Inside sandvault, swiftc's own sandbox-exec wrapper can't nest inside the
-# outer sandbox, so disable it.
-ARGS=(--disable-sandbox)
-if [[ "$VERBOSE" -ne 0 ]]; then
-    echo "swift project testing in sandvault sandbox"
-fi
-
-# Bash 3.2-safe: expand array only when set, with no empty arg
-output=$(swift run --quiet ${ARGS[@]+"${ARGS[@]}"} | tail -n 1)
-if [[ "$output" == "Hello world" ]]; then
-    if [[ "$VERBOSE" -ne 0 ]]; then
-        echo "PASS: output matched"
+# What does the work is in a function, called from the last line: bash reads
+# a script as it runs it, so a script that is saved while it runs would go on
+# from the same offset in other text. A function is read whole before it
+# starts. What is above is read in the first moments of a run.
+main() {
+    # Re-exec under `sv shell` if not already inside a sandvault session.
+    if [[ -z "${SV_SESSION_ID:-}" ]]; then
+        exec "$SCRIPT_DIR/../../../../sv" --no-build shell -- "$0" "$@"
     fi
-else
-    echo "FAIL: expected 'Hello world', got '$output'"
-    exit 1
-fi
+
+    cd "$SCRIPT_DIR/.."
+
+    [[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
+
+    # Inside sandvault, swiftc's own sandbox-exec wrapper can't nest inside the
+    # outer sandbox, so disable it.
+    ARGS=(--disable-sandbox)
+    if [[ "$VERBOSE" -ne 0 ]]; then
+        echo "swift project testing in sandvault sandbox"
+    fi
+
+    # Bash 3.2-safe: expand array only when set, with no empty arg
+    output=$(swift run --quiet ${ARGS[@]+"${ARGS[@]}"} | tail -n 1)
+    if [[ "$output" == "Hello world" ]]; then
+        if [[ "$VERBOSE" -ne 0 ]]; then
+            echo "PASS: output matched"
+        fi
+    else
+        echo "FAIL: expected 'Hello world', got '$output'"
+        exit 1
+    fi
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }
