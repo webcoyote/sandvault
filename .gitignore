@@ -18,5 +18,5 @@ guest/home/.ssh/authorized_keys
 # User directory for storing files that are not committed
 guest/home/user
 
-# What a failed iOS suite saves for CI to upload (tests/ios-simulator)
-/tests/*/artifacts/
+# What a failed iOS suite saves for CI to upload (tests/sv1/ios-simulator)
+/tests/sv1/*/artifacts/

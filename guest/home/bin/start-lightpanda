@@ -24,7 +24,7 @@ _lp_debug "Starting lightpanda on 127.0.0.1..."
 # store, and /etc/ssl/cert.pem lacks roots the system trusts (e.g. the
 # SSL.com chain that example.com uses), so pages fail with
 # PeerFailedVerification. The sandbox profile allows the trust store reads
-# Lightpanda needs. tests/lightpanda/test-https-trust.js covers this.
+# Lightpanda needs. tests/sv1/lightpanda/test-https-trust.js covers this.
 "$_lp_bin" serve \
     --host 127.0.0.1 \
     --port 0 \

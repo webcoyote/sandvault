@@ -1574,7 +1574,7 @@ Decisions this milestone made:
     `SV2_MOLI_NO_LAYOUT` in `sv2`'s environment leaves it off, and the
     agent is told so.
   - *Measured (2026-12-01),* Moli 1.1.29 run by hand in an sv2 session
-    (profile version 6): the scripts of `tests/lightpanda` (Playwright,
+    (profile version 6): the scripts of `tests/sv1/lightpanda` (Playwright,
     Puppeteer, HTTPS against the system roots) all pass with `--layout`;
     without it both screenshot tests fail and the rest pass. It needs
     nothing from the profile. `/json/version` answers. A session idle for
@@ -1644,7 +1644,7 @@ Decisions this milestone made:
   - *Measured (2026-12-01),* in an sv2 session, the launcher run with each
     built-in definition and a new home: moli installed with curl, chrome
     installed the headless shell with npx, lightpanda from Homebrew; the
-    Playwright, Puppeteer and HTTPS scripts of `tests/lightpanda` passed
+    Playwright, Puppeteer and HTTPS scripts of `tests/sv1/lightpanda` passed
     with each, and nothing was left of the browser's directory.
   - *Not run when this was written:* `sv2 -b` through the installed
     helper, the integration suite, and the unit tests of `agent::Sources`

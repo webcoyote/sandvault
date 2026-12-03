@@ -14,4 +14,4 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # skip; and verbose, so that what failed is shown.
 export SV_TESTS_FAIL_ON_SKIP=1
 export VERBOSE="${VERBOSE:-1}"
-exec "$SCRIPT_DIR/../tests/tests-sv1" ios-simulator
+exec "$SCRIPT_DIR/../tests/sv1/tests-sv1" ios-simulator

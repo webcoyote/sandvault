@@ -20,7 +20,7 @@ sandbox. What a rule does to a real program is still for the probes to say
 | `sv2 policy check`, `policy edit`, `policy new`, `profile add --policy`, `profile set --policy` | A policy of yours, as rendered for the profile, between the fixed first and last parts | An error, or a note: see "In a policy of your own" |
 | Unit test `policy::tests::no_builtin_rule_is_kept_from_applying` | Every built-in sv2 policy and component, rendered with sample paths | A failed test |
 | Unit test `shadow::tests::no_rule_of_sv_is_kept_from_applying` | The profile heredoc in `sv`, with sample values for `$SHARED_WORKSPACE` and `$SANDVAULT_USER` | A failed test |
-| Suite `tests-sv2/policies` | The example policies, through `sv2 policy check` itself | Compared with what each example expects: see "Examples" |
+| Suite `tests/sv2/policies` | The example policies, through `sv2 policy check` itself | Compared with what each example expects: see "Examples" |
 
 To run the two tests alone:
 
@@ -203,7 +203,7 @@ one, and on every note too: a built-in overrides nothing.
 
 ## Examples
 
-`tests-sv2/policies/examples/policies` has a policy for each kind of finding,
+`tests/sv2/policies/examples/policies` has a policy for each kind of finding,
 for one that is accepted, for the notes, and for a case the validator
 misses. Each says in its header what it shows, and what `sv2 policy check`
 must say of it, in lines the suite reads:
@@ -224,7 +224,7 @@ session cannot run it: `policy check` loads the profile under
 `sandbox-exec`):
 
 ```sh
-tests-sv2/tests-sv2 policies
+tests/sv2/tests-sv2 policies
 ```
 
 It runs the `sv2` this checkout builds on a copy of the examples in a

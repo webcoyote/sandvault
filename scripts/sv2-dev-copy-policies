@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copies the example policies and components of this checkout
-# (tests-sv2/policies/examples/policies and .../components) into
+# (tests/sv2/policies/examples/policies and .../components) into
 # ~/.config/sandvault2/policies and .../components, or removes them again,
 # so that a development build of sv2 can be tried on them:
 #
@@ -10,7 +10,7 @@
 #
 # Most of the examples have a rule that does nothing, on purpose: each says
 # in its first lines what `sv2 policy check` should say of it
-# (docs/PROFILE-VALIDATOR.md), and tests-sv2/policies/scripts/tests holds
+# (docs/PROFILE-VALIDATOR.md), and tests/sv2/policies/scripts/tests holds
 # sv2 to that, with this script to make its copy.
 #
 # Why a copy: sv2 reads policies only from your own config directory, and
@@ -18,7 +18,7 @@
 # /Users/Shared, or in a sandbox workspace, is.
 #
 # What you copy is what sv2 will apply once you set it on a profile. If a
-# sandboxed agent works in this checkout, read tests-sv2/policies/examples
+# sandboxed agent works in this checkout, read tests/sv2/policies/examples
 # before you run this.
 #
 # add     copies every example. One you have changed since is replaced. A
@@ -32,7 +32,7 @@ set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ME="sv2-dev-copy-policies"
-EXAMPLES="$SCRIPT_DIR/../tests-sv2/policies/examples"
+EXAMPLES="$SCRIPT_DIR/../tests/sv2/policies/examples"
 CONFIG="$HOME/.config/sandvault2"
 # In each of the two directories: the names of the files this script put
 # there, one a line. sv2 reads only *.sb there, so it does not see this.

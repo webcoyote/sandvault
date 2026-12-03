@@ -2,7 +2,7 @@
 # sandvault2 (sv2) tests: build, lint, unit tests, then the privileged
 # integration suite when sv2 is installed on this machine. The iOS simulator
 # is not tested here: scripts/tests-sv2-ios, run nightly and by hand. Nor are
-# the suites of tests-sv2 (tests-sv2/tests-sv2), which run sv2 from the host.
+# the suites of tests/sv2 (tests/sv2/tests-sv2), which run sv2 from the host.
 #
 # The integration suite needs the helper this checkout builds to be the one
 # installed (sv2/target/release/sv2 install). An installed helper that is not
@@ -33,8 +33,8 @@ check_installed_helper() {
     if [[ ! -f "$helper" ]]; then
         why="sv2 is not installed"
     elif ! /usr/bin/cmp -s "$SV2_DIR/target/release/sv2-helper" "$helper"; then
-        echo >&2 "sv2 tests: the installed helper is not this build"
-        echo >&2 "sv2 tests: install this build first: sv2/target/release/sv2 install"
+        echo >&2 "sv2 tests: ERROR: the installed helper is not this build"
+        echo >&2 "sv2 tests: ERROR: install this build first: sv2/target/release/sv2 install"
         exit 1
     else
         version="$("$SV2_DIR/target/release/sv2" --version | /usr/bin/awk '$1 == "install-version" {print $2}')"
@@ -76,7 +76,7 @@ main() {
     # agents' scripts run inside the sandbox too.
     if command -v shellcheck >/dev/null; then
         step "shellcheck: the guest scripts and the test scripts"
-        shellcheck guest/launch.sh guest/pbcopy.sh guest/deploy-key.sh guest/git-ssh.sh guest/migrate-fix.sh agents/*/*.sh browsers/*/*.sh tests/profile-probes.sh tests/harness.sh tests/integration tests/ios tests/root-checks tests/mutation-checks tests/dev-rule-checks ../tests-sv2/tests-sv2 ../tests-sv2/*/scripts/tests
+        shellcheck guest/launch.sh guest/pbcopy.sh guest/deploy-key.sh guest/git-ssh.sh guest/migrate-fix.sh agents/*/*.sh browsers/*/*.sh tests/profile-probes.sh tests/harness.sh tests/integration tests/ios tests/root-checks tests/mutation-checks tests/dev-rule-checks ../tests/sv2/tests-sv2 ../tests/sv2/*/scripts/tests
     else
         echo >&2 "sv2 tests: shellcheck not found; the guest scripts were NOT LINTED"
         [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || exit 1

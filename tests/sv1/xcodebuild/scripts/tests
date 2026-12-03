@@ -4,7 +4,7 @@ set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Exit 77 tells tests/tests-sv1 to report this suite as skipped (missing prerequisite).
+# Exit 77 tells tests/sv1/tests-sv1 to report this suite as skipped (missing prerequisite).
 skip() { echo "SKIP: $*"; exit 77; }
 
 # Re-exec under `sv shell` if not already inside a sandvault session.
@@ -13,7 +13,7 @@ if [[ -z "${SV_SESSION_ID:-}" ]]; then
     if ! xcodebuild -version >/dev/null 2>&1; then
         skip "xcodebuild needs Xcode (Command Line Tools are not enough)"
     fi
-    exec "$SCRIPT_DIR/../../../sv" --no-build shell -- "$0" "$@"
+    exec "$SCRIPT_DIR/../../../../sv" --no-build shell -- "$0" "$@"
 fi
 
 cd "$SCRIPT_DIR/.."

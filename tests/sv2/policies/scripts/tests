@@ -34,7 +34,7 @@
 set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+REPO="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 EXAMPLES="$SCRIPT_DIR/../examples"
 
 # Exit 77 tells tests-sv2 to report this suite as skipped.

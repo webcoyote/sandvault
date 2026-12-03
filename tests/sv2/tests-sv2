@@ -1,13 +1,13 @@
 #!/bin/bash
 # Use "system bash" (v3.2) to ensure compatibility with older versions
 #
-# Runs the sandvault2 (sv2) test suites of this directory, as tests/tests-sv1
+# Runs the sandvault2 (sv2) test suites of this directory, as tests/sv1/tests-sv1
 # runs sandvault's. A suite is a directory here with an executable
 # scripts/tests, which exits 0 when it passes, 77 when it cannot run for a
 # missing prerequisite (its last "SKIP: ..." line says why), and anything
 # else when it fails.
 #
-# Unlike tests/tests-sv1, nothing is copied into a sandbox workspace first,
+# Unlike tests/sv1/tests-sv1, nothing is copied into a sandbox workspace first,
 # and the suites run one after the other: a suite here drives sv2 from the
 # host, and starts a session itself if it needs one.
 #

@@ -9,7 +9,7 @@ set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Exit 77 tells tests/tests-sv1 to report this suite as skipped (missing prerequisite).
+# Exit 77 tells tests/sv1/tests-sv1 to report this suite as skipped (missing prerequisite).
 skip() { echo "SKIP: $*"; exit 77; }
 
 # Re-exec under `sv --ios` if the bridge endpoint isn't already wired in.
@@ -22,7 +22,7 @@ if [[ -z "${SV_IOS_SIMULATOR_ENDPOINT:-}" ]]; then
        && ! [[ -x "$(uv tool dir --bin 2>/dev/null || true)/iosef" ]]; then
         skip "iosef not installed; run: ./sv --ios build"
     fi
-    exec "$SCRIPT_DIR/../../../sv" --ios --no-build shell -- "$0" "$@"
+    exec "$SCRIPT_DIR/../../../../sv" --ios --no-build shell -- "$0" "$@"
 fi
 
 cd "$SCRIPT_DIR/.."
@@ -194,7 +194,7 @@ phase "ready_json"         phase_ready_json
 
 if [[ "$FAILED" -ne 0 ]]; then
     # What the simulator shows now, for whoever looks into the failure. A CI
-    # run uploads it (tests/tests-sv1 collects it with SV_TESTS_ARTIFACTS).
+    # run uploads it (tests/sv1/tests-sv1 collects it with SV_TESTS_ARTIFACTS).
     # Bounded: the bridge may be what is stuck.
     A="$SCRIPT_DIR/../artifacts"
     mkdir -p "$A"

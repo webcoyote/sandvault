@@ -65,7 +65,7 @@ jobs:
         env:
           VERBOSE: 1
           SV_TESTS_FAIL_ON_SKIP: 1
-        run: ./tests-sv2/tests-sv2
+        run: ./tests/sv2/tests-sv2
 
   test-sv1:
     name: SandVault Tests
@@ -111,7 +111,7 @@ jobs:
           XCODE_DESTINATION: platform=macOS,arch=arm64
           VERBOSE: 1
           SV_TESTS_FAIL_ON_SKIP: 1
-        run: ./tests/tests-sv1
+        run: ./tests/sv1/tests-sv1
 
   nightly-report:
     name: Nightly Report
