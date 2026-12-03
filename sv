@@ -139,7 +139,7 @@ readonly VERSION="1.44.0"
 
 # Bump when the sandbox policy changes: the profile is root owned, so the
 # version line it carries is how an installed machine learns it is stale.
-readonly SV_SANDBOX_PROFILE_VERSION="9"
+readonly SV_SANDBOX_PROFILE_VERSION="10"
 
 # Bump when the session launcher (SANDVAULT_LAUNCHER) changes, for the same
 # reason: it is root owned, so its version line is how a machine learns it
@@ -2160,14 +2160,6 @@ heredoc SANDBOX_PROFILE_CONTENT << EOF
   (global-name "com.apple.NetAuthSysAgent")
   (global-name "com.apple.appleeventsd"))
 
-;; Block raw disk and packet-capture devices regardless of the broader
-;; /dev write allow below. Defense in depth: /dev/*disk* is already
-;; root:operator 640, but this removes reliance on POSIX perms alone.
-(deny file-read* file-write*
-    (regex #"^/dev/r?disk")
-    (regex #"^/private/dev/r?disk")
-    (regex #"^/dev/bpf"))
-
 ;; Default-deny reads under /Users, then re-allow only the sandvault
 ;; user's home and its shared workspace. Catches the host user's home
 ;; plus any other accounts on the machine (other users, /Users/Guest,
@@ -2210,6 +2202,16 @@ heredoc SANDBOX_PROFILE_CONTENT << EOF
     (subpath "/var/folders")
     (subpath "/private/var/folders")
     (subpath "/dev"))
+
+;; Block raw disk and packet-capture devices, for writing too. Defense in
+;; depth: /dev/*disk* is already root:operator 640, but this removes
+;; reliance on POSIX perms alone. Last-match-wins, so this deny must follow
+;; the /dev write allow above; written before it, the allow re-admitted
+;; writes and only the file permissions refused them (#435).
+(deny file-read* file-write*
+    (regex #"^/dev/r?disk")
+    (regex #"^/private/dev/r?disk")
+    (regex #"^/dev/bpf"))
 
 ;; allow basic process info queries
 (allow process-info*)

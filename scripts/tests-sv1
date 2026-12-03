@@ -775,6 +775,36 @@ for name in sys.argv[1:]:
     }
     queue_test test_sandbox_allows_chromium_rendezvous_lookup
 
+    # The profile denies raw disks and packet capture for reading and writing,
+    # beyond what their file permissions refuse. A deny written before the
+    # broad /dev write allow lost to it (last match wins), so writes were
+    # refused only by the permissions, with EACCES, and no test noticed
+    # (#435). Only EPERM, a refusal by the sandbox, passes here.
+    test_sandbox_denies_raw_disk_and_bpf_writes() {
+        local code output status
+        code='import errno, os, sys
+for device in sys.argv[1:]:
+    try:
+        os.close(os.open(device, os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY))
+        print(device, "opened")
+    except OSError as e:
+        print(device, errno.errorcode.get(e.errno, e.errno))'
+        set +e
+        output=$(sv_cmd s -- /usr/bin/python3 -I -c "$code" /dev/bpf0 /dev/rdisk0 /dev/disk0 2>&1)
+        status=$?
+        set -e
+        if [[ "$status" -ne 0 ]]; then
+            fail "sandbox denies writes to raw disks and bpf" \
+                "the probe runs in the sandbox" "exit $status: $output"
+        elif [[ "$(grep -c -E '^/dev/(bpf0|rdisk0|disk0) EPERM$' <<< "$output")" != 3 ]]; then
+            fail "sandbox denies writes to raw disks and bpf" \
+                "EPERM for /dev/bpf0, /dev/rdisk0, /dev/disk0" "$output"
+        else
+            pass "sandbox denies writes to raw disks and bpf"
+        fi
+    }
+    queue_test test_sandbox_denies_raw_disk_and_bpf_writes
+
     # git runs several config values as commands on the host (core.fsmonitor,
     # core.sshCommand, core.hooksPath, core.pager, [filter] drivers). The clone
     # directory is guest-writable, and so is any workspace path passed as the
