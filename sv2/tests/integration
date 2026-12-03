@@ -234,6 +234,39 @@ check "root copy: the files are in the workspace, the account's" \
 check "root copy: nothing goes to the sandbox home" "absent" \
     "$(sb /bin/sh -c 'test -e ~/sv2-test-AGENTS.md && echo present || echo absent')"
 check "root copy: the workspace keeps its owner and mode" "$WS_MODE" "$($STAT -f '%u %Lp' "$WS")"
+# Before a profile is removed the sandbox account is sent the same archive
+# once more, and deletes from the workspace what is still the same as the
+# user's (the launcher's prune), so that the copies alone do not keep the
+# workspace. Under the real profile: a copy changed in the sandbox and a file
+# of the sandbox's own stay, and so does the directory that holds one.
+root_prune() {
+    /usr/bin/tar -c -f - -C "$SCRATCH/root" ./sv2-test-AGENTS.md ./.sv2-test \
+        | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
+            /bin/bash -c "$(/bin/cat "$(dirname "${BASH_SOURCE[0]}")/../guest/launch.sh")" sv2-launch "$WS" prune
+}
+# Which of the copies, and of what was put beside them, the workspace has.
+root_left() {
+    # shellcheck disable=SC2016 # expanded by the sh this starts
+    sb /bin/sh -c 'cd "$1" && for f in sv2-test-AGENTS.md .sv2-test .sv2-test/conf .sv2-test/mine; do
+        if [ -e "$f" ]; then printf "%s|" "$f"; fi; done' sh "$WS"
+}
+sb /bin/sh -c "echo changed > '$WS/sv2-test-AGENTS.md'; echo mine > '$WS/.sv2-test/mine'"
+OUT="$(root_prune 2>&1)" && rc=0 || rc=$?
+check "root prune: the sandbox compares the host's archive" "0" "$rc"
+check "root prune: what is unchanged goes, what was changed or made there stays" \
+    "sv2-test-AGENTS.md|.sv2-test|.sv2-test/mine|changed" "$(root_left)$(sb /bin/cat "$WS/sv2-test-AGENTS.md" 2>&1)"
+if [[ "$OUT" == *"sv2: deleted from $WS the files that were the same as in ~/.config/sandvault2/root (1)"* ]]; then
+    pass "root prune: it says how many files went"
+else
+    fail "root prune: it says how many files went" "$OUT"
+fi
+sb /bin/sh -c "echo rules > '$WS/sv2-test-AGENTS.md'; echo deep > '$WS/.sv2-test/conf'; rm '$WS/.sv2-test/mine'"
+OUT="$(root_prune 2>&1)" && rc=0 || rc=$?
+[[ "$rc" -eq 0 ]] || echo "     $OUT"
+check "root prune: copies that are all unchanged go, with their directory" "0|" "$rc|$(root_left)"
+check "root prune: the workspace keeps its owner and mode" "$WS_MODE" "$($STAT -f '%u %Lp' "$WS")"
+check "root prune: nothing of the archive is left in the sandbox" "" \
+    "$(sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-prune.* 2>/dev/null' || true)"
 sb /bin/rm -rf "$WS/sv2-test-AGENTS.md" "$WS/.sv2-test"
 # The helper ignores the terminal's stop signals so that ^Z cannot park it
 # with the registry lock held. An ignored signal stays ignored across exec,

@@ -22,6 +22,10 @@
 #          unpack WHERE: the tar archive on standard input, into the home
 #          (WHERE is home) or into SV2_WORKSPACE (WHERE is workspace). sv2
 #          sends the user's own files this way.
+#          prune: the tar archive on standard input is the user's own files
+#          for the workspace. Delete from SV2_WORKSPACE each file that is
+#          the same as the one in the archive, and each directory of the
+#          archive that is then empty. For "sv2 profile remove".
 #          clipboard NAME: the clipboard stand-in (guest/pbcopy.sh), run as
 #          NAME, pbcopy or pbpaste, with no login shell. For "sv2 clipboard
 #          copy" and "paste".
@@ -152,7 +156,7 @@ write_shim() {
 # name, as they did in sandvault 1. It is not left in the environment.
 SEED_GITCONFIG="${SV2_SEED_GITCONFIG:-}"
 unset SV2_SEED_GITCONFIG
-if [[ "$KIND" != "unpack" ]]; then
+if [[ "$KIND" != "unpack" && "$KIND" != "prune" ]]; then
     [[ -z "$SHIM" ]] || write_shim
     # An empty one is enough to keep zsh from offering to write it.
     seed .zshrc <<'ZSHRC'
@@ -366,6 +370,32 @@ start_ios() {
 }
 
 ###############################################################################
+# The user's own files, taken out of the workspace again
+###############################################################################
+# prune_dir OURS THEIRS: delete from the directory THEIRS each file that is
+# the same as the file of that name in OURS, and each directory of OURS that
+# is empty in THEIRS afterwards. What differs, what has another kind, and
+# what is only in THEIRS stays. A link in THEIRS is neither followed nor
+# deleted. Counts the files in PRUNED. Needs dotglob and nullglob.
+prune_dir() {
+    local ours theirs
+    for ours in "$1"/*; do
+        theirs="$2/${ours##*/}"
+        if [[ -L "$ours" || -L "$theirs" ]]; then
+            continue
+        elif [[ -d "$ours" ]]; then
+            if [[ -d "$theirs" ]]; then
+                prune_dir "$ours" "$theirs"
+                /bin/rmdir -- "$theirs" 2>/dev/null || true
+            fi
+        elif [[ -f "$ours" && -f "$theirs" ]] && /usr/bin/cmp -s -- "$ours" "$theirs" \
+            && /bin/rm -f -- "$theirs"; then
+            PRUNED=$((PRUNED + 1))
+        fi
+    done
+}
+
+###############################################################################
 # Start
 ###############################################################################
 # The helper has already put the session in the workspace or the home.
@@ -462,6 +492,27 @@ case "$KIND" in
             exit 2
         fi
         exec /usr/bin/tar -x -f - -C "$into"
+        ;;
+    prune)
+        # No login shell: nothing of the user's is run for this.
+        into="${SV2_WORKSPACE:-}"
+        if [[ "$into" != /* || ! -d "$into" ]]; then
+            warn "launcher: prune: '$into' is not a directory"
+            exit 2
+        fi
+        # The archive is unpacked beside nothing of the workspace's, and
+        # compared from there. Its directories may arrive closed to their
+        # owner; opened, so that they can be read and removed again.
+        scratch="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/sv2-prune.XXXXXX")"
+        trap '/bin/rm -rf "$scratch"' EXIT
+        /usr/bin/tar -x -f - -C "$scratch"
+        /bin/chmod -R u+rwX "$scratch"
+        shopt -s dotglob nullglob
+        PRUNED=0
+        prune_dir "$scratch" "$into"
+        if [[ "$PRUNED" -gt 0 ]]; then
+            warn "deleted from $into the files that were the same as in ~/.config/sandvault2/root ($PRUNED)"
+        fi
         ;;
     clipboard)
         # No login shell: what its startup files print would be copied.

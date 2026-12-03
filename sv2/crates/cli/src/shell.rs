@@ -65,6 +65,9 @@ pub enum Kind<'a> {
     /// Unpack the archive on standard input into the sandbox home or the
     /// workspace.
     Unpack(crate::home::Target),
+    /// Delete from the workspace what is the same as in the archive on
+    /// standard input: the user's own files, before the profile is removed.
+    Prune,
     /// The clipboard stand-in, run as `pbcopy` or `pbpaste`, with no login
     /// shell.
     Clipboard(&'static str),
@@ -81,6 +84,7 @@ impl Kind<'_> {
         match self {
             Kind::Shell => vec!["shell".into()],
             Kind::Unpack(target) => vec!["unpack".into(), target.word().into()],
+            Kind::Prune => vec!["prune".into()],
             Kind::Clipboard(name) => vec!["clipboard".into(), (*name).into()],
             Kind::Agent {
                 name,
@@ -606,6 +610,175 @@ mod tests {
             .collect();
         let out = s.command(&v).stdin(Stdio::null()).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    }
+
+    /// `prune` deletes from SV2_WORKSPACE what is the same as in the
+    /// archive, and the archive's directories that are then empty. What
+    /// differs, what is only in the workspace, and what a link leads to
+    /// stays.
+    #[test]
+    fn prune_deletes_only_what_is_the_same() {
+        use std::io::Write;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let s = Scratch::new("prune");
+        let (ws, src, tmp) = (s.root.join("ws"), s.root.join("src"), s.root.join("tmp"));
+        let put = |root: &Path, name: &str, text: &str| {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        std::fs::create_dir_all(&tmp).unwrap();
+        // The user's files, each as it was copied into the workspace...
+        let same = [
+            "AGENTS.md",
+            ".dotfile",
+            "-n",
+            "a name with spaces é",
+            ".claude/settings.json",
+            "only/copies/deep",
+            "mixed/copy",
+            "linked/conf",
+        ];
+        for name in same {
+            put(&src, name, name);
+            put(&ws, name, name);
+        }
+        // ...a directory that is closed to its owner, as tar unpacks it...
+        std::fs::set_permissions(src.join("only/copies"), PermissionsExt::from_mode(0o500))
+            .unwrap();
+        // ...and what is not the same in the workspace: changed (to the
+        // same length), another kind either way, and absent.
+        put(&src, "changed", "one\n");
+        put(&ws, "changed", "two\n");
+        put(&src, "now-a-directory", "x");
+        put(&ws, "now-a-directory/kept", "x");
+        put(&src, "now-a-file/inside", "x");
+        put(&ws, "now-a-file", "x");
+        put(&src, "absent", "x");
+        std::fs::create_dir_all(src.join("empty")).unwrap();
+        std::fs::create_dir_all(ws.join("empty")).unwrap();
+        // Only in the workspace.
+        put(&ws, "mine", "kept\n");
+        put(&ws, "mixed/mine", "kept\n");
+        put(&ws, ".claude/history", "kept\n");
+        // A name of the user's that is a link in the workspace: neither the
+        // link nor what it leads to is deleted, file or directory.
+        put(&src, "link-to-file", "target\n");
+        put(&ws, "target", "target\n");
+        symlink("target", ws.join("link-to-file")).unwrap();
+        std::fs::rename(ws.join("linked"), ws.join("real")).unwrap();
+        symlink("real", ws.join("linked")).unwrap();
+
+        let names: Vec<_> = std::fs::read_dir(&src)
+            .unwrap()
+            .map(|e| format!("./{}", e.unwrap().file_name().to_str().unwrap()))
+            .collect();
+        let archive = Command::new("/usr/bin/tar")
+            .args(["-c", "-f", "-", "-C"])
+            .arg(&src)
+            .args(&names)
+            .output()
+            .unwrap()
+            .stdout;
+        // So that the scratch directory can be removed.
+        std::fs::set_permissions(src.join("only/copies"), PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let prune = |workspace: Option<&Path>| {
+            let v = argv(&[], s.dir.as_os_str(), &Kind::Prune, &[]);
+            let mut cmd = s.command(&v);
+            if let Some(ws) = workspace {
+                cmd.env("SV2_WORKSPACE", ws);
+            }
+            let mut child = cmd
+                .env("TMPDIR", &tmp)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // The launcher may refuse before it reads.
+            let _ = child.stdin.take().unwrap().write_all(&archive);
+            child.wait_with_output().unwrap()
+        };
+        let out = prune(Some(&ws));
+        assert!(out.status.success(), "{}", text(&out.stderr));
+
+        for gone in [
+            "AGENTS.md",
+            ".dotfile",
+            "-n",
+            "a name with spaces é",
+            ".claude/settings.json",
+            "only",
+            "mixed/copy",
+            "empty",
+        ] {
+            assert!(ws.join(gone).symlink_metadata().is_err(), "{gone} stayed");
+        }
+        let read = |name: &str| std::fs::read_to_string(ws.join(name)).unwrap();
+        assert_eq!(read("changed"), "two\n");
+        assert_eq!(read("now-a-directory/kept"), "x");
+        assert_eq!(read("now-a-file"), "x");
+        assert_eq!(read("mine"), "kept\n");
+        assert_eq!(read("mixed/mine"), "kept\n");
+        assert_eq!(read(".claude/history"), "kept\n");
+        assert_eq!(read("target"), "target\n");
+        assert_eq!(read("real/conf"), "linked/conf");
+        for link in ["link-to-file", "linked"] {
+            assert!(ws.join(link).symlink_metadata().unwrap().is_symlink());
+        }
+        // Said once, with the number of files, and not on standard output.
+        let said = text(&out.stderr);
+        assert!(said.contains("were the same as in"), "{said}");
+        assert!(said.trim_end().ends_with("(7)"), "{said}");
+        assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+        // Nothing of the archive is left behind, and no startup file is
+        // written into a home that is about to be removed.
+        assert!(std::fs::read_dir(&tmp).unwrap().next().is_none());
+        assert!(std::fs::read_dir(&s.home).unwrap().next().is_none());
+
+        // Again: there is nothing left that is the same, and nothing said.
+        let out = prune(Some(&ws));
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stderr), "");
+        assert_eq!(read("changed"), "two\n");
+
+        // Without a workspace it deletes nothing, wherever it is.
+        let out = prune(None);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        assert_eq!(read("mine"), "kept\n");
+    }
+
+    /// What is not an archive is a failure that deletes nothing and leaves
+    /// nothing behind.
+    #[test]
+    fn prune_of_what_is_no_archive_fails() {
+        use std::io::Write;
+        let s = Scratch::new("prune-bad");
+        let (ws, tmp) = (s.root.join("ws"), s.root.join("tmp"));
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(ws.join("AGENTS.md"), "rules\n").unwrap();
+        let v = argv(&[], s.dir.as_os_str(), &Kind::Prune, &[]);
+        let mut child = s
+            .command(&v)
+            .env("SV2_WORKSPACE", &ws)
+            .env("TMPDIR", &tmp)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&[b'x'; 4096])
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(!out.status.success(), "{}", text(&out.stderr));
+        assert!(ws.join("AGENTS.md").exists());
+        assert!(std::fs::read_dir(&tmp).unwrap().next().is_none());
     }
 
     /// A home that has its ~/.gitconfig does not read the identity, and
