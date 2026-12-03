@@ -236,6 +236,19 @@ agent, so anything the token can read, a prompt-injected agent can send
 elsewhere. Prefer "Only select repositories", and never grant write
 permissions.
 
+From a sandbox or a host tool, print a 30-day PAT request for a repository:
+
+```bash
+sv-gh-token --days 30 url Homebrew/brew
+```
+
+This prints one URL and exits without prompting. Open it on the host,
+choose **Only select repositories**, select the named repository and
+generate the token. GitHub prefills the owner, expiry and read permissions.
+The description names the intended repository. GitHub lets you edit the
+grant, so the URL cannot verify the settings of a resulting PAT.
+All agents using a profile share any credential installed with `login`.
+
 
 ## Profiles
 
