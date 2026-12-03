@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 main() {
     # Re-exec under `sv shell` if not already inside a sandvault session.
     if [[ -z "${SV_SESSION_ID:-}" ]]; then
-        exec "$SCRIPT_DIR/../../../../sv" --no-build shell -- "$0" "$@"
+        exec "$SCRIPT_DIR/../../../../sv" --no-build shell -- "$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")" "$@"
     fi
 
     cd "$SCRIPT_DIR/.."

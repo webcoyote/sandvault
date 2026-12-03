@@ -19,7 +19,7 @@ main() {
         if ! command -v lightpanda >/dev/null; then
             skip "lightpanda not installed (Apple Silicon only); run: brew tap lightpanda-io/browser && ./sv --lightpanda build"
         fi
-        exec "$SCRIPT_DIR/../../../../sv" --lightpanda --no-build shell -- "$0" "$@"
+        exec "$SCRIPT_DIR/../../../../sv" --lightpanda --no-build shell -- "$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")" "$@"
     fi
 
     cd "$SCRIPT_DIR/.."

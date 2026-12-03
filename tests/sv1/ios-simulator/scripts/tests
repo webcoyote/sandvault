@@ -174,7 +174,7 @@ main() {
            && ! [[ -x "$(uv tool dir --bin 2>/dev/null || true)/iosef" ]]; then
             skip "iosef not installed; run: ./sv --ios build"
         fi
-        exec "$SCRIPT_DIR/../../../../sv" --ios --no-build shell -- "$0" "$@"
+        exec "$SCRIPT_DIR/../../../../sv" --ios --no-build shell -- "$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")" "$@"
     fi
 
     cd "$SCRIPT_DIR/.."

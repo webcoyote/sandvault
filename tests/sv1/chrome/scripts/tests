@@ -20,7 +20,7 @@ main() {
            && ! -x "/Applications/Chromium.app/Contents/MacOS/Chromium" ]]; then
             skip "Chrome or Chromium not installed; run: ./sv --chrome build"
         fi
-        exec "$SCRIPT_DIR/../../../../sv" --chrome --no-build shell -- "$0" "$@"
+        exec "$SCRIPT_DIR/../../../../sv" --chrome --no-build shell -- "$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")" "$@"
     fi
 
     cd "$SCRIPT_DIR/.."

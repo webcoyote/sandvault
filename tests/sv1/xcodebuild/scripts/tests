@@ -18,7 +18,7 @@ main() {
         if ! xcodebuild -version >/dev/null 2>&1; then
             skip "xcodebuild needs Xcode (Command Line Tools are not enough)"
         fi
-        exec "$SCRIPT_DIR/../../../../sv" --no-build shell -- "$0" "$@"
+        exec "$SCRIPT_DIR/../../../../sv" --no-build shell -- "$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")" "$@"
     fi
 
     cd "$SCRIPT_DIR/.."
