@@ -5,7 +5,8 @@
 //! sv2 user allow USER | user deny USER
 //! sv2 profile add NAME [--policy POLICY] | profile set NAME --policy POLICY
 //! sv2 profile remove NAME | profile list
-//! sv2 policy list | show NAME [--expanded] | check NAME | edit NAME
+//! sv2 policy list [all | policies | components]
+//! sv2 policy show NAME [--expanded] | check NAME | edit NAME
 //! sv2 policy new NAME [--from POLICY | --again] | rename OLD NEW
 //! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile NAME, --native,
@@ -36,6 +37,7 @@ use sv2_common::{valid_profile, DEFAULT_PROFILE};
 use crate::agent::{valid_agent_name, DefKind};
 use crate::clipboard::Verb as ClipboardVerb;
 use crate::credentials::TokenVerb;
+use crate::policies::Listed;
 
 pub const SUBCOMMANDS: &[&str] = &[
     "install",
@@ -77,7 +79,8 @@ pub enum Cmd {
     },
     ProfileRemove(String),
     ProfileList,
-    PolicyList,
+    /// What to list: both tables when the command line names neither.
+    PolicyList(Listed),
     PolicyShow {
         name: String,
         /// What the helper would render, not the text.
@@ -480,13 +483,18 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
             }
         }
         "policy" => {
-            const USAGE: &str = "sv2 policy list | show NAME [--expanded] | check NAME | edit NAME | new NAME [--from POLICY | --again] | rename OLD NEW | remove NAME";
+            const USAGE: &str = "sv2 policy list [all | policies | components] | show NAME [--expanded] | check NAME | edit NAME | new NAME [--from POLICY | --again] | rename OLD NEW | remove NAME";
             let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
             let words = words.ok_or("an argument is not valid UTF-8")?;
             let after = words.get(1..).unwrap_or(&[]);
             let name = |n: &str| n.to_string();
             match (verb(POLICY_VERBS)?, after) {
-                (Some("list"), []) => Ok(Cmd::PolicyList),
+                (Some("list"), []) => Ok(Cmd::PolicyList(Listed::All)),
+                // Shortened as a verb may be: `sv2 policy list c`.
+                (Some("list"), [what]) => resolve(what, Listed::WORDS)?
+                    .and_then(Listed::from_word)
+                    .map(Cmd::PolicyList)
+                    .ok_or_else(|| format!("usage: {USAGE}")),
                 (Some("show"), [n]) => Ok(Cmd::PolicyShow {
                     name: name(n),
                     expanded: false,
@@ -656,7 +664,26 @@ mod tests {
 
     #[test]
     fn policy_commands() {
-        assert_eq!(p(&["policy", "list"]), Ok(Cmd::PolicyList));
+        assert_eq!(p(&["policy", "list"]), Ok(Cmd::PolicyList(Listed::All)));
+        for (word, what) in [
+            ("all", Listed::All),
+            ("policies", Listed::Policies),
+            ("components", Listed::Components),
+            // Shortened, as a verb may be.
+            ("a", Listed::All),
+            ("p", Listed::Policies),
+            ("comp", Listed::Components),
+        ] {
+            assert_eq!(
+                p(&["policy", "list", word]),
+                Ok(Cmd::PolicyList(what)),
+                "{word}"
+            );
+        }
+        assert_eq!(Listed::WORDS.len(), 3);
+        for word in Listed::WORDS {
+            assert!(Listed::from_word(word).is_some(), "{word}");
+        }
         assert_eq!(
             p(&["policy", "show", "mine"]),
             Ok(Cmd::PolicyShow {
@@ -704,6 +731,9 @@ mod tests {
         for bad in [
             &["policy"][..],
             &["policy", "list", "x"][..],
+            &["policy", "list", "policy-x"][..],
+            &["policy", "list", ""][..],
+            &["policy", "list", "all", "policies"][..],
             &["policy", "show"][..],
             &["policy", "show", "a", "--exp"][..],
             &["policy", "rename", "a"][..],
@@ -1169,7 +1199,7 @@ mod tests {
             })
         );
         assert_eq!(p(&["pr", "l"]), Ok(Cmd::ProfileList));
-        assert_eq!(p(&["po", "l"]), Ok(Cmd::PolicyList));
+        assert_eq!(p(&["po", "l"]), Ok(Cmd::PolicyList(Listed::All)));
         // Arity is checked as for the whole word.
         assert!(p(&["i", "x"]).is_err());
         assert!(p(&["pr", "l", "x"]).is_err());

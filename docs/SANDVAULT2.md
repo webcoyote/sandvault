@@ -366,7 +366,7 @@ sv2 profile add NAME [--policy POLICY]
 sv2 profile remove NAME
 sv2 profile list
 sv2 profile set NAME --policy POLICY    # see SANDVAULT2-POLICIES.md
-sv2 policy list
+sv2 policy list [all|policies|components]
 sv2 policy show NAME [--expanded]
 sv2 policy new NAME [--from POLICY]     # writes a template; the wizard is not built
 sv2 policy edit NAME

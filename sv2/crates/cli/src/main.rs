@@ -887,7 +887,7 @@ fn main() -> ExitCode {
             }
         }
         Cmd::ProfileSet { name, policy } => policies::profile_set(&name, &policy),
-        Cmd::PolicyList => policies::list(),
+        Cmd::PolicyList(what) => policies::list(what),
         Cmd::PolicyShow { name, expanded } => policies::show(&name, expanded),
         Cmd::PolicyCheck(name) => policies::check(&name),
         Cmd::PolicyEdit(name) => policies::edit(&name),

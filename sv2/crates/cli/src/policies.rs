@@ -537,19 +537,56 @@ pub(crate) fn summary(name: &str, text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// `sv2 policy list`.
-pub fn list() -> ExitCode {
+/// What `sv2 policy list` shows: the policies, the components, or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listed {
+    All,
+    Policies,
+    Components,
+}
+
+impl Listed {
+    /// The words of the command line, in the order of `from_word`.
+    pub const WORDS: &'static [&'static str] = &["all", "policies", "components"];
+
+    pub fn from_word(word: &str) -> Option<Listed> {
+        match word {
+            "all" => Some(Listed::All),
+            "policies" => Some(Listed::Policies),
+            "components" => Some(Listed::Components),
+            _ => None,
+        }
+    }
+
+    /// The tables it shows, in order: each a kind and its heading.
+    fn tables(self) -> &'static [(Kind, &'static str)] {
+        const POLICIES: (Kind, &str) = (Kind::Policy, "POLICY");
+        const COMPONENTS: (Kind, &str) = (Kind::Component, "COMPONENT");
+        match self {
+            Listed::All => &[POLICIES, COMPONENTS],
+            Listed::Policies => &[POLICIES],
+            Listed::Components => &[COMPONENTS],
+        }
+    }
+}
+
+/// The tables of `policy list` for `what`, as text.
+fn list_text(store: &Store, what: Listed) -> String {
+    let tables: Vec<Vec<[String; 3]>> = what
+        .tables()
+        .iter()
+        .map(|(kind, heading)| table(store, *kind, heading))
+        .collect();
+    format_list(&tables)
+}
+
+/// `sv2 policy list [all|policies|components]`.
+pub fn list(what: Listed) -> ExitCode {
     let store = match Store::open() {
         Ok(s) => s,
         Err(e) => return fail(&e),
     };
-    print!(
-        "{}",
-        format_list(
-            &table(&store, Kind::Policy, "POLICY"),
-            &table(&store, Kind::Component, "COMPONENT")
-        )
-    );
+    print!("{}", list_text(&store, what));
     ExitCode::SUCCESS
 }
 
@@ -574,9 +611,9 @@ fn table(store: &Store, kind: Kind, heading: &str) -> Vec<[String; 3]> {
     rows
 }
 
-/// The two tables of `policy list`, with a blank line between.
-fn format_list(policies: &[[String; 3]], components: &[[String; 3]]) -> String {
-    let format = |rows: &[[String; 3]]| {
+/// The tables of `policy list`, with a blank line between one and the next.
+fn format_list(tables: &[Vec<[String; 3]>]) -> String {
+    let format = |rows: &Vec<[String; 3]>| {
         let width = |col: usize| rows.iter().map(|r| r[col].len()).max().unwrap_or(0);
         let (w0, w1) = (width(0), width(1));
         rows.iter()
@@ -586,7 +623,7 @@ fn format_list(policies: &[[String; 3]], components: &[[String; 3]]) -> String {
             })
             .collect::<String>()
     };
-    format!("{}\n{}", format(policies), format(components))
+    tables.iter().map(format).collect::<Vec<_>>().join("\n")
 }
 
 /// The paths a policy is filled in with for one of this user's profiles.

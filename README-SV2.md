@@ -158,7 +158,7 @@ sv2 profile add NAME --policy POLICY    # a new profile with that policy
 sv2 profile set NAME --policy POLICY    # change it later
 sv2 profile list                        # shows each profile's policy
 
-sv2 policy list                         # policies, then components; sv2's and yours
+sv2 policy list [all|policies|components]  # policies, then components; sv2's and yours
 sv2 policy show REF [--expanded]        # its text, or the sandbox file it makes
 sv2 policy new REF [--from POLICY]      # write a policy, or component/NAME, of your own
 sv2 policy new NAME --again             # make it again from today's sv2/default

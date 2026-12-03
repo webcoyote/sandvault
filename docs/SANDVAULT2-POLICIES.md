@@ -386,7 +386,7 @@ form that reads a file when a session starts.
 sv2 profile add NAME [--policy POLICY]  set the profile's policy at creation
 sv2 profile set NAME --policy POLICY    change it later
 sv2 profile list                        also shows each profile's policy
-sv2 policy list                         policies, then components; built-in and yours
+sv2 policy list [all|policies|components]  policies, then components; built-in and yours
 sv2 policy show REF [--expanded]        the text, or what the helper would render
 sv2 policy new REF [--from POLICY]      asks, on a terminal, and writes an ordinary file
 sv2 policy new NAME --again             makes it again from sv2/default as it is now
@@ -409,7 +409,8 @@ sv2 policy remove REF                   yours only; refuses while in use
   edit; renaming one would need a helper call for each profile, which would
   also apply edits not yet applied.
 - **Components are apart from policies.** `policy list` shows the
-  policies, then the components. `profile add` and `profile set` refuse a
+  policies, then the components; `policy list policies` and `policy list
+  components` show the one table. `profile add` and `profile set` refuse a
   component, and so does the helper; `policy new --from` takes a policy
   only. `show` and `check` take a component (rendered alone). `edit`,
   `rename` and `remove` refuse every built-in.

@@ -259,18 +259,18 @@ fn every_builtin_says_what_it_is() {
 #[test]
 fn policy_list_has_two_tables() {
     let row = |a: &str, b: &str, c: &str| [a.to_string(), b.to_string(), c.to_string()];
-    let text = format_list(
-        &[
+    let text = format_list(&[
+        vec![
             row("POLICY", "FROM", "DESCRIPTION"),
             row("sv2/default", "built-in", "every profile's"),
             row("reference", "yours", ""),
         ],
-        &[
+        vec![
             row("COMPONENT", "FROM", "DESCRIPTION"),
             row("sv2/component/network", "built-in", "IP networking"),
             row("component/tools", "yours", "my tools"),
         ],
-    );
+    ]);
     assert_eq!(
         text,
         "POLICY       FROM      DESCRIPTION\n\
@@ -305,10 +305,7 @@ fn the_host_user_of_a_profile() {
 fn policy_list_fits_80_columns() {
     let s = Scratch::new("width");
     let store = s.store();
-    let text = format_list(
-        &table(&store, Kind::Policy, "POLICY"),
-        &table(&store, Kind::Component, "COMPONENT"),
-    );
+    let text = list_text(&store, Listed::All);
     for line in text.lines() {
         assert!(
             line.chars().count() <= 80,
@@ -320,4 +317,54 @@ fn policy_list_fits_80_columns() {
     for b in BUILTINS {
         assert!(text.contains(b.reference), "{}", b.reference);
     }
+}
+
+/// `policy list` shows both tables, or the one that is asked for: sv2's of
+/// that kind, then the user's.
+#[test]
+fn policy_list_shows_what_is_asked_for() {
+    let s = Scratch::new("listed");
+    s.put("mine", ";; mine: a policy of my own\n");
+    s.put("component/tools", ";; tools: my tools\n");
+    let store = s.store();
+    let policies = list_text(&store, Listed::Policies);
+    let components = list_text(&store, Listed::Components);
+    assert_eq!(
+        list_text(&store, Listed::All),
+        format!("{policies}\n{components}")
+    );
+
+    let first_words = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .map(str::to_string)
+            .collect()
+    };
+    let mut expect = vec!["POLICY".to_string()];
+    expect.extend(
+        BUILTINS
+            .iter()
+            .filter(|b| !b.is_component())
+            .map(|b| b.reference.to_string()),
+    );
+    expect.push("mine".to_string());
+    assert_eq!(first_words(&policies), expect);
+    let mine = policies.lines().last().unwrap();
+    assert!(
+        mine.starts_with("mine ") && mine.ends_with("  yours     a policy of my own"),
+        "{mine}"
+    );
+
+    let words = first_words(&components);
+    assert_eq!(words[0], "COMPONENT");
+    assert_eq!(words.last().unwrap(), "component/tools");
+    assert!(words[1..words.len() - 1]
+        .iter()
+        .all(|w| w.starts_with("sv2/component/")));
+    assert_eq!(
+        words.len() - 2,
+        BUILTINS.iter().filter(|b| b.is_component()).count()
+    );
+    // One table has no empty line in it; two have one between them.
+    assert!(!policies.contains("\n\n") && !components.contains("\n\n"));
 }
