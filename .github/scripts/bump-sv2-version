@@ -1,0 +1,87 @@
+#!/bin/bash
+# Bump the version of sv2 (sandvault2), in sv2/Cargo.toml and sv2/Cargo.lock.
+# sv has its own: bump-sv1-version.
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+
+show_usage() {
+    cat <<EOF
+Usage: bump-sv2-version TYPE
+
+Bump the version of sv2: [workspace.package] in sv2/Cargo.toml, which every
+sv2 crate uses, and the same in sv2/Cargo.lock. The release tag stays sv's
+version (bump-sv1-version).
+
+Arguments:
+  TYPE        major, minor, or patch (required)
+
+Options:
+  -h, --help  Show this help message and exit
+
+Examples:
+  bump-sv2-version minor  # e.g. 0.4.0 -> 0.5.0
+  bump-sv2-version patch  # e.g. 0.4.0 -> 0.4.1
+
+Note: sv2/Cargo.toml and sv2/Cargo.lock must have no uncommitted changes.
+      Other files may, so this can run after bump-sv1-version.
+EOF
+}
+
+main() {
+    local bump="${1:-}"
+    case "$bump" in
+        -h|--help) show_usage; return 0 ;;
+        major|minor|patch) ;;
+        *) show_usage >&2; exit 1 ;;
+    esac
+
+    cd "$(git rev-parse --show-toplevel)"
+    local manifest="sv2/Cargo.toml" lock="sv2/Cargo.lock"
+    [[ -f "$manifest" ]] || { echo >&2 "ERROR: cannot find $manifest"; exit 1; }
+
+    if ! git diff --quiet HEAD -- "$manifest" "$lock"; then
+        echo >&2 "ERROR: $manifest or $lock has uncommitted changes; commit or stash them first"
+        git status --short -- "$manifest" "$lock" >&2
+        exit 1
+    fi
+
+    # The version line of [workspace.package], and only that one: a
+    # dependency table may also have a `version =`.
+    local current
+    current=$(awk -F'"' '
+        /^\[/ { in_pkg = ($0 == "[workspace.package]"); next }
+        in_pkg && /^version = "[0-9]+\.[0-9]+\.[0-9]+"$/ { print $2; exit }
+    ' "$manifest")
+    [[ -n "$current" ]] || { echo >&2 "ERROR: no version under [workspace.package] in $manifest"; exit 1; }
+    echo "Current sv2 version: $current"
+
+    local major minor patch
+    IFS='.' read -r major minor patch <<<"$current"
+    case "$bump" in
+        major) major=$((major + 1)); minor=0; patch=0 ;;
+        minor) minor=$((minor + 1)); patch=0 ;;
+        patch) patch=$((patch + 1)) ;;
+        *) exit 1 ;;
+    esac
+    local new="$major.$minor.$patch"
+
+    local tmp
+    tmp=$(mktemp "$manifest.XXXXXX")
+    awk -v cur="$current" -v new="$new" '
+        /^\[/ { in_pkg = ($0 == "[workspace.package]") }
+        in_pkg && $0 == "version = \"" cur "\"" { $0 = "version = \"" new "\""; in_pkg = 0 }
+        { print }
+    ' "$manifest" >"$tmp"
+    # Written back over the file, not moved: a mktemp file is 0600.
+    cat "$tmp" >"$manifest"
+    rm -f "$tmp"
+    grep -qx "version = \"$new\"" "$manifest" || { echo >&2 "ERROR: $manifest was not changed"; exit 1; }
+
+    # Rewrites the workspace members' versions in the lock file and nothing
+    # else; --offline so no dependency moves.
+    cargo update --workspace --offline --manifest-path "$manifest"
+
+    echo "New sv2 version: $new"
+}
+
+main "$@"

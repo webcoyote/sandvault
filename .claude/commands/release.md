@@ -5,8 +5,8 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
 ## Steps
 
 1. **Determine the new version number**
-   - Use `.github/scripts/bump-version minor` to bump the minor version unless the user specifies otherwise (e.g., 0.12.0 → 0.13.0)
-   - Get the current version by running `./sv --version`
+   - Use `.github/scripts/bump-sv1-version minor` to bump sv's minor version unless the user specifies otherwise (e.g., 1.45.0 → 1.46.0). The release tag is always sv's version
+   - If sv2 changed for users since the last release, also run `.github/scripts/bump-sv2-version minor` (e.g., 0.4.0 → 0.5.0); it updates `sv2/Cargo.toml` and `sv2/Cargo.lock`
 
 2. **Create a release branch**
    - Create branch: `git checkout -b release/vX.Y.Z`
@@ -21,7 +21,7 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
 4. **Generate changelog section via AI agent**
    - Pipe a prompt into `sv claude` that instructs it to read the release data and write a polished changelog section. The prompt should include the Changelog Guidelines and Contributor Credits rules from this document:
      ```bash
-     cat <<'PROMPT' | ./sv claude
+     sed "s/SV2_VERSION/$(awk -F'"' '/^version = /{print $2; exit}' sv2/Cargo.toml)/" <<'PROMPT' | ./sv claude
      Read the file /tmp/sv-release-data.json — it contains structured release
      data with commits, PR numbers, and contributor information.
 
@@ -35,6 +35,13 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
      - Core team (webcoyote) gets no inline credit
      - Add a "### Thanks to N contributors!" section listing all contributors alphabetically, linked to GitHub profiles
      - Use the version and date from the JSON for the heading: ## [X.Y.Z] - YYYY-MM-DD
+     - sv and sv2 are separate programs with separate versions. Under the
+       heading, put sv's changes under "### sv X.Y.Z" and sv2's under
+       "### sv2 A.B.C (pre-release)" (sv2's version is SV2_VERSION), each with
+       its own "#### Added" / "#### Changed" / "#### Fixed" / "#### Removed".
+       A change to sv2, or to a file only sv2 uses, goes under sv2; omit the
+       heading of a program with no changes. "### Thanks to N contributors!"
+       comes last, once for the whole release
 
      Write the result to /tmp/sv-changelog-section.md — nothing else, no explanation.
      If there are no user-facing changes, write a single line: _No user-facing changes._
@@ -50,8 +57,8 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
    - Show the user the diff (`git diff CHANGELOG.md`) and ask them to review before proceeding
 
 6. **Commit and push the release branch**
-   - Stage: `sv`, `CHANGELOG.md`
-   - Commit message: `Bump version to X.Y.Z`
+   - Stage: `sv`, `CHANGELOG.md`, and `sv2/Cargo.toml` and `sv2/Cargo.lock` if sv2 was bumped
+   - Commit message: `Bump version to X.Y.Z` (add `, sv2 to A.B.C` if sv2 was bumped)
    - Push: `git push -u origin release/vX.Y.Z`
 
 7. **Create a pull request**
@@ -75,6 +82,8 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
 - Test additions or fixes
 - Internal refactoring with no user-visible effect
 - Dependency updates (unless they fix a user-facing bug)
+
+**Two programs:** sv and sv2 each get their own heading in a release, with their own version (see the example). Never mix their changes in one list.
 
 **Writing style:**
 - Use present tense ("Add feature" not "Added feature")
@@ -108,16 +117,20 @@ Credit the people who made each release happen. This builds community and encour
 ## Example Changelog Entry
 
 ```markdown
-## [0.13.0] - 2025-01-30
+## [1.46.0] - 2026-12-10
 
-### Added
-- New keyboard shortcut for quick tab switching ([#42](https://github.com/webcoyote/sandvault/pull/42)) — thanks @contributor!
+### sv 1.46.0
 
-### Fixed
-- Memory leak when closing split panes ([#38](https://github.com/webcoyote/sandvault/pull/38)) — thanks @fixer!
+#### Added
+- Add `sv --foo` to do a thing users can see ([#42](https://github.com/webcoyote/sandvault/pull/42)) — thanks @contributor!
 
-### Changed
-- Improved terminal rendering performance ([#40](https://github.com/webcoyote/sandvault/pull/40))
+#### Fixed
+- Fix sessions hanging when the sandbox home is missing ([#38](https://github.com/webcoyote/sandvault/pull/38)) — thanks @fixer!
+
+### sv2 0.5.0 (pre-release)
+
+#### Changed
+- Make `sv2 doctor` report a stale helper ([#40](https://github.com/webcoyote/sandvault/pull/40))
 
 ### Thanks to 4 contributors!
 
