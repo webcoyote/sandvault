@@ -84,7 +84,7 @@ agentsview_contamination_check() {
     local agent subdir full owner
     local clean=0
     for agent in "${AGENTSVIEW_AGENTS[@]}"; do
-        subdir="$(agentsview_field SUBDIR "$agent")"
+        subdir="$(set -e; agentsview_field SUBDIR "$agent")"
         full="/Users/$SANDVAULT_USER/$subdir"
         [[ -e "$full" ]] || continue
         owner="$(/usr/bin/stat -f "%Su" "$full" 2>/dev/null || echo unknown)"
@@ -111,7 +111,7 @@ agentsview_install_symlinks() {
     local agent subdir link target current
     mkdir -p "$SV_PRIVATE_DIR/sessions"
     for agent in "${AGENTSVIEW_AGENTS[@]}"; do
-        subdir="$(agentsview_field SUBDIR "$agent")"
+        subdir="$(set -e; agentsview_field SUBDIR "$agent")"
         link="$SV_PRIVATE_DIR/sessions/$agent"
         target="/Users/$SANDVAULT_USER/$subdir"
         if [[ -L "$link" ]]; then
@@ -145,19 +145,19 @@ agentsview_declined_keys() {
 agentsview_record_decline() {
     mkdir -p "$AGENTSVIEW_HOST_CONFIG_DIR"
     local existing key known agent
-    existing="$(agentsview_declined_keys)"
+    existing="$(set -e; agentsview_declined_keys)"
     for key in "$@"; do
         [[ -n "$key" ]] || continue
         known=0
         for agent in "${AGENTSVIEW_AGENTS[@]}"; do
             # shellcheck disable=SC2310 # an unknown agent simply doesn't match
-            if [[ "$(agentsview_field TOMLKEY "$agent")" == "$key" ]]; then
+            if [[ "$(set -e; agentsview_field TOMLKEY "$agent")" == "$key" ]]; then
                 known=1
                 break
             fi
         done
         [[ "$known" -eq 1 ]] || continue
-        if printf '%s\n' "$existing" | grep -Fxq -- "$key"; then
+        if grep -Fxq -- "$key" <<< "$existing"; then
             continue
         fi
         printf '%s\n' "$key" >> "$AGENTSVIEW_DECLINED_FILE"
@@ -184,11 +184,11 @@ agentsview_resync_config() {
 
     # Filter out permanently-declined agents.
     local declined agent tomlkey link
-    declined="$(agentsview_declined_keys)"
+    declined="$(set -e; agentsview_declined_keys)"
     local agent_args=()
     for agent in "${AGENTSVIEW_AGENTS[@]}"; do
-        tomlkey="$(agentsview_field TOMLKEY "$agent")"
-        if printf '%s\n' "$declined" | grep -Fxq -- "$tomlkey"; then
+        tomlkey="$(set -e; agentsview_field TOMLKEY "$agent")"
+        if grep -Fxq -- "$tomlkey" <<< "$declined"; then
             trace "agentsview: $agent ($tomlkey) permanently declined; skipping"
             continue
         fi
@@ -276,7 +276,7 @@ agentsview_resync_config() {
     for mk in "${missing_keys[@]}"; do
         for agent in "${AGENTSVIEW_AGENTS[@]}"; do
             # shellcheck disable=SC2310 # an unknown agent simply doesn't match
-            if [[ "$(agentsview_field TOMLKEY "$agent")" == "$mk" ]]; then
+            if [[ "$(set -e; agentsview_field TOMLKEY "$agent")" == "$mk" ]]; then
                 missing_args+=(--agent "$mk=$SV_PRIVATE_DIR/sessions/$agent")
                 break
             fi
@@ -360,7 +360,7 @@ write_setup_merge_script() {
     # is wired end to end the first time it has a session.
     local agent _q _subdir _private subdir_list="" private_list=""
     for agent in "${AGENTSVIEW_AGENTS[@]}"; do
-        _subdir="$(agentsview_field SUBDIR "$agent")"
+        _subdir="$(set -e; agentsview_field SUBDIR "$agent")"
         # An agent listed in AGENTSVIEW_AGENTS with no SUBDIR would emit an
         # empty element here, and the generated loop would then resolve
         # "$HOME/" and apply an inheriting group-read ACL to the entire sandbox
@@ -372,7 +372,7 @@ write_setup_merge_script() {
         # gives ".pi" and ".pi/agent". mkdir -p creates each one at 0755, so
         # tightening only the last would leave the parent group-listable, and
         # the sandbox home is group-owned by the sandvault group.
-        _private="$(agentsview_field PRIVATE "$agent")"
+        _private="$(set -e; agentsview_field PRIVATE "$agent")"
         while [[ -n "$_private" && "$_private" != "." && "$_private" != "/" ]]; do
             printf -v _q '"%s" ' "$_private"
             private_list="$_q$private_list"

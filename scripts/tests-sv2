@@ -72,11 +72,25 @@ main() {
     [[ "$VERBOSE" -ne 0 ]] && QUIET=() && TEST_QUIET=()
 
     cd "$SV2_DIR"
-    # The guest launcher is compiled into sv2 and run inside every session; the
-    # agents' scripts run inside the sandbox too.
+    # Lint every bash script in sv2/ and tests/sv2/ (scripts/tests-sv1 lints
+    # the rest). The guest launcher is compiled into sv2 and run inside every
+    # session; the agents' scripts run inside the sandbox too. The list comes
+    # from git, so a new script is linted without being added here.
     if command -v shellcheck >/dev/null; then
         step "shellcheck: the guest scripts and the test scripts"
-        shellcheck guest/launch.sh guest/pbcopy.sh guest/deploy-key.sh guest/git-ssh.sh guest/migrate-fix.sh agents/*/*.sh browsers/*/*.sh tests/profile-probes.sh tests/harness.sh tests/integration tests/ios tests/root-checks tests/mutation-checks tests/dev-rule-checks ../tests/sv2/tests-sv2 ../tests/sv2/*/scripts/tests
+        local lint_files=() f first
+        while IFS= read -r -d '' f; do
+            first=""
+            IFS= read -r first < "$SV2_DIR/../$f" || true
+            if [[ "$first" =~ ^(\#!(/bin/bash|/usr/bin/env\ bash)|\#\ shellcheck\ shell=bash) ]]; then
+                lint_files+=("$f")
+            fi
+        done < <(git -C "$SV2_DIR/.." ls-files -z -- sv2 tests/sv2)
+        if [[ ${#lint_files[@]} -eq 0 ]]; then
+            echo >&2 "Error: no bash scripts found to lint; is $SV2_DIR/.. a git checkout? (gossamer mandolin)"
+            exit 1
+        fi
+        (cd "$SV2_DIR/.." && shellcheck --check-sourced "${lint_files[@]}")
     else
         echo >&2 "sv2 tests: shellcheck not found; the guest scripts were NOT LINTED"
         [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || exit 1

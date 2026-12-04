@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Probes of the sandbox profile: what a session must be able to do, and what
 # it must not. Run inside a sandbox, as text:
 #
@@ -19,7 +20,6 @@
 #
 # Some probes use the network: reaching it, and trusting what answers, is
 # what they test.
-# shellcheck shell=bash
 # shellcheck disable=SC2016 # each probe is text for the shell that runs it
 WS="${SV2_WORKSPACE:?}"
 T="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/sv2-probe.XXXXXX")" || { echo "FAIL mktemp: cannot make a scratch directory in ${TMPDIR:-/tmp}"; exit 0; }

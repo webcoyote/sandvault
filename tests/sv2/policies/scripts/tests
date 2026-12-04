@@ -133,9 +133,9 @@ main() {
     for file in "$SV2_POLICY_ROOT/policies"/*.sb; do
         [[ -f "$file" ]] || continue
         name="$(basename "$file" .sb)"
-        want="$(expected "$name" "$file" | /usr/bin/sort)"
+        want="$(set -e; expected "$name" "$file" | /usr/bin/sort)"
         "$SV2" policy check "$name" >"$SCRATCH/out" 2>"$SCRATCH/err" && st=0 || st=$?
-        got="$(said "$name" "$st" | /usr/bin/sort)"
+        got="$(set -e; said "$name" "$st" | /usr/bin/sort)"
         if [[ "$got" == "$want" ]]; then
             PASSED=$((PASSED + 1))
             [[ "$VERBOSE" -eq 0 ]] || echo "PASS: $name"

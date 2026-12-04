@@ -82,7 +82,7 @@ main() {
 
     echo "baseline: the probes under the unchanged profile (builds first)"
     printf '=== baseline\n' >>"$LOG"
-    FAILED="$(trap - ERR; probe_round)" && st=0 || st=$?
+    FAILED="$(set -e; trap - ERR; probe_round)" && st=0 || st=$?
     if [[ $st -ne 0 ]]; then
         echo >&2 "Error: the probes do not pass under the unchanged profile, so nothing can be learned from taking entries out. ${FAILED:+Failed: $(printf '%s' "$FAILED" | /usr/bin/tr '\n' ',' | /usr/bin/sed 's/,$//; s/,/, /g').} See $LOG (wobbly lighthouse)"
         exit 2
@@ -103,7 +103,7 @@ main() {
         RULE="$(/usr/bin/awk -v n="$LINE" 'NR <= n && /^\(allow/ { r = $2 } NR == n { print r; exit }' "$ORIGINAL")"
         echo "- without $RULE $TEXT (line $LINE)"
         printf '=== without %s %s (line %s)\n' "$RULE" "$TEXT" "$LINE" >>"$LOG"
-        FAILED="$(trap - ERR; probe_round)" && st=0 || st=$?
+        FAILED="$(set -e; trap - ERR; probe_round)" && st=0 || st=$?
         case $st in
             0) RESULT="NOT NEEDED: every probe still passes"; NOT_NEEDED=$((NOT_NEEDED + 1)) ;;
             1) RESULT="needed by: $(printf '%s' "$FAILED" | /usr/bin/tr '\n' '|' | /usr/bin/sed 's/|$//; s/|/; /g')" ;;

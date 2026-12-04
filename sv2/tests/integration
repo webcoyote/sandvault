@@ -42,7 +42,7 @@ SB_UID="$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{prin
 if [[ "$SB_UID" -ge 600 ]]; then pass "account: UID >= 600"; else fail "account: UID >= 600" "$SB_UID"; fi
 check "account: primary group is its own" "$SB_UID" \
     "$(/usr/bin/dscl . -read "/Users/$ACCOUNT" PrimaryGroupID | /usr/bin/awk '{print $2}')"
-if /usr/bin/id -Gn "$ACCOUNT" | /usr/bin/tr ' ' '\n' | /usr/bin/grep -qx staff; then
+if /usr/bin/grep -qx staff < <(/usr/bin/id -Gn "$ACCOUNT" | /usr/bin/tr ' ' '\n'); then
     fail "account: not in staff"
 else
     pass "account: not in staff"
@@ -53,7 +53,7 @@ check "account: no usable password" "*" \
 # SSH: with Remote Login on, an account that sshd accepts could connect to
 # itself and get a shell outside its sandbox profile. Every sandbox account is
 # in sv2-sandboxes, and the drop-in refuses that group.
-if /usr/bin/id -Gn "$ACCOUNT" | /usr/bin/tr ' ' '\n' | /usr/bin/grep -qx sv2-sandboxes; then
+if /usr/bin/grep -qx sv2-sandboxes < <(/usr/bin/id -Gn "$ACCOUNT" | /usr/bin/tr ' ' '\n'); then
     pass "account: in the sv2-sandboxes group"
 else
     fail "account: in the sv2-sandboxes group" "$(/usr/bin/id -Gn "$ACCOUNT")"
@@ -62,9 +62,9 @@ check "sshd drop-in: root-owned, not writable by others" "0 644" "$($STAT -f '%u
 # Installed files carry the version the helper checks before a session. (The
 # sudoers file is not readable from here.)
 artifact_version() { /usr/bin/tr ',' '\n' <<<"$VERSION" | /usr/bin/sed -n "s/^$1=//p"; }
-check "sshd drop-in: carries its version" "# sv2-sshd-version: $(artifact_version sshd)" \
+check "sshd drop-in: carries its version" "# sv2-sshd-version: $(set -e; artifact_version sshd)" \
     "$(/usr/bin/grep -m1 '^# sv2-sshd-version: ' "$SSHD_DROPIN")"
-check "sandbox profile: carries its version" ";; sv2-profile-version: $(artifact_version profile)" \
+check "sandbox profile: carries its version" ";; sv2-profile-version: $(set -e; artifact_version profile)" \
     "$(/usr/bin/grep -m1 '^;; sv2-profile-version: ' "$SB")"
 # The sandbox file closes this Mac's SSH port to a session; the helper reads
 # these rules back before it starts one. (What the rule does is a probe.)
@@ -84,10 +84,10 @@ sshd_applies() { # USER
 SSHD_REFUSALS='(denygroups sv2-sandboxes|pubkeyauthentication no|authorizedkeysfile none|forcecommand /usr/bin/false)'
 check "sshd: refuses a login as the sandbox account" \
     "authorizedkeysfile none|denygroups sv2-sandboxes|forcecommand /usr/bin/false|pubkeyauthentication no|" \
-    "$(sshd_applies "$ACCOUNT")"
+    "$(set -e; sshd_applies "$ACCOUNT")"
 # Control: the Match block must not reach anyone else. (DenyGroups is a list
 # sshd prints for everyone; it only bites members.)
-check "sshd: the refusal does not apply to the host user" "denygroups sv2-sandboxes|" "$(sshd_applies "$HOST_USER")"
+check "sshd: the refusal does not apply to the host user" "denygroups sv2-sandboxes|" "$(set -e; sshd_applies "$HOST_USER")"
 
 check "home: owner and mode" "$SB_UID 700" "$($STAT -f '%u %Lp' "/Users/$ACCOUNT")"
 check "workspace: owner and mode" "$HOST_UID 700" "$($STAT -f '%u %Lp' "$WS")"
@@ -105,17 +105,17 @@ check "profile add: repeat keeps the UID" "$SB_UID" \
 # sessions
 ###############################################################################
 section "sessions"
-check "session: runs as the sandbox account" "$ACCOUNT" "$(sb /usr/bin/id -un)"
+check "session: runs as the sandbox account" "$ACCOUNT" "$(set -e; sb /usr/bin/id -un)"
 check "session: no staff, no host groups" "" \
-    "$(sb /usr/bin/id -Gn | /usr/bin/tr ' ' '\n' | /usr/bin/grep -xE 'staff|admin|wheel|sv2-users' || true)"
+    "$(set -e; sb /usr/bin/id -Gn | /usr/bin/tr ' ' '\n' | /usr/bin/grep -xE 'staff|admin|wheel|sv2-users' || true)"
 # Acceptance test from the design: the session is in the sandbox user's own
 # launchd domain, not the host user's.
-check "session: own launchd domain (manageruid == uid)" "$SB_UID" "$(sb /bin/launchctl manageruid)"
-check "session: starts in the workspace" "$WS" "$(cd / && sb /bin/pwd)"
+check "session: own launchd domain (manageruid == uid)" "$SB_UID" "$(set -e; sb /bin/launchctl manageruid)"
+check "session: starts in the workspace" "$WS" "$(set -e; cd / && sb /bin/pwd)"
 # The sandbox profile, probed from inside a session: what must work works,
 # and what must not does not. These are the probes each rule of the profile
 # is justified by; the helper's unit test runs the same ones without root.
-PROBES="$(sb /bin/bash -c "$(/bin/cat "$(dirname "${BASH_SOURCE[0]}")/profile-probes.sh")" 2>&1 || true)"
+PROBES="$(set -e; sb /bin/bash -c "$(/bin/cat "$(dirname "${BASH_SOURCE[0]}")/profile-probes.sh")" 2>&1 || true)"
 PROBES_OK="$(printf '%s\n' "$PROBES" | /usr/bin/grep -c '^ok ' || true)"
 PROBES_FAILED="$(printf '%s\n' "$PROBES" | /usr/bin/grep '^FAIL' || true)"
 if [[ -z "$PROBES_FAILED" && "$PROBES_OK" -ge 35 ]]; then
@@ -128,7 +128,7 @@ printf '%s\n' "$PROBES" | /usr/bin/grep '^skip' | /usr/bin/sed 's/^/     /' || t
 # The guest launcher: the session's own bin directories lead PATH, Homebrew
 # comes before the system (a login zsh would otherwise put the system first),
 # and the startup file that arranges it was written into the sandbox home.
-SB_PATH="$(sb /bin/sh -c 'printf %s "$PATH"')"
+SB_PATH="$(set -e; sb /bin/sh -c 'printf %s "$PATH"')"
 if [[ "$SB_PATH" == "/Users/$ACCOUNT/.local/bin:/Users/$ACCOUNT/bin:"* ]]; then
     pass "launcher: the account's bin directories lead PATH"
 else
@@ -144,19 +144,19 @@ for BREW in /opt/homebrew /usr/local; do
     break
 done
 check "launcher: an empty ~/.zshrc is written, and no ~/.zprofile" "zshrc no-zprofile" \
-    "$(sb /bin/sh -c 'test -f ~/.zshrc && printf "zshrc "; test -e ~/.zprofile && printf zprofile || printf no-zprofile')"
+    "$(set -e; sb /bin/sh -c 'test -f ~/.zshrc && printf "zshrc "; test -e ~/.zprofile && printf zprofile || printf no-zprofile')"
 # The PATH order does not depend on ~/.zprofile: one that resets PATH still
 # runs, once, and the order is put back after it.
 sb /bin/sh -c 'cat > ~/.zprofile' <<'ZPROFILE'
 export PATH=/usr/bin:/bin
 export SV2_TEST_ZPROFILE="ran$SV2_TEST_ZPROFILE"
 ZPROFILE
-SB_PATH="$(sb /bin/sh -c 'printf %s "$PATH"')"
+SB_PATH="$(set -e; sb /bin/sh -c 'printf %s "$PATH"')"
 check "launcher: with a .zprofile that resets PATH, a command's PATH still leads with the account's bin directories" \
-    "yes" "$(leads "/Users/$ACCOUNT/.local/bin:/Users/$ACCOUNT/bin:" "$SB_PATH")"
+    "yes" "$(set -e; leads "/Users/$ACCOUNT/.local/bin:/Users/$ACCOUNT/bin:" "$SB_PATH")"
 SB_PATH="$(echo 'printf %s "$PATH"' | "$SV2" --profile "$P" shell)"
 check "launcher: and so does the PATH of an interactive shell" \
-    "yes" "$(leads "/Users/$ACCOUNT/.local/bin:/Users/$ACCOUNT/bin:" "$SB_PATH")"
+    "yes" "$(set -e; leads "/Users/$ACCOUNT/.local/bin:/Users/$ACCOUNT/bin:" "$SB_PATH")"
 for BREW in /opt/homebrew /usr/local; do
     [[ -x "$BREW/bin/brew" ]] || continue
     if [[ "${SB_PATH%%:/usr/bin:*}" == *":$BREW/bin:$BREW/sbin"* ]]; then
@@ -167,19 +167,19 @@ for BREW in /opt/homebrew /usr/local; do
     break
 done
 check "launcher: the .zprofile runs once, and what it exports reaches the command and the shell" "ran ran" \
-    "$(sb /bin/sh -c 'printf "%s " "$SV2_TEST_ZPROFILE"'; echo 'printf %s "$SV2_TEST_ZPROFILE"' | "$SV2" --profile "$P" shell)"
+    "$(set -e; sb /bin/sh -c 'printf "%s " "$SV2_TEST_ZPROFILE"'; echo 'printf %s "$SV2_TEST_ZPROFILE"' | "$SV2" --profile "$P" shell)"
 sb /bin/rm -f "/Users/$ACCOUNT/.zprofile"
 
 # git: the host user's identity was written into the new home, quoted as
 # git needs; a .gitconfig that is there is left alone.
 check "git identity: the host user's name and email are in the new home" \
     "$(/usr/bin/printf 'Test "Q" \303\234n\303\257 ; #x|sv2-test@example.invalid')" \
-    "$(sb /bin/sh -c 'git config --global user.name; git config --global user.email' 2>&1 | /usr/bin/tr '\n' '|' | /usr/bin/sed 's/|$//')"
+    "$(set -e; sb /bin/sh -c 'git config --global user.name; git config --global user.email' 2>&1 | /usr/bin/tr '\n' '|' | /usr/bin/sed 's/|$//')"
 sb /bin/sh -c 'printf "[user]\n\tname = sandbox-own\n" > ~/.gitconfig'
 check "git identity: an existing ~/.gitconfig is not changed" "sandbox-own|" \
-    "$(sb /bin/sh -c 'git config --global user.name; git config --global user.email' 2>&1 | /usr/bin/tr '\n' '|')"
+    "$(set -e; sb /bin/sh -c 'git config --global user.name; git config --global user.email' 2>&1 | /usr/bin/tr '\n' '|')"
 check "git identity: not left in the session's environment" "" \
-    "$(sb /usr/bin/env | /usr/bin/grep '^SV2_SEED' || true)"
+    "$(set -e; sb /usr/bin/env | /usr/bin/grep '^SV2_SEED' || true)"
 # git: a repository whose files are the host user's (moved in, as by
 # sv2 migrate) works in a session; only this workspace is marked safe.
 /bin/mkdir "$SCRATCH/host-repo"
@@ -188,11 +188,11 @@ check "git identity: not left in the session's environment" "" \
 /bin/mv "$SCRATCH/host-repo" "$WS/host-repo"
 check "git: precondition, the repository's files are the host user's" "$HOST_UID" "$($STAT -f '%u' "$WS/host-repo/.git/HEAD")"
 check "git: status works in a host-owned repository in the workspace" "ok" \
-    "$(sb /bin/sh -c 'cd host-repo && git status --porcelain >/dev/null && git log -1 --format=tformat:ok' 2>&1)"
+    "$(set -e; sb /bin/sh -c 'cd host-repo && git status --porcelain >/dev/null && git log -1 --format=tformat:ok' 2>&1)"
 check "git: only this profile's workspace is marked safe" "$WS|$WS/*|" \
-    "$(sb git config --get-all safe.directory 2>&1 | /usr/bin/tr '\n' '|')"
+    "$(set -e; sb git config --get-all safe.directory 2>&1 | /usr/bin/tr '\n' '|')"
 check "git: nothing is written to ~/.gitconfig for it" "" \
-    "$(sb git config --global --get-all safe.directory 2>&1 || true)"
+    "$(set -e; sb git config --global --get-all safe.directory 2>&1 || true)"
 /bin/rm -rf "$WS/host-repo"
 # The user's own configuration (crates/cli/src/home.rs): the host packs a
 # directory of its own and the sandbox account unpacks it into its home. The
@@ -212,9 +212,9 @@ sb /bin/sh -c 'echo mine > ~/sv2-test-kept'
 check "home copy: the sandbox unpacks the host's archive" "0" "$rc"
 check "home copy: the files are in the sandbox home, the account's, with their modes" \
     "deep|$ACCOUNT 600|$ACCOUNT 644|mine" \
-    "$(sb /bin/sh -c 'cat ~/.config/sv2-test/conf; stat -f "%Su %Lp" ~/.config/sv2-test/conf ~/.zshenv; cat ~/sv2-test-kept' 2>&1 | /usr/bin/tr '\n' '|' | /usr/bin/sed 's/|$//')"
+    "$(set -e; sb /bin/sh -c 'cat ~/.config/sv2-test/conf; stat -f "%Su %Lp" ~/.config/sv2-test/conf ~/.zshenv; cat ~/sv2-test-kept' 2>&1 | /usr/bin/tr '\n' '|' | /usr/bin/sed 's/|$//')"
 check "home copy: a copied startup file takes effect in the next session" "from-host" \
-    "$(sb /bin/sh -c 'echo "$SV2_TEST_HOME"')"
+    "$(set -e; sb /bin/sh -c 'echo "$SV2_TEST_HOME"')"
 check "home copy: the home keeps its owner and mode" "$SB_UID 700" "$($STAT -f '%u %Lp' "/Users/$ACCOUNT")"
 sb /bin/rm -f "/Users/$ACCOUNT/.zshenv"
 # The same for ~/.config/sandvault2/root: unpacked into SV2_WORKSPACE, which
@@ -230,9 +230,9 @@ echo deep > "$SCRATCH/root/.sv2-test/conf"
 check "root copy: the sandbox unpacks the host's archive" "0" "$rc"
 check "root copy: the files are in the workspace, the account's" \
     "rules|deep|$ACCOUNT" \
-    "$(sb /bin/sh -c "cat '$WS/sv2-test-AGENTS.md' '$WS/.sv2-test/conf'; stat -f %Su '$WS/sv2-test-AGENTS.md'" 2>&1 | /usr/bin/tr '\n' '|' | /usr/bin/sed 's/|$//')"
+    "$(set -e; sb /bin/sh -c "cat '$WS/sv2-test-AGENTS.md' '$WS/.sv2-test/conf'; stat -f %Su '$WS/sv2-test-AGENTS.md'" 2>&1 | /usr/bin/tr '\n' '|' | /usr/bin/sed 's/|$//')"
 check "root copy: nothing goes to the sandbox home" "absent" \
-    "$(sb /bin/sh -c 'test -e ~/sv2-test-AGENTS.md && echo present || echo absent')"
+    "$(set -e; sb /bin/sh -c 'test -e ~/sv2-test-AGENTS.md && echo present || echo absent')"
 check "root copy: the workspace keeps its owner and mode" "$WS_MODE" "$($STAT -f '%u %Lp' "$WS")"
 # Before a profile is removed the sandbox account is sent the same archive
 # once more, and deletes from the workspace what is still the same as the
@@ -251,44 +251,44 @@ root_left() {
         if [ -e "$f" ]; then printf "%s|" "$f"; fi; done' sh "$WS"
 }
 sb /bin/sh -c "echo changed > '$WS/sv2-test-AGENTS.md'; echo mine > '$WS/.sv2-test/mine'"
-OUT="$(root_prune 2>&1)" && rc=0 || rc=$?
+OUT="$(set -e; root_prune 2>&1)" && rc=0 || rc=$?
 check "root prune: the sandbox compares the host's archive" "0" "$rc"
 check "root prune: what is unchanged goes, what was changed or made there stays" \
-    "sv2-test-AGENTS.md|.sv2-test|.sv2-test/mine|changed" "$(root_left)$(sb /bin/cat "$WS/sv2-test-AGENTS.md" 2>&1)"
+    "sv2-test-AGENTS.md|.sv2-test|.sv2-test/mine|changed" "$(set -e; root_left)$(set -e; sb /bin/cat "$WS/sv2-test-AGENTS.md" 2>&1)"
 if [[ "$OUT" == *"sv2: deleted from $WS the files that were the same as in ~/.config/sandvault2/root (1)"* ]]; then
     pass "root prune: it says how many files went"
 else
     fail "root prune: it says how many files went" "$OUT"
 fi
 sb /bin/sh -c "echo rules > '$WS/sv2-test-AGENTS.md'; echo deep > '$WS/.sv2-test/conf'; rm '$WS/.sv2-test/mine'"
-OUT="$(root_prune 2>&1)" && rc=0 || rc=$?
+OUT="$(set -e; root_prune 2>&1)" && rc=0 || rc=$?
 [[ "$rc" -eq 0 ]] || echo "     $OUT"
-check "root prune: copies that are all unchanged go, with their directory" "0|" "$rc|$(root_left)"
+check "root prune: copies that are all unchanged go, with their directory" "0|" "$rc|$(set -e; root_left)"
 check "root prune: the workspace keeps its owner and mode" "$WS_MODE" "$($STAT -f '%u %Lp' "$WS")"
 check "root prune: nothing of the archive is left in the sandbox" "" \
-    "$(sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-prune.* 2>/dev/null' || true)"
+    "$(set -e; sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-prune.* 2>/dev/null' || true)"
 sb /bin/rm -rf "$WS/sv2-test-AGENTS.md" "$WS/.sv2-test"
 # The helper ignores the terminal's stop signals so that ^Z cannot park it
 # with the registry lock held. An ignored signal stays ignored across exec,
 # and a session in which ^Z did nothing would be no use.
 check "session: can be suspended (stop signals are not ignored)" "default default default" \
-    "$(sb /usr/bin/perl -e 'print join(" ", map { ($SIG{$_} // "") eq "IGNORE" ? "ignored" : "default" } qw(TSTP TTIN TTOU))')"
+    "$(set -e; sb /usr/bin/perl -e 'print join(" ", map { ($SIG{$_} // "") eq "IGNORE" ? "ignored" : "default" } qw(TSTP TTIN TTOU))')"
 /bin/mkdir "$WS/host dir"
 check "session: starts in the host's directory inside the workspace" "$WS/host dir" \
-    "$(cd "$WS/host dir" && sb /bin/pwd)"
+    "$(set -e; cd "$WS/host dir" && sb /bin/pwd)"
 /bin/rmdir "$WS/host dir"
-check "session: HOME" "/Users/$ACCOUNT" "$(sb /bin/sh -c 'echo "$HOME"')"
+check "session: HOME" "/Users/$ACCOUNT" "$(set -e; sb /bin/sh -c 'echo "$HOME"')"
 
 check "arguments: passed unchanged" 'a b|$HOME|`id`|x;y|q'"'"'"||-l|--|ünï|*|' \
-    "$(sb /usr/bin/printf '%s|' 'a b' '$HOME' '`id`' 'x;y' "q'\"" '' -l -- 'ünï' '*')"
+    "$(set -e; sb /usr/bin/printf '%s|' 'a b' '$HOME' '`id`' 'x;y' "q'\"" '' -l -- 'ünï' '*')"
 rc=0; sb /bin/sh -c 'exit 7' || rc=$?
 check "exit status: propagates" "7" "$rc"
 check "stdin: piped commands run" "piped-42" "$(echo 'echo piped-$((6*7))' | "$SV2" --profile "$P" shell)"
-check "stdin: reaches the command" "HELLO" "$(echo hello | sb /usr/bin/tr a-z A-Z)"
+check "stdin: reaches the command" "HELLO" "$(set -e; echo hello | sb /usr/bin/tr a-z A-Z)"
 
 check "environment: host variables do not leak" "" \
-    "$(SV2_TEST_LEAK=leaked SSH_AUTH_SOCK=/tmp/x sb /usr/bin/env | /usr/bin/grep -E '^(SV2_TEST_LEAK|SSH_AUTH_SOCK|SUDO_)' || true)"
-check "environment: TERM is forwarded" "sv2-test-term" "$(TERM=sv2-test-term sb /bin/sh -c 'echo "$TERM"')"
+    "$(set -e; SV2_TEST_LEAK=leaked SSH_AUTH_SOCK=/tmp/x sb /usr/bin/env | /usr/bin/grep -E '^(SV2_TEST_LEAK|SSH_AUTH_SOCK|SUDO_)' || true)"
+check "environment: TERM is forwarded" "sv2-test-term" "$(set -e; TERM=sv2-test-term sb /bin/sh -c 'echo "$TERM"')"
 
 ###############################################################################
 # terminal
@@ -307,7 +307,7 @@ on_pty() {
     # output pipe open.
     SV2="$SV2" P="$P" INJECT="$INJECT" /usr/bin/script -q /dev/null /bin/bash -c "$1" \
         < <(/bin/sh -c 'echo $$ > "$0"; exec /bin/sleep 120' "$SCRATCH/holder.pid" 2>/dev/null) 2>&1 \
-        | /usr/bin/tr -d '\r'
+        | /usr/bin/tr -d '\r' || true
     kill "$(/bin/cat "$SCRATCH/holder.pid")" 2>/dev/null || true
 }
 field() { /usr/bin/sed -n "s/^$1=//p" <<<"$2" | /usr/bin/head -1; }
@@ -316,24 +316,24 @@ INJECT='for (split //, qq(sv2-injected\n)) { ioctl(STDIN, 0x80017472, $_) or die
 
 # Control: without sv2 in between, the injection reaches the shell. If this
 # fails the probe proves nothing and the check after it must not be believed.
-OUT="$(on_pty '/usr/bin/perl -e "$INJECT"; IFS= read -r -t 2 line; echo "host-read=[$line]"')"
-check "terminal: control, injection reaches a shell on the same tty" "[sv2-injected]" "$(field host-read "$OUT")"
+OUT="$(set -e; on_pty '/usr/bin/perl -e "$INJECT"; IFS= read -r -t 2 line; echo "host-read=[$line]"')"
+check "terminal: control, injection reaches a shell on the same tty" "[sv2-injected]" "$(set -e; field host-read "$OUT")"
 
-OUT="$(on_pty '
+OUT="$(set -e; on_pty '
     /bin/stty rows 41 cols 101
     echo "host-tty=$(/usr/bin/tty)"
     "$SV2" --profile "$P" shell /bin/sh -c '\''echo "sandbox-tty=$(/usr/bin/tty)"; echo "size=$(/bin/stty size)"'\''
     "$SV2" --profile "$P" shell /usr/bin/perl -e "$INJECT"; echo "inject-rc=$?"
     IFS= read -r -t 2 line; echo "host-read=[$line]"
 ')"
-HOST_TTY="$(field host-tty "$OUT")"
-SB_TTY="$(field sandbox-tty "$OUT")"
+HOST_TTY="$(set -e; field host-tty "$OUT")"
+SB_TTY="$(set -e; field sandbox-tty "$OUT")"
 if [[ "$HOST_TTY" == /dev/ttys* && "$SB_TTY" == /dev/ttys* && "$HOST_TTY" != "$SB_TTY" ]]; then
     pass "terminal: the session has its own tty"
 else
     fail "terminal: the session has its own tty" "host [$HOST_TTY] sandbox [$SB_TTY]"
 fi
-check "terminal: window size reaches the session" "41 101" "$(field size "$OUT")"
+check "terminal: window size reaches the session" "41 101" "$(set -e; field size "$OUT")"
 
 # Two things stand in the way, and this shows the first: the default-deny
 # profile refuses the ioctl itself (the kernel asks the sandbox for
@@ -342,7 +342,7 @@ check "terminal: window size reaches the session" "41 101" "$(field size "$OUT")
 # above): under the allow-default profile the ioctl worked, inject-rc was 0,
 # and the keystrokes went to the session's own tty.
 check "terminal: session cannot inject input into the host's tty" "1 []" \
-    "$(field inject-rc "$OUT") $(field host-read "$OUT")"
+    "$(set -e; field inject-rc "$OUT") $(set -e; field host-read "$OUT")"
 
 # What an agent's interface does with the session's terminal: raw mode, and
 # setting the window size. And a window resized while the session runs:
@@ -350,23 +350,23 @@ check "terminal: session cannot inject input into the host's tty" "1 []" \
 # the background, on the host's terminal, while the session sleeps; without
 # job control the background job is in the foreground process group, so the
 # terminal takes the change from it.
-OUT="$(on_pty '
+OUT="$(set -e; on_pty '
     "$SV2" --profile "$P" shell /bin/sh -c '\''/bin/stty raw -echo && echo "raw=$(/bin/stty -a | /usr/bin/grep -c -- -icanon)"; /bin/stty sane; /bin/stty rows 30 cols 90 && echo "resized=$(/bin/stty size)"'\''
     /bin/stty rows 24 cols 80
     (/bin/sleep 2; /bin/stty rows 50 cols 120 < /dev/tty) &
     "$SV2" --profile "$P" shell /bin/sh -c '\''/bin/sleep 4; echo "later=$(/bin/stty size)"'\''
     wait
 ')"
-check "terminal: raw mode in the session" "1" "$(field raw "$OUT")"
-check "terminal: the session sets its window size" "30 90" "$(field resized "$OUT")"
-check "terminal: a window resized during the session reaches it" "50 120" "$(field later "$OUT")"
+check "terminal: raw mode in the session" "1" "$(set -e; field raw "$OUT")"
+check "terminal: the session sets its window size" "30 90" "$(set -e; field resized "$OUT")"
+check "terminal: a window resized during the session reaches it" "50 120" "$(set -e; field later "$OUT")"
 
 # tmux inside the sandbox (design: "Terminal multiplexers"): the server
 # outlives the session that started it and a later session attaches to it.
 if sb /bin/sh -c 'command -v tmux' >/dev/null 2>&1; then
     sb tmux new-session -d -s sv2test '/bin/sleep 600'
     check "tmux: server outlives the session that started it" "sv2test" \
-        "$(sb tmux list-sessions -F '#{session_name}' 2>&1)"
+        "$(set -e; sb tmux list-sessions -F '#{session_name}' 2>&1)"
     if /usr/bin/pgrep -u "$SB_UID" -x tmux >/dev/null; then
         pass "tmux: server runs as the sandbox account"
     else
@@ -374,7 +374,7 @@ if sb /bin/sh -c 'command -v tmux' >/dev/null 2>&1; then
     fi
     # tmux refuses a terminal it cannot clear ("open terminal failed"), and
     # CI runners have no TERM or TERM=dumb, so the client is given one.
-    OUT="$(on_pty 'TERM=xterm-256color "$SV2" --profile "$P" shell tmux new-session -s sv2attach "echo tmux-says-$((6*7)); /bin/sleep 1"')"
+    OUT="$(set -e; on_pty 'TERM=xterm-256color "$SV2" --profile "$P" shell tmux new-session -s sv2attach "echo tmux-says-$((6*7)); /bin/sleep 1"')"
     if [[ "$OUT" == *tmux-says-42* ]]; then
         pass "tmux: a client attaches on the session's tty"
     else
@@ -393,7 +393,7 @@ fi
 ###############################################################################
 section "confinement (judged from the host side)"
 MARK="sv2-test-$$-$RANDOM"
-check "sandbox: cannot read the host home" "" "$(sb /bin/ls "$HOME" 2>/dev/null || true)"
+check "sandbox: cannot read the host home" "" "$(set -e; sb /bin/ls "$HOME" 2>/dev/null || true)"
 sb /usr/bin/touch "/Users/Shared/$MARK" 2>/dev/null || true
 if [[ -e "/Users/Shared/$MARK" ]]; then
     fail "sandbox: cannot write outside the workspace" "/Users/Shared/$MARK was created"
@@ -427,7 +427,7 @@ fi
 if /usr/bin/nc -z -G 2 127.0.0.1 22 >/dev/null 2>&1; then
     /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$SCRATCH/loginkey"
     LOGIN_PUB="$(/bin/cat "$SCRATCH/loginkey.pub")"
-    check "ssh: precondition, the sandbox authorized the key" "$LOGIN_PUB" "$(sb /bin/sh -c '
+    check "ssh: precondition, the sandbox authorized the key" "$LOGIN_PUB" "$(set -e; sb /bin/sh -c '
         mkdir -p ~/.ssh && chmod 700 ~/.ssh
         printf "%s\n" "$1" >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
         /usr/bin/tail -1 ~/.ssh/authorized_keys
@@ -459,7 +459,7 @@ fi
 # rmdir of one that is not fails whatever the ACL says.
 check "workspace: precondition, the directory is there and empty" "there" \
     "$([[ -d "$WS" ]] && echo there; /bin/ls -A "$WS" 2>&1)"
-WS_BEFORE="$(security_of "$WS" 2>&1)" || true
+WS_BEFORE="$(set -e; security_of "$WS" 2>&1)" || true
 sb /bin/sh -c '
     chmod 777 .
     chmod +a "everyone allow list,search,add_file,delete_child" .
@@ -468,7 +468,7 @@ sb /bin/sh -c '
     rmdir "$SV2_WORKSPACE"
     mv "$SV2_WORKSPACE" "$SV2_WORKSPACE.moved"
 ' >/dev/null 2>&1 || true
-check "workspace: sandbox cannot change the directory's mode, owner or ACL" "$WS_BEFORE" "$(security_of "$WS" 2>&1)"
+check "workspace: sandbox cannot change the directory's mode, owner or ACL" "$WS_BEFORE" "$(set -e; security_of "$WS" 2>&1)"
 if [[ ! -e "$WS.moved" ]]; then
     pass "workspace: sandbox cannot rename the directory in place"
 else
@@ -488,7 +488,7 @@ else
     fail "workspace: host can write inside a sandbox-private directory"
 fi
 check "workspace: sandbox sees the host's changes there" "secret appended from-host" \
-    "$(sb /bin/sh -c 'cat private/sub/file private/sub/host-new' | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
+    "$(set -e; sb /bin/sh -c 'cat private/sub/file private/sub/host-new' | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
 # Execute permission is never inherited, in either direction.
 sb /bin/sh -c 'printf "#!/bin/sh\necho ran\n" > private/script'
 if [[ -r "$WS/private/script" && ! -x "$WS/private/script" ]]; then
@@ -500,7 +500,7 @@ fi
 # run goes on and they say so.
 printf '#!/bin/sh\necho ran\n' > "$WS/private/host-script" || true
 check "workspace: host-created files are not executable by the sandbox" "readable not-executable" \
-    "$(sb /bin/sh -c 'test -r private/host-script && echo readable; test -x private/host-script || echo not-executable' | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
+    "$(set -e; sb /bin/sh -c 'test -r private/host-script && echo readable; test -x private/host-script || echo not-executable' | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
 if /bin/rm -f "$WS/private/script" "$WS/private/host-script" "$WS/private/sub/file" "$WS/private/sub/host-new" \
     && /bin/rmdir "$WS/private/sub" "$WS/private"; then
     pass "workspace: host can remove sandbox-private entries"
@@ -523,7 +523,7 @@ else
 fi
 echo from-host > "$WS/host-file"
 check "workspace: sandbox can read and rewrite host files" "from-host" \
-    "$(sb /bin/sh -c 'cat host-file && echo changed > host-file')"
+    "$(set -e; sb /bin/sh -c 'cat host-file && echo changed > host-file')"
 if [[ ! -x "$WS/host-file" ]]; then pass "workspace: new files are not executable"; else fail "workspace: new files are not executable"; fi
 
 ###############################################################################
@@ -540,24 +540,24 @@ section "repair"
 )
 /bin/chmod -R -N "$WS/moved" "$WS/moved-dir"
 check "repair: precondition, sandbox cannot open entries without the ACL" "" \
-    "$(sb /bin/sh -c 'cat moved moved-dir/sub/inner' 2>/dev/null || true)"
-check "repair: a file by absolute path" "1 repaired, 0 already right" "$(repaired "$WS/moved")"
+    "$(set -e; sb /bin/sh -c 'cat moved moved-dir/sub/inner' 2>/dev/null || true)"
+check "repair: a file by absolute path" "1 repaired, 0 already right" "$(set -e; repaired "$WS/moved")"
 check "repair: sandbox can read and write the repaired file" "moved-in" \
-    "$(sb /bin/sh -c 'cat moved && echo more >> moved' 2>&1)"
+    "$(set -e; sb /bin/sh -c 'cat moved && echo more >> moved' 2>&1)"
 check "repair: a directory by relative path, with its contents" "3 repaired, 0 already right" \
-    "$(cd "$WS" && repaired moved-dir)"
+    "$(set -e; cd "$WS" && repaired moved-dir)"
 check "repair: sandbox can use the repaired directory" "inner" \
-    "$(sb /bin/sh -c 'cat moved-dir/sub/inner && echo new > moved-dir/sub/from-sandbox' 2>&1)"
+    "$(set -e; sb /bin/sh -c 'cat moved-dir/sub/inner && echo new > moved-dir/sub/from-sandbox' 2>&1)"
 # moved, moved-dir, sub, inner and host-file (from above) are right already.
 # from-sandbox is the sandbox account's, and becomes the host user's.
 check "repair: sandbox-owned entries are counted as repaired" "1 repaired, 5 already right" \
-    "$(repaired "$WS")"
+    "$(set -e; repaired "$WS")"
 check "repair: takes ownership for the host user" "$HOST_UID" "$($STAT -f '%u' "$WS/moved-dir/sub/from-sandbox")"
 check "repair: the sandbox can still use and chmod what it no longer owns" "new ok" \
-    "$(sb /bin/sh -c 'cat moved-dir/sub/from-sandbox && echo more >> moved-dir/sub/from-sandbox && chmod +x moved-dir/sub/from-sandbox && echo ok' 2>&1 \
+    "$(set -e; sb /bin/sh -c 'cat moved-dir/sub/from-sandbox && echo more >> moved-dir/sub/from-sandbox && chmod +x moved-dir/sub/from-sandbox && echo ok' 2>&1 \
         | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
-check "repair: a second run changes nothing" "0 repaired, 6 already right" "$(repaired "$WS")"
-check "repair: the workspace directory itself is untouched" "$WS_BEFORE" "$(security_of "$WS" 2>&1)"
+check "repair: a second run changes nothing" "0 repaired, 6 already right" "$(set -e; repaired "$WS")"
+check "repair: the workspace directory itself is untouched" "$WS_BEFORE" "$(set -e; security_of "$WS" 2>&1)"
 /bin/rm -rf "$WS/moved" "$WS/moved-dir"
 
 # The attack: the sandbox plants links to things of the host's outside the
@@ -598,15 +598,15 @@ check "repair: precondition, the host cannot open what the sandbox holds" "" \
 check "repair: precondition, nor remove it" "held-closed held-tree" \
     "$(/bin/rm -rf "$WS/held-tree" "$WS/held-closed" 2>/dev/null; /bin/ls "$WS" | /usr/bin/grep '^held-[ct]' | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
 check "repair: the sandbox account hands back what it holds" "7 repaired, 1 already right" \
-    "$(repaired "$WS")"
+    "$(set -e; repaired "$WS")"
 check "repair: what was handed back is the host user's and readable" "$HOST_UID $HOST_UID $HOST_UID moved deep in" \
     "$({ $STAT -f '%u' "$WS/held-moved" "$WS/held-tree/sub/deep" "$WS/held-closed/in"
         /bin/cat "$WS/held-moved" "$WS/held-tree/sub/deep" "$WS/held-closed/in/file"; } 2>&1 \
         | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
 check "repair: and the sandbox can still use it" "moved deep in" \
-    "$(sb /bin/sh -c 'cat held-moved held-tree/sub/deep held-closed/in/file' 2>&1 | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
+    "$(set -e; sb /bin/sh -c 'cat held-moved held-tree/sub/deep held-closed/in/file' 2>&1 | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
 check "repair: a second run changes nothing after a hand-back" "0 repaired, 8 already right" \
-    "$(repaired "$WS")"
+    "$(set -e; repaired "$WS")"
 /bin/rm -rf "$WS/held-moved" "$WS/held-tree" "$WS/held-closed"
 check "repair: the host can remove what was handed back" "host-file" "$(/bin/ls -A "$WS")"
 
@@ -615,7 +615,7 @@ check "repair: the host can remove what was handed back" "host-file" "$(/bin/ls 
 # What even its owner cannot change is reported, and the exit status says so.
 sb /bin/sh -c 'umask 077; echo mine > locked; chmod -N locked; chflags uchg locked'
 rc=0; OUT="$("$SV2" repair "$WS" 2>&1)" || rc=$?
-LOG="$(log_of "$OUT")"
+LOG="$(set -e; log_of "$OUT")"
 LOGGED="$(/bin/cat "$LOG" 2>&1 || true)"
 if [[ "$rc" -ne 0 && "$OUT" == *"; 1 could not be repaired"* \
     && "$OUT" == *"1 entry was left as it is: "*locked* \
@@ -655,7 +655,7 @@ echo linked > "$SCRATCH/linked"
 echo unreadable > "$SCRATCH/locked"
 /bin/chmod 600 "$SCRATCH/locked"
 /bin/ln "$SCRATCH/locked" "$V1/locked-linked"
-LINKED_BEFORE="$(security_of "$SCRATCH/linked")"
+LINKED_BEFORE="$(set -e; security_of "$SCRATCH/linked")"
 (
     set -e
     cd "$V1"
@@ -669,7 +669,7 @@ if [[ "$($STAT -f %d "$V1")" != "$($STAT -f %d /Users/sandvault)" ]]; then
     fail "migrate: precondition, the scratch directory is on the volume of /Users/sandvault" "it is not; the migrate checks need it"
 else
     OUT="$("$SV2" migrate "$P" --from "$V1" --dry-run 2>&1)"
-    LOG="$(log_of "$OUT")"
+    LOG="$(set -e; log_of "$OUT")"
     LOGGED="$(/bin/cat "$LOG" 2>&1 || true)"
     if [[ "$OUT" == *'Nothing was changed.'* && "$OUT" == *'  Move      6 entries into '* \
         && "$OUT" == *'  Skip      1 entry sv2 already has: host-file'* \
@@ -706,19 +706,19 @@ $LOGGED"
     /bin/rmdir "$SCRATCH/sv-$HOST_USER-default"
 
     OUT="$("$SV2" migrate "$P" --from "$V1" 2>&1)" && rc=0 || rc=$?
-    LOG="$(log_of "$OUT")"
+    LOG="$(set -e; log_of "$OUT")"
     LOGGED="$(/bin/cat "$LOG" 2>&1 || true)"
     /bin/rm -f "$LOG"
     # The hard-linked file the sandbox can read got a clone of its own; the
     # other name kept its file, its access unchanged.
     check "migrate: a readable hard-linked file gets a file of its own, and the other name is left alone" \
         "1 yes linked $LINKED_BEFORE yes" \
-        "$($STAT -f %l "$WS/hard-linked") $([[ "$($STAT -f %i "$WS/hard-linked")" != "$($STAT -f %i "$SCRATCH/linked")" ]] && echo yes || echo no) $(/bin/cat "$SCRATCH/linked") $(security_of "$SCRATCH/linked") $([[ "$OUT" == *"1 hard-linked file given a file of its own"* ]] && echo yes || echo "$OUT")"
+        "$($STAT -f %l "$WS/hard-linked") $([[ "$($STAT -f %i "$WS/hard-linked")" != "$($STAT -f %i "$SCRATCH/linked")" ]] && echo yes || echo no) $(/bin/cat "$SCRATCH/linked") $(set -e; security_of "$SCRATCH/linked") $([[ "$OUT" == *"1 hard-linked file given a file of its own"* ]] && echo yes || echo "$OUT")"
     # And the clone is repaired after the session, like anything moved in:
     # the host user's, with the workspace's ACL.
     check "migrate: the clone of a hard-linked file is repaired after the session" \
-        "$HOST_UID $(security_of "$WS/repo/f" | /usr/bin/tail -n +2)" \
-        "$($STAT -f %u "$WS/hard-linked") $(security_of "$WS/hard-linked" | /usr/bin/tail -n +2)"
+        "$HOST_UID $(set -e; security_of "$WS/repo/f" | /usr/bin/tail -n +2)" \
+        "$($STAT -f %u "$WS/hard-linked") $(set -e; security_of "$WS/hard-linked" | /usr/bin/tail -n +2)"
     # The one it cannot read is reported by the repair, which fails the run:
     # by its reason on the terminal, by its path in the log.
     check "migrate: a hard-linked file the sandbox cannot read fails the run and is named" "1 yes yes" \
@@ -726,14 +726,14 @@ $LOGGED"
     check "migrate: the entries moved, sandvault 1's own stayed, the existing name was not replaced" \
         "yes yes yes yes changed" \
         "$([[ -d "$WS/repo" && ! -e "$V1/repo" ]] && printf 'yes ')$([[ -f "$WS/notes dir/ünï file" ]] && printf 'yes ')$([[ -d "$V1/_sandvault" && -d "$V1/user" && -d "$V1/_tests" && -f "$V1/SANDVAULT-README.md" ]] && printf 'yes ')$([[ -d "$V1/tmp.AbCdE12345" && ! -e "$WS/tmp.AbCdE12345" ]] && printf 'yes ')$(/bin/cat "$WS/host-file" 2>&1)"
-    check "migrate: moved files get the workspace's ACL" "$(security_of "$WS/host-file" | /usr/bin/tail -n +2)" \
-        "$(security_of "$WS/repo/f" | /usr/bin/tail -n +2)"
+    check "migrate: moved files get the workspace's ACL" "$(set -e; security_of "$WS/host-file" | /usr/bin/tail -n +2)" \
+        "$(set -e; security_of "$WS/repo/f" | /usr/bin/tail -n +2)"
     check "migrate: git works in the moved repository and its worktree, in a session" "ok ok" \
-        "$(sb /bin/sh -c 'git -C repo status --porcelain >/dev/null && printf "ok "; git -C wt/feature status --porcelain >/dev/null && printf ok' 2>&1)"
+        "$(set -e; sb /bin/sh -c 'git -C repo status --porcelain >/dev/null && printf "ok "; git -C wt/feature status --porcelain >/dev/null && printf ok' 2>&1)"
     check "migrate: the worktree's paths are the new ones" "$WS/wt/feature" \
-        "$(sb git -C repo worktree list --porcelain 2>&1 | /usr/bin/sed -n 's/^worktree //p' | /usr/bin/tail -1)"
+        "$(set -e; sb git -C repo worktree list --porcelain 2>&1 | /usr/bin/sed -n 's/^worktree //p' | /usr/bin/tail -1)"
     check "migrate: a core.sshCommand with a sandvault 1 key is removed, another is left" "|ssh -v" \
-        "$(sb /bin/sh -c 'git -C repo config core.sshCommand; printf "|"; git -C other config core.sshCommand' 2>&1)"
+        "$(set -e; sb /bin/sh -c 'git -C repo config core.sshCommand; printf "|"; git -C other config core.sshCommand' 2>&1)"
     if [[ "$OUT" == *"sv2 deploy-key --profile $P sv2-test-owner/sv2-test-repo"* && "$OUT" == *"comes from the sandbox"* && "$OUT" != *"--write sv2"* ]]; then
         pass "migrate: the repository that used a sandvault 1 key is named with the command for a new one"
     else
@@ -747,7 +747,7 @@ $LOGGED"
     fi
     /bin/mv "$WS/locked-linked" "$SCRATCH/locked-linked-back"
     OUT="$("$SV2" migrate "$P" --from "$V1" 2>&1)" && rc=0 || rc=$?
-    /bin/rm -f "$(log_of "$OUT")"
+    /bin/rm -f "$(set -e; log_of "$OUT")"
     check "migrate: a second run moves nothing" "0 yes" \
         "$rc $([[ "$OUT" == *"Nothing left to move."* && "$OUT" != *"moved into"* ]] && echo yes || echo "$OUT")"
     /bin/rm -rf "$WS/repo" "$WS/wt" "$WS/other" "$WS/notes dir"
@@ -812,7 +812,7 @@ sb /bin/mkdir -p "$POLICY_DIR_IN_WS"
 # of the workspace, after everything default allows.
 /usr/bin/printf '(include "sv2/default")\n(deny file-write* (subpath "$WORKSPACE/sv2-policy-test"))\n' \
     > "$POLICIES/svtest.sb"
-check "policy: on default, a session writes in the directory" "wrote" "$(write_there)"
+check "policy: on default, a session writes in the directory" "wrote" "$(set -e; write_there)"
 # Standard input carries the policy to the helper through sudo, which has
 # use_pty set: this set is what shows it arrives.
 OUT="$("$SV2" profile set "$P" --policy svtest </dev/null 2>&1)" && rc=0 || rc=$?
@@ -820,24 +820,24 @@ check "policy: profile set" "0" "$rc"
 [[ $rc -eq 0 ]] || echo "     $OUT"
 check "policy: profile list shows it" "svtest" \
     "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $3}')"
-check "policy: with the rule, the session is refused" "refused" "$(write_there)"
+check "policy: with the rule, the session is refused" "refused" "$(set -e; write_there)"
 check "policy: the rest of default is still there" "wrote" \
-    "$(sb /bin/sh -c 'echo x > "$SV2_WORKSPACE/sv2-policy-other" && echo wrote || echo refused')"
+    "$(set -e; sb /bin/sh -c 'echo x > "$SV2_WORKSPACE/sv2-policy-other" && echo wrote || echo refused')"
 check "policy: the kept copy is root's and read-only" "0 444" "$($STAT -f '%u %Lp' "${SB%.sb}.policy")"
 check "policy: the rendered file says which policy" "svtest" \
     "$(/usr/bin/sed -n 's/^;; sv2-policy: \([^ ]*\) .*/\1/p' "$SB")"
 # A save is not applied: the rule holds until the policy is set again, and
 # sv2 run and doctor say that the file differs.
 /usr/bin/printf '(include "sv2/default")\n' > "$POLICIES/svtest.sb"
-check "policy: saving the file does not apply it" "refused" "$(write_there)"
+check "policy: saving the file does not apply it" "refused" "$(set -e; write_there)"
 OUT="$("$SV2" doctor 2>&1 || true)"
 check "policy: doctor says the file differs, and how to apply it" "yes" \
     "$([[ "$OUT" == *"policy svtest has changed"*"sv2 profile set $P --policy svtest"* ]] && echo yes || echo "$OUT")"
-OUT="$(sb /usr/bin/true 2>&1 || true)"
+OUT="$(set -e; sb /usr/bin/true 2>&1 || true)"
 check "policy: run says it too" "yes" \
     "$([[ "$OUT" == *"policy svtest has changed"* ]] && echo yes || echo "$OUT")"
 "$SV2" profile set "$P" --policy svtest </dev/null >/dev/null 2>&1
-check "policy: set again, the edit applies" "wrote" "$(write_there)"
+check "policy: set again, the edit applies" "wrote" "$(set -e; write_there)"
 # What the helper is sent is checked there too, whatever sv2 did.
 OUT="$(/usr/bin/printf '(allow default)\n' | "${CALL[@]}" profile-set "$P" bad 2>&1 || true)"
 check "helper: refuses a policy with (allow default)" "yes" \
@@ -874,7 +874,7 @@ OUT="$("${CALL[@]}" launch "$P" ios -- /usr/bin/true 2>&1 || true)"
 check "launch: refuses --ios on a policy without sv2/component/ios" "yes" \
     "$([[ "$OUT" == *"needs a policy that includes sv2/component/ios"* ]] && echo yes || echo "$OUT")"
 check "policy: without the network component, no network" "refused" \
-    "$(sb /usr/bin/python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 5)' >/dev/null 2>&1 && echo reached || echo refused)"
+    "$(set -e; sb /usr/bin/python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 5)' >/dev/null 2>&1 && echo reached || echo refused)"
 # In use: neither removed nor renamed, the policy nor the component in it.
 OUT="$("$SV2" policy remove svnoios 2>&1 || true)"
 check "policy remove: refuses one a profile has" "yes" \
@@ -883,9 +883,9 @@ OUT="$("$SV2" policy remove component/svbase 2>&1 || true)"
 check "policy remove: refuses a component a profile's policy includes" "yes" \
     "$([[ "$OUT" == *"profile $P has it"*"svnoios includes it"* ]] && echo yes || echo "$OUT")"
 "$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
-check "policy: back on default, writes again" "wrote" "$(write_there)"
+check "policy: back on default, writes again" "wrote" "$(set -e; write_there)"
 check "policy: back on default, the network" "reached" \
-    "$(sb /usr/bin/python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 10)' >/dev/null 2>&1 && echo reached || echo refused)"
+    "$(set -e; sb /usr/bin/python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 10)' >/dev/null 2>&1 && echo reached || echo refused)"
 "$SV2" policy remove svnoios >/dev/null 2>&1
 "$SV2" policy remove component/svbase >/dev/null 2>&1
 check "policy remove: removes what no profile has" "gone gone" \
@@ -997,33 +997,33 @@ else
     pass "agent: one that is not installed does not run"
 fi
 check "agent: not installed without --native" "absent" \
-    "$(sb /bin/sh -c 'test -e ~/.local/bin/sv2test && echo present || echo absent')"
+    "$(set -e; sb /bin/sh -c 'test -e ~/.local/bin/sv2test && echo present || echo absent')"
 check "agent: --native installs it in the sandbox home and runs it, as the sandbox account" \
-    "$ACCOUNT|--sv2-test-flag|a b|\$HOME|" "$(agent --native sv2test "a b" '$HOME' 2>/dev/null)"
+    "$ACCOUNT|--sv2-test-flag|a b|\$HOME|" "$(set -e; agent --native sv2test "a b" '$HOME' 2>/dev/null)"
 check "agent: --native again runs the copy that is there" "$ACCOUNT|--sv2-test-flag|again|" \
-    "$(agent --native sv2test again 2>/dev/null)"
+    "$(set -e; agent --native sv2test again 2>/dev/null)"
 # The sandbox's own copy is a different install from the host's: without
 # --native it is not run in the host's place, whatever is in the sandbox.
-OUT="$(agent sv2test x 2>&1)" && RC=0 || RC=$?
+OUT="$(set -e; agent sv2test x 2>&1)" && RC=0 || RC=$?
 if [[ "$RC" -ne 0 && "$OUT" != *"$ACCOUNT|"* && "$OUT" == *"--native"* ]]; then
     pass "agent: without --native the sandbox's own copy is not run, and the way to it is named"
 else
     fail "agent: without --native the sandbox's own copy is not run, and the way to it is named" "rc=$RC: $OUT"
 fi
 check "agent: a listed subcommand does not get the flag" "$ACCOUNT|plain|x|" \
-    "$(agent --native sv2test plain x 2>/dev/null)"
+    "$(set -e; agent --native sv2test plain x 2>/dev/null)"
 check "agent: a subcommand listed for it gets the flag after its arguments" \
-    "$ACCOUNT|after|x|--sv2-test-flag|" "$(agent --native sv2test after x 2>/dev/null)"
+    "$ACCOUNT|after|x|--sv2-test-flag|" "$(set -e; agent --native sv2test after x 2>/dev/null)"
 check "agent: the definition's variable reaches the agent as written" \
-    "$ACCOUNT|--sv2-test-flag|showenv|a \"quoted\" value|" "$(agent --native sv2test showenv 2>/dev/null)"
-OUT="$(agent --native sv2test x 2>&1 >/dev/null)"
+    "$ACCOUNT|--sv2-test-flag|showenv|a \"quoted\" value|" "$(set -e; agent --native sv2test showenv 2>/dev/null)"
+OUT="$(set -e; agent --native sv2test x 2>&1 >/dev/null)"
 if [[ "$OUT" == *"runs with --sv2-test-flag"* && "$OUT" == *"nothing; it is a test"* \
     && "$OUT" == *"$PREFIX/share/sandvault2/agents/sv2test"* ]]; then
     pass "agent: the banner names the flag and the definition"
 else
     fail "agent: the banner names the flag and the definition" "$OUT"
 fi
-OUT="$(agent --native sv2test plain 2>&1 >/dev/null)"
+OUT="$(set -e; agent --native sv2test plain 2>&1 >/dev/null)"
 if [[ "$OUT" == *"--sv2-test-flag"* ]]; then
     fail "agent: the banner does not claim a flag that was not given" "$OUT"
 else
@@ -1031,12 +1031,12 @@ else
 fi
 # An agent's PATH is put right after ~/.zprofile too.
 sb /bin/sh -c 'echo "export PATH=/usr/bin:/bin" > ~/.zprofile; printf "#!/bin/sh\nprintf %%s \"\$PATH\"\n" > ~/.local/bin/sv2test'
-SB_PATH="$(agent --native sv2test 2>/dev/null)"
+SB_PATH="$(set -e; agent --native sv2test 2>/dev/null)"
 check "agent: with a .zprofile that resets PATH, the agent's PATH leads with the account's bin directories" \
-    "yes" "$(leads "/Users/$ACCOUNT/.local/bin:/Users/$ACCOUNT/bin:" "$SB_PATH")"
+    "yes" "$(set -e; leads "/Users/$ACCOUNT/.local/bin:/Users/$ACCOUNT/bin:" "$SB_PATH")"
 sb /bin/rm -f "/Users/$ACCOUNT/.zprofile"
 check "agent: the exit status is the agent's" "7" \
-    "$(sb /bin/sh -c 'printf "#!/bin/sh\nexit 7\n" > ~/.local/bin/sv2test'; agent --native sv2test >/dev/null 2>&1; echo $?)"
+    "$(set -e; sb /bin/sh -c 'printf "#!/bin/sh\nexit 7\n" > ~/.local/bin/sv2test'; rc=0; agent --native sv2test >/dev/null 2>&1 || rc=$?; echo "$rc")"
 
 ###############################################################################
 # browsers
@@ -1069,7 +1069,7 @@ browser_session() { # NAME WORD: a session with that browser, asked what answers
         "$(/usr/bin/pgrep -u "$ACCOUNT" -lf "sv2-browser|lightpanda serve|moli serve" || true)"
     # shellcheck disable=SC2016 # expanded in the session
     check "browser: -b=$name leaves nothing in TMPDIR" "" \
-        "$(sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-browser.* "${TMPDIR:-/tmp}"/moli-storage-* 2>/dev/null' || true)"
+        "$(set -e; sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-browser.* "${TMPDIR:-/tmp}"/moli-storage-* 2>/dev/null' || true)"
 }
 LIGHTPANDA=""
 for BREW in /opt/homebrew /usr/local; do
@@ -1135,7 +1135,7 @@ KEY_COPY="$HOME/.local/state/sandvault2/deploy-keys/$P/sv2-test-owner--sv2-test-
 user_config() {
     sb /bin/sh -c 'for f in ~/.gitconfig ~/.ssh/config; do if test -e "$f"; then printf "%s:" "$f"; cat "$f"; else printf "%s: absent\n" "$f"; fi; done' 2>&1
 }
-USER_CONFIG_BEFORE="$(user_config)"
+USER_CONFIG_BEFORE="$(set -e; user_config)"
 OUT="$("$SV2" deploy-key --profile "$P" sv2-test-owner/sv2-test-repo 2>&1)" && RC=0 || RC=$?
 check "deploy-key: succeeds" "0" "$RC"
 if [[ "$OUT" == *"gh repo deploy-key add $KEY_COPY --repo sv2-test-owner/sv2-test-repo --title 'sv2 $ACCOUNT'"* \
@@ -1145,21 +1145,21 @@ else
     fail "deploy-key: prints the command, read-only, for the repository asked for" "$OUT"
 fi
 check "deploy-key: the host's copy is the sandbox's public key, without its comment" \
-    "$(sb /bin/sh -c 'cut -d" " -f1,2 ~/.ssh/sv2-deploy-keys/sv2-test-owner--sv2-test-repo.pub')" \
+    "$(set -e; sb /bin/sh -c 'cut -d" " -f1,2 ~/.ssh/sv2-deploy-keys/sv2-test-owner--sv2-test-repo.pub')" \
     "$(/bin/cat "$KEY_COPY" 2>/dev/null)"
 check "deploy-key: the private key stays in the sandbox home, for its owner only" "600 $SB_UID" \
-    "$(sb /usr/bin/stat -f '%Lp %u' "/Users/$ACCOUNT/.ssh/sv2-deploy-keys/sv2-test-owner--sv2-test-repo")"
+    "$(set -e; sb /usr/bin/stat -f '%Lp %u' "/Users/$ACCOUNT/.ssh/sv2-deploy-keys/sv2-test-owner--sv2-test-repo")"
 # git is told which ssh to use by the session's environment; the user's own
 # git and ssh configuration are not written to.
 check "deploy-key: later sessions point git at the key-choosing ssh" \
-    "/Users/$ACCOUNT/.ssh/sv2-deploy-keys/ssh" "$(sb /bin/sh -c 'printf %s "$GIT_SSH_COMMAND"')"
-check "deploy-key: ~/.gitconfig and ~/.ssh/config are left alone" "$USER_CONFIG_BEFORE" "$(user_config)"
+    "/Users/$ACCOUNT/.ssh/sv2-deploy-keys/ssh" "$(set -e; sb /bin/sh -c 'printf %s "$GIT_SSH_COMMAND"')"
+check "deploy-key: ~/.gitconfig and ~/.ssh/config are left alone" "$USER_CONFIG_BEFORE" "$(set -e; user_config)"
 # What that ssh would run, for the repository and for one whose name only
 # begins the same way.
 chosen() { sb /bin/sh -c 'SV2_DEPLOY_KEY_DRY_RUN=1 "$GIT_SSH_COMMAND" git@github.com "$1" 2>/dev/null | grep -c "sv2-deploy-keys/sv2-test-owner--sv2-test-repo$"' sh "$1" || true; }
-check "deploy-key: the key is offered for its repository" "1" "$(chosen "git-upload-pack 'sv2-test-owner/sv2-test-repo.git'")"
+check "deploy-key: the key is offered for its repository" "1" "$(set -e; chosen "git-upload-pack 'sv2-test-owner/sv2-test-repo.git'")"
 check "deploy-key: and not for a repository whose name begins the same" "0" \
-    "$(chosen "git-upload-pack 'sv2-test-owner/sv2-test-repo-docs.git'")"
+    "$(set -e; chosen "git-upload-pack 'sv2-test-owner/sv2-test-repo-docs.git'")"
 OUT="$("$SV2" deploy-key --profile "$P" sv2-test-owner/sv2-test-repo --write 2>&1)"
 if [[ "$OUT" == *"--allow-write"* && "$OUT" == *"WRITE"* ]]; then
     pass "deploy-key: --write asks for write access, and says so"
@@ -1246,10 +1246,10 @@ job_control() {
         # between, ^Z still stops sv2 and sudo, and the job shows "Stopped"
         # (seen on CI). The terminal is the interactive shell's.
         local tty
-        tty="$(/bin/ps -o tty= -p "$(/usr/bin/pgrep -f "^/bin/bash --noprofile --rcfile $SCRATCH/no-rcfile" | /usr/bin/head -n 1)" 2>/dev/null | /usr/bin/tr -d ' ')"
+        tty="$(/bin/ps -o tty= -p "$(/usr/bin/pgrep -f "^/bin/bash --noprofile --rcfile $SCRATCH/no-rcfile" | /usr/bin/head -n 1)" 2>/dev/null | /usr/bin/tr -d ' ')" || true
         n=0
         until [[ -z "$tty" || "$n" -ge 100 ]] \
-            || /bin/stty -f "/dev/$tty" -a 2>/dev/null | /usr/bin/grep -qw -- '-isig'; do
+            || /usr/bin/grep -qw -- '-isig' < <(/bin/stty -f "/dev/$tty" -a 2>/dev/null); do
             /bin/sleep 0.02
             n=$((n + 1))
         done
@@ -1276,7 +1276,7 @@ job_control() {
             echo "watchdog: the shell did not exit in 60 seconds; processes then:"
             /bin/ps -axo pid,ppid,pgid,stat,user,command \
                 | /usr/bin/grep -E "sv2-helper|[/]sudo |/sv2 |$ACCOUNT|sv2-$HOST_USER-$P2" \
-                | /usr/bin/grep -v grep | /usr/bin/cut -c1-160
+                | /usr/bin/grep -v grep | /usr/bin/cut -c1-160 || true
             # Not the keystrokes: a known wait in macOS (design doc, open
             # item 10), which this check happened to be the one to meet.
             if /usr/bin/pgrep -f '^/usr/bin/dscl \. -delete /Users/sv2-' >/dev/null; then
@@ -1293,14 +1293,14 @@ job_control() {
 }
 # The control: the keystroke does arrive, and does stop a session. (An odd
 # duration, so that the pattern matches this sleep and no other.)
-OUT="$(job_control '"$SV2" --profile "$P" shell /bin/sleep 3.25; echo "status=$?"' '^/bin/sleep 3\.25$' 10)"
+OUT="$(set -e; job_control '"$SV2" --profile "$P" shell /bin/sleep 3.25; echo "status=$?"' '^/bin/sleep 3\.25$' 10)"
 if [[ "$OUT" == *"Stopped"* && "$OUT" == *"jobs=1"* ]]; then
     pass "^Z: suspends a session (control)"
 else
     fail "^Z: suspends a session (control)" "$OUT"
 fi
 # The same keystrokes at a helper that holds the lock exclusively.
-OUT="$(job_control '"$SV2" profile add "$P2" >/dev/null 2>&1; echo "status=$?"' "^$HELPER call [^ ]+ profile-add $P2\$" 400)"
+OUT="$(set -e; job_control '"$SV2" profile add "$P2" >/dev/null 2>&1; echo "status=$?"' "^$HELPER call [^ ]+ profile-add $P2\$" 400)"
 if [[ "$OUT" == *"status=0"* && "$OUT" == *"jobs=0"* && "$OUT" != *"Stopped"* ]]; then
     pass "^Z: does not suspend the helper while it holds the lock"
 else
@@ -1308,7 +1308,7 @@ else
 fi
 check "^Z: and the command it was typed at finished its work" "active" \
     "$("$SV2" profile list | /usr/bin/awk -v p="$P2" '$1 == p {print $2}')"
-OUT="$(job_control '"$SV2" profile remove "$P2" >/dev/null 2>&1; echo "status=$?"' "^$HELPER call [^ ]+ profile-remove $P2\$" 400)"
+OUT="$(set -e; job_control '"$SV2" profile remove "$P2" >/dev/null 2>&1; echo "status=$?"' "^$HELPER call [^ ]+ profile-remove $P2\$" 400)"
 if [[ "$OUT" == *"status=0"* && "$OUT" == *"jobs=0"* && "$OUT" != *"Stopped"* ]]; then
     pass "^Z: does not suspend a removal either"
 else
@@ -1362,18 +1362,18 @@ host_clip_clean() {
     if [[ "$now" == *"$CLIP_MARK"* ]]; then echo "has the sandbox's text: $now"; else echo clean; fi
 }
 check "clipboard: pbcopy in a session is the sandbox's own" \
-    "/Users/$ACCOUNT/.local/share/sandvault2/bin/pbcopy" "$(sb /bin/sh -c 'command -v pbcopy')"
+    "/Users/$ACCOUNT/.local/share/sandvault2/bin/pbcopy" "$(set -e; sb /bin/sh -c 'command -v pbcopy')"
 CLIP_TEXT="$CLIP_MARK ünï \$HOME"
 printf '%s\n' "$CLIP_TEXT" | sb pbcopy
-check "clipboard: what one session copies, another pastes" "$CLIP_TEXT" "$(sb pbpaste)"
-check "clipboard: the host clipboard is not the sandbox's" "clean" "$(host_clip_clean)"
+check "clipboard: what one session copies, another pastes" "$CLIP_TEXT" "$(set -e; sb pbpaste)"
+check "clipboard: the host clipboard is not the sandbox's" "clean" "$(set -e; host_clip_clean)"
 # sv2 clipboard copy refuses what a terminal would act on, before it opens
 # the host clipboard.
 printf 'ls %s\033[2J\n' "$CLIP_MARK" | sb pbcopy
 OUT="$("$SV2" clipboard --profile "$P" copy 2>&1)" && RC=0 || RC=$?
 check "clipboard copy: refuses an escape sequence" "1 yes" \
     "$RC $([[ "$OUT" == *"U+001B on line 1"* ]] && echo yes || echo "$OUT")"
-check "clipboard copy: a refusal leaves the host clipboard alone" "clean" "$(host_clip_clean)"
+check "clipboard copy: a refusal leaves the host clipboard alone" "clean" "$(set -e; host_clip_clean)"
 # Both ways, through a pasteboard of the test's own (SV2_TEST_PASTEBOARD),
 # never the user's clipboard. Only where a pasteboard can be reached: a
 # runner with nobody logged in has none.
@@ -1384,23 +1384,23 @@ if printf 'probe' | host_board write 2>/dev/null; then
     printf '%s' "from the sandbox $CLIP_MARK" | sb pbcopy
     OUT="$(SV2_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" copy 2>&1)" && RC=0 || RC=$?
     check "clipboard copy: succeeds" "0" "$RC"
-    check "clipboard copy: the host pasteboard has the sandbox's text" "from the sandbox $CLIP_MARK" "$(host_board read)"
+    check "clipboard copy: the host pasteboard has the sandbox's text" "from the sandbox $CLIP_MARK" "$(set -e; host_board read)"
     check "clipboard copy: says what it copied" "yes" \
         "$([[ "$OUT" == *"first line: from the sandbox sv2-clip-"* ]] && echo yes || echo "$OUT")"
     printf '%s\n' "from the host $CLIP_MARK" | host_board write
     OUT="$(SV2_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" paste 2>&1)" && RC=0 || RC=$?
     check "clipboard paste: succeeds" "0" "$RC"
-    check "clipboard paste: the sandbox pastes the host's text" "from the host $CLIP_MARK" "$(sb pbpaste)"
+    check "clipboard paste: the sandbox pastes the host's text" "from the host $CLIP_MARK" "$(set -e; sb pbpaste)"
     printf '' | host_board write
     OUT="$(SV2_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" paste 2>&1)" && RC=0 || RC=$?
-    check "clipboard paste: refuses a pasteboard with no text" "1 from the host $CLIP_MARK" "$RC $(sb pbpaste)"
+    check "clipboard paste: refuses a pasteboard with no text" "1 from the host $CLIP_MARK" "$RC $(set -e; sb pbpaste)"
 else
     echo -e "${ORANGE}     no pasteboard can be reached here: clipboard copy and paste checks NOT RUN${NC}"
     if [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" == "1" ]]; then
         fail "clipboard: copy and paste checks ran" "osascript could not write the pasteboard $CLIP_BOARD"
     fi
 fi
-check "clipboard: the sandbox's text never reached the host clipboard" "clean" "$(host_clip_clean)"
+check "clipboard: the sandbox's text never reached the host clipboard" "clean" "$(set -e; host_clip_clean)"
 
 ###############################################################################
 # iOS simulator
@@ -1410,7 +1410,7 @@ section "iOS simulator"
 # profile, and the session runs a simulator itself, as the sandbox account.
 # Nothing of it runs as the host user.
 check "ios: a session without --ios has no simulator" "unset" \
-    "$(sb /bin/sh -c 'echo "${SV_IOS_SIMULATOR_UDID-unset}"')"
+    "$(set -e; sb /bin/sh -c 'echo "${SV_IOS_SIMULATOR_UDID-unset}"')"
 if "${CALL[@]}" launch "$P" other -- /usr/bin/true >/dev/null 2>&1; then
     fail "helper: only the word ios may stand before the command"
 else
@@ -1424,7 +1424,7 @@ check "helper: the word ios starts a session like any other" "$ACCOUNT" \
 # Booting one, in a session with --ios, is tests/ios.
 if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
     check "ios: without --ios the simulator's services are closed" "closed" \
-        "$(sb /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone && echo open || echo closed')"
+        "$(set -e; sb /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone && echo open || echo closed')"
 else
     not_run "ios: without --ios the simulator's services are closed" "no Xcode (simctl)"
 fi
@@ -1544,15 +1544,15 @@ else
 fi
 check "re-add: the new account is refused by sshd as well" \
     "authorizedkeysfile none|denygroups sv2-sandboxes|forcecommand /usr/bin/false|pubkeyauthentication no|" \
-    "$(sshd_applies "$ACCOUNT")"
+    "$(set -e; sshd_applies "$ACCOUNT")"
 # The directory is reused, and 'profile add' rewrites the ACLs of the files
 # in it for the new account: no separate repair.
 check "re-add: kept workspace directory is reused" "host-file sandbox-kept" \
-    "$(sb /bin/ls | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
+    "$(set -e; sb /bin/ls | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
 check "re-add: the new account can use the kept files at once" "kept changed" \
-    "$(sb /bin/sh -c 'cat sandbox-kept host-file && echo more >> sandbox-kept && echo more >> host-file' 2>&1 \
+    "$(set -e; sb /bin/sh -c 'cat sandbox-kept host-file && echo more >> sandbox-kept && echo more >> host-file' 2>&1 \
         | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
-check "re-add: nothing is left to repair" "0 repaired, 2 already right" "$(repaired "$WS")"
+check "re-add: nothing is left to repair" "0 repaired, 2 already right" "$(set -e; repaired "$WS")"
 
 # The same when the account went without sv2 seeing it (here: the helper
 # called directly), so its files belong to no account when the profile is
@@ -1571,7 +1571,7 @@ fi
 check "re-add: files of a vanished account become the host user's" "$HOST_UID $HOST_UID" \
     "$($STAT -f '%u' "$WS/orphans") $($STAT -f '%u' "$WS/orphans/file")"
 check "re-add: and the new account can use them" "orphan" \
-    "$(sb /bin/sh -c 'cat orphans/file && echo more >> orphans/file' 2>&1)"
+    "$(set -e; sb /bin/sh -c 'cat orphans/file && echo more >> orphans/file' 2>&1)"
 /bin/rm -rf "$WS/orphans"
 "$SV2" profile remove "$P" >/dev/null
 if [[ -e "$WS" ]]; then fail "remove: empty workspace is removed"; else pass "remove: empty workspace is removed"; fi

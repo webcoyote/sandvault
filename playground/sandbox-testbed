@@ -54,7 +54,7 @@ EOF
 }
 
 # Create sandbox profile
-SANDBOX_PROFILE_CONTENT_RAW="$(build_profile)"
+SANDBOX_PROFILE_CONTENT_RAW="$(set -e; build_profile)"
 # Strip comments/blank lines and compress whitespace for -p.
 SANDBOX_PROFILE_CONTENT="$(
   printf '%s\n' "$SANDBOX_PROFILE_CONTENT_RAW" \

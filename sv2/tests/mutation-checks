@@ -176,7 +176,7 @@ remove_leftovers() { # NAMES-BEFORE
 # one installed. Its output goes to LOG, without colors.
 run_suite() {
     local before
-    before="$(suite_workspaces)"
+    before="$(set -e; suite_workspaces)"
     VERBOSE=1 SV_TESTS_FAIL_ON_SKIP=1 "$TESTS_DIR/integration" "$1" 2>&1 \
         | /usr/bin/sed $'s/\x1b\\[[0-9;]*m//g' > "$LOG" && SUITE_RC=0 || SUITE_RC=$?
     # A session that a fault puts on this terminal can leave its modes changed.

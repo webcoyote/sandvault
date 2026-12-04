@@ -47,7 +47,7 @@ case "${1:-}" in
         ;;
 esac
 
-TOOL_PROMPT=$(sv_tool_prompt)
+TOOL_PROMPT=$(set -e; sv_tool_prompt)
 EXTRA_ARGS=()
 if [[ -n "$TOOL_PROMPT" ]]; then
     # Gemini CLI picks up GEMINI.md files from --include-directories paths.
