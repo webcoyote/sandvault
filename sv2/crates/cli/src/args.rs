@@ -19,6 +19,7 @@
 //! sv2 deploy-key [--profile NAME] OWNER/REPO [--write]
 //! sv2 gh-token [--profile NAME] [--owner NAME] [--days N] [--no-browser]
 //!              [login | status | logout]
+//! sv2 gh-token [--days N] url [OWNER/REPO]
 //! sv2 clipboard [--profile NAME] copy | paste [--force]
 //! ```
 //!
@@ -132,6 +133,12 @@ pub enum Cmd {
         owner: Option<String>,
         days: Option<String>,
         open_browser: bool,
+    },
+    /// Print the form for a token that reads one repository.
+    GhTokenUrl {
+        /// As the user wrote it, or none for the checkout's own.
+        repo: Option<String>,
+        days: Option<String>,
     },
     /// Move text between a profile's sandbox clipboard and the host's.
     Clipboard {
@@ -383,9 +390,10 @@ fn parse_clipboard(rest: &[OsString]) -> Result<Cmd, String> {
 }
 
 fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, String> {
-    const USAGE: &str = "usage: sv2 gh-token [--profile NAME] [--owner NAME] [--days N] [--no-browser] [login | status | logout]";
+    const USAGE: &str = "usage: sv2 gh-token [--profile NAME] [--owner NAME] [--days N] [--no-browser] [login | status | logout]\n       sv2 gh-token [--days N] url [OWNER/REPO]";
     let (profile, words) = take_profile(rest)?;
     let (mut verb, mut owner, mut days, mut open_browser) = (None, None, None, true);
+    let (mut url, mut repo) = (false, None);
     let mut it = words.into_iter();
     while let Some(w) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
@@ -393,15 +401,27 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, String> {
             "--owner" => owner = Some(value("--owner")?),
             "--days" => days = Some(value("--days")?),
             "--no-browser" => open_browser = false,
-            "login" | "status" | "logout" if verb.is_none() => {
+            "login" | "status" | "logout" if verb.is_none() && !url => {
                 verb = Some(match w.as_str() {
                     "login" => TokenVerb::Login,
                     "status" => TokenVerb::Status,
                     _ => TokenVerb::Logout,
                 });
             }
+            "url" if verb.is_none() && !url => url = true,
+            r if url && repo.is_none() && !r.starts_with('-') => repo = Some(w),
             _ => return Err(USAGE.to_string()),
         }
+    }
+    if url {
+        // The form is the same for every profile: no sandbox is asked for
+        // anything, and the owner is the repository's.
+        if owner.is_some() || !open_browser {
+            return Err(format!(
+                "url takes no --owner or --no-browser: it only prints, and the owner is the repository's\n{USAGE}"
+            ));
+        }
+        return Ok(Cmd::GhTokenUrl { repo, days });
     }
     Ok(Cmd::GhToken {
         profile,
@@ -929,7 +949,30 @@ mod tests {
             p(&["gh-token", "logout"]),
             token("default", TokenVerb::Logout, None, None, true)
         );
+        let url = |repo: Option<&str>, days: Option<&str>| {
+            Ok(Cmd::GhTokenUrl {
+                repo: repo.map(Into::into),
+                days: days.map(Into::into),
+            })
+        };
+        assert_eq!(p(&["gh-token", "url"]), url(None, None));
+        assert_eq!(p(&["gh-token", "url", "a/b"]), url(Some("a/b"), None));
+        assert_eq!(
+            p(&["gh-token", "--days", "30", "url", "a/b"]),
+            url(Some("a/b"), Some("30"))
+        );
+        assert_eq!(
+            p(&["gh-token", "url", "a/b", "--days", "30"]),
+            url(Some("a/b"), Some("30"))
+        );
+        // The form does not depend on the profile.
+        assert_eq!(p(&["gh-token", "-p", "work", "url"]), url(None, None));
         for bad in [
+            &["gh-token", "url", "a/b", "c/d"][..],
+            &["gh-token", "url", "-x"][..],
+            &["gh-token", "login", "url"][..],
+            &["gh-token", "--owner", "o", "url", "a/b"][..],
+            &["gh-token", "--no-browser", "url"][..],
             &["gh-token", "revoke"][..],
             &["gh-token", "login", "status"][..],
             &["gh-token", "--owner"][..],

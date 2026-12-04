@@ -381,6 +381,7 @@ sv2 doctor
 sv2 agent new NAME [--from AGENT]
 sv2 deploy-key [--profile NAME] OWNER/REPO [--write]
 sv2 gh-token [--profile NAME] [login | status | logout]
+sv2 gh-token [--days N] url [OWNER/REPO]
 sv2 clipboard [--profile NAME] copy | paste [--force]
 ```
 
@@ -1446,6 +1447,14 @@ Decisions this milestone made:
     git, since a sandbox may write there), reads the token showing only a `*` per character (or from a pipe), refuses classic and app
     tokens, and hands it to the sandbox's `gh auth login --with-token` on
     standard input, never on a command line.
+  - *`sv2 gh-token url [OWNER/REPO]`* is v1's `sv-gh-token url` (#439):
+    it prints the form for one repository and nothing else, with no
+    profile and no sudo, so it runs the same in a session. Unlike v1 it
+    takes the checkout's repository when none is named, keeps the day in
+    the token's name (GitHub refuses a name one of the user's tokens
+    already has, and v1's `sandvault-OWNER-REPO` was the same every time),
+    and percent-encodes every value, so a name cannot add a field to the
+    form.
   - `profile remove` forgets the host's copies of that profile's keys.
   - *Measured:* with a key that GitHub does not know, in a session:
     git reached GitHub through the key ("using the deploy key", then
