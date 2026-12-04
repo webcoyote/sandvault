@@ -1,0 +1,12 @@
+;; try-include-order: workspace before basic-read
+;;
+;; The read allows of the home and the workspace never apply: the deny on
+;; /Users in basic-read comes later. The error starts with the include of
+;; workspace, which is the line to move.
+;; Fix: swap the last two includes.
+;; To keep the order, the mark goes above the include of workspace.
+;;
+;; expect: error line 11 never-applies
+(include "sv2/component/core")
+(include "sv2/component/workspace")
+(include "sv2/component/basic-read")

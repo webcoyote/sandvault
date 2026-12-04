@@ -1,0 +1,10 @@
+;; try-deny-early: deny before include that allows
+;;
+;; The write allow on the home in sv2/component/workspace comes later and
+;; wins, so the deny never applies. Fix: move the deny below the include.
+;;
+;; expect: error line 7 never-applies
+(deny file-write* (subpath "$HOME/.ssh"))
+
+;; Everything a profile has by default.
+(include "sv2/default")

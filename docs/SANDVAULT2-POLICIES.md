@@ -223,12 +223,62 @@ does not close the network: `sv2/component/network` allows
 `network-outbound`, which is narrower. Leave the component out instead, or
 deny the same operations it allows.
 
-`sv2 policy check` warns of both traps that parse and load
-(`sv2_common::policy::warnings`): a deny of a wildcard operation after an
-allow of a narrower one under it, and `sv2/component/workspace` before
-`sv2/component/basic-read`, whose deny on `/Users` then closes the sandbox's
-own home and workspace to reading. `profile set` and `policy edit` say
-them too.
+### Rules that do nothing
+
+`sv2 policy check` reads the policy, as rendered, for both traps, which
+parse and load (`sv2_common::policy::validate`, on the profile validator:
+`docs/PROFILE-VALIDATOR.md`). So do `profile add`, `profile set`,
+`policy edit` and `policy new`, and a policy with either is not set and not
+saved:
+
+- a rule that never applies, because a later rule of the other action, on
+  the same operation, matches all that it does. A deny before the include
+  that allows what it denies; `sv2/component/workspace` before
+  `sv2/component/basic-read`, whose deny on `/Users` then closes the
+  sandbox's own home and workspace to reading; and an allow of what the
+  fixed last part denies, which no order changes;
+- a rule on a wildcard operation after a rule of the other action on a
+  narrower one, where the two overlap: `(deny network*)` after
+  `sv2/default`.
+
+The message names the file and the line of the rule, the rule that wins
+over it, and what to do:
+
+```
+sv2: mine has a rule that does not do what it seems to:
+    mine, line 1: (deny file-write* (subpath "/Users/sv2-pat-work/.ssh")) never applies: (allow file-write* (subpath "/Users/sv2-pat-work")), in sv2/component/workspace, line 28, comes later and matches all that it does, and the last rule that matches wins. Write the rule after that one; or, to keep it as it is, write on the line above it: ;; sv2-accept: never-applies
+```
+
+A rule that is meant to stay as it is can say so, as a `shellcheck`
+directive does: a comment on the line above the rule, or above the include
+that brings it, with only comments between.
+
+```scheme
+;; sv2-accept: never-applies
+(deny file-write* (subpath "$HOME/.ssh"))
+(include "sv2/default")
+```
+
+The words are `never-applies` and `does-not-undo`; both may stand on one
+line. Above an include of the user's own it holds for every rule that comes
+through it. Anything else after `sv2-accept:` is a mistake in the file, and
+so is one that is not above a rule or an include. The mark is the author's:
+the helper is sent the rules without comments and never sees it, and it
+does not refuse a policy for a rule that does nothing, which harms no one
+but its author.
+
+A built-in rule that a later rule of the policy's own overrides is what a
+policy is for. It is said as a note, so that the author sees what the rule
+reaches, and nothing is refused:
+
+```
+sv2: note: mine, line 2: (deny file-write* (subpath "/tmp")) overrides (allow file-write* (subpath "/tmp")) in sv2/component/workspace, line 28
+```
+
+Decided with Pat on 2026-12-03 (TASK-39): every finding an error, each one
+that can be accepted by its mark; the override a note. Before that, two
+special cases were warnings (`policy::warnings`), and a deny before its
+include was not said at all.
 
 ## Built-in policies and components
 
@@ -386,12 +436,12 @@ form that reads a file when a session starts.
 sv2 profile add NAME [--policy POLICY]  set the profile's policy at creation
 sv2 profile set NAME --policy POLICY    change it later
 sv2 profile list                        also shows each profile's policy
-sv2 policy list                         policies, then components; built-in and yours
+sv2 policy list [all|policies|components]  policies, then components; built-in and yours
 sv2 policy show REF [--expanded]        the text, or what the helper would render
 sv2 policy new REF [--from POLICY]      asks, on a terminal, and writes an ordinary file
 sv2 policy new NAME --again             makes it again from sv2/default as it is now
 sv2 policy edit REF                     edit a copy, check it, then replace the file
-sv2 policy check REF                    parse, load under sandbox-exec, and warn
+sv2 policy check REF                    parse, load under sandbox-exec, find rules that do nothing
 sv2 policy rename OLD NEW               yours only, same kind; refuses while in use
 sv2 policy remove REF                   yours only; refuses while in use
 ```
@@ -409,7 +459,8 @@ sv2 policy remove REF                   yours only; refuses while in use
   edit; renaming one would need a helper call for each profile, which would
   also apply edits not yet applied.
 - **Components are apart from policies.** `policy list` shows the
-  policies, then the components. `profile add` and `profile set` refuse a
+  policies, then the components; `policy list policies` and `policy list
+  components` show the one table. `profile add` and `profile set` refuse a
   component, and so does the helper; `policy new --from` takes a policy
   only. `show` and `check` take a component (rendered alone). `edit`,
   `rename` and `remove` refuse every built-in.

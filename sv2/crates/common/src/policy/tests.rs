@@ -897,48 +897,313 @@ fn every_builtin_file_is_listed_with_its_directorys_kind() {
     }
 }
 
+/// The parts of a rendered profile are the profile, and each says where
+/// it is from and which of the policy's items brought it.
 #[test]
-fn warns_of_rules_that_do_not_do_what_they_seem_to() {
-    let warn = |text: &str| warnings(&parse(text).unwrap());
+fn a_profile_is_its_parts() {
+    let items = parse(
+        "(include \"sv2/component/fsevents\")\n\n(allow signal)\n(include \"sv2/default\")\n",
+    )
+    .unwrap();
+    let kept = kept("mine", items);
+    let all = parts(&kept, &vars(), &[2222]).unwrap();
+    let joined: String = all.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(joined, render(&kept, &vars(), &[2222]).unwrap());
+
+    let from: Vec<(Source, Option<usize>, u32)> =
+        all.iter().map(|p| (p.source, p.item, p.line)).collect();
+    assert_eq!(from[0], (Source::First, None, 1));
     assert_eq!(
-        warn("(include \"sv2/default\")\n(deny file-write* (subpath \"/x\"))"),
+        from[1],
+        (Source::Builtin("sv2/component/fsevents"), Some(0), 0)
+    );
+    // The policy's own rule, with the line it is on.
+    assert_eq!(from[2], (Source::Own, Some(1), 3));
+    assert_eq!(all[2].text, "(allow signal)\n");
+    // Everything sv2/default brings is for the third item.
+    assert_eq!(from[3], (Source::Builtin("sv2/default"), Some(2), 0));
+    assert_eq!(from[4], (Source::Builtin("sv2/component/core"), Some(2), 0));
+    assert!(from[3..from.len() - 1]
+        .iter()
+        .all(|(source, item, _)| matches!(source, Source::Builtin(_)) && *item == Some(2)));
+    assert_eq!(from[from.len() - 1], (Source::Last, None, 0));
+    // A component's text starts on line 1 of its file: after the empty
+    // line that the part starts with.
+    let core = builtin("sv2/component/core").unwrap().text;
+    assert_eq!(all[4].text.lines().nth(1), core.lines().next());
+}
+
+/// What `validate` says of the policy `mine` among these files.
+fn verdict(list: &[(&str, &str)]) -> Verdict {
+    let placed = expand_placed("mine", &files(list)).unwrap();
+    validate("mine", &placed, &vars()).unwrap()
+}
+
+fn errors(policy: &str) -> Vec<String> {
+    let r = verdict(&[("mine", policy)]);
+    assert_eq!(r.notes, Vec::<String>::new(), "{policy}");
+    r.errors
+}
+
+fn notes(policy: &str) -> Vec<String> {
+    let r = verdict(&[("mine", policy)]);
+    assert_eq!(r.errors, Vec::<String>::new(), "{policy}");
+    r.notes
+}
+
+/// No rule of a built-in policy or component, as rendered between the fixed
+/// parts, is kept from applying by another (crate::shadow): a deny written
+/// before the allow that undoes it loads, runs, and denies nothing, as in
+/// the profile of sv (issue 435).
+#[test]
+fn no_builtin_rule_is_kept_from_applying() {
+    for b in BUILTINS {
+        let placed = [Placed {
+            item: Item::Include {
+                name: b.reference.to_string(),
+                line: 1,
+            },
+            policy: b.reference.to_string(),
+            accept: Vec::new(),
+        }];
+        let r = validate("sv2/default", &placed, &vars()).unwrap();
+        assert!(
+            r.errors.is_empty() && r.notes.is_empty(),
+            "{}:\n{}\n{}",
+            b.reference,
+            r.errors.join("\n"),
+            r.notes.join("\n")
+        );
+    }
+}
+
+/// The rule the design doc gives as the one that does nothing: a deny
+/// before the include whose allow undoes it. After the include it does what
+/// it says, and there is nothing to say.
+#[test]
+fn a_rule_of_the_users_that_never_applies_is_an_error() {
+    assert_eq!(
+        errors("(include \"sv2/default\")\n(deny file-write* (subpath \"$WORKSPACE/vendor\"))"),
         Vec::<String>::new()
     );
-    // (deny network*) after default: network-outbound is narrower.
-    let w = warn("(include \"sv2/default\")\n(deny network*)");
-    assert_eq!(w.len(), 1, "{w:?}");
-    assert!(w[0].starts_with("(deny network*) does not undo"), "{w:?}");
-    // The network's, and the workspace's Unix sockets, are both missed.
+    assert_eq!(
+        errors("(deny file-write* (subpath \"$HOME/.ssh\"))\n(include \"sv2/default\")"),
+        ["mine, line 1: (deny file-write* (subpath \"/Users/sv2-pat-work/.ssh\")) never applies: (allow file-write* (subpath \"/Users/sv2-pat-work\")), in sv2/component/workspace, line 28, comes later and matches all that it does, and the last rule that matches wins. Write the rule after that one; or, to keep it as it is, write on the line above it: ;; sv2-accept: never-applies"]
+    );
+    // A rule in a component of the user's is named by that component and
+    // its line there.
+    let r = verdict(&[
+        (
+            "mine",
+            "(include \"component/early\")\n(include \"sv2/default\")",
+        ),
+        (
+            "component/early",
+            ";; why\n(deny file-write* (subpath \"$HOME/.ssh\"))",
+        ),
+    ]);
+    assert_eq!(r.errors.len(), 1, "{r:?}");
+    assert!(r.errors[0].starts_with("component/early, line 2: (deny file-write* "));
+    // And a rule of the user's that another of the user's undoes, by the
+    // line of each.
+    let e = errors("(deny mach-lookup (global-name \"a.b\"))\n\n(allow mach-lookup (global-name-prefix \"a.\"))");
+    assert_eq!(e.len(), 1, "{e:?}");
     assert!(
-        w[0].contains("network-outbound (allowed by sv2/component/workspace)"),
-        "{w:?}"
+        e[0].starts_with("mine, line 1: (deny mach-lookup (global-name \"a.b\")) never applies: (allow mach-lookup (global-name-prefix \"a.\")), in mine, line 3, comes later"),
+        "{e:?}"
+    );
+}
+
+/// An allow of what the fixed last part denies can never apply, and no
+/// order of the policy's rules changes that.
+#[test]
+fn an_allow_the_last_part_undoes_is_an_error() {
+    let e = errors(
+        "(include \"sv2/default\")\n(allow file-read* (subpath \"/Library/Keychains\"))\n(allow mach-lookup (global-name \"com.apple.appleeventsd\"))\n(allow network-outbound (remote tcp \"localhost:22\"))",
+    );
+    assert_eq!(e.len(), 3, "{e:?}");
+    assert_eq!(
+        e[0],
+        "mine, line 2: (allow file-read* (subpath \"/Library/Keychains\")) never applies: (deny file-read* (subpath \"/Library/Keychains\")), in the part every profile ends with, matches all that it does, and no rule of a policy comes after that part. Take the rule out; or, to keep it, write on the line above it: ;; sv2-accept: never-applies"
     );
     assert!(
-        w[0].contains("network-inbound (allowed by sv2/component/network)"),
-        "{w:?}"
+        e[1].starts_with("mine, line 3: (allow mach-lookup "),
+        "{e:?}"
     );
-    // Before the allow, or naming the same operation, it is not a trap.
+    assert!(
+        e[2].starts_with("mine, line 4: (allow network-outbound "),
+        "{e:?}"
+    );
+    // The one file there that every profile may read is not undone.
     assert_eq!(
-        warn("(deny network*)\n(include \"sv2/component/network\")"),
+        errors("(include \"sv2/default\")\n(allow file-read* (literal \"/Library/Keychains/System.keychain\"))"),
         Vec::<String>::new()
     );
+}
+
+/// A deny of a wildcard operation after an allow of a narrower one under
+/// it: the narrower operation wins whatever the order, so `(deny network*)`
+/// after `sv2/default` leaves the network open.
+#[test]
+fn a_wide_rule_of_the_users_that_does_not_undo_is_an_error() {
     assert_eq!(
-        warn("(include \"sv2/component/network\")\n(deny network-outbound)"),
-        Vec::<String>::new()
+        errors("(include \"sv2/default\")\n(deny network*)"),
+        ["mine, line 2: (deny network*) does not undo (allow network-bind network-outbound (subpath \"/Users/sv2-pat-work\") (subpath \"/Users/sandvault/pat/work\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\")), in sv2/component/workspace, line 52 and (allow network-inbound (local ip)), in sv2/component/network, line 9: a rule on a narrower operation wins whatever the order. Name the narrower operations in the rule; or, to keep it as it is, write on the line above it: ;; sv2-accept: does-not-undo"]
     );
     // A rule of the user's counts too.
-    let w = warn("(allow ipc-posix-shm-read-data)\n(deny ipc-posix-shm*)");
-    assert_eq!(w.len(), 1, "{w:?}");
+    let e = errors("(allow ipc-posix-shm-read-data)\n(deny ipc-posix-shm*)");
+    assert_eq!(e.len(), 1, "{e:?}");
     assert!(
-        w[0].contains("ipc-posix-shm-read-data (allowed by the policy)"),
-        "{w:?}"
+        e[0].starts_with("mine, line 2: (deny ipc-posix-shm*) does not undo (allow ipc-posix-shm-read-data), in mine, line 1: "),
+        "{e:?}"
     );
-    // workspace before basic-read.
-    let w = warn("(include \"sv2/component/core\")\n(include \"sv2/component/workspace\")\n(include \"sv2/component/basic-read\")");
-    assert_eq!(w.len(), 1, "{w:?}");
-    assert!(w[0].contains("include basic-read first"), "{w:?}");
+    // Before the allow it is not a trap, and neither is one where the two
+    // do not overlap.
+    for policy in [
+        "(deny network*)\n(include \"sv2/component/network\")",
+        "(include \"sv2/component/network\")\n(deny network* (subpath \"/x\"))",
+    ] {
+        assert_eq!(errors(policy), Vec::<String>::new(), "{policy}");
+    }
+}
+
+/// A built-in rule that another built-in rule keeps from applying: the
+/// order of the includes did it, and the include is what the message names.
+#[test]
+fn includes_in_an_order_that_undoes_one_are_an_error() {
     assert_eq!(
-        warn("(include \"sv2/component/basic-read\")\n(include \"sv2/component/workspace\")"),
+        errors("(include \"sv2/component/core\")\n(include \"sv2/component/workspace\")\n(include \"sv2/component/basic-read\")"),
+        ["mine, line 2, (include \"sv2/component/workspace\"): (allow file-read* (literal \"/Users\") (literal \"/Users/sandvault\") (literal \"/Users/sandvault/pat\") (subpath \"/Users/sandvault/pat/work\") (subpath \"/Users/sv2-pat-work\")), in sv2/component/workspace, line 17, never applies: (deny file-read* (subpath \"/Users\")), in sv2/component/basic-read, line 20, comes later and matches all that it does, and the last rule that matches wins. Change the order of the includes; or, to keep it, write on the line above this include: ;; sv2-accept: never-applies"]
+    );
+    assert_eq!(
+        errors("(include \"sv2/component/basic-read\")\n(include \"sv2/component/workspace\")"),
         Vec::<String>::new()
     );
+    // The include that brings the rule is the one named, whatever brings
+    // the other.
+    let e = errors("(include \"sv2/default\")\n(include \"sv2/component/basic-read\")");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].starts_with("mine, line 1, (include \"sv2/default\"): (allow file-read* "));
+}
+
+/// Overriding a built-in rule is what a policy is for: said, not refused.
+#[test]
+fn a_builtin_rule_the_user_overrides_is_a_note() {
+    assert_eq!(
+        notes("(include \"sv2/default\")\n(deny file-write* (subpath \"/tmp\"))"),
+        ["mine, line 2: (deny file-write* (subpath \"/tmp\")) overrides (allow file-write* (subpath \"/tmp\")) in sv2/component/workspace, line 28"]
+    );
+    assert_eq!(
+        notes("(include \"sv2/default\")\n(allow file-read* (subpath \"/Users\"))"),
+        ["mine, line 2: (allow file-read* (subpath \"/Users\")) overrides (deny file-read* (subpath \"/Users\")) in sv2/component/basic-read, line 20"]
+    );
+    // Each built-in rule it overrides.
+    let n = notes("(include \"sv2/default\")\n(deny network-outbound)");
+    assert_eq!(n.len(), 3, "{n:?}");
+    assert!(n.iter().all(|n| n
+        .starts_with("mine, line 2: (deny network-outbound) overrides (allow network-outbound")));
+    // A deny on a narrower operation, written first, holds against the
+    // wide allows that come after it.
+    let n = notes("(deny file-read-data (subpath \"$HOME/x\"))\n(include \"sv2/default\")");
+    assert_eq!(
+        n,
+        [
+            "mine, line 1: (deny file-read-data (subpath \"/Users/sv2-pat-work/x\")) holds against (allow file-read*) in sv2/component/basic-read, line 13, which comes later: a rule on a narrower operation wins whatever the order",
+            "mine, line 1: (deny file-read-data (subpath \"/Users/sv2-pat-work/x\")) holds against (allow file-read* (subpath \"/Users/sv2-pat-work\")) in sv2/component/workspace, line 17, which comes later: a rule on a narrower operation wins whatever the order"
+        ]
+    );
+}
+
+/// `;; sv2-accept: WORD` on the line above a rule or an include accepts
+/// that finding for it, and only that one.
+#[test]
+fn a_finding_is_accepted_on_the_line_above() {
+    let early = "(deny file-write* (subpath \"$HOME/.ssh\"))\n(include \"sv2/default\")";
+    assert_eq!(errors(early).len(), 1);
+    assert_eq!(
+        errors(&format!(";; sv2-accept: never-applies\n{early}")),
+        Vec::<String>::new()
+    );
+    // Other comments may stand between, and the mark may be written with
+    // one semicolon or more.
+    assert_eq!(
+        errors(&format!(
+            "; sv2-accept: never-applies\n;; until 1.2 changes the order\n{early}"
+        )),
+        Vec::<String>::new()
+    );
+    // The other word accepts the other finding, not this one.
+    assert_eq!(
+        errors(&format!(";; sv2-accept: does-not-undo\n{early}")).len(),
+        1
+    );
+    assert_eq!(
+        errors("(include \"sv2/default\")\n;; sv2-accept: does-not-undo\n(deny network*)"),
+        Vec::<String>::new()
+    );
+    // Both words on one line, for a rule with both.
+    let both = "(allow network-outbound (remote ip))\n;; sv2-accept: never-applies does-not-undo\n(deny network* (remote ip))\n(allow network* (remote ip))";
+    assert_eq!(errors(both), Vec::<String>::new());
+    assert_eq!(errors(&both.replace(" does-not-undo", "")).len(), 1);
+    assert_eq!(errors(&both.replace(" never-applies", "")).len(), 1);
+    // Above an include of sv2's: for the rules it brings.
+    let order = "(include \"sv2/component/core\")\n;; sv2-accept: never-applies\n(include \"sv2/component/workspace\")\n(include \"sv2/component/basic-read\")";
+    assert_eq!(errors(order), Vec::<String>::new());
+    // Above an include of the user's: for every rule that comes through it,
+    // and for no other.
+    let mine = ";; sv2-accept: never-applies\n(include \"component/early\")\n(deny file-read* (subpath \"$HOME/x\"))\n(include \"sv2/default\")";
+    let r = verdict(&[
+        ("mine", mine),
+        ("component/early", early.lines().next().unwrap()),
+    ]);
+    assert_eq!(r.errors.len(), 1, "{r:?}");
+    assert!(
+        r.errors[0].starts_with("mine, line 3: (deny file-read* "),
+        "{r:?}"
+    );
+    // A note is not an error, and needs no accepting.
+    let n = notes(";; sv2-accept: never-applies\n(include \"sv2/default\")\n(deny file-write* (subpath \"/tmp\"))");
+    assert_eq!(n.len(), 1, "{n:?}");
+}
+
+#[test]
+fn a_mark_that_accepts_nothing_it_can_name_is_refused() {
+    let refused = |text: &str| {
+        expand_placed("mine", &files(&[("mine", text)]))
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        refused(";; sv2-accept: never\n(allow signal)"),
+        "policy mine, line 1: sv2-accept: takes never-applies or does-not-undo, not 'never'"
+    );
+    assert_eq!(
+        refused("(allow signal)\n;; sv2-accept:\n(allow signal)"),
+        "policy mine, line 2: sv2-accept: names what it accepts: never-applies or does-not-undo"
+    );
+    // Not above a rule or an include: an empty line between, the end of the
+    // text, or inside a rule.
+    for text in [
+        ";; sv2-accept: never-applies\n\n(allow signal)",
+        "(allow signal)\n;; sv2-accept: never-applies\n",
+        "(allow file-read*\n    ;; sv2-accept: never-applies\n    (subpath \"/a\"))",
+    ] {
+        let e = refused(text);
+        assert!(
+            e.ends_with("sv2-accept: goes on the line above a rule or an include, with nothing but comments between"),
+            "{text}: {e}"
+        );
+    }
+    // Words about it, in a comment that does not start with it, are not it;
+    // and what the helper keeps has no comments, so it reads nothing of it.
+    let placed = expand_placed(
+        "mine",
+        &files(&[(
+            "mine",
+            ";; write ;; sv2-accept: nope above a rule\n(allow signal)",
+        )]),
+    )
+    .unwrap();
+    assert_eq!(placed[0].accept, Vec::<Why>::new());
+    assert_eq!(placed[0].policy, "mine");
 }

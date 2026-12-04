@@ -140,6 +140,16 @@ for the version that removes the access instead.
 - Helpers that process untrusted content run inside the sandbox (browser,
   516f40a). A long-lived server keeps the sandbox state of whoever started it,
   so `--no-sandbox` is refused where that would leak forward (herdr, 4f68015).
+- Of the rules that name one operation, the last that matches wins: a deny
+  goes after every allow that reaches what it denies. Written before, it
+  loads and denies nothing, as the deny on raw disks and bpf did for writes
+  under the later `/dev` allow (af1c9c0). A rule on a narrower operation
+  (`file-read-data` under `file-read*`) wins whatever the order. The unit
+  tests of `sv2-common` read both profiles for rules that another rule keeps
+  from applying (`docs/PROFILE-VALIDATOR.md`). They miss what they
+  cannot decide (most patterns, two rules that together cover a third), so a
+  deny still gets a probe that passes only when the sandbox refuses (EPERM),
+  not when file permissions do (EACCES).
 - Changing the profile requires bumping `SV_SANDBOX_PROFILE_VERSION`, or
   installed machines keep the old one (2840017).
 - The profile is an unquoted heredoc: backticks and `$` in comments execute.

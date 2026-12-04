@@ -890,6 +890,30 @@ check "policy: back on default, the network" "reached" \
 "$SV2" policy remove component/svbase >/dev/null 2>&1
 check "policy remove: removes what no profile has" "gone gone" \
     "$([[ -e "$POLICIES/svnoios.sb" ]] && echo there || echo gone) $([[ -e "$COMPONENTS/svbase.sb" ]] && echo there || echo gone)"
+# A rule that does nothing is refused, by policy check and by profile set,
+# with its file and line: here a deny before the include that allows what it
+# denies. The mark on the line above it accepts it. (The helper is not
+# asked, so the profile keeps the policy it has.)
+/usr/bin/printf '(deny file-write* (subpath "$WORKSPACE/sv2-policy-test"))\n(include "sv2/default")\n' \
+    > "$POLICIES/svdead.sb"
+OUT="$("$SV2" policy check svdead 2>&1)" && rc=0 || rc=$?
+check "policy check: refuses a rule that never applies, with its line and the mark" "1 yes" \
+    "$rc $([[ "$OUT" == *"svdead has a rule that does not do what it seems to"*"svdead, line 1: (deny file-write* "*"never applies"*";; sv2-accept: never-applies"* ]] && echo yes || echo "$OUT")"
+OUT="$("$SV2" profile set "$P" --policy svdead </dev/null 2>&1)" && rc=0 || rc=$?
+check "policy: profile set refuses it, and the profile keeps its policy" "1 sv2/default" \
+    "$rc $("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $3}')"
+[[ $rc -eq 1 ]] || echo "     $OUT"
+/usr/bin/printf ';; sv2-accept: never-applies\n(deny file-write* (subpath "$WORKSPACE/sv2-policy-test"))\n(include "sv2/default")\n' \
+    > "$POLICIES/svdead.sb"
+check "policy check: the mark on the line above accepts it" "svdead parses and loads" \
+    "$("$SV2" policy check svdead 2>&1)"
+# A rule that overrides one of sv2's is what a policy is for: a note, and
+# the policy checks.
+/usr/bin/printf '(include "sv2/default")\n(deny file-write* (subpath "/tmp"))\n' > "$POLICIES/svdead.sb"
+OUT="$("$SV2" policy check svdead 2>&1)" && rc=0 || rc=$?
+check "policy check: a rule that overrides one of sv2's is a note" "0 yes" \
+    "$rc $([[ "$OUT" == *'sv2: note: svdead, line 2: (deny file-write* (subpath "/tmp")) overrides '*"svdead parses and loads" ]] && echo yes || echo "$OUT")"
+"$SV2" policy remove svdead >/dev/null 2>&1
 # policy new without a terminal asks nothing and writes the template, which
 # checks; --again is for a file the questions made, and this is not one.
 OUT="$("$SV2" policy new svwiz </dev/null 2>&1)" && rc=0 || rc=$?

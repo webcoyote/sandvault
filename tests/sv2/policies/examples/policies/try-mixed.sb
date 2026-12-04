@@ -1,0 +1,24 @@
+;; try-mixed: several findings at once
+;;
+;; Three errors, said together and in the order of the rendered profile, and
+;; one note. The deny on .ssh is accepted and not said.
+;;
+;; expect: error line 12 never-applies
+;; expect: error line 18 does-not-undo
+;; expect: error line 21 never-applies
+;; expect: note line 24
+
+;; Before the include: never applies.
+(deny file-write* (subpath "$HOME/.config"))
+
+;; sv2-accept: never-applies
+(deny file-write* (subpath "$HOME/.ssh"))
+(include "sv2/default")
+
+(deny network*)
+
+;; Undone by the last part of every profile.
+(allow file-read* (subpath "/Library/Keychains"))
+
+;; Overrides the write allow on /private/tmp: a note.
+(deny file-write* (subpath "/private/tmp"))

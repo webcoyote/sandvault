@@ -32,6 +32,15 @@ fn r(s: &str) -> Ref {
     Ref::parse(s).unwrap()
 }
 
+fn vars() -> Vars {
+    Vars {
+        workspace_root: "/Users/sandvault".into(),
+        workspace_user_dir: "/Users/sandvault/pat".into(),
+        workspace: "/Users/sandvault/pat/work".into(),
+        home: "/Users/sv2-pat-work".into(),
+    }
+}
+
 #[test]
 fn reads_only_plain_files_of_a_bounded_size() {
     let s = Scratch::new("read");
@@ -212,9 +221,12 @@ fn new_files_parse_and_explain_themselves() {
     let store = s.store();
     for (target, from) in &cases {
         let text = new_text(target, from.as_ref());
-        store
-            .expand(target, Some(&text))
+        let placed = store
+            .expand_placed(target, Some(&text))
             .unwrap_or_else(|e| panic!("{e}\n{text}"));
+        // And no rule of it is kept from applying, or overrides a built-in.
+        let verdict = policy::validate(&render_name(target), &placed, &vars()).unwrap();
+        assert_eq!(verdict, policy::Verdict::default(), "{text}");
         assert!(text.starts_with(";; mine: "), "{text}");
         assert!(!summary("mine", &text).is_empty(), "{text}");
         let lines: Vec<&str> = text.lines().collect();
@@ -259,18 +271,18 @@ fn every_builtin_says_what_it_is() {
 #[test]
 fn policy_list_has_two_tables() {
     let row = |a: &str, b: &str, c: &str| [a.to_string(), b.to_string(), c.to_string()];
-    let text = format_list(
-        &[
+    let text = format_list(&[
+        vec![
             row("POLICY", "FROM", "DESCRIPTION"),
             row("sv2/default", "built-in", "every profile's"),
             row("reference", "yours", ""),
         ],
-        &[
+        vec![
             row("COMPONENT", "FROM", "DESCRIPTION"),
             row("sv2/component/network", "built-in", "IP networking"),
             row("component/tools", "yours", "my tools"),
         ],
-    );
+    ]);
     assert_eq!(
         text,
         "POLICY       FROM      DESCRIPTION\n\
@@ -305,10 +317,7 @@ fn the_host_user_of_a_profile() {
 fn policy_list_fits_80_columns() {
     let s = Scratch::new("width");
     let store = s.store();
-    let text = format_list(
-        &table(&store, Kind::Policy, "POLICY"),
-        &table(&store, Kind::Component, "COMPONENT"),
-    );
+    let text = list_text(&store, Listed::All);
     for line in text.lines() {
         assert!(
             line.chars().count() <= 80,
@@ -320,4 +329,127 @@ fn policy_list_fits_80_columns() {
     for b in BUILTINS {
         assert!(text.contains(b.reference), "{}", b.reference);
     }
+}
+
+/// A policy with rules that do nothing is refused with all of them at once,
+/// each on a line of its own.
+#[test]
+fn a_refusal_lists_every_rule_that_does_nothing() {
+    assert_eq!(refusal(&r("mine"), &[]), None);
+    assert_eq!(
+        refusal(&r("mine"), &["mine, line 1: a".to_string()]).unwrap(),
+        "mine has a rule that does not do what it seems to:\n    mine, line 1: a"
+    );
+    assert_eq!(
+        refusal(&r("component/tools"), &["a".to_string(), "b".to_string()]).unwrap(),
+        "component/tools has 2 rules that do not do what they seem to:\n    a\n    b"
+    );
+}
+
+/// The user's files, read through the store, keep where each rule is and
+/// what is accepted above it; what the helper is sent has neither.
+#[test]
+fn a_rule_that_does_nothing_is_named_by_its_file_and_line() {
+    let s = Scratch::new("validate");
+    let early = "(deny file-write* (subpath \"$HOME/.ssh\"))\n";
+    s.put("component/early", &format!(";; before everything\n{early}"));
+    s.put(
+        "mine",
+        "(include \"component/early\")\n(include \"sv2/default\")\n(deny file-write* (subpath \"/tmp\"))\n",
+    );
+    let verdict = |s: &Scratch| {
+        let placed = placed_of(&s.store(), &r("mine")).unwrap();
+        policy::validate(&render_name(&r("mine")), &placed, &vars()).unwrap()
+    };
+    let got = verdict(&s);
+    assert_eq!(got.errors.len(), 1, "{got:?}");
+    assert!(
+        got.errors[0].starts_with("component/early, line 2: (deny file-write* (subpath \"/Users/sv2-pat-work/.ssh\")) never applies: "),
+        "{got:?}"
+    );
+    assert!(
+        got.errors[0].ends_with(";; sv2-accept: never-applies"),
+        "{got:?}"
+    );
+    assert_eq!(got.notes.len(), 1, "{got:?}");
+    assert!(
+        got.notes[0].starts_with("mine, line 3: (deny file-write* (subpath \"/tmp\")) overrides "),
+        "{got:?}"
+    );
+    // Accepted in the file, it is no longer said; the note still is.
+    s.put(
+        "component/early",
+        &format!(";; sv2-accept: never-applies\n{early}"),
+    );
+    let got = verdict(&s);
+    assert_eq!(got.errors, Vec::<String>::new());
+    assert_eq!(got.notes.len(), 1, "{got:?}");
+    assert_eq!(
+        policy::to_text(&items_of(&s.store(), &r("mine")).unwrap()),
+        format!("{early}(include \"sv2/default\")\n(deny file-write* (subpath \"/tmp\"))\n")
+    );
+    // A mark that names nothing is a mistake in the file, with its line.
+    s.put("component/early", &format!(";; sv2-accept: never\n{early}"));
+    let e = placed_of(&s.store(), &r("mine")).unwrap_err();
+    assert!(
+        e.starts_with("policy component/early, line 1: sv2-accept: takes "),
+        "{e}"
+    );
+    // A built-in is an include of itself, and has nothing to say.
+    for b in BUILTINS {
+        let placed = placed_of(&s.store(), &r(b.reference)).unwrap();
+        assert_eq!(placed.len(), 1, "{}", b.reference);
+        let got = policy::validate(&render_name(&r(b.reference)), &placed, &vars()).unwrap();
+        assert_eq!(got, policy::Verdict::default(), "{}", b.reference);
+    }
+}
+
+/// `policy list` shows both tables, or the one that is asked for: sv2's of
+/// that kind, then the user's.
+#[test]
+fn policy_list_shows_what_is_asked_for() {
+    let s = Scratch::new("listed");
+    s.put("mine", ";; mine: a policy of my own\n");
+    s.put("component/tools", ";; tools: my tools\n");
+    let store = s.store();
+    let policies = list_text(&store, Listed::Policies);
+    let components = list_text(&store, Listed::Components);
+    assert_eq!(
+        list_text(&store, Listed::All),
+        format!("{policies}\n{components}")
+    );
+
+    let first_words = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .map(str::to_string)
+            .collect()
+    };
+    let mut expect = vec!["POLICY".to_string()];
+    expect.extend(
+        BUILTINS
+            .iter()
+            .filter(|b| !b.is_component())
+            .map(|b| b.reference.to_string()),
+    );
+    expect.push("mine".to_string());
+    assert_eq!(first_words(&policies), expect);
+    let mine = policies.lines().last().unwrap();
+    assert!(
+        mine.starts_with("mine ") && mine.ends_with("  yours     a policy of my own"),
+        "{mine}"
+    );
+
+    let words = first_words(&components);
+    assert_eq!(words[0], "COMPONENT");
+    assert_eq!(words.last().unwrap(), "component/tools");
+    assert!(words[1..words.len() - 1]
+        .iter()
+        .all(|w| w.starts_with("sv2/component/")));
+    assert_eq!(
+        words.len() - 2,
+        BUILTINS.iter().filter(|b| b.is_component()).count()
+    );
+    // One table has no empty line in it; two have one between them.
+    assert!(!policies.contains("\n\n") && !components.contains("\n\n"));
 }

@@ -1,0 +1,11 @@
+;; try-bad-mark: a mark that names nothing
+;;
+;; A mistake in the file, said with its line before anything is loaded: the
+;; mark takes never-applies or does-not-undo, not 'never'.
+;; Fix the word and it becomes try-accepted. Then try moving the mark so
+;; that an empty line stands between it and the rule.
+;;
+;; expect: mistake line 9
+;; sv2-accept: never
+(deny file-write* (subpath "$HOME/.ssh"))
+(include "sv2/default")

@@ -1,0 +1,18 @@
+;; try-last-part: allows of what every profile denies at its end
+;;
+;; The first three allows are undone by the last part of every profile. No
+;; rule of a policy comes after that part, so the fix is to take the rule
+;; out. The fourth is not an error: System.keychain is the one file there
+;; that every profile may read.
+;;
+;; expect: error line 13 never-applies
+;; expect: error line 14 never-applies
+;; expect: error line 15 never-applies
+(include "sv2/default")
+
+(allow file-read* (subpath "/Library/Keychains"))
+(allow mach-lookup (global-name "com.apple.appleeventsd"))
+(allow network-outbound (remote tcp "localhost:22"))
+
+;; Not undone by the last part.
+(allow file-read* (literal "/Library/Keychains/System.keychain"))

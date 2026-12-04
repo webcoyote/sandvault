@@ -13,7 +13,8 @@
 //! are not held to the format: they keep a pattern for raw disks, the
 //! condition on `--ios`, and `/bin/ps` outside the sandbox.
 
-use crate::{local_port_rule, ssh_ports, PROFILE_PARAM_IOS, SANDBOX_PROFILE_VERSION};
+use crate::shadow::{self, Place, Segment, Why};
+use crate::{local_port_rule, ssh_ports, Obelus, PROFILE_PARAM_IOS, SANDBOX_PROFILE_VERSION};
 
 /// Text larger than this is refused before it is parsed, as a policy file of
 /// the user's and as what `sv2` sends the helper.
@@ -753,6 +754,79 @@ impl std::fmt::Display for ExpandError {
     }
 }
 
+/// The key of a comment that accepts a finding of `validate` for the rule or
+/// the include on the line below it: `;; sv2-accept: never-applies`. Only
+/// comments may stand between the two.
+pub const ACCEPT_KEY: &str = "sv2-accept:";
+
+/// An item of a policy of the user's, with where it was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub item: Item,
+    /// The policy or component whose text it is in; the item's line is a
+    /// line of that text.
+    pub policy: String,
+    /// The findings accepted for it: by an `sv2-accept` above it, or above
+    /// an include of the user's that it came through.
+    pub accept: Vec<Why>,
+}
+
+fn item_line(item: &Item) -> u32 {
+    match item {
+        Item::Include { line, .. } => *line,
+        Item::Rule(r) => r.line,
+    }
+}
+
+/// The findings a policy's text accepts, each with the line of the item it
+/// is written above. `items` are what `text` parses to.
+fn accepts(text: &str, items: &[Item]) -> Result<Vec<(u32, Why)>, PolicyError> {
+    let words_of = |l: &str| -> Option<String> {
+        let comment = l.trim_start().strip_prefix(';')?;
+        let said = comment
+            .trim_start_matches(';')
+            .trim()
+            .strip_prefix(ACCEPT_KEY)?;
+        Some(said.to_string())
+    };
+    let is_comment = |l: &&str| l.trim_start().starts_with(';');
+    let number = |index: usize| u32::try_from(index + 1).unwrap_or(u32::MAX);
+    let known: Vec<&str> = Why::ALL.iter().map(|w| w.word()).collect();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let Some(words) = words_of(l) else { continue };
+        let line = number(i);
+        if words.trim().is_empty() {
+            return err(
+                line,
+                format!("{ACCEPT_KEY} names what it accepts: {}", known.join(" or ")),
+            );
+        }
+        let below = lines[i + 1..]
+            .iter()
+            .position(|l| !is_comment(l))
+            .map(|n| number(i + 1 + n))
+            .filter(|n| items.iter().any(|item| item_line(item) == *n));
+        let Some(below) = below else {
+            return err(
+                line,
+                format!("{ACCEPT_KEY} goes on the line above a rule or an include, with nothing but comments between"),
+            );
+        };
+        for word in words.split_whitespace() {
+            let Some(why) = Why::from_word(word) else {
+                return err(
+                    line,
+                    format!("{ACCEPT_KEY} takes {}, not '{word}'", known.join(" or ")),
+                );
+            };
+            out.push((below, why));
+        }
+    }
+    Ok(out)
+}
+
 /// The policy `name` of the user's, with every include of another of the
 /// user's policies replaced in place by its items, to `MAX_INCLUDE_DEPTH`.
 /// Includes of built-ins stay as references: the helper has its own copy,
@@ -762,8 +836,20 @@ pub fn expand_user_includes(
     name: &str,
     read: &dyn Fn(&str) -> Result<Option<String>, String>,
 ) -> Result<Vec<Item>, ExpandError> {
+    let placed = expand_placed(name, read)?;
+    Ok(placed.into_iter().map(|p| p.item).collect())
+}
+
+/// As `expand_user_includes`, each item with where it was written and the
+/// findings accepted for it: what `validate` needs to say whose rule a
+/// finding is about.
+pub fn expand_placed(
+    name: &str,
+    read: &dyn Fn(&str) -> Result<Option<String>, String>,
+) -> Result<Vec<Placed>, ExpandError> {
     let mut stack = Vec::new();
-    let items = expand_one(name, read, &mut stack)?;
+    let placed = expand_one(name, read, &mut stack, &[])?;
+    let items: Vec<Item> = placed.iter().map(|p| p.item.clone()).collect();
     let total = to_text(&items).len();
     if total > MAX_POLICY_BYTES {
         return Err(ExpandError {
@@ -777,28 +863,42 @@ pub fn expand_user_includes(
             },
         });
     }
-    Ok(items)
+    Ok(placed)
 }
 
 fn expand_one(
     name: &str,
     read: &dyn Fn(&str) -> Result<Option<String>, String>,
     stack: &mut Vec<String>,
-) -> Result<Vec<Item>, ExpandError> {
+    inherited: &[Why],
+) -> Result<Vec<Placed>, ExpandError> {
     let fail = |line, message: String| ExpandError {
         policy: name.to_string(),
         error: PolicyError { line, message },
     };
+    let wrap = |error| ExpandError {
+        policy: name.to_string(),
+        error,
+    };
     let text = read(name)
         .map_err(|e| fail(0, e))?
         .ok_or_else(|| fail(0, "there is no such policy".to_string()))?;
-    let items = parse(&text).map_err(|error| ExpandError {
-        policy: name.to_string(),
-        error,
-    })?;
+    let items = parse(&text).map_err(wrap)?;
+    let accepted = accepts(&text, &items).map_err(wrap)?;
     stack.push(name.to_string());
     let mut out = Vec::new();
     for item in items {
+        let mut accept = inherited.to_vec();
+        for (_, why) in accepted.iter().filter(|(l, _)| *l == item_line(&item)) {
+            if !accept.contains(why) {
+                accept.push(*why);
+            }
+        }
+        let place = |item| Placed {
+            item,
+            policy: name.to_string(),
+            accept: accept.clone(),
+        };
         match item {
             Item::Include { name: inc, line } if inc.starts_with(BUILTIN_PREFIX) => {
                 if builtin(&inc).is_none() {
@@ -807,7 +907,7 @@ fn expand_one(
                         format!("includes \"{inc}\", which sv2 does not have"),
                     ));
                 }
-                out.push(Item::Include { name: inc, line });
+                out.push(place(Item::Include { name: inc, line }));
             }
             Item::Include { name: inc, line } => {
                 if stack.contains(&inc) {
@@ -830,9 +930,9 @@ fn expand_one(
                     Ok(None) => return Err(fail(line, missing_include(&inc))),
                     Err(e) => return Err(fail(line, e)),
                 }
-                out.extend(expand_one(&inc, read, stack)?);
+                out.extend(expand_one(&inc, read, stack, &accept)?);
             }
-            other => out.push(other),
+            other => out.push(place(other)),
         }
     }
     stack.pop();
@@ -995,6 +1095,33 @@ pub fn rendered_policy(profile_text: &str) -> Option<(String, u64)> {
     })
 }
 
+/// Where a part of a rendered profile is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The fixed first part.
+    First,
+    /// The fixed last part.
+    Last,
+    /// A rule the policy has itself, not through an include of a built-in.
+    Own,
+    /// A built-in policy or component, by its reference.
+    Builtin(&'static str),
+}
+
+/// A piece of a rendered profile. A profile is its parts, one after the
+/// other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub source: Source,
+    /// Which of the policy's items it is rendered for; None for the fixed
+    /// parts.
+    pub item: Option<usize>,
+    pub text: String,
+    /// The line that the first line of `text` is, in what it is from: 0
+    /// where `text` starts with an empty line of its own.
+    pub line: u32,
+}
+
 /// What a profile's `sandbox-exec` file says: the fixed first part, the
 /// rules of the policy with built-in includes replaced in place, and the
 /// fixed last part with one rule for each SSH port of this Mac.
@@ -1003,6 +1130,12 @@ pub fn rendered_policy(profile_text: &str) -> Option<(String, u64)> {
 /// own already replaced (`expand_user_includes`). An include of anything but
 /// a built-in the helper has is an error.
 pub fn render(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<String, String> {
+    let parts = parts(kept, vars, found_ssh_ports)?;
+    Ok(parts.into_iter().map(|p| p.text).collect())
+}
+
+/// The parts `render` joins, each with where it is from.
+pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Part>, String> {
     let items = &kept.items;
     if Ref::parse(&kept.name).is_none_or(|r| r.is_component()) {
         return Err("cannot render a policy with an invalid name".to_string());
@@ -1026,9 +1159,14 @@ pub fn render(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Strin
         ("__WORKSPACE__", vars.workspace.clone()),
         ("__HOME__", vars.home.clone()),
     ];
-    let mut out = fill_placeholders(FIRST, &subs)?;
+    let mut out = vec![Part {
+        source: Source::First,
+        item: None,
+        text: fill_placeholders(FIRST, &subs)?,
+        line: 1,
+    }];
     let mut stack = Vec::new();
-    render_items(items, vars, &subs, &mut stack, &mut out)?;
+    render_items(items, None, vars, &subs, &mut stack, &mut out)?;
 
     const RULES: &str = "__SSH_PORT_RULES__";
     if LAST.matches(RULES).count() != 1 {
@@ -1039,24 +1177,34 @@ pub fn render(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Strin
         .map(local_port_rule)
         .collect();
     let last = fill_placeholders(&LAST.replace(RULES, &rules.join("\n")), &subs)?;
-    out.push('\n');
-    out.push_str(&last);
+    out.push(Part {
+        source: Source::Last,
+        item: None,
+        text: format!("\n{last}"),
+        line: 0,
+    });
     Ok(out)
 }
 
+/// `top` is which of the policy's items these are rendered for; None for
+/// the policy's items themselves.
 fn render_items(
     items: &[Item],
+    top: Option<usize>,
     vars: &Vars,
     subs: &[(&str, String)],
     stack: &mut Vec<&'static str>,
-    out: &mut String,
+    out: &mut Vec<Part>,
 ) -> Result<(), String> {
-    for item in items {
+    for (index, item) in items.iter().enumerate() {
+        let item_index = Some(top.unwrap_or(index));
         match item {
-            Item::Rule(r) => {
-                out.push_str(&r.sbpl(Some(vars)));
-                out.push('\n');
-            }
+            Item::Rule(r) => out.push(Part {
+                source: stack.last().map_or(Source::Own, |b| Source::Builtin(b)),
+                item: item_index,
+                text: format!("{}\n", r.sbpl(Some(vars))),
+                line: r.line,
+            }),
             Item::Include { name, .. } => {
                 if !name.starts_with(BUILTIN_PREFIX) {
                     return Err(format!(
@@ -1069,14 +1217,23 @@ fn render_items(
                 if stack.contains(&b.reference) || stack.len() >= MAX_INCLUDE_DEPTH {
                     return Err(format!("{} includes itself", b.reference));
                 }
-                out.push('\n');
+                // An empty line before what an include brings, and for a
+                // component its text after it.
+                let mut part = Part {
+                    source: Source::Builtin(b.reference),
+                    item: item_index,
+                    text: "\n".to_string(),
+                    line: 0,
+                };
                 if !b.is_component() {
+                    out.push(part);
                     let inner = parse(b.text).map_err(|e| format!("{}: {e}", b.reference))?;
                     stack.push(b.reference);
-                    render_items(&inner, vars, subs, stack, out)?;
+                    render_items(&inner, item_index, vars, subs, stack, out)?;
                     stack.pop();
                 } else {
-                    out.push_str(&fill_placeholders(b.text, subs)?);
+                    part.text.push_str(&fill_placeholders(b.text, subs)?);
+                    out.push(part);
                 }
             }
         }
@@ -1109,132 +1266,168 @@ pub fn builtins_included(items: &[Item]) -> Vec<&'static str> {
 }
 
 // ---------------------------------------------------------------------------
-// Warnings
+// Validation
 // ---------------------------------------------------------------------------
 
-/// One rule as `warnings` sees it, in the order the profile will have it.
-struct Seen {
-    allow: bool,
-    operations: Vec<String>,
-    /// The rule, for a rule of the user's; None for a component's.
-    text: Option<String>,
-    /// Where it comes from: the user's policy, or a built-in component.
-    from: String,
+/// What `validate` says of a policy: rules that parse and load and do not do
+/// what they seem to (crate::shadow, docs/PROFILE-VALIDATOR.md).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Verdict {
+    /// Rules that another rule keeps from applying, each with what to do
+    /// about it. A policy with one is not set, and not saved.
+    pub errors: Vec<String>,
+    /// Built-in rules that a rule of the policy's own overrides, which is
+    /// what a policy is for: said, so that the author sees what the rule
+    /// reaches, and not refused.
+    pub notes: Vec<String>,
 }
 
-/// The operations each `(allow` or `(deny` of a component's text names:
-/// enough to warn by, not a parser of the helper's own language.
-fn component_rules(text: &str, from: &str, out: &mut Vec<Seen>) {
-    let code: String = text
-        .lines()
-        .map(|l| l.split(';').next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join(" ");
-    for (word, allow) in [("(allow ", true), ("(deny ", false)] {
-        for (at, _) in code.match_indices(word) {
-            let operations = code[at + word.len()..]
-                .split_whitespace()
-                .take_while(|w| !w.starts_with('(') && !w.starts_with(')'))
-                .map(|w| w.trim_end_matches(')').to_string())
-                .collect();
-            out.push(Seen {
-                allow,
-                operations,
-                text: None,
-                from: from.to_string(),
-            });
-        }
+/// Where a rule is, for a message: "mine, line 3", "sv2/component/core,
+/// line 12".
+fn place_of(parts: &[Part], placed: &[Placed], at: Place) -> String {
+    let part = &parts[at.segment];
+    match part.source {
+        Source::First => "the part every profile starts with".to_string(),
+        Source::Last => "the part every profile ends with".to_string(),
+        Source::Builtin(reference) => format!("{reference}, line {}", at.line),
+        Source::Own => match part.item.and_then(|i| placed.get(i)) {
+            Some(p) => format!("{}, line {}", p.policy, at.line),
+            None => format!("line {}", at.line),
+        },
     }
 }
 
-fn flatten(
-    items: &[Item],
-    from: &str,
-    out: &mut Vec<Seen>,
-    order: &mut Vec<&'static str>,
-    depth: usize,
-) {
-    for item in items {
-        match item {
-            Item::Rule(r) => out.push(Seen {
-                allow: r.allow,
-                operations: r.operations.clone(),
-                text: Some(r.sbpl(None)),
-                from: from.to_string(),
-            }),
-            Item::Include { name, .. } => {
-                let Some(b) = builtin(name) else { continue };
-                order.push(b.reference);
-                if b.is_component() {
-                    component_rules(b.text, b.reference, out);
-                } else if depth < MAX_INCLUDE_DEPTH {
-                    if let Ok(inner) = parse(b.text) {
-                        flatten(&inner, b.reference, out, order, depth + 1);
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Rules that parse and load and do not do what they seem to, for
-/// `sv2 policy check` to say. `items` are a policy with the user's includes
-/// replaced (`expand_user_includes`).
+/// Read a policy for rules that another rule keeps from applying.
 ///
-/// - `sv2/component/workspace` before `sv2/component/basic-read`: the deny on
-///   /Users in basic-read comes later and closes the sandbox's own home and
-///   workspace to reading.
-/// - A deny of a wildcard operation after an allow of a narrower one under
-///   it: the narrower operation wins whatever the order, so the deny does
-///   not undo the allow. `(deny network*)` after `sv2/default` leaves the
-///   network open.
-pub fn warnings(items: &[Item]) -> Vec<String> {
-    let mut seen = Vec::new();
-    let mut order = Vec::new();
-    flatten(items, "the policy", &mut seen, &mut order, 0);
-    let mut out = Vec::new();
-
-    let at = |r: &str| order.iter().position(|o| *o == r);
-    if let (Some(w), Some(r)) = (
-        at("sv2/component/workspace"),
-        at("sv2/component/basic-read"),
-    ) {
-        if w < r {
-            out.push(
-                "sv2/component/workspace comes before sv2/component/basic-read, whose deny on /Users then closes the sandbox's own home and workspace to reading: include basic-read first".to_string(),
-            );
-        }
-    }
-
-    for (i, deny) in seen.iter().enumerate() {
-        let Some(text) = deny.text.as_ref().filter(|_| !deny.allow) else {
-            continue;
+/// `name` is the policy's own, `placed` its items with the user's includes
+/// replaced (`expand_placed`), and `vars` the paths of the profile it is
+/// read for. The rules are read as rendered, between the fixed parts:
+///
+/// - A rule of the policy's own that never applies, or that does not undo
+///   a rule on a narrower operation, is an error. So is a built-in rule
+///   that another built-in rule keeps from applying: the order of the
+///   includes did that.
+/// - A built-in rule that a rule of the policy's own overrides is a note.
+/// - An `sv2-accept` above the rule, or above the include that brings it,
+///   accepts an error, and it is not said.
+pub fn validate(name: &str, placed: &[Placed], vars: &Vars) -> Result<Verdict, String> {
+    let kept = Kept {
+        name: name.to_string(),
+        items: placed.iter().map(|p| p.item.clone()).collect(),
+    };
+    let parts = parts(&kept, vars, &[])?;
+    let segments: Vec<Segment> = parts
+        .iter()
+        .map(|p| Segment {
+            text: &p.text,
+            line: p.line,
+        })
+        .collect();
+    let found = shadow::findings(&segments).map_err(|e| {
+        let from = match parts[e.segment].source {
+            Source::First | Source::Last => "a fixed part of every profile",
+            Source::Own => "a rule of the policy",
+            Source::Builtin(reference) => reference,
         };
-        for wide in deny.operations.iter().filter(|o| o.ends_with('*')) {
-            let stem = wide.trim_end_matches('*');
-            let mut narrower: Vec<(String, String)> = Vec::new();
-            for allow in seen[..i].iter().filter(|s| s.allow) {
-                for op in &allow.operations {
-                    if op != wide && op.starts_with(stem) && !narrower.iter().any(|(o, _)| o == op)
-                    {
-                        narrower.push((op.clone(), allow.from.clone()));
-                    }
-                }
-            }
-            if narrower.is_empty() {
+        format!(
+            "cannot read the rules for those that do nothing: {from}: {} {}",
+            e.message,
+            Obelus("pensive barnacle")
+        )
+    })?;
+
+    let place = |at: Place| place_of(&parts, placed, at);
+    let own = |at: Place| parts[at.segment].source == Source::Own;
+    let mut verdict = Verdict::default();
+    let mut at = 0;
+    while at < found.len() {
+        // The findings about one rule, for one operation and the same of
+        // its filters: one message.
+        let first = &found[at];
+        let same =
+            |f: &&shadow::Finding| f.why == first.why && f.at == first.at && f.rule == first.rule;
+        let group: Vec<&shadow::Finding> = found[at..].iter().take_while(same).collect();
+        at += group.len();
+
+        let (why, rule) = (first.why, &first.rule);
+        let item = parts[first.at.segment].item;
+        let accepted = item
+            .and_then(|i| placed.get(i))
+            .is_some_and(|p| p.accept.contains(&why));
+        let accept_line = format!(";; {ACCEPT_KEY} {}", why.word());
+        let said = |f: &shadow::Finding| format!("{}, in {}", f.by, place(f.by_at));
+
+        if own(first.at) {
+            if accepted {
                 continue;
             }
-            let list: Vec<String> = narrower
-                .iter()
-                .map(|(op, from)| format!("{op} (allowed by {from})"))
-                .collect();
-            out.push(format!(
-                "{text} does not undo the earlier allows of {}: a narrower operation wins whatever the order. Deny those operations by name, or leave out what allows them",
-                list.join(", ")
-            ));
+            let here = place(first.at);
+            let by: Vec<String> = group.iter().map(|f| said(f)).collect();
+            let by = by.join(" and ");
+            let last = parts[first.by_at.segment].source == Source::Last;
+            verdict.errors.push(match why {
+                Why::Shadowed if last => format!(
+                    "{here}: {rule} never applies: {by}, matches all that it does, and no rule of a policy comes after that part. Take the rule out; or, to keep it, write on the line above it: {accept_line}"
+                ),
+                Why::Shadowed => format!(
+                    "{here}: {rule} never applies: {by}, comes later and matches all that it does, and the last rule that matches wins. Write the rule after that one; or, to keep it as it is, write on the line above it: {accept_line}"
+                ),
+                Why::Outranked => format!(
+                    "{here}: {rule} does not undo {by}: a rule on a narrower operation wins whatever the order. Name the narrower operations in the rule; or, to keep it as it is, write on the line above it: {accept_line}"
+                ),
+            });
+            continue;
         }
+
+        // A built-in rule. Where a rule of the policy's own is what wins,
+        // that is the policy at work.
+        let rule_at = place(first.at);
+        for f in group.iter().filter(|f| own(f.by_at)) {
+            let here = place(f.by_at);
+            verdict.notes.push(match why {
+                Why::Shadowed => format!("{here}: {} overrides {rule} in {rule_at}", f.by),
+                Why::Outranked => format!(
+                    "{here}: {} holds against {rule} in {rule_at}, which comes later: a rule on a narrower operation wins whatever the order",
+                    f.by
+                ),
+            });
+        }
+        // Where another built-in rule wins, the order of the includes did
+        // it, and the include is the line to change.
+        let by: Vec<String> = group
+            .iter()
+            .filter(|f| !own(f.by_at))
+            .map(|f| said(f))
+            .collect();
+        if by.is_empty() || accepted {
+            continue;
+        }
+        let by = by.join(" and ");
+        let include = item.and_then(|i| placed.get(i)).map(|p| match &p.item {
+            Item::Include { name, line } => {
+                format!("{}, line {line}, (include \"{name}\"): ", p.policy)
+            }
+            Item::Rule(r) => format!("{}, line {}: ", p.policy, r.line),
+        });
+        let (include, how) = match include {
+            Some(include) => (
+                include,
+                format!(
+                    " Change the order of the includes; or, to keep it, write on the line above this include: {accept_line}"
+                ),
+            ),
+            None => (String::new(), String::new()),
+        };
+        verdict.errors.push(match why {
+            Why::Shadowed => format!(
+                "{include}{rule}, in {rule_at}, never applies: {by}, comes later and matches all that it does, and the last rule that matches wins.{how}"
+            ),
+            Why::Outranked => format!(
+                "{include}{rule}, in {rule_at}, does not undo {by}: a rule on a narrower operation wins whatever the order.{how}"
+            ),
+        });
     }
-    out
+    Ok(verdict)
 }
 
 #[cfg(test)]

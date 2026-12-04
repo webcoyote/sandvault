@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Copies the agent and browser definitions of this checkout (sv2/agents,
 # sv2/browsers) into ~/.config/sandvault2/agents and .../browsers, so that a
-# development build of sv2 can run them.
+# development build of sv2 can run them, or removes them again:
+#
+#   scripts/sv2-dev-copy-definitions add
+#   scripts/sv2-dev-copy-definitions remove
 #
 # Why: sv2 refuses a definition that a sandbox could change, and a checkout
 # under /Users/Shared, or in a sandbox workspace, is such a place. The copy
@@ -11,37 +14,42 @@
 # If a sandboxed agent works in this checkout, read sv2/agents and
 # sv2/browsers before you run this.
 #
-# Usage: sv2-dev-copy-definitions [--force]
-#   --force   also replace definitions that this script did not put there
+# add     copies every definition. One you have changed since is replaced. A
+#         definition of the same name that this script did not put there is
+#         kept, and the exit status is 1.
+#           --force   replace those too; they are then this script's, and
+#                     remove takes them out
+# remove  removes every definition that add put there, changed or not, and
+#         nothing else. sv2 is then left with the definitions it finds
+#         without a copy.
+#
+# Usage: sv2-dev-copy-definitions {add [--force]|remove}
 set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ME="sv2-dev-copy-definitions"
+CONFIG="$HOME/.config/sandvault2"
 # Left in each copy, so that a later run knows the directory is its own.
 # It keeps the name it had when this script was sv2-dev-agents, so that the
 # copies made then are still known.
 MARKER=".copied-by-sv2-dev-agents"
 
-FORCE=0
-case "${1:-}" in
-    "") ;;
-    --force) FORCE=1 ;;
-    *)
-        echo >&2 "usage: sv2-dev-copy-definitions [--force]"
-        exit 2
-        ;;
-esac
+usage() {
+    echo >&2 "usage: $ME {add [--force]|remove}"
+    exit 2
+}
 
-# copy KIND FILE: the definitions in sv2/KIND, each a directory with FILE,
+# add KIND FILE: the definitions in sv2/KIND, each a directory with FILE,
 # into ~/.config/sandvault2/KIND.
-copy() {
-    local src="$SCRIPT_DIR/../sv2/$1" dst="$HOME/.config/sandvault2/$1" file="$2" dir name stage
-    [[ -d "$src" ]] || { echo >&2 "sv2-dev-copy-definitions: no definitions in $src"; exit 1; }
+add() {
+    local src="$SCRIPT_DIR/../sv2/$1" dst="$CONFIG/$1" file="$2" dir name stage
+    [[ -d "$src" ]] || { echo >&2 "$ME: no definitions in $src"; exit 1; }
     /bin/mkdir -p "$dst"
     for dir in "$src"/*/; do
         name="$(basename "$dir")"
         [[ -f "$dir/$file" ]] || continue
         if [[ -e "$dst/$name" && ! -e "$dst/$name/$MARKER" && "$FORCE" -eq 0 ]]; then
-            echo >&2 "sv2-dev-copy-definitions: kept $dst/$name: it was not copied by this script (--force replaces it)"
+            echo >&2 "$ME: kept $dst/$name: it was not copied by this script (add --force replaces it)"
             STATUS=1
             continue
         fi
@@ -61,7 +69,38 @@ copy() {
     done
 }
 
+# remove KIND: the definitions in ~/.config/sandvault2/KIND that add put
+# there: the directories with the marker, whether or not this checkout
+# still has a definition of that name.
+remove() {
+    local dst="$CONFIG/$1" dir name
+    [[ -d "$dst" ]] || return 0
+    for dir in "$dst"/*/; do
+        name="$(basename "$dir")"
+        # A directory itself, not a link to one, and one of this script's.
+        [[ -d "$dst/$name" && ! -L "$dst/$name" && -f "$dst/$name/$MARKER" ]] || continue
+        /bin/rm -rf "${dst:?}/${name:?}"
+        echo "removed $dst/$name"
+    done
+}
+
 STATUS=0
-copy agents agent.toml
-copy browsers browser.toml
+FORCE=0
+case "${1:-}" in
+    add)
+        case "$#:${2:-}" in
+            1:) ;;
+            2:--force) FORCE=1 ;;
+            *) usage ;;
+        esac
+        add agents agent.toml
+        add browsers browser.toml
+        ;;
+    remove)
+        [[ $# -eq 1 ]] || usage
+        remove agents
+        remove browsers
+        ;;
+    *) usage ;;
+esac
 exit "$STATUS"

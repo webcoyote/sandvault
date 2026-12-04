@@ -85,7 +85,7 @@ skip() {
 # Installed, but another build: a mistake to fix, not a reason to skip.
 if ! /usr/bin/cmp -s "$BUILT_HELPER" "$HELPER"; then
     echo >&2 -e "${RED}sv2 $SUITE tests FAILED: the installed helper is not this build${NC}"
-    echo >&2 "    install this build first: $SV2 install   (needs sudo)"
+    echo >&2 "    ERROR: install this build first: $SV2 install   (needs sudo)"
     exit 1
 fi
 # What the helper compares: the artifact versions, not the application's.

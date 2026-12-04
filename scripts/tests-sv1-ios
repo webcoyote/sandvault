@@ -10,8 +10,18 @@ set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Run to test the simulator, so a missing prerequisite is a failure, not a
-# skip; and verbose, so that what failed is shown.
-export SV_TESTS_FAIL_ON_SKIP=1
-export VERBOSE="${VERBOSE:-1}"
-exec "$SCRIPT_DIR/../tests/tests-sv1" ios-simulator
+# What does the work is in a function, called from the last line: bash reads
+# a script as it runs it, so a script that is saved while it runs would go on
+# from the same offset in other text. A function is read whole before it
+# starts. What is above is read in the first moments of a run.
+main() {
+    # Run to test the simulator, so a missing prerequisite is a failure, not a
+    # skip; and verbose, so that what failed is shown.
+    export SV_TESTS_FAIL_ON_SKIP=1
+    export VERBOSE="${VERBOSE:-1}"
+    exec "$SCRIPT_DIR/../tests/sv1/tests-sv1" ios-simulator
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

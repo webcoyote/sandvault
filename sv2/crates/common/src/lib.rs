@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod policy;
+pub mod shadow;
 
 /// The application version: what `sv2 --version` prints and a release is
 /// named by. It does not decide whether an installed machine is up to date;

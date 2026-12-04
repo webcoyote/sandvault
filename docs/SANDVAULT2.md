@@ -366,7 +366,7 @@ sv2 profile add NAME [--policy POLICY]
 sv2 profile remove NAME
 sv2 profile list
 sv2 profile set NAME --policy POLICY    # see SANDVAULT2-POLICIES.md
-sv2 policy list
+sv2 policy list [all|policies|components]
 sv2 policy show NAME [--expanded]
 sv2 policy new NAME [--from POLICY]     # writes a template; the wizard is not built
 sv2 policy edit NAME
@@ -1574,7 +1574,7 @@ Decisions this milestone made:
     `SV2_MOLI_NO_LAYOUT` in `sv2`'s environment leaves it off, and the
     agent is told so.
   - *Measured (2026-12-01),* Moli 1.1.29 run by hand in an sv2 session
-    (profile version 6): the scripts of `tests/lightpanda` (Playwright,
+    (profile version 6): the scripts of `tests/sv1/lightpanda` (Playwright,
     Puppeteer, HTTPS against the system roots) all pass with `--layout`;
     without it both screenshot tests fail and the rest pass. It needs
     nothing from the profile. `/json/version` answers. A session idle for
@@ -1605,7 +1605,8 @@ Decisions this milestone made:
     one, `sv2 --help` lists them, `sv2 doctor` reads each, and
     `scripts/sv2-dev-copy-definitions` (until now `sv2-dev-agents`; the
     marker it leaves in each copy keeps its old name, so that earlier
-    copies are still its own) copies them for a development build.
+    copies are still its own) copies them for a development build with
+    `add`, and with `remove` takes out the copies that have the marker.
   - *What a definition says* (`browser.rs`, schema 1): `[install.host]`, a
     Homebrew package installed by `sv2` as the host user, as an agent's
     is, with `optional = true` when the browser has another way (Chrome's
@@ -1643,7 +1644,7 @@ Decisions this milestone made:
   - *Measured (2026-12-01),* in an sv2 session, the launcher run with each
     built-in definition and a new home: moli installed with curl, chrome
     installed the headless shell with npx, lightpanda from Homebrew; the
-    Playwright, Puppeteer and HTTPS scripts of `tests/lightpanda` passed
+    Playwright, Puppeteer and HTTPS scripts of `tests/sv1/lightpanda` passed
     with each, and nothing was left of the browser's directory.
   - *Not run when this was written:* `sv2 -b` through the installed
     helper, the integration suite, and the unit tests of `agent::Sources`

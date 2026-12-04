@@ -1,0 +1,13 @@
+;; try-narrow-first: a deny on a narrower operation, written first
+;;
+;; No error, and two notes: the deny "holds against" the wide read allows
+;; that come later (in basic-read and in workspace), because a rule on a
+;; narrower operation wins whatever the order.
+;; The file's contents cannot be read; its name and size still can.
+;; (An ALLOW of file-read-data is refused outright: try it.)
+;;
+;; expect: note line 11
+;; expect: note line 11
+(deny file-read-data (subpath "$HOME/secrets"))
+
+(include "sv2/default")

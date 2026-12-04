@@ -1,0 +1,172 @@
+#!/bin/bash
+# Runs `sv2 policy check` on each example policy (../examples/policies) and
+# compares what it says with what the example says it should, in the lines
+# of its header that start ";; expect:". One line for each error and each
+# note:
+#
+#   ;; expect: ok                             no error and no note
+#   ;; expect: error line N never-applies     or does-not-undo
+#   ;; expect: note line N
+#   ;; expect: mistake line N                 the file itself is refused
+#
+# N is a line of the example. For a rule in another file, that file's
+# reference comes before "line":
+#
+#   ;; expect: error component/tools line 5 never-applies
+#
+# An example with an error or a mistake must make sv2 exit 1 and print
+# nothing else; any other must exit 0 and print "NAME parses and loads".
+# What the messages say beyond the file, the line and the kind is for the
+# unit tests (sv2/crates/common/src/policy/tests.rs) and
+# docs/PROFILE-VALIDATOR.md.
+#
+# sv2 reads policies only from a directory that no sandbox can write, and
+# this checkout may be in one. So the examples are copied to a scratch
+# directory of yours, by scripts/sv2-dev-copy-policies with that directory
+# as its home, and SV2_POLICY_ROOT names the copy. Nothing of your own
+# configuration is read or written, and sv2 need not be installed.
+#
+# Usage: tests [DIR]
+#   DIR holds the sv2 to run. Default: this checkout's release build, built
+#   first (scripts/build).
+#   Exit: 0 every example is as expected; 1 one is not; 77 it cannot run
+#   here, which tests-sv2 reports as skipped.
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+EXAMPLES="$SCRIPT_DIR/../examples"
+
+# Exit 77 tells tests-sv2 to report this suite as skipped.
+skip() { echo "SKIP: $*"; exit 77; }
+
+# expected NAME FILE: what the example says sv2 should say of it, one
+# finding a line with the file it is in, and the exit status. A line that
+# is not one of the forms above is printed as it is, marked, so that it
+# matches nothing sv2 says.
+expected() {
+    /usr/bin/sed -n 's/^;; expect: *//p' "$2" | /usr/bin/awk -v name="$1" '
+        function number(s) { return s ~ /^[0-9]+$/ }
+        $0 == "ok" { ok++; next }
+        {
+            written = $0
+            if ($2 == "line") { sub(/ line /, " " name " line ") }
+            if ($1 == "error" && NF == 5 && $3 == "line" && number($4) \
+                && ($5 == "never-applies" || $5 == "does-not-undo")) { refused = 1 }
+            else if ($1 == "mistake" && NF == 4 && $3 == "line" && number($4)) { refused = 1 }
+            else if ($1 == "note" && NF == 4 && $3 == "line" && number($4)) { }
+            else { $0 = "not an expect line: " written }
+            print
+            said++
+        }
+        END {
+            if (ok && said) print "not an expect line: ok, beside others"
+            if (!ok && !said) print "the example has no expect line"
+            print "exit " (refused ? 1 : 0)
+        }'
+}
+
+# said NAME STATUS: what sv2 said of the example, in the same form, from
+# $SCRATCH/out and $SCRATCH/err. Anything it said that is not a finding,
+# the line that heads the errors, or the one line of a policy that checks,
+# is printed marked, so that it matches nothing an example expects.
+said() {
+    local name="$1" status="$2" want=""
+    /usr/bin/sed -E \
+        -e 's/^sv2: note: ([a-z0-9/-]+), line ([0-9]+): .*$/note \1 line \2/' -e t \
+        -e 's/^    ([a-z0-9/-]+), line ([0-9]+)[:,] .*;; sv2-accept: ([a-z-]+)$/error \1 line \2 \3/' -e t \
+        -e 's/^sv2: policy ([a-z0-9/-]+), line ([0-9]+): .*$/mistake \1 line \2/' -e t \
+        -e '/^sv2: [a-z0-9/-]+ has (a rule that does|[0-9]+ rules that do) not do what (it seems|they seem) to:$/d' \
+        -e 's/^/unexpected on standard error: /' \
+        "$SCRATCH/err"
+    [[ "$status" -ne 0 ]] || want="$name parses and loads"
+    if [[ "$(/bin/cat "$SCRATCH/out")" != "$want" ]]; then
+        /usr/bin/sed 's/^/unexpected on standard output: /' "$SCRATCH/out"
+        [[ -z "$want" ]] || echo "missing on standard output: $want"
+    fi
+    echo "exit $status"
+}
+
+indent() { /usr/bin/sed 's/^/    /'; }
+
+# What does the work is in a function, called from the last line: bash reads
+# a script as it runs it, so a script that is saved while it runs would go on
+# from the same offset in other text. A function is read whole before it
+# starts. What is above is read in the first moments of a run.
+main() {
+    [[ "${VERBOSE:-0}" =~ ^[0-9]+$ ]] && VERBOSE="${VERBOSE:-0}" || VERBOSE=1
+    [[ $# -le 1 ]] || { echo >&2 "usage: tests [DIR]"; exit 2; }
+
+    case "$(/usr/bin/id -un)" in
+        sv2-* | sandvault-*)
+            skip "run it on the host, not in a sandvault session: sv2 policy check loads a profile under sandbox-exec, and a sandbox cannot start another"
+            ;;
+        *) ;;
+    esac
+
+    if [[ $# -eq 1 ]]; then
+        BIN_DIR="$(cd "$1" && pwd)"
+    else
+        VERBOSE="$VERBOSE" "$REPO/scripts/build"
+        BIN_DIR="$REPO/sv2/target/release"
+    fi
+    SV2="$BIN_DIR/sv2"
+    [[ -x "$SV2" ]] || { echo >&2 "no sv2 in $BIN_DIR"; exit 1; }
+
+    # Host-only: the copy of the examples, and what sv2 says of each. Not local
+    # to main: the trap reads it after main has returned.
+    SCRATCH="$(/usr/bin/mktemp -d)"
+    trap '/bin/rm -rf "$SCRATCH"' EXIT
+
+    # The copy script refuses what is not a plain file with a policy's name, and
+    # exits 1 for it: an example it does not copy is a failure here.
+    COPIED="$(HOME="$SCRATCH" "$REPO/scripts/sv2-dev-copy-policies" add 2>&1)" && st=0 || st=$?
+    if [[ $st -ne 0 ]]; then
+        printf '%s\n' "$COPIED"
+        echo "FAIL: the examples in $EXAMPLES could not all be copied (exit $st)"
+        exit 1
+    fi
+    export SV2_POLICY_ROOT="$SCRATCH/.config/sandvault2"
+
+    PASSED=0
+    FAILED=0
+    for file in "$SV2_POLICY_ROOT/policies"/*.sb; do
+        [[ -f "$file" ]] || continue
+        name="$(basename "$file" .sb)"
+        want="$(expected "$name" "$file" | /usr/bin/sort)"
+        "$SV2" policy check "$name" >"$SCRATCH/out" 2>"$SCRATCH/err" && st=0 || st=$?
+        got="$(said "$name" "$st" | /usr/bin/sort)"
+        if [[ "$got" == "$want" ]]; then
+            PASSED=$((PASSED + 1))
+            [[ "$VERBOSE" -eq 0 ]] || echo "PASS: $name"
+            continue
+        fi
+        FAILED=$((FAILED + 1))
+        echo "FAIL: $name"
+        echo "  the example expects:"
+        printf '%s\n' "$want" | indent
+        echo "  sv2 policy check $name said, as read:"
+        printf '%s\n' "$got" | indent
+        echo "  and in full (exit $st):"
+        /bin/cat "$SCRATCH/out" "$SCRATCH/err" | indent
+    done
+
+    # Every example was run: one that was not copied, or not found, is not a pass.
+    TOTAL=0
+    for file in "$EXAMPLES/policies"/*.sb; do
+        [[ ! -e "$file" ]] || TOTAL=$((TOTAL + 1))
+    done
+    if [[ "$TOTAL" -eq 0 || $((PASSED + FAILED)) -ne "$TOTAL" ]]; then
+        echo "FAIL: $EXAMPLES/policies has $TOTAL examples, and $((PASSED + FAILED)) were run"
+        exit 1
+    fi
+    if [[ "$FAILED" -ne 0 ]]; then
+        echo "$FAILED of $TOTAL example policies are not as they say"
+        exit 1
+    fi
+    [[ "$VERBOSE" -eq 0 ]] || echo "$TOTAL example policies are as they say"
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }

@@ -63,160 +63,170 @@ next_id() { /usr/bin/sudo /usr/bin/awk '$1 == "next-id" {print $2}' "$REGISTRY";
 # run CMD...: run CMD, keep its output in OUT and its status in RC.
 run() { OUT="$("$@" 2>&1)" && RC=0 || RC=$?; }
 
-echo "This deletes every sandbox profile on this Mac. Profiles now:"
-"$SV2" profile list 2>/dev/null || true
-/usr/bin/sudo -v
+# What does the work is in a function, called from the last line: bash reads
+# a script as it runs it, so a script that is saved while it runs would go on
+# from the same offset in other text. A function is read whole before it
+# starts. What is above is read in the first moments of a run.
+main() {
+    echo "This deletes every sandbox profile on this Mac. Profiles now:"
+    "$SV2" profile list 2>/dev/null || true
+    /usr/bin/sudo -v
 
-###############################################################################
-section "this build, installed"
-###############################################################################
-run "$SV2" install
-check "install: succeeds" "0" "$RC"
-if /usr/bin/cmp -s "$BUILT_HELPER" "$HELPER"; then
-    pass "install: the installed helper is this build"
-else
-    fail "install: the installed helper is this build"
-    echo "cannot go on"; exit 1
-fi
-"$SV2" profile add "$P" >/dev/null
-UID1="$(uid_of "$ACCOUNT")"
-[[ "$UID1" =~ ^[0-9]+$ ]] || { echo >&2 "profile $P was not created"; exit 1; }
-
-###############################################################################
-section "uninstall refuses while a profile exists"
-###############################################################################
-run "$SV2" uninstall
-if [[ "$RC" -ne 0 && "$OUT" == *"$ME: $P (account $ACCOUNT)"* && "$OUT" == *"--all-profiles"* ]]; then
-    pass "uninstall: refused, naming the profile and its owner"
-else
-    fail "uninstall: refused, naming the profile and its owner" "rc=$RC: $OUT"
-fi
-check "uninstall refused: the account is still there" "$UID1" "$(uid_of "$ACCOUNT")"
-check "uninstall refused: sessions still run" "$ACCOUNT" "$("$SV2" --profile "$P" shell /usr/bin/id -un 2>/dev/null)"
-if [[ -f "$HELPER" && -f "$SUDOERS" && -f "$SSHD_DROPIN" ]]; then
-    pass "uninstall refused: nothing installed was removed"
-else
-    fail "uninstall refused: nothing installed was removed"
-fi
-
-###############################################################################
-section "uninstall --all-profiles"
-###############################################################################
-run "$SV2" uninstall --all-profiles
-check "uninstall --all-profiles: succeeds" "0" "$RC"
-[[ "$RC" -eq 0 ]] || echo "     $OUT"
-check "uninstall: every sandbox account is gone" "" \
-    "$(/usr/bin/dscl . -list /Users | /usr/bin/grep '^sv2-' | /usr/bin/tr '\n' ' ')"
-for file in "$HELPER" "$SUDOERS" "$SSHD_DROPIN"; do
-    if [[ -e "$file" ]]; then fail "uninstall: $file is removed"; else pass "uninstall: $file is removed"; fi
-done
-for group in sv2-users sv2-sandboxes; do
-    if group_exists "$group"; then fail "uninstall: the group $group is removed"; else pass "uninstall: the group $group is removed"; fi
-done
-# The SSH lockdown must not leave sshd with a configuration it cannot read.
-if /usr/bin/sudo /usr/sbin/sshd -G >/dev/null 2>&1; then
-    pass "uninstall: sshd's configuration still parses"
-else
-    fail "uninstall: sshd's configuration still parses"
-fi
-if /usr/bin/sudo /bin/test -f "$REGISTRY"; then
-    pass "uninstall: the registry is kept"
-    NEXT="$(next_id)"
-    if [[ "$NEXT" =~ ^[0-9]+$ && "$NEXT" -gt "$UID1" ]]; then
-        pass "uninstall: its next-id is above the last account's ID"
-    else
-        fail "uninstall: its next-id is above the last account's ID" "next-id $NEXT, last ID $UID1"
-    fi
-    check "uninstall: it lists no profile" "" "$(/usr/bin/sudo /usr/bin/grep '^profile ' "$REGISTRY" || true)"
-else
-    fail "uninstall: the registry is kept"
-    NEXT=""
-fi
-
-if [[ -e "$ROOT" ]]; then
-    pass "uninstall: $ROOT is kept, it has workspaces with files"
-    check "uninstall: so the account $RESERVED is kept" "sandvault2 reserved name" "$(attr "$RESERVED" RealName)"
-elif user_exists "$RESERVED"; then
-    fail "uninstall: the account $RESERVED is removed with $ROOT" "$(attr "$RESERVED" RealName)"
-else
-    pass "uninstall: the account $RESERVED is removed with $ROOT"
-fi
-
-###############################################################################
-section "the name $RESERVED"
-###############################################################################
-if [[ -e "$ROOT" ]] || user_exists "$RESERVED"; then
-    note "$ROOT or an account named $RESERVED is still there: these checks NOT RUN"
-else
-    # Somebody's account named $RESERVED: refused, and nothing is made.
-    STAND_IN="root-checks stand-in"
-    trap '[[ "$(attr "$RESERVED" RealName)" != "$STAND_IN" ]] || /usr/bin/sudo /usr/bin/dscl . -delete "/Users/$RESERVED"' EXIT
-    /usr/bin/sudo /usr/bin/dscl . -create "/Users/$RESERVED" RealName "$STAND_IN"
-    run "$SV2" install
-    if [[ "$RC" -ne 0 && "$OUT" == *"homesick pelican"* ]]; then
-        pass "someone's $RESERVED: install refuses"
-    else
-        fail "someone's $RESERVED: install refuses" "rc=$RC: $OUT"
-    fi
-    check "someone's $RESERVED: the account is left as it was" "$STAND_IN" "$(attr "$RESERVED" RealName)"
-    if [[ -e "$ROOT" ]]; then fail "someone's $RESERVED: $ROOT is not made"; else pass "someone's $RESERVED: $ROOT is not made"; fi
-    /usr/bin/sudo /usr/bin/dscl . -delete "/Users/$RESERVED"
-    trap - EXIT
-
+    ###############################################################################
+    section "this build, installed"
+    ###############################################################################
     run "$SV2" install
     check "install: succeeds" "0" "$RC"
-    check "install: makes the account $RESERVED" "sandvault2 reserved name" "$(attr "$RESERVED" RealName)"
-    check "the account $RESERVED: hidden" "1" "$(attr "$RESERVED" IsHidden)"
-    check "the account $RESERVED: no shell" "/usr/bin/false" "$(attr "$RESERVED" UserShell)"
-    check "the account $RESERVED: no home" "/var/empty" "$(attr "$RESERVED" NFSHomeDirectory)"
-    check "the account $RESERVED: no password" "*" "$(attr "$RESERVED" Password)"
-    check "install: $ROOT is root's and only root writes it" "0 755" "$($STAT -f '%u %Lp' "$ROOT" 2>/dev/null)"
-    run "$SV2" user allow "$RESERVED"
-    if [[ "$RC" -ne 0 && "$OUT" == *"keeps the name"* ]]; then pass "user allow $RESERVED: refused"; else fail "user allow $RESERVED: refused" "rc=$RC: $OUT"; fi
-
-    # A workspace with a file in it keeps the directory, and so the name; an
-    # empty one, as profile remove keeps and its user then empties, goes.
-    /usr/bin/sudo /bin/mkdir -p "$ROOT/root-checks/kept" "$ROOT/root-checks/emptied"
-    /usr/bin/sudo /usr/bin/touch "$ROOT/root-checks/kept/file"
-    run "$SV2" uninstall
-    check "uninstall, with files in $ROOT: succeeds" "0" "$RC"
-    check "uninstall, with files in $ROOT: the account $RESERVED is kept" "sandvault2 reserved name" "$(attr "$RESERVED" RealName)"
-    if [[ "$OUT" == *"kept account $RESERVED"* ]]; then pass "uninstall: says the account is kept"; else fail "uninstall: says the account is kept" "$OUT"; fi
-    if [[ "$OUT" == *"  $ROOT/root-checks/kept"* ]]; then pass "uninstall: names the workspace that keeps it"; else fail "uninstall: names the workspace that keeps it" "$OUT"; fi
-    if [[ -e "$ROOT/root-checks/emptied" ]]; then
-        fail "uninstall: removes an empty workspace"
+    if /usr/bin/cmp -s "$BUILT_HELPER" "$HELPER"; then
+        pass "install: the installed helper is this build"
     else
-        pass "uninstall: removes an empty workspace"
+        fail "install: the installed helper is this build"
+        echo "cannot go on"; exit 1
     fi
-    # Emptied, as its user can, but the directory is not the user's to remove.
-    /usr/bin/sudo /bin/rm "$ROOT/root-checks/kept/file"
+    "$SV2" profile add "$P" >/dev/null
+    UID1="$(uid_of "$ACCOUNT")"
+    [[ "$UID1" =~ ^[0-9]+$ ]] || { echo >&2 "profile $P was not created"; exit 1; }
+
+    ###############################################################################
+    section "uninstall refuses while a profile exists"
+    ###############################################################################
     run "$SV2" uninstall
-    if [[ ! -e "$ROOT" ]] && ! user_exists "$RESERVED"; then
-        pass "uninstall, workspaces emptied: $ROOT goes, and the account $RESERVED with it"
+    if [[ "$RC" -ne 0 && "$OUT" == *"$ME: $P (account $ACCOUNT)"* && "$OUT" == *"--all-profiles"* ]]; then
+        pass "uninstall: refused, naming the profile and its owner"
     else
-        fail "uninstall, workspaces emptied: $ROOT goes, and the account $RESERVED with it" "$OUT"
+        fail "uninstall: refused, naming the profile and its owner" "rc=$RC: $OUT"
     fi
-fi
+    check "uninstall refused: the account is still there" "$UID1" "$(uid_of "$ACCOUNT")"
+    check "uninstall refused: sessions still run" "$ACCOUNT" "$("$SV2" --profile "$P" shell /usr/bin/id -un 2>/dev/null)"
+    if [[ -f "$HELPER" && -f "$SUDOERS" && -f "$SSHD_DROPIN" ]]; then
+        pass "uninstall refused: nothing installed was removed"
+    else
+        fail "uninstall refused: nothing installed was removed"
+    fi
 
-###############################################################################
-section "account IDs continue after a reinstall"
-###############################################################################
-run "$SV2" install
-check "reinstall: succeeds" "0" "$RC"
-"$SV2" profile add "$P" >/dev/null
-UID2="$(uid_of "$ACCOUNT")"
-if [[ "$UID2" =~ ^[0-9]+$ && "$UID2" -gt "$UID1" ]]; then
-    pass "reinstall: the new account's ID ($UID2) is above the old one's ($UID1)"
-else
-    fail "reinstall: the new account's ID is above the old one's" "old $UID1 new $UID2"
-fi
-"$SV2" profile remove "$P" >/dev/null
+    ###############################################################################
+    section "uninstall --all-profiles"
+    ###############################################################################
+    run "$SV2" uninstall --all-profiles
+    check "uninstall --all-profiles: succeeds" "0" "$RC"
+    [[ "$RC" -eq 0 ]] || echo "     $OUT"
+    check "uninstall: every sandbox account is gone" "" \
+        "$(/usr/bin/dscl . -list /Users | /usr/bin/grep '^sv2-' | /usr/bin/tr '\n' ' ')"
+    for file in "$HELPER" "$SUDOERS" "$SSHD_DROPIN"; do
+        if [[ -e "$file" ]]; then fail "uninstall: $file is removed"; else pass "uninstall: $file is removed"; fi
+    done
+    for group in sv2-users sv2-sandboxes; do
+        if group_exists "$group"; then fail "uninstall: the group $group is removed"; else pass "uninstall: the group $group is removed"; fi
+    done
+    # The SSH lockdown must not leave sshd with a configuration it cannot read.
+    if /usr/bin/sudo /usr/sbin/sshd -G >/dev/null 2>&1; then
+        pass "uninstall: sshd's configuration still parses"
+    else
+        fail "uninstall: sshd's configuration still parses"
+    fi
+    if /usr/bin/sudo /bin/test -f "$REGISTRY"; then
+        pass "uninstall: the registry is kept"
+        NEXT="$(next_id)"
+        if [[ "$NEXT" =~ ^[0-9]+$ && "$NEXT" -gt "$UID1" ]]; then
+            pass "uninstall: its next-id is above the last account's ID"
+        else
+            fail "uninstall: its next-id is above the last account's ID" "next-id $NEXT, last ID $UID1"
+        fi
+        check "uninstall: it lists no profile" "" "$(/usr/bin/sudo /usr/bin/grep '^profile ' "$REGISTRY" || true)"
+    else
+        fail "uninstall: the registry is kept"
+        NEXT=""
+    fi
 
-echo
-echo "sandvault2 is installed from this build, with no profiles;"
-echo "'sv2 run shell' creates the default one again."
-if [[ "$FAILED" -ne 0 ]]; then
-    echo -e "${RED}sv2 root checks: $FAILED failed, $PASSED passed${NC}"
-    exit 1
-fi
-echo -e "${GREEN}sv2 root checks: $PASSED passed${NC}"
+    if [[ -e "$ROOT" ]]; then
+        pass "uninstall: $ROOT is kept, it has workspaces with files"
+        check "uninstall: so the account $RESERVED is kept" "sandvault2 reserved name" "$(attr "$RESERVED" RealName)"
+    elif user_exists "$RESERVED"; then
+        fail "uninstall: the account $RESERVED is removed with $ROOT" "$(attr "$RESERVED" RealName)"
+    else
+        pass "uninstall: the account $RESERVED is removed with $ROOT"
+    fi
+
+    ###############################################################################
+    section "the name $RESERVED"
+    ###############################################################################
+    if [[ -e "$ROOT" ]] || user_exists "$RESERVED"; then
+        note "$ROOT or an account named $RESERVED is still there: these checks NOT RUN"
+    else
+        # Somebody's account named $RESERVED: refused, and nothing is made.
+        STAND_IN="root-checks stand-in"
+        trap '[[ "$(attr "$RESERVED" RealName)" != "$STAND_IN" ]] || /usr/bin/sudo /usr/bin/dscl . -delete "/Users/$RESERVED"' EXIT
+        /usr/bin/sudo /usr/bin/dscl . -create "/Users/$RESERVED" RealName "$STAND_IN"
+        run "$SV2" install
+        if [[ "$RC" -ne 0 && "$OUT" == *"homesick pelican"* ]]; then
+            pass "someone's $RESERVED: install refuses"
+        else
+            fail "someone's $RESERVED: install refuses" "rc=$RC: $OUT"
+        fi
+        check "someone's $RESERVED: the account is left as it was" "$STAND_IN" "$(attr "$RESERVED" RealName)"
+        if [[ -e "$ROOT" ]]; then fail "someone's $RESERVED: $ROOT is not made"; else pass "someone's $RESERVED: $ROOT is not made"; fi
+        /usr/bin/sudo /usr/bin/dscl . -delete "/Users/$RESERVED"
+        trap - EXIT
+
+        run "$SV2" install
+        check "install: succeeds" "0" "$RC"
+        check "install: makes the account $RESERVED" "sandvault2 reserved name" "$(attr "$RESERVED" RealName)"
+        check "the account $RESERVED: hidden" "1" "$(attr "$RESERVED" IsHidden)"
+        check "the account $RESERVED: no shell" "/usr/bin/false" "$(attr "$RESERVED" UserShell)"
+        check "the account $RESERVED: no home" "/var/empty" "$(attr "$RESERVED" NFSHomeDirectory)"
+        check "the account $RESERVED: no password" "*" "$(attr "$RESERVED" Password)"
+        check "install: $ROOT is root's and only root writes it" "0 755" "$($STAT -f '%u %Lp' "$ROOT" 2>/dev/null)"
+        run "$SV2" user allow "$RESERVED"
+        if [[ "$RC" -ne 0 && "$OUT" == *"keeps the name"* ]]; then pass "user allow $RESERVED: refused"; else fail "user allow $RESERVED: refused" "rc=$RC: $OUT"; fi
+
+        # A workspace with a file in it keeps the directory, and so the name; an
+        # empty one, as profile remove keeps and its user then empties, goes.
+        /usr/bin/sudo /bin/mkdir -p "$ROOT/root-checks/kept" "$ROOT/root-checks/emptied"
+        /usr/bin/sudo /usr/bin/touch "$ROOT/root-checks/kept/file"
+        run "$SV2" uninstall
+        check "uninstall, with files in $ROOT: succeeds" "0" "$RC"
+        check "uninstall, with files in $ROOT: the account $RESERVED is kept" "sandvault2 reserved name" "$(attr "$RESERVED" RealName)"
+        if [[ "$OUT" == *"kept account $RESERVED"* ]]; then pass "uninstall: says the account is kept"; else fail "uninstall: says the account is kept" "$OUT"; fi
+        if [[ "$OUT" == *"  $ROOT/root-checks/kept"* ]]; then pass "uninstall: names the workspace that keeps it"; else fail "uninstall: names the workspace that keeps it" "$OUT"; fi
+        if [[ -e "$ROOT/root-checks/emptied" ]]; then
+            fail "uninstall: removes an empty workspace"
+        else
+            pass "uninstall: removes an empty workspace"
+        fi
+        # Emptied, as its user can, but the directory is not the user's to remove.
+        /usr/bin/sudo /bin/rm "$ROOT/root-checks/kept/file"
+        run "$SV2" uninstall
+        if [[ ! -e "$ROOT" ]] && ! user_exists "$RESERVED"; then
+            pass "uninstall, workspaces emptied: $ROOT goes, and the account $RESERVED with it"
+        else
+            fail "uninstall, workspaces emptied: $ROOT goes, and the account $RESERVED with it" "$OUT"
+        fi
+    fi
+
+    ###############################################################################
+    section "account IDs continue after a reinstall"
+    ###############################################################################
+    run "$SV2" install
+    check "reinstall: succeeds" "0" "$RC"
+    "$SV2" profile add "$P" >/dev/null
+    UID2="$(uid_of "$ACCOUNT")"
+    if [[ "$UID2" =~ ^[0-9]+$ && "$UID2" -gt "$UID1" ]]; then
+        pass "reinstall: the new account's ID ($UID2) is above the old one's ($UID1)"
+    else
+        fail "reinstall: the new account's ID is above the old one's" "old $UID1 new $UID2"
+    fi
+    "$SV2" profile remove "$P" >/dev/null
+
+    echo
+    echo "sandvault2 is installed from this build, with no profiles;"
+    echo "'sv2 run shell' creates the default one again."
+    if [[ "$FAILED" -ne 0 ]]; then
+        echo -e "${RED}sv2 root checks: $FAILED failed, $PASSED passed${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}sv2 root checks: $PASSED passed${NC}"
+}
+
+# In braces, so that the call and the exit are read together before main
+# starts and nothing is read from the file after it.
+{ main "$@"; exit $?; }
