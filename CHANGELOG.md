@@ -2,11 +2,64 @@
 
 All notable user-facing changes to SandVault are documented in this file.
 
+This repository ships two programs, each with its own version and its own
+changes:
+
+- **sv** (sandvault), the sandbox you install today. `sv --version`.
+- **sv2** (sandvault2), the next-generation sandbox, in pre-release.
+  `sv2 --version`.
+
+Releases before 1.44.0 are sv only.
+
+## [1.45.0] - 2026-12-03
+
+### sv 1.45.0
+
+#### Added
+
+- Add `sv-gh-token url OWNER/REPO` to print a GitHub link that requests a read-only token for one repository, without opening a browser or installing a shared credential ([#438](https://github.com/webcoyote/sandvault/pull/438), [#439](https://github.com/webcoyote/sandvault/pull/439)) — thanks @MikeMcQuaid!
+
+#### Fixed
+
+- Fix the `sv` sandbox profile so it blocks writes to raw disks and `/dev/bpf` devices; installed profiles are rewritten on the next run ([#436](https://github.com/webcoyote/sandvault/pull/436)) — thanks @jesserobbins for the report!
+
+### sv2 0.4.0 (pre-release)
+
+#### Added
+
+- Add `sv2 gh-token url [OWNER/REPO]`, which prints a GitHub link that requests a read-only token for one repository, using the current checkout's origin when no repository is given ([#441](https://github.com/webcoyote/sandvault/pull/441))
+- Add `sv2 policy list [all|policies|components]` to show only the policies table or only the components table
+
+#### Changed
+
+- Refuse a policy that contains a rule another rule keeps from applying, instead of loading a profile with rules that silently do nothing ([#440](https://github.com/webcoyote/sandvault/pull/440)) — thanks @jesserobbins for the idea!
+
+#### Fixed
+
+- Fix `sv2 profile remove` leaving the profile folder behind when its workspace held only unchanged copies of `~/.config/sandvault2/root` ([#437](https://github.com/webcoyote/sandvault/pull/437))
+
+### Thanks to 3 contributors!
+
+- [@jesserobbins](https://github.com/jesserobbins)
+- [@MikeMcQuaid](https://github.com/MikeMcQuaid)
+- [@webcoyote](https://github.com/webcoyote)
+
 ## [1.44.0] - 2026-12-02
 
-### Added
+### sv 1.44.0
+
+#### Added
 
 - Add `sv clipboard copy` and `sv clipboard paste` to move text between the host and sandbox clipboards, and give each session its own clipboard through `pbcopy`/`pbpaste` ([#413](https://github.com/webcoyote/sandvault/pull/413))
+
+#### Fixed
+
+- Fix `sv` so its root-level ownership passes also change the owner of workspace directories
+
+### sv2 0.3.0 (pre-release)
+
+#### Added
+
 - Add sv2, the next-generation sandbox (pre-release). It ships with a default-deny sandbox profile, isolated shell sessions with their own terminal, and the `sv2 doctor`, `sv2 repair`, and `sv2 profile` commands
 - Add `sv2 migrate` to move an existing sandvault setup to sv2. It brings over your git setup and PATH order, and offers to stop the sandvault 1 sandbox for you
 - Add agent definitions so sv2 can run Claude Code, Codex, Gemini, OpenCode, Pi, Antigravity (`agy`), muse, and herdr in a sandbox. Create your own with `sv2 agent new`, and see them with `sv2 agent list` and `sv2 agent describe`
@@ -15,10 +68,6 @@ All notable user-facing changes to SandVault are documented in this file.
 - Add `sv2 deploy-key` and `sv2 gh-token` to give sandboxes repository credentials
 - Add `sv2 policy` for per-profile sandbox rules built from reusable components, with an interactive `sv2 policy new`
 - Add `sv2 clipboard copy` and `sv2 clipboard paste`, which need `--force` to paste a password
-
-### Fixed
-
-- Fix `sv` so its root-level ownership passes also change the owner of workspace directories
 
 ### Thanks to 1 contributor!
 
