@@ -308,11 +308,21 @@ A sandbox has none of your credentials. Two commands give it some:
 sv2 deploy-key OWNER/REPO           # a key for one repository, read-only
 sv2 deploy-key OWNER/REPO --write   # the same, with push
 sv2 gh-token                        # a read-only token for gh
+sv2 gh-token url [OWNER/REPO]       # print the form for one repository's token
 ```
 
 `deploy-key` makes the key inside the sandbox and prints the command that
 adds its public half to the repository; you run that yourself. See
 [docs/DEPLOY-KEYS.md](docs/DEPLOY-KEYS.md).
+
+`gh-token url` prints one line, the address of GitHub's form for a
+read-only token, and does nothing else: it needs no profile and no sudo, so
+an agent can run it in a session and hand you the link. With no repository
+it uses the one the current directory was cloned from. Open the link on the
+host, choose **Only select repositories**, pick the repository it names,
+and generate the token; then `sv2 gh-token` installs it. GitHub lets you
+change anything on the form, so the link cannot promise what the token
+will be allowed to do. `--days N` sets its lifetime (default 90).
 
 - **Your name on commits.** A sandbox home that has no git configuration
   (no `~/.gitconfig` and no `~/.config/git/config`) gets a `~/.gitconfig`

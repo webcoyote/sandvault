@@ -293,19 +293,53 @@ fn today() -> String {
     )
 }
 
-/// GitHub's form for a new fine-grained token, filled in.
-pub fn token_url(name: &str, days: u32, owner: Option<&str>) -> String {
+/// One value in a URL's query: everything but letters, digits and `-._~`
+/// is percent-encoded, so no value can add a field to the form.
+fn query_value(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b if b.is_ascii_alphanumeric() || b"-._~".contains(&b) => (b as char).to_string(),
+            b' ' => "+".to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// GitHub's form for a new fine-grained token, filled in. The form cannot
+/// be given the repositories, so when there is one the description asks
+/// for it, and the owner is the repository's.
+pub fn token_url(name: &str, days: u32, owner: Option<&str>, repo: Option<&Repo>) -> String {
+    let description = match repo {
+        Some(r) => format!("Read-only access to {} for a sandvault2 sandbox", r.slug()),
+        None => "Read-only API access for a sandvault2 sandbox".to_string(),
+    };
     let mut url = format!(
-        "https://github.com/settings/personal-access-tokens/new?name={name}&description=Read-only+API+access+for+a+sandvault2+sandbox&expires_in={days}"
+        "https://github.com/settings/personal-access-tokens/new?name={}&description={}&expires_in={days}",
+        query_value(name),
+        query_value(&description),
     );
-    if let Some(owner) = owner {
-        url.push_str(&format!("&target_name={owner}"));
+    if let Some(owner) = owner.or(repo.map(|r| r.owner.as_str())) {
+        url.push_str(&format!("&target_name={}", query_value(owner)));
     }
     for permission in TOKEN_PERMISSIONS {
         url.push('&');
         url.push_str(permission);
     }
     url
+}
+
+/// The form for a token that reads `repo`, named for the repository and the
+/// day: it needs no sandbox, so it is the same inside one and on the host.
+pub fn repo_token_url(repo: &Repo, days: u32, date: &str) -> String {
+    let name = token_name(&format!("sv2-{}-{}", repo.owner, repo.name), date);
+    token_url(&name, days, None, Some(repo))
+}
+
+/// `sv2 gh-token url`: print the form, and only the form, on standard
+/// output. The user opens it, on the host, and makes the token there.
+pub fn print_token_url(repo: &Repo, days: u32) -> ExitCode {
+    println!("{}", repo_token_url(repo, days, &today()));
+    ExitCode::SUCCESS
 }
 
 /// The text of a small regular file. The directory may be one a sandbox
@@ -592,11 +626,7 @@ pub fn gh_token(
 
     let input = if std::io::stdin().is_terminal() {
         let name = token_name(&p.account, &today());
-        let owner = opts
-            .owner
-            .as_deref()
-            .or(opts.repo.as_ref().map(|r| r.owner.as_str()));
-        let url = token_url(&name, opts.days, owner);
+        let url = token_url(&name, opts.days, opts.owner.as_deref(), opts.repo.as_ref());
         eprint!(
             "{}",
             token_steps(
@@ -946,7 +976,7 @@ mod tests {
 
     #[test]
     fn the_token_form_asks_for_reading_only() {
-        let url = token_url("sv2-pat-default-20261128", 90, Some("octo-org"));
+        let url = token_url("sv2-pat-default-20261128", 90, Some("octo-org"), None);
         assert!(url.starts_with(
             "https://github.com/settings/personal-access-tokens/new?name=sv2-pat-default-20261128&"
         ));
@@ -959,8 +989,80 @@ mod tests {
             assert!(url.contains(&format!("&{permission}")), "{url}");
         }
         assert!(!url.contains("write"));
-        assert!(!token_url("n", 30, None).contains("target_name"));
+        assert!(!token_url("n", 30, None, None).contains("target_name"));
         assert!(valid_owner("octo-org") && !valid_owner("octo org") && !valid_owner("a/b"));
+    }
+
+    /// The fields of a form, decoded as a browser would.
+    fn fields(url: &str) -> Vec<(String, String)> {
+        let decode = |v: &str| {
+            let mut out = Vec::new();
+            let mut bytes = v.bytes();
+            while let Some(b) = bytes.next() {
+                out.push(match b {
+                    b'+' => b' ',
+                    b'%' => {
+                        let hex: String = bytes.by_ref().take(2).map(char::from).collect();
+                        u8::from_str_radix(&hex, 16).unwrap()
+                    }
+                    b => b,
+                });
+            }
+            String::from_utf8(out).unwrap()
+        };
+        let (_, query) = url.split_once('?').unwrap();
+        query
+            .split('&')
+            .map(|f| {
+                let (k, v) = f.split_once('=').unwrap();
+                (k.to_string(), decode(v))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_repositorys_form_names_it_and_reads_only() {
+        let repo = Repo::parse("Homebrew/.github").unwrap();
+        let url = repo_token_url(&repo, 30, "20261203");
+        assert!(url.starts_with("https://github.com/settings/personal-access-tokens/new?"));
+        assert!(!url.contains('\n') && !url.contains(' '), "{url}");
+        let f = fields(&url);
+        let field = |k: &str| f.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+        assert_eq!(field("name"), Some("sv2-Homebrew-.github-20261203"));
+        assert_eq!(
+            field("description"),
+            Some("Read-only access to Homebrew/.github for a sandvault2 sandbox")
+        );
+        assert_eq!(field("expires_in"), Some("30"));
+        assert_eq!(field("target_name"), Some("Homebrew"));
+        for permission in TOKEN_PERMISSIONS {
+            let (k, v) = permission.split_once('=').unwrap();
+            assert_eq!(field(k), Some(v), "{url}");
+        }
+        // Nothing but the fields above: none was added by a name.
+        assert_eq!(f.len(), 4 + TOKEN_PERMISSIONS.len(), "{url}");
+
+        // A long name is cut, and keeps the day, which GitHub needs to
+        // accept a second token for the same repository.
+        let long = Repo::parse(&format!("{}/{}", "o".repeat(39), "r".repeat(100))).unwrap();
+        let f = fields(&repo_token_url(&long, 90, "20261203"));
+        let name = &f.iter().find(|(k, _)| k == "name").unwrap().1;
+        assert_eq!(name.len(), 40);
+        assert!(name.ends_with("-20261203"), "{name}");
+    }
+
+    #[test]
+    fn a_value_cannot_add_a_field_to_the_form() {
+        assert_eq!(query_value("a b&c=d/e%f"), "a+b%26c%3Dd%2Fe%25f");
+        assert_eq!(query_value("A-z_0.9~"), "A-z_0.9~");
+        // An --owner with the repository's owner left out.
+        let url = token_url(
+            "n",
+            90,
+            Some("octo-org"),
+            Some(&Repo::parse("acme/api").unwrap()),
+        );
+        assert!(url.contains("&target_name=octo-org&"), "{url}");
     }
 
     #[test]
@@ -1051,6 +1153,16 @@ mod tests {
         std::fs::write(admin.join("commondir"), "../..\n").unwrap();
         std::fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
         assert_eq!(slug(&tree), Some("acme/api".into()));
+
+        // One made with `git worktree add --relative-paths`: the path is
+        // from the worktree's top, not from the directory sv2 was run in.
+        let rel = root.join("rel");
+        let admin = clone.join(".git/worktrees/rel");
+        std::fs::create_dir_all(rel.join("src/deep")).unwrap();
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        std::fs::write(rel.join(".git"), "gitdir: ../clone/.git/worktrees/rel\n").unwrap();
+        assert_eq!(slug(&rel.join("src/deep")), Some("acme/api".into()));
 
         // No checkout, and a config that is not a file: a FIFO there would
         // block a plain open for good.

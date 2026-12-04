@@ -48,7 +48,7 @@ Usage:
   sv2 policy list|show|new|edit|check   what a profile's sandbox allows
 
   sv2 deploy-key OWNER/REPO [--write]   make a GitHub deploy key in a sandbox
-  sv2 gh-token [login|status|logout]    give a sandbox's gh a read-only token
+  sv2 gh-token login|status|logout|url  a read-only GitHub token for a sandbox
   sv2 clipboard copy|paste              move text between a sandbox and you
 
   sv2 install                           install sv2 (sudo)
@@ -833,6 +833,15 @@ fn run(
     fail(&format!("cannot run {SUDO}: {err}"))
 }
 
+/// A token's lifetime in days, as `--days` gave it: 90 if it did not.
+fn token_days(days: Option<&str>) -> Result<u32, ExitCode> {
+    match days.map(str::parse::<u32>) {
+        None => Ok(90),
+        Some(Ok(n)) if (1..=366).contains(&n) => Ok(n),
+        Some(_) => Err(fail("--days must be a number from 1 to 366")),
+    }
+}
+
 fn main() -> ExitCode {
     if accounts::uid() == 0 || accounts::euid() == 0 {
         return fail("do not run sv2 as root or with sudo; it asks for sudo itself when needed");
@@ -976,6 +985,25 @@ fn main() -> ExitCode {
             let kind = shell::Kind::Clipboard(verb.guest_name());
             clipboard::run(&p, launcher_command(&p, &kind, &[]), verb)
         }
+        Cmd::GhTokenUrl { repo, days } => {
+            let days = match token_days(days.as_deref()) {
+                Ok(n) => n,
+                Err(code) => return code,
+            };
+            let repo = match repo {
+                Some(r) => credentials::Repo::parse(&r),
+                None => std::env::current_dir()
+                    .ok()
+                    .and_then(|dir| credentials::repo_around(&dir))
+                    .ok_or_else(|| {
+                        "this directory is not a checkout of a GitHub repository; name one: sv2 gh-token url OWNER/REPO".to_string()
+                    }),
+            };
+            match repo {
+                Ok(r) => credentials::print_token_url(&r, days),
+                Err(e) => fail(&e),
+            }
+        }
         Cmd::GhToken {
             profile,
             verb,
@@ -983,10 +1011,9 @@ fn main() -> ExitCode {
             days,
             open_browser,
         } => {
-            let days = match days.as_deref().map(str::parse::<u32>) {
-                None => 90,
-                Some(Ok(n)) if (1..=366).contains(&n) => n,
-                Some(_) => return fail("--days must be a number from 1 to 366"),
+            let days = match token_days(days.as_deref()) {
+                Ok(n) => n,
+                Err(code) => return code,
             };
             if owner
                 .as_deref()
