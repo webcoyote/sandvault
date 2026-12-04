@@ -1,5 +1,5 @@
 #!/bin/bash
-# Update the version number
+# Bump the version of sv (sandvault 1), in ./sv. sv2 has its own: bump-sv2-version.
 set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
 
@@ -11,9 +11,9 @@ PROJECT_PATH="./sv"
 # Function to display usage
 show_usage() {
     cat << EOF
-Usage: bump-version TYPE
+Usage: bump-sv1-version TYPE
 
-Bump the version number, commit changes on a branch, and push for a PR.
+Bump the version of sv in ./sv. The release tag is this version.
 
 Arguments:
   TYPE        Version bump type: major, minor, or patch (required)
@@ -26,9 +26,9 @@ Options:
   -h, --help  Show this help message and exit
 
 Examples:
-  bump-version patch  # Bumps patch version (e.g., 1.2.3 -> 1.2.4)
-  bump-version minor  # Bumps minor version (e.g., 1.2.3 -> 1.3.0)
-  bump-version major  # Bumps major version (e.g., 1.2.3 -> 2.0.0)
+  bump-sv1-version patch  # Bumps patch version (e.g., 1.2.3 -> 1.2.4)
+  bump-sv1-version minor  # Bumps minor version (e.g., 1.2.3 -> 1.3.0)
+  bump-sv1-version major  # Bumps major version (e.g., 1.2.3 -> 2.0.0)
 
 Note: Requires a clean git workspace (no uncommitted changes or untracked files).
       This script does not create or push tags; tagging should happen after merge.
