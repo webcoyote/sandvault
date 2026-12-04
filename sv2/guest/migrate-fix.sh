@@ -88,11 +88,25 @@ clone_in() {
     # repair.
     /usr/bin/find "$dir" -mindepth 1 -maxdepth 1 -type f -links +1 -print0 2>/dev/null \
         | /usr/bin/xargs -0 -J % /bin/cp -c -p % "$tmp/" >&2 || true
-    n="$(files_in "$tmp")"
+    # A count that fails gives up on DIR, and still removes the clones: an
+    # early return would leave them beside DIR's files.
+    # shellcheck disable=SC2310 # one pipeline: pipefail gives its status
+    if ! n="$(set -e; files_in "$tmp")"; then
+        warn "$dir: no files of their own for its hard-linked files: the clones could not be counted"
+        /bin/rm -rf "$tmp"
+        printf '0 1'
+        return
+    fi
     (cd "$tmp" && /usr/bin/find . -mindepth 1 -maxdepth 1 -type f -print0 \
         | /usr/bin/xargs -0 -J % /bin/mv -f % "$dir/") >&2 || true
     # Whatever could not be renamed back is a clone of the sandbox's own.
-    left="$(files_in "$tmp")"
+    # shellcheck disable=SC2310 # one pipeline: pipefail gives its status
+    if ! left="$(set -e; files_in "$tmp")"; then
+        warn "$dir: the hard-linked files given files of their own could not be counted"
+        /bin/rm -rf "$tmp"
+        printf '%s 1' "$n"
+        return
+    fi
     if [[ "$left" != 0 ]]; then
         n=$((n - left))
         warn "$dir: some hard-linked files could not be replaced by files of their own"
@@ -122,7 +136,7 @@ if [[ "$2" == clone ]]; then
         dir="${entry%/*}"
         [[ "$dir" == "$LAST" ]] && continue
         LAST="$dir"
-        read -r n failed <<<"$(clone_in "$dir")"
+        read -r n failed <<<"$(set -e; clone_in "$dir")"
         CLONED=$((CLONED + n))
         [[ "$failed" == 0 ]] || FAILED=1
         if [[ $((CLONED / 1000)) -ne $(((CLONED - n) / 1000)) ]]; then
@@ -156,7 +170,7 @@ FIXED=0
 fix_worktree() {
     local wt="$1" line gitdir common main
     line="$(/usr/bin/head -1 "$wt/.git" 2>/dev/null)" || return 0
-    gitdir="$(new_of "${line#gitdir: }")"
+    gitdir="$(set -e; new_of "${line#gitdir: }")"
     if [[ "$line" != "gitdir: "* || -z "$gitdir" ]]; then
         return 0
     fi

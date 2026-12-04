@@ -131,7 +131,7 @@ assert_sandbox_pipe_contains() {
     local expected="$3"
     local output
     set +e
-    output=$(sandbox_run_with_pipe "$cmd")
+    output=$(set -e; sandbox_run_with_pipe "$cmd")
     status=$?
     set -e
     if [[ "$status" -eq 0 && "$output" == *"$expected"* ]]; then
@@ -150,7 +150,7 @@ assert_sandbox_args_contains() {
     local expected="${args[${#args[@]}-1]}"
     unset 'args[${#args[@]}-1]'
     set +e
-    output=$(sandbox_run_with_args "${args[@]}")
+    output=$(set -e; sandbox_run_with_args "${args[@]}")
     status=$?
     set -e
     if [[ "$status" -eq 0 && "$output" == *"$expected"* ]]; then
@@ -167,7 +167,7 @@ assert_sandbox_exit_code() {
     shift 2
     local output status
     set +e
-    output=$(sv_cmd s -- "$@" 2>&1)
+    output=$(set -e; sv_cmd s -- "$@" 2>&1)
     status=$?
     set -e
     if [[ "$status" -eq "$expected" ]]; then
@@ -184,7 +184,7 @@ assert_sandbox_not_contains() {
     local forbidden="$3"
     local output
     set +e
-    output=$(sandbox_run_with_pipe "$cmd")
+    output=$(set -e; sandbox_run_with_pipe "$cmd")
     status=$?
     set -e
     if [[ "$status" -eq 0 && "$output" != *"$forbidden"* ]]; then
@@ -200,7 +200,7 @@ assert_sandbox_fails() {
     local cmd="$2"
     local output
     set +e
-    output=$(sandbox_run_with_pipe "$cmd")
+    output=$(set -e; sandbox_run_with_pipe "$cmd")
     status=$?
     set -e
     if [[ "$status" -ne 0 ]]; then
@@ -216,7 +216,7 @@ assert_sandbox_path_order() {
     local before="$2"
     local after="$3"
     local output path pos_before pos_after
-    output=$(sandbox_run_with_pipe "printf '%s' \"\$PATH\"")
+    output=$(set -e; sandbox_run_with_pipe "printf '%s' \"\$PATH\"")
     output="${output%%$'\n'*}"
     if [[ -z "$output" ]]; then
         fail "$name" "PATH output" "<empty>"
@@ -335,7 +335,7 @@ run_tests() {
     # --version
     test_version() {
         local output
-        output=$(sv_cmd --version 2>&1)
+        output=$(set -e; sv_cmd --version 2>&1)
         if [[ "$output" == *"version"* ]]; then pass "--version shows version"; else fail "--version shows version"; fi
     }
     queue_test test_version
@@ -372,14 +372,14 @@ run_tests() {
     # --help
     test_help() {
         local output
-        output=$(sv_cmd --help 2>&1)
+        output=$(set -e; sv_cmd --help 2>&1)
         if [[ "$output" == *"Usage:"* ]]; then pass "--help shows usage"; else fail "--help shows usage"; fi
     }
     queue_test test_help
 
     test_help_lists_opencode() {
         local output
-        output=$(sv_cmd --help 2>&1)
+        output=$(set -e; sv_cmd --help 2>&1)
         if [[ "$output" == *"opencode"* ]]; then
             pass "--help lists opencode"
         else
@@ -390,7 +390,7 @@ run_tests() {
 
     test_help_lists_pi() {
         local output
-        output=$(sv_cmd --help 2>&1)
+        output=$(set -e; sv_cmd --help 2>&1)
         if [[ "$output" == *"p,  pi"* ]]; then
             pass "--help lists pi"
         else
@@ -401,7 +401,7 @@ run_tests() {
 
     test_help_lists_clipboard() {
         local output
-        output=$(sv_cmd --help 2>&1)
+        output=$(set -e; sv_cmd --help 2>&1)
         if [[ "$output" == *"clipboard copy"* && "$output" == *"clipboard paste"* ]]; then
             pass "--help lists clipboard"
         else
@@ -414,7 +414,7 @@ run_tests() {
     test_clipboard_rejects_unknown_action() {
         local output st
         set +e
-        output=$(sv_cmd clipboard bogus 2>&1)
+        output=$(set -e; sv_cmd clipboard bogus 2>&1)
         st=$?
         set -e
         if [[ "$st" -ne 0 && "$output" == *"usage: sv clipboard copy|paste"* ]]; then
@@ -446,7 +446,7 @@ run_tests() {
 
     test_profile_flag_beats_env() {
         local output
-        output=$(SV_PROFILE=envname sv_cmd --profile cliarg --help 2>&1)
+        output=$(set -e; SV_PROFILE=envname sv_cmd --profile cliarg --help 2>&1)
         if [[ "$output" == *"--profile"* ]]; then
             pass "--profile flag beats SV_PROFILE env"
         else
@@ -457,7 +457,7 @@ run_tests() {
 
     test_profile_default_names_unchanged() {
         local output
-        output=$(unset SV_PROFILE; sv_cmd --version 2>&1)
+        output=$(set -e; unset SV_PROFILE; sv_cmd --version 2>&1)
         if [[ "$output" == *"version"* ]]; then
             pass "default names unchanged without profile"
         else
@@ -605,7 +605,7 @@ PLIST
         chmod -R a+rX "$app"
 
         set +e
-        output=$(sv_cmd s -- open "$app" 2>&1)
+        output=$(set -e; sv_cmd s -- open "$app" 2>&1)
         status=$?
         set -e
         # A launch that the profile lets through can still arrive after the open
@@ -620,7 +620,7 @@ PLIST
         # marker appears because the profile under test was never applied, so
         # keep sv's own message for the failure text.
         set +e
-        live_output=$(sv_cmd s -- true 2>&1)
+        live_output=$(set -e; sv_cmd s -- true 2>&1)
         live=$?
         set -e
         if [[ -e "$marker" ]]; then
@@ -639,7 +639,7 @@ PLIST
             # Calculator the host already had open before this run also shows up
             # here, which is what the recorded pids in the failure text are for.
             set +e
-            calc_output=$(sv_cmd s -- open -a Calculator 2>&1)
+            calc_output=$(set -e; sv_cmd s -- open -a Calculator 2>&1)
             calc_status=$?
             set -e
             calc_pids=""
@@ -746,7 +746,7 @@ for name in sys.argv[1:]:
     out = ctypes.c_uint(0)
     print(name, libc.bootstrap_look_up(port, name.encode(), ctypes.byref(out)))'
         set +e
-        output=$(sv_cmd s -- /usr/bin/python3 -I -c "$code" "$control" "${names[@]}" 2>&1)
+        output=$(set -e; sv_cmd s -- /usr/bin/python3 -I -c "$code" "$control" "${names[@]}" 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
@@ -790,7 +790,7 @@ for device in sys.argv[1:]:
     except OSError as e:
         print(device, errno.errorcode.get(e.errno, e.errno))'
         set +e
-        output=$(sv_cmd s -- /usr/bin/python3 -I -c "$code" /dev/bpf0 /dev/rdisk0 /dev/disk0 2>&1)
+        output=$(set -e; sv_cmd s -- /usr/bin/python3 -I -c "$code" /dev/bpf0 /dev/rdisk0 /dev/disk0 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
@@ -1167,7 +1167,7 @@ STUB
     # brew pi installed would run the real binary, not the stub.)
     test_sv_dispatches_pi() {
         if grep -Eq '^[[:space:]]+p[|]pi\)' "$SV_BASE" \
-            && grep -A2 -E '^[[:space:]]+p[|]pi\)' "$SV_BASE" | grep -q 'COMMAND=pi'; then
+            && grep -q 'COMMAND=pi' < <(grep -A2 -E '^[[:space:]]+p[|]pi\)' "$SV_BASE"); then
             pass "sv dispatches p|pi -> COMMAND=pi"
         else
             fail "sv dispatches p|pi -> COMMAND=pi" \
@@ -1225,8 +1225,8 @@ STUB
             [[ "$agent" == "pi" ]] && found=true
         done
         local subdir tomlkey
-        subdir="$(agentsview_field SUBDIR pi)"
-        tomlkey="$(agentsview_field TOMLKEY pi)"
+        subdir="$(set -e; agentsview_field SUBDIR pi)"
+        tomlkey="$(set -e; agentsview_field TOMLKEY pi)"
         if [[ "$found" == "true" && "$subdir" == ".pi/agent/sessions" && "$tomlkey" == "pi_dirs" ]]; then
             pass "agentsview wires pi"
         else
@@ -1270,7 +1270,7 @@ STUB
     # muse listing, alongside the opencode and pi help tests.
     test_help_lists_muse() {
         local output
-        output=$(sv_cmd --help 2>&1)
+        output=$(set -e; sv_cmd --help 2>&1)
         if [[ "$output" == *"m,  muse"* ]]; then
             pass "--help lists muse"
         else
@@ -1304,7 +1304,7 @@ STUB
     # m|muse) case arm would pass the wrapper static tests but break 'sv muse'.
     test_sv_dispatches_muse() {
         if grep -Eq '^[[:space:]]+m[|]muse\)' "$SV_BASE" \
-            && grep -A2 -E '^[[:space:]]+m[|]muse\)' "$SV_BASE" | grep -q 'COMMAND=muse'; then
+            && grep -q 'COMMAND=muse' < <(grep -A2 -E '^[[:space:]]+m[|]muse\)' "$SV_BASE"); then
             pass "sv dispatches m|muse -> COMMAND=muse"
         else
             fail "sv dispatches m|muse -> COMMAND=muse" \
@@ -1402,7 +1402,7 @@ STUB
     test_unknown_option() {
         local output
         set +e
-        output=$(sv_cmd --bogus 2>&1)
+        output=$(set -e; sv_cmd --bogus 2>&1)
         set -e
         if [[ "$output" == *"Unknown option"* ]]; then pass "unknown option rejected"; else fail "unknown option rejected"; fi
     }
@@ -1420,7 +1420,7 @@ STUB
     test_umask_warning() {
         local output
         set +e
-        output=$(umask 077 && sv_cmd s -- true 2>&1)
+        output=$(set -e; umask 077 && sv_cmd s -- true 2>&1)
         set -e
         if [[ "$output" == *"Host umask is"* && "$output" == *"--fix-permissions"* ]]; then
             pass "restrictive umask emits warning"
@@ -1535,7 +1535,7 @@ STUB
         }
 
         set +e
-        output="$(run_configure_ssh_access 2>&1)"
+        output="$(set -e; run_configure_ssh_access 2>&1)"
         set -e
         got="$output$(cat "$generated" 2>/dev/null)"
         expected="$(cat "$workdir/extra.pub" "$workdir/id.pub")"
@@ -1555,7 +1555,7 @@ STUB
 
         rm -f "$keys_dir/extra"
         set +e
-        output="$(run_configure_ssh_access 2>&1)"
+        output="$(set -e; run_configure_ssh_access 2>&1)"
         set -e
         got="$output$(cat "$generated" 2>/dev/null)"
         expected="$(cat "$workdir/id.pub")"
@@ -1602,7 +1602,7 @@ STUB
         }
 
         set +e
-        output="$(run_configure_ssh_access 2>&1)"
+        output="$(set -e; run_configure_ssh_access 2>&1)"
         set -e
         expected="Ignoring $keys_dir/README: not an SSH public key"
         if [[ "$output" != "$expected" ]]; then
@@ -1620,7 +1620,7 @@ STUB
 
         cp "$workdir/id" "$keys_dir/oops"
         set +e
-        output="$(run_configure_ssh_access 2>&1)"
+        output="$(set -e; run_configure_ssh_access 2>&1)"
         status=$?
         set -e
         if [[ "$status" -ne 0 && "$output" == *"is a private key"* ]]; then
@@ -1716,7 +1716,7 @@ STUB
 
     test_sv_dispatches_herdr() {
         if grep -Eq '^[[:space:]]+hd[|]herdr\)' "$SV_BASE" \
-            && grep -A2 -E '^[[:space:]]+hd[|]herdr\)' "$SV_BASE" | grep -q 'COMMAND=herdr'; then
+            && grep -q 'COMMAND=herdr' < <(grep -A2 -E '^[[:space:]]+hd[|]herdr\)' "$SV_BASE"); then
             pass "sv dispatches hd|herdr -> COMMAND=herdr"
         else
             fail "sv dispatches hd|herdr -> COMMAND=herdr" \
@@ -1806,7 +1806,7 @@ STUB
         for flag in -x -b -i -I; do
             status=0
             # shellcheck disable=SC2310 # failure is captured in status, not fatal
-            output=$(sv_cmd "$flag" hd 2>&1) || status=$?
+            output=$(set -e; sv_cmd "$flag" hd 2>&1) || status=$?
             # Must be the last line: a warning followed by some later failure
             # would still start (or attach to) the server.
             if [[ "$status" -eq 0 || "$(tail -n1 <<< "$output")" != *"herdr cannot run with"* ]]; then
@@ -1842,9 +1842,9 @@ STUB
     test_sv_exports_no_sandbox() {
         local plain unsandboxed
         # shellcheck disable=SC2310 # unset var yields empty output; failure is not fatal
-        plain=$(unset SV_NO_SANDBOX; sv_cmd s -- /usr/bin/printenv SV_NO_SANDBOX 2>/dev/null || true)
+        plain=$(set -e; unset SV_NO_SANDBOX; sv_cmd s -- /usr/bin/printenv SV_NO_SANDBOX 2>/dev/null || true)
         # shellcheck disable=SC2310 # unset var yields empty output; failure is not fatal
-        unsandboxed=$(sv_cmd -x s -- /usr/bin/printenv SV_NO_SANDBOX 2>/dev/null || true)
+        unsandboxed=$(set -e; sv_cmd -x s -- /usr/bin/printenv SV_NO_SANDBOX 2>/dev/null || true)
         if [[ -n "${SV_SESSION_ID:-}" ]]; then
             if [[ "$plain" == "true" && "$unsandboxed" == "true" ]]; then
                 pass "nested sv always exports SV_NO_SANDBOX=true"
@@ -1992,7 +1992,7 @@ STUB
         # Simulate what happens if /var/sandvault has bad perms by checking
         # that the permissions check code path exists and runs
         set +e
-        output=$(sv_cmd s -- true 2>&1)
+        output=$(set -e; sv_cmd s -- true 2>&1)
         set -e
         # If /var/sandvault has correct perms (755), no warning should appear
         if [[ "$output" != *"restrictive permissions"* ]]; then
@@ -2013,7 +2013,7 @@ STUB
         local output st dir
         if [[ -n "${SV_SESSION_ID:-}" ]]; then
             set +e
-            output=$(sv_cmd clipboard copy 2>&1)
+            output=$(set -e; sv_cmd clipboard copy 2>&1)
             st=$?
             set -e
             if [[ "$st" -ne 0 && "$output" == *"runs on the host"* ]]; then
@@ -2035,7 +2035,7 @@ STUB
         /bin/chmod 0755 "$dir/pbpaste" "$dir/pbcopy"
 
         set +e
-        output=$(SV_TEST_CLIP_IN="$dir/in" PATH="$dir:$PATH" sv_cmd clipboard paste 2>&1)
+        output=$(set -e; SV_TEST_CLIP_IN="$dir/in" PATH="$dir:$PATH" sv_cmd clipboard paste 2>&1)
         st=$?
         set -e
         if [[ "$st" -ne 0 ]]; then
@@ -2044,7 +2044,7 @@ STUB
             return
         fi
         set +e
-        output=$(sandbox_run_with_args pbpaste)
+        output=$(set -e; sandbox_run_with_args pbpaste)
         st=$?
         set -e
         if [[ "$st" -ne 0 || "$output" != *"  second line"* ]]; then
@@ -2053,7 +2053,7 @@ STUB
             return
         fi
         set +e
-        output=$(SV_TEST_CLIP_OUT="$dir/out" PATH="$dir:$PATH" sv_cmd clipboard copy 2>&1)
+        output=$(set -e; SV_TEST_CLIP_OUT="$dir/out" PATH="$dir:$PATH" sv_cmd clipboard copy 2>&1)
         st=$?
         set -e
         if [[ "$st" -eq 0 ]] && /usr/bin/cmp -s "$dir/in" "$dir/out"; then
@@ -2089,7 +2089,7 @@ STUB
         local output
         local status
         set +e
-        output=$(sv_cmd s -- sh -c 'GIT_CONFIG_GLOBAL=/dev/null git config --get-all safe.directory' 2>&1)
+        output=$(set -e; sv_cmd s -- sh -c 'GIT_CONFIG_GLOBAL=/dev/null git config --get-all safe.directory' 2>&1)
         status=$?
         set -e
         if [[ "$status" -eq 0 ]] && printf '%s\n' "$output" | grep -Fx "$SHARED_WORKSPACE/*" &>/dev/null; then
@@ -2196,9 +2196,9 @@ STUB
     # First run: the README must be created as a regular file.
     test_workspace_readme_created_when_missing() {
         local name="workspace README created when missing" base dest out
-        base="$(new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
+        base="$(set -e; new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
         # shellcheck disable=SC2310 # the write's failure is what the test checks
-        if ! out=$(run_readme_write "$base/ws"); then
+        if ! out=$(set -e; run_readme_write "$base/ws"); then
             fail "$name" "write succeeds" "$out"
         elif [[ -L "$dest" || ! -f "$dest" ]]; then
             fail "$name" "regular file at the README path" "missing or a link"
@@ -2212,10 +2212,10 @@ STUB
     # An existing README is left alone: the host does not read or rewrite it.
     test_workspace_readme_existing_left_alone() {
         local name="workspace README left alone when present" base dest out
-        base="$(new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
+        base="$(set -e; new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
         printf 'user edited\n' > "$dest"
         # shellcheck disable=SC2310 # the write's failure is what the test checks
-        if ! out=$(run_readme_write "$base/ws"); then
+        if ! out=$(set -e; run_readme_write "$base/ws"); then
             fail "$name" "write succeeds" "$out"
         elif [[ "$(cat "$dest")" != 'user edited' ]]; then
             fail "$name" "existing README unchanged" "README was rewritten"
@@ -2230,9 +2230,9 @@ STUB
     # replace it rather than write through it.
     test_workspace_readme_racing_file_symlink() {
         local name="workspace README racing file symlink replaced" base dest out
-        base="$(new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
+        base="$(set -e; new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
         # shellcheck disable=SC2310 # the write's failure is what the test checks
-        if ! out=$(run_readme_write "$base/ws" "ln -s '$base/host-private' '$dest'"); then
+        if ! out=$(set -e; run_readme_write "$base/ws" "ln -s '$base/host-private' '$dest'"); then
             fail "$name" "write succeeds" "$out"
         elif [[ "$(cat "$base/host-private")" != 'HOST PRIVATE DATA' ]]; then
             fail "$name" "symlink target untouched" "target was overwritten by the host"
@@ -2249,9 +2249,9 @@ STUB
     # into the host directory and leave the link in place.
     test_workspace_readme_racing_directory_symlink() {
         local name="workspace README racing directory symlink replaced" base dest out
-        base="$(new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
+        base="$(set -e; new_readme_scratch)"; dest="$base/ws/SANDVAULT-README.md"
         # shellcheck disable=SC2310 # the write's failure is what the test checks
-        if ! out=$(run_readme_write "$base/ws" "ln -s '$base/host-dir' '$dest'"); then
+        if ! out=$(set -e; run_readme_write "$base/ws" "ln -s '$base/host-dir' '$dest'"); then
             fail "$name" "write succeeds" "$out"
         elif [[ -n "$(/bin/ls -A "$base/host-dir")" ]]; then
             fail "$name" "nothing written inside the linked host directory" "host directory gained: $(/bin/ls -A "$base/host-dir")"
@@ -2358,7 +2358,7 @@ PY
     # Host user's home directory should not be readable by sandvault user
     test_unreadable_dir_fallback() {
         local output
-        output=$(cd "$HOST_HOME" && echo "pwd ; exit" | sv_cmd s 2>&1)
+        output=$(set -e; cd "$HOST_HOME" && echo "pwd ; exit" | sv_cmd s 2>&1)
         if [[ "$output" == *"$SHARED_WORKSPACE"* ]]; then
             pass "unreadable directory falls back to SHARED_WORKSPACE"
         else
@@ -2377,7 +2377,7 @@ PY
     # /Users is readable by all users
     test_readable_dir_used() {
         local output
-        output=$(cd /Users && echo "pwd ; exit" | sv_cmd s 2>&1)
+        output=$(set -e; cd /Users && echo "pwd ; exit" | sv_cmd s 2>&1)
         if [[ "$output" == *"/Users"* ]]; then
             pass "readable directory is used as working directory"
         else
@@ -2392,7 +2392,7 @@ PY
         local status
 
         set +e
-        output=$(sv_cmd s --clone https://example.com/repo.git 2>&1)
+        output=$(set -e; sv_cmd s --clone https://example.com/repo.git 2>&1)
         status=$?
         set -e
 
@@ -2554,7 +2554,7 @@ STUB_EOF
         # Pass "-- --no-build shell -- true" so the launched sv session
         # exits immediately without requiring an interactive shell.
         set +e
-        output=$(sv_clone_cmd "$src_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; sv_clone_cmd "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
@@ -2583,12 +2583,15 @@ STUB_EOF
         fi
 
         # The clone's origin should point to the upstream repo.
+        # Read with `git config -f`, not `git -C`: the clone belongs to the
+        # sandbox user, and unless safe.directory covers it, `git -C … config`
+        # silently exits 1 with no output, as if the key were unset.
         set +e
-        remote_output=$(git -C "$clone_path" config remote.origin.url 2>&1)
+        remote_output=$(git config -f "$clone_path/.git/config" remote.origin.url 2>&1)
         status=$?
         set -e
         local actual_repo_path
-        actual_repo_path="$(github_repo_path "$remote_output")"
+        actual_repo_path="$(set -e; github_repo_path "$remote_output")"
         if [[ "$status" -ne 0 || "$actual_repo_path" != "$github_path" ]]; then
             fail "sv-clone clone origin points to upstream" "$github_path" "$status | $remote_output"
             return
@@ -2612,7 +2615,7 @@ STUB_EOF
         before="$(cat "$decoy/.git/config")"
 
         set +e
-        output=$(GIT_DIR="$decoy/.git" GIT_WORK_TREE="$decoy" \
+        output=$(set -e; GIT_DIR="$decoy/.git" GIT_WORK_TREE="$decoy" \
             sv_clone_cmd "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
@@ -2649,7 +2652,7 @@ STUB_EOF
         sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
 
         set +e
-        output=$(sv_clone_cmd "$https_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; sv_clone_cmd "$https_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
@@ -2666,14 +2669,14 @@ STUB_EOF
         # "git remote get-url" to avoid issues with
         # git url remapping with insteadOf override.
         set +e
-        remote_output=$(git -C "$clone_path" config remote.origin.url 2>&1)
+        remote_output=$(git config -f "$clone_path/.git/config" remote.origin.url 2>&1)
         status=$?
         set -e
         # Deploy key setup may rewrite the URL to SSH, so compare repo path
 
         local actual_repo_path expected_repo_path
-        actual_repo_path="$(github_repo_path "$remote_output")"
-        expected_repo_path="$(github_repo_path "$https_repository")"
+        actual_repo_path="$(set -e; github_repo_path "$remote_output")"
+        expected_repo_path="$(set -e; github_repo_path "$https_repository")"
         if [[ "$status" -ne 0 || "$actual_repo_path" != "$expected_repo_path" ]]; then
             fail "sv-clone HTTPS clone origin points to remote URL" "$https_repository" "$status | $remote_output"
             return
@@ -2690,7 +2693,7 @@ STUB_EOF
         local status
 
         set +e
-        output=$(sv_clone_cmd 2>&1)
+        output=$(set -e; sv_clone_cmd 2>&1)
         status=$?
         set -e
 
@@ -2708,7 +2711,7 @@ STUB_EOF
         local status
 
         set +e
-        output=$(sv_clone_cmd --help 2>&1)
+        output=$(set -e; sv_clone_cmd --help 2>&1)
         status=$?
         set -e
 
@@ -2740,7 +2743,7 @@ STUB_EOF
         sv_cmd s -- rm -f "$key_file" "$key_file.pub" >/dev/null 2>&1
 
         set +e
-        output=$(sv_clone_cmd "$src_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; sv_clone_cmd "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
@@ -2748,7 +2751,7 @@ STUB_EOF
             return
         fi
 
-        origin_after=$(git -C "$clone_path" config remote.origin.url 2>/dev/null || true)
+        origin_after=$(git config -f "$clone_path/.git/config" remote.origin.url 2>/dev/null || true)
         if [[ "$origin_after" != "$expected_origin" ]]; then
             fail "sv-clone default clone leaves origin untouched" "$expected_origin" "$origin_after"
             return
@@ -2789,7 +2792,7 @@ STUB_EOF
         export GH_STUB_STATE="$state_file"
 
         set +e
-        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
@@ -2802,13 +2805,13 @@ STUB_EOF
             return
         fi
 
-        origin_after=$(git -C "$clone_path" config remote.origin.url 2>/dev/null || true)
+        origin_after=$(git config -f "$clone_path/.git/config" remote.origin.url 2>/dev/null || true)
         if [[ "$origin_after" != "$expected_ssh" ]]; then
             fail "sv-clone -k rewrites origin to SSH" "$expected_ssh" "$origin_after"
             return
         fi
 
-        ssh_command=$(git -C "$clone_path" config core.sshCommand 2>/dev/null || true)
+        ssh_command=$(git config -f "$clone_path/.git/config" core.sshCommand 2>/dev/null || true)
         if [[ "$ssh_command" != *"$key_file"* ]]; then
             fail "sv-clone -k configures core.sshCommand" "*$key_file*" "$ssh_command"
             return
@@ -2838,15 +2841,15 @@ STUB_EOF
         sv_cmd s -- rm -rf "$clone_path" >/dev/null 2>&1
 
         set +e
-        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
             fail "sv-clone -k re-run is idempotent" "exit 0" "$status | $output"
             return
         fi
-        origin_after=$(git -C "$clone_path" config remote.origin.url 2>/dev/null || true)
-        ssh_command=$(git -C "$clone_path" config core.sshCommand 2>/dev/null || true)
+        origin_after=$(git config -f "$clone_path/.git/config" remote.origin.url 2>/dev/null || true)
+        ssh_command=$(git config -f "$clone_path/.git/config" core.sshCommand 2>/dev/null || true)
         if [[ "$origin_after" != "$expected_ssh" || -z "$ssh_command" ]]; then
             fail "sv-clone -k re-run reactivates existing key" "origin rewritten + sshCommand set" "$origin_after | $ssh_command"
             return
@@ -2890,7 +2893,7 @@ STUB_EOF
         export GH_STUB_STATE="$state_file"
 
         set +e
-        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
@@ -2916,7 +2919,7 @@ STUB_EOF
         ln -s "$victim" "$key_file.pub"
         : > "$state_file"; rm -f "$state_file.received"
         set +e
-        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 || "$(cat "$state_file.received" 2>/dev/null)" != "$installed_pub" ]]; then
@@ -3020,7 +3023,7 @@ STUB_EOF
         set -e
         if [[ "$status" -ne 0 ]]; then
             fail "sv-gh-token installs a piped token" "exit 0" "$status | $output"
-        elif grep '^ARGV:' "$log_file" | grep -qF "$token"; then
+        elif grep -qF "$token" < <(grep '^ARGV:' "$log_file"); then
             fail "sv-gh-token keeps the token out of argv" "token only on stdin" "$(cat "$log_file")"
         elif ! grep -qx "ARGV: --profile $profile --no-build shell /Users/Shared/sv-$HOST_USER-$profile" "$log_file"; then
             fail "sv-gh-token runs in the --profile sandbox" \
@@ -3125,7 +3128,7 @@ STUB_EOF
         export GH_STUB_STATE="$state_file"
 
         set +e
-        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -w "$src_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; PATH="$stub_dir:$PATH" sv_clone_cmd -w "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
@@ -3170,7 +3173,7 @@ STUB_EOF
         export GH_STUB_STATE="$state_file"
 
         set +e
-        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; PATH="$stub_dir:$PATH" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 || ! -f "$key_file" ]]; then
@@ -3185,7 +3188,7 @@ STUB_EOF
 
         : > "$log_file"
         set +e
-        output=$(PATH="$stub_dir:$PATH" sv_clone_cmd -w "$src_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; PATH="$stub_dir:$PATH" sv_clone_cmd -w "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
@@ -3203,7 +3206,7 @@ STUB_EOF
             fail "sv-clone -w upgrade deletes the old read-only key" "deploy-key delete recorded" "$(cat "$log_file")"
             return
         fi
-        if ! grep -F 'deploy-key add' "$log_file" | grep -q -- '--allow-write'; then
+        if ! grep -q -- '--allow-write' < <(grep -F 'deploy-key add' "$log_file"); then
             fail "sv-clone -w upgrade re-adds the key with write access" "--allow-write recorded" "$(cat "$log_file")"
             return
         fi
@@ -3247,7 +3250,7 @@ STUB_EOF
         sv_cmd s -- rm -f "$key_file" "$key_file.pub" >/dev/null 2>&1
 
         set +e
-        output=$(sv_clone_cmd "$src_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; sv_clone_cmd "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
@@ -3270,7 +3273,7 @@ STUB_EOF
         export GH_STUB_STATE="$state_file"
 
         set +e
-        output=$(SV_CLONE_TEST_CONTEXT=host PATH="$stub_dir:$PATH" \
+        output=$(set -e; SV_CLONE_TEST_CONTEXT=host PATH="$stub_dir:$PATH" \
             sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
@@ -3327,7 +3330,7 @@ STUB_EOF
         done
 
         set +e
-        output=$(PATH="$no_gh_path" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
+        output=$(set -e; PATH="$no_gh_path" sv_clone_cmd -k "$src_repository" -- --no-build shell -- true 2>&1)
         status=$?
         set -e
         if [[ "$status" -ne 0 ]]; then
@@ -3340,7 +3343,7 @@ STUB_EOF
             return
         fi
 
-        origin_after=$(git -C "$clone_path" config remote.origin.url 2>/dev/null || true)
+        origin_after=$(git config -f "$clone_path/.git/config" remote.origin.url 2>/dev/null || true)
         if [[ "$origin_after" != "$expected_origin" ]]; then
             fail "sv-clone -k without gh leaves origin untouched" "$expected_origin" "$origin_after"
             return
@@ -3369,7 +3372,7 @@ STUB_EOF
     test_stdin_piping() {
         local output
         set +e
-        output=$(echo "ABC" | sv_cmd s -- tr 'A-Z' 'a-z' 2>&1)
+        output=$(set -e; echo "ABC" | sv_cmd s -- tr 'A-Z' 'a-z' 2>&1)
         set -e
         if [[ "$output" =~ ^abc ]]; then
             pass "sv s -- stdin piping works correctly"
@@ -3419,7 +3422,7 @@ STUB_EOF
         for agent in "${AGENTSVIEW_AGENTS[@]}"; do
             for field in SUBDIR DEFAULT TOMLKEY; do
                 # shellcheck disable=SC2310 # a lookup failure is reported as a missing field
-                if [[ -z "$(agentsview_field "$field" "$agent")" ]]; then
+                if [[ -z "$(set -e; agentsview_field "$field" "$agent")" ]]; then
                     missing="$missing $agent.$field"
                 fi
             done
@@ -3471,7 +3474,7 @@ STUB_EOF
         mkdir -p "$home"
         local agent_args=()
         for agent in "${AGENTSVIEW_AGENTS[@]}"; do
-            tomlkey="$(agentsview_field TOMLKEY "$agent")"
+            tomlkey="$(set -e; agentsview_field TOMLKEY "$agent")"
             agent_args+=(--agent "$tomlkey=$tmpdir/sessions/$agent")
         done
         set +e
@@ -3522,7 +3525,7 @@ STUB_EOF
         source "$paths"
         local agent _q _subdir subdir_list="" empty_found=false
         for agent in "${AGENTSVIEW_AGENTS[@]}"; do
-            _subdir="$(agentsview_field SUBDIR "$agent")"
+            _subdir="$(set -e; agentsview_field SUBDIR "$agent")"
             [[ -n "$_subdir" ]] || empty_found=true
             printf -v _q '"%s" ' "$_subdir"
             subdir_list+="$_q"
@@ -3568,9 +3571,9 @@ STUB_EOF
         source "$paths"
         local pi_private subdir
         # shellcheck disable=SC2310 # an empty result is reported by the check below
-        pi_private="$(agentsview_field PRIVATE pi || true)"
+        pi_private="$(set -e; agentsview_field PRIVATE pi || true)"
         # shellcheck disable=SC2310 # an empty result is reported by the check below
-        subdir="$(agentsview_field SUBDIR pi || true)"
+        subdir="$(set -e; agentsview_field SUBDIR pi || true)"
         # The declared private dir must actually be a parent of the session dir,
         # or tightening it protects nothing.
         if [[ -z "$pi_private" || "$subdir" != "$pi_private/"* ]]; then
@@ -3618,9 +3621,9 @@ STUB_EOF
         local agent tomlkey shell_default py_default mismatches=""
         for agent in "${AGENTSVIEW_AGENTS[@]}"; do
             # shellcheck disable=SC2310 # an empty result surfaces as a reported mismatch
-            tomlkey="$(agentsview_field TOMLKEY "$agent" || true)"
+            tomlkey="$(set -e; agentsview_field TOMLKEY "$agent" || true)"
             # shellcheck disable=SC2310 # an empty result surfaces as a reported mismatch
-            shell_default="$(agentsview_field DEFAULT "$agent" || true)"
+            shell_default="$(set -e; agentsview_field DEFAULT "$agent" || true)"
             # `|| true`: a python failure here must surface as a mismatch the
             # test reports, not a pipefail abort of the whole suite.
             py_default=$(/usr/bin/python3 -c '
@@ -3837,6 +3840,31 @@ print(mod["DEFAULT_SUBPATHS"].get(sys.argv[2], "<missing>"))
 # run: it defines the tests and runs none.
 # The body is not indented, so that the change shows only where it is.
 main() {
+# Lint every bash script outside sv2/ (scripts/tests-sv2 lints those). The
+# list comes from git, so a new script is linted without being added here.
+if command -v shellcheck >/dev/null; then
+    LINT_FILES=()
+    while IFS= read -r -d '' f; do
+        case "$f" in
+            sv2/*|tests/sv2/*) continue ;;
+            *) ;;
+        esac
+        first=""
+        IFS= read -r first < "$SCRIPT_DIR/../$f" || true
+        if [[ "$first" =~ ^(\#!(/bin/bash|/usr/bin/env\ bash)|\#\ shellcheck\ shell=bash) ]]; then
+            LINT_FILES+=("$f")
+        fi
+    done < <(git -C "$SCRIPT_DIR/.." ls-files -z)
+    if [[ ${#LINT_FILES[@]} -eq 0 ]]; then
+        echo >&2 "Error: no bash scripts found to lint; is $SCRIPT_DIR/.. a git checkout? (ruffled almanac)"
+        exit 1
+    fi
+    (cd "$SCRIPT_DIR/.." && shellcheck --check-sourced "${LINT_FILES[@]}")
+else
+    echo >&2 "sv1 tests: shellcheck not found; the scripts were NOT LINTED"
+    [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || exit 1
+fi
+
 # Cannot build sandvault if already running inside sandvault
 if [[ -z "${SV_SESSION_ID:-}" ]]; then
     # --ssh: a plain build does not add the sandbox user to

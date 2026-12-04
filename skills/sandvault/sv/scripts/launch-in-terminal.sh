@@ -39,7 +39,7 @@ normalize_terminal() {
 }
 
 if [[ -n "${SV_TERMINAL:-}" ]]; then
-    app="$(normalize_terminal "$SV_TERMINAL")"
+    app="$(set -e; normalize_terminal "$SV_TERMINAL")"
 else
     app="$("$script_dir/find-terminal-app.sh" 2>/dev/null || true)"
 fi

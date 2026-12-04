@@ -37,7 +37,7 @@ if [[ -z "${CODEX:-}" || ! -x "$CODEX" ]]; then
     exit 1
 fi
 
-TOOL_PROMPT=$(sv_tool_prompt)
+TOOL_PROMPT=$(set -e; sv_tool_prompt)
 EXTRA_ARGS=()
 if [[ -n "$TOOL_PROMPT" ]]; then
     # Write combined tool prompt to a temp file for -c model_instructions_file

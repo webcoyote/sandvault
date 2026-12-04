@@ -76,8 +76,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install bash/pnpm
-        run: brew install bash pnpm
+      # scripts/tests-sv1 lints the bash scripts; with SV_TESTS_FAIL_ON_SKIP
+      # a missing shellcheck is a failure, not a skipped check.
+      - name: Install bash/pnpm/shellcheck
+        run: brew install bash pnpm shellcheck
 
       - name: Install sandvault
         id: install

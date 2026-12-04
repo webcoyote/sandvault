@@ -255,7 +255,7 @@ Scripts must run on `/bin/bash` 3.2 and Homebrew bash under
   stub that reconstructs the expected answer hides the bug (1a8a160).
 - No dependence on remote content or the network unless that is the thing
   under test (4890a43, 63cc229). A skipped suite must not read as a pass
-  (888709d). New test files must be wired into `scripts/validate` (31b6d84).
+  (888709d). New test files must be wired into `scripts/tests` (31b6d84).
 - Isolate from the developer's environment (`SANDVAULT_ARGS`,
   `GIT_CONFIG_GLOBAL`, PATH shims) and bound waits by wall-clock (89f1b1c).
 
@@ -273,4 +273,5 @@ Scripts must run on `/bin/bash` 3.2 and Homebrew bash under
 5. Is there a test that fails without the change, and is it safe to run on a
    contributor's machine?
 6. Does the commit message state what was verified and what was not?
-7. Run `./scripts/validate` and report the result.
+7. Run `./scripts/tests` and report the result unless you are running inside
+   a sandbox, in which case ask the user.

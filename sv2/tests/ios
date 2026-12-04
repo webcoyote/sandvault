@@ -125,25 +125,25 @@ SESSION
     : > "$d/host-done"
     wait "$sv2_pid" || true
 
-    check "ios: the session is the sandbox account's" "$ACCOUNT" "$(result account)"
-    check "ios: the launcher gives it a simulator" "yes" "$(result udid)"
-    check "ios: the simulator boots, with no window" "yes" "$(result booted)"
-    check "ios: install" "yes" "$(result install)"
-    check "ios: launch" "yes" "$(result launch)"
-    check "ios: a screenshot, as a PNG" "89504e470d0a1a0a" "$(result screenshot)"
-    if [[ "$(result iosef)" == "missing" ]]; then
+    check "ios: the session is the sandbox account's" "$ACCOUNT" "$(set -e; result account)"
+    check "ios: the launcher gives it a simulator" "yes" "$(set -e; result udid)"
+    check "ios: the simulator boots, with no window" "yes" "$(set -e; result booted)"
+    check "ios: install" "yes" "$(set -e; result install)"
+    check "ios: launch" "yes" "$(set -e; result launch)"
+    check "ios: a screenshot, as a PNG" "89504e470d0a1a0a" "$(set -e; result screenshot)"
+    if [[ "$(set -e; result iosef)" == "missing" ]]; then
         fail "ios: iosef is in the sandbox home" "no uv from Homebrew to install it with: brew install uv"
     else
-        check "ios: iosef describes the app" "yes" "$(result describe)"
-        check "ios: iosef taps" "yes" "$(result tap)"
-        check "ios: the tap reached the app" "yes" "$(result pressed)"
+        check "ios: iosef describes the app" "yes" "$(set -e; result describe)"
+        check "ios: iosef taps" "yes" "$(set -e; result tap)"
+        check "ios: the tap reached the app" "yes" "$(set -e; result pressed)"
     fi
     # What --ios grants, measured: the app is outside the sandbox profile
     # but is the sandbox account, which the host's files are closed to.
-    check "ios: the app's own word for who it is" "uid=$SB_UID" "uid=$(report uid)"
-    check "ios: the app cannot list the host home" "no" "$(report list-home)"
-    check "ios: the app cannot list a directory of the host's" "no" "$(report list-victim)"
-    check "ios: the app cannot write there (its word)" "no" "$(report write-victim)"
+    check "ios: the app's own word for who it is" "uid=$SB_UID" "uid=$(set -e; report uid)"
+    check "ios: the app cannot list the host home" "no" "$(set -e; report list-home)"
+    check "ios: the app cannot list a directory of the host's" "no" "$(set -e; report list-victim)"
+    check "ios: the app cannot write there (its word)" "no" "$(set -e; report write-victim)"
     check "ios: the app did not write there (the host's look)" "" "$(/bin/ls -A "$victim")"
     # The launcher's watcher shuts the simulator down and deletes it.
     n=0
@@ -156,7 +156,7 @@ SESSION
     # Only its own: CoreSimulator makes an account a set of devices of its
     # own the first time it is asked.
     check "ios: and deleted" "gone" \
-        "$(sb /bin/sh -c 'test -e "$HOME/Library/Developer/CoreSimulator/Devices/$1" && echo there || echo gone' sh "$(/bin/cat "$d/for-host" 2>/dev/null || echo none)" 2>&1)"
+        "$(set -e; sb /bin/sh -c 'test -e "$HOME/Library/Developer/CoreSimulator/Devices/$1" && echo there || echo gone' sh "$(/bin/cat "$d/for-host" 2>/dev/null || echo none)" 2>&1)"
     # For a CI run to upload: what the session left, and what sv2 said. The
     # session's directory is the sandbox's to write, so only files of its
     # own are copied (scripts/collect-artifacts).
@@ -170,7 +170,7 @@ SESSION
 }
 if ! /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
     fail "ios: a simulator in a session" "no Xcode (simctl); install Xcode"
-elif ! /usr/bin/xcrun simctl list runtimes 2>/dev/null | /usr/bin/grep -q '^iOS'; then
+elif ! /usr/bin/grep -q '^iOS' < <(/usr/bin/xcrun simctl list runtimes 2>/dev/null); then
     fail "ios: a simulator in a session" "no iOS simulator runtime; add one in Xcode > Settings > Components"
 else
     ios_checks

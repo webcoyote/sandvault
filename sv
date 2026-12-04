@@ -644,7 +644,7 @@ start_ios_simulator() {
     # Select device type and runtime.
     local device_type runtime pair
     # shellcheck disable=SC2310 # ios_pick_device_and_runtime intentionally used in condition
-    if ! pair=$(ios_pick_device_and_runtime); then
+    if ! pair=$(set -e; ios_pick_device_and_runtime); then
         abort "No iOS simulator runtime available. Install one via Xcode → Settings → Platforms."
     fi
     device_type="${pair%$'\t'*}"
@@ -1397,7 +1397,7 @@ case "${1:-}" in
         else
             uninstall
             # After single-profile uninstall, hint at remaining profiles.
-            _remaining=$(owned_profiles | wc -l)
+            _remaining=$(set -e; owned_profiles | wc -l)
             if (( _remaining > 0 )); then
                 info "$_remaining profile(s) still installed; use 'sv uninstall --all' to remove everything"
             fi
@@ -1562,10 +1562,13 @@ fi
 SV_MIN_ID="${SV_MIN_ID:-600}"
 next_free_id() {
     local taken
+    # Checked here, not left to set -e: set -e is off inside $(…), and bash 4+
+    # ignores it wherever the caller tests the result. A failed listing would
+    # otherwise hand out an ID that is already taken.
     taken=$( {
-        dscl . -list /Users UniqueID
+        dscl . -list /Users UniqueID &&
         dscl . -list /Groups PrimaryGroupID
-    } | awk '{print $2}' | sort -un)
+    } | awk '{print $2}' | sort -un) || return 1
     awk -v min="$SV_MIN_ID" '
         BEGIN { next_id = min; printed = 0 }
         {
@@ -1621,7 +1624,7 @@ if [[ "$REBUILD" == "true" ]]; then
     if ! dscl . -read "/Groups/$SANDVAULT_GROUP" &>/dev/null 2>&1; then
         trace "Creating $SANDVAULT_GROUP group..."
         sudo dscl . -create "/Groups/$SANDVAULT_GROUP"
-        GROUP_ID=$(next_free_id)
+        GROUP_ID=$(set -e; next_free_id)
     else
         trace "Group $SANDVAULT_GROUP already exists"
         GROUP_ID=$(dscl . -read "/Groups/$SANDVAULT_GROUP" PrimaryGroupID 2>/dev/null | awk '{print $2}')
@@ -1630,7 +1633,7 @@ if [[ "$REBUILD" == "true" ]]; then
     # Ensure group has all required properties (idempotent)
     if [[ -z "${GROUP_ID:-}" ]]; then
         # Group exists but has no PrimaryGroupID, find next available
-        GROUP_ID=$(next_free_id)
+        GROUP_ID=$(set -e; next_free_id)
     fi
     trace "Configuring $SANDVAULT_GROUP group properties (GID=$GROUP_ID)..."
     sudo dscl . -create "/Groups/$SANDVAULT_GROUP" PrimaryGroupID "$GROUP_ID"
@@ -1640,7 +1643,7 @@ if [[ "$REBUILD" == "true" ]]; then
     if ! dscl . -read "/Users/$SANDVAULT_USER" &>/dev/null 2>&1; then
         trace "Creating $SANDVAULT_USER user..."
         sudo dscl . -create "/Users/$SANDVAULT_USER"
-        USER_ID=$(next_free_id)
+        USER_ID=$(set -e; next_free_id)
     else
         trace "User $SANDVAULT_USER already exists"
         USER_ID=$(dscl . -read "/Users/$SANDVAULT_USER" UniqueID 2>/dev/null | awk '{print $2}')
@@ -1650,7 +1653,7 @@ if [[ "$REBUILD" == "true" ]]; then
     trace "Configuring $SANDVAULT_USER user properties (UID=$USER_ID)..."
     if [[ -z "${USER_ID:-}" ]]; then
         # User exists but has no UniqueID, find next available
-        USER_ID=$(next_free_id)
+        USER_ID=$(set -e; next_free_id)
     fi
     sudo dscl . -create "/Users/$SANDVAULT_USER" UniqueID "$USER_ID"
     sudo dscl . -create "/Users/$SANDVAULT_USER" PrimaryGroupID "$GROUP_ID"
@@ -1682,11 +1685,13 @@ if [[ "$REBUILD" == "true" ]]; then
     fi
 
     sudo dscl . -delete "/Groups/staff" GroupMembership "$SANDVAULT_USER" 2>/dev/null || true
-    if sudo dscl . -read "/Groups/staff" GroupMembership 2>/dev/null | grep -Eq "(^|[[:space:]])$SANDVAULT_USER($|[[:space:]])"; then
+    if grep -Eq "(^|[[:space:]])$SANDVAULT_USER($|[[:space:]])" \
+        < <(sudo dscl . -read "/Groups/staff" GroupMembership 2>/dev/null); then
         abort "Failed to remove $SANDVAULT_USER user entry from staff group"
     fi
     if [[ -n "$SANDVAULT_GENERATED_UID" ]] && \
-       sudo dscl . -read "/Groups/staff" GroupMembers 2>/dev/null | grep -Eq "(^|[[:space:]])$SANDVAULT_GENERATED_UID($|[[:space:]])"
+       grep -Eq "(^|[[:space:]])$SANDVAULT_GENERATED_UID($|[[:space:]])" \
+           < <(sudo dscl . -read "/Groups/staff" GroupMembers 2>/dev/null)
     then
         abort "Failed to remove $SANDVAULT_USER GeneratedUID entry from staff group"
     fi
@@ -2524,10 +2529,10 @@ fi
 
 if [[ "$COMMAND" != "" ]]; then
     # Agent command (sv claude -- optional arguments here): exec it under zsh
-    ZSH_COMMAND="$ZSH_COMMAND; exec $(quote_zsh_args "$COMMAND" "${COMMAND_ARGS[@]+"${COMMAND_ARGS[@]}"}")"
+    ZSH_COMMAND="$ZSH_COMMAND; exec $(set -e; quote_zsh_args "$COMMAND" "${COMMAND_ARGS[@]+"${COMMAND_ARGS[@]}"}")"
 elif [[ ${#COMMAND_ARGS[@]} -gt 0 ]]; then
     # Shell command with args (sv shell -- echo foo): exec in zsh
-    ZSH_COMMAND="$ZSH_COMMAND; exec $(quote_zsh_args "${COMMAND_ARGS[@]}")"
+    ZSH_COMMAND="$ZSH_COMMAND; exec $(set -e; quote_zsh_args "${COMMAND_ARGS[@]}")"
 elif [[ -t 0 ]]; then
     # Shell command without args in a tty (sv shell): drop into an interactive shell
     ZSH_COMMAND="$ZSH_COMMAND; exec /bin/zsh -i"
@@ -2625,7 +2630,7 @@ if [[ "$MODE" == "ssh" ]]; then
         "$SANDVAULT_USER@$SSH_HOST" \
         exit 0 2>&1)
     then
-        if echo "$ssh_check_output" | /usr/bin/grep -qiE "permission denied|authentication failed"; then
+        if /usr/bin/grep -qiE "permission denied|authentication failed" <<< "$ssh_check_output"; then
             error "SSH authentication failed for $SANDVAULT_USER@$SSH_HOST."
             error "Verify your SSH key is installed and authorized on the host."
         else
@@ -2651,7 +2656,7 @@ if [[ "$MODE" == "ssh" ]]; then
     # spaces, metacharacters, and sandbox-chosen directory names. Pass
     # ZSH_COMMAND unquoted here: quoting it again would hand zsh -c a
     # literal quoted string, which it runs as a single command name.
-    SSH_REMOTE_CMD="$(quote_zsh_args \
+    SSH_REMOTE_CMD="$(set -e; quote_zsh_args \
         /usr/bin/env -i \
             "HOME=/Users/$SANDVAULT_USER" \
             "USER=$SANDVAULT_USER" \
