@@ -3062,6 +3062,47 @@ STUB_EOF
     queue_test test_sv_gh_token
     wait_for_all_running_tests
 
+    test_sv_gh_token_url() {
+        local helper="$SCRIPT_DIR/../sv-gh-token" url repo perm
+        if ! url=$("$bash_path" "$helper" url Homebrew/.github </dev/null); then
+            fail "sv-gh-token prints a request with stdin closed" "one URL" "$url"
+            return
+        fi
+        if [[ "$url" != https://github.com/settings/personal-access-tokens/new\?* ||
+              "$url" == *$'\n'* || "$url&" != *'&target_name=Homebrew&'* ||
+              "$url&" != *'&expires_in=90&'* || "$url" != *'Homebrew/.github'* ]]; then
+            fail "sv-gh-token names the requested repository, owner and lifetime" "90-day URL for Homebrew/.github" "$url"
+            return
+        fi
+        for perm in issues pull_requests contents actions statuses; do
+            if [[ "$url&" != *"&$perm=read&"* ]]; then
+                fail "sv-gh-token requests read access" "$perm=read" "$url"
+                return
+            fi
+        done
+        if ! url=$("$bash_path" "$helper" --days 30 url Homebrew/brew </dev/null) || [[ "$url&" != *'&expires_in=30&'* ]]; then
+            fail "sv-gh-token honours an explicit request lifetime" "30-day URL" "$url"
+            return
+        fi
+        for repo in "" "Homebrew" "Homebrew/" "org/repo/extra" "org/foo&issues=write" "org&issues=write/foo"; do
+            if url=$("$bash_path" "$helper" url "$repo" </dev/null 2>&1); then
+                fail "sv-gh-token rejects invalid repository names" "failure" "$repo"
+                return
+            fi
+            if [[ "$url" != *"Invalid repository: $repo"* ]]; then
+                fail "sv-gh-token names the invalid repository" "Invalid repository: $repo" "$url"
+                return
+            fi
+        done
+        if url=$("$bash_path" "$helper" url </dev/null 2>&1) || [[ "$url" != *"url requires OWNER/REPO"* ]]; then
+            fail "sv-gh-token reports a missing repository" "url requires OWNER/REPO" "$url"
+            return
+        fi
+        pass "sv-gh-token prints a repository PAT form without prompting"
+    }
+    queue_test test_sv_gh_token_url
+    wait_for_all_running_tests
+
     # Test that -w generates a deploy key with write access.
     test_sv_clone_dash_w_write() {
         local src_repository clone_path key_file stub_dir log_file state_file

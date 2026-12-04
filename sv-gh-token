@@ -9,12 +9,13 @@
 # in argv, the environment, or a file on the host.
 #
 # Usage:
-#   sv-gh-token [options] [login|status|logout]
+#   sv-gh-token [options] [login|status|logout|url OWNER/REPO]
 #
 #   login   (default) Open GitHub's token form pre-filled with read-only
 #           permissions, read the new token, install it in the sandbox
 #   status  Show the sandbox's gh auth status
 #   logout  Remove the token from the sandbox (revoke it on GitHub too)
+#   url     Print a repository's PAT form URL without requesting a token
 #
 # The token may also be piped in (e.g. `pbpaste | sv-gh-token`).
 set -Eeuo pipefail
@@ -34,12 +35,6 @@ if [[ "$WORKSPACE" =~ ^(.*)/homebrew/Cellar/([^/]+)/[^/]+(/.+)?$ ]]; then
 fi
 readonly WORKSPACE
 
-SV="$WORKSPACE/sv"
-if [[ ! -x "$SV" ]]; then
-    echo >&2 "ERROR: sv not found at $SV"
-    exit 1
-fi
-
 # shellcheck source=helpers/sv-logging.sh
 source "$WORKSPACE/helpers/sv-logging.sh"
 
@@ -54,7 +49,7 @@ readonly TOKEN_PERMISSIONS=(
 )
 
 usage() {
-    echo "Usage: $(basename "$0") [options] [login|status|logout]"
+    echo "Usage: $(basename "$0") [options] [login|status|logout|url OWNER/REPO]"
     echo ""
     echo "Give the sandbox read-only GitHub API access with a fine-grained token."
     echo ""
@@ -62,6 +57,7 @@ usage() {
     echo "  login    (default) Create a read-only token and install it in the sandbox"
     echo "  status   Show the sandbox's gh auth status"
     echo "  logout   Remove the token from the sandbox (also revoke it on GitHub)"
+    echo "  url OWNER/REPO  Print the PAT form URL; select the repository on GitHub"
     echo ""
     echo "Options:"
     echo "  -P, --profile NAME   Use a named profile (separate sandbox)"
@@ -80,6 +76,7 @@ usage() {
 ###############################################################################
 COMMAND=""
 OWNER=""
+REPOSITORY=""
 DAYS=90
 OPEN_BROWSER=true
 
@@ -97,6 +94,13 @@ while [[ $# -gt 0 ]]; do
         -n|--no-browser) OPEN_BROWSER=false; shift ;;
         -h|--help)      usage; exit 0 ;;
         -*)             abort "Unknown option: $1" ;;
+        url)
+            [[ -z "$COMMAND" ]] || abort "Unexpected argument: $1"
+            COMMAND=url
+            [[ $# -ge 2 ]] || abort "url requires OWNER/REPO"
+            REPOSITORY="$2"
+            shift 2
+            ;;
         login|status|logout)
             [[ -z "$COMMAND" ]] || abort "Unexpected argument: $1"
             COMMAND="$1"
@@ -107,11 +111,41 @@ while [[ $# -gt 0 ]]; do
 done
 COMMAND="${COMMAND:-login}"
 
+if [[ "$COMMAND" == url ]]; then
+    [[ -z "$OWNER" ]] || abort "Use url OWNER/REPO without --owner"
+    [[ "$REPOSITORY" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$ &&
+       "${REPOSITORY#*/}" != . && "${REPOSITORY#*/}" != .. ]] ||
+        abort "Invalid repository: $REPOSITORY (use url OWNER/REPO)"
+    OWNER="${REPOSITORY%/*}"
+fi
+
 if [[ ! "$DAYS" =~ ^[0-9]+$ ]] || (( DAYS < 1 || DAYS > 366 )); then
     abort "--days must be a number from 1 to 366"
 fi
 if [[ -n "$OWNER" && ! "$OWNER" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]]; then
     abort "Invalid --owner: $OWNER"
+fi
+
+token_form_url() {
+    local url="https://github.com/settings/personal-access-tokens/new?name=${1:0:40}"
+    local perm
+    url+="&description=$2&expires_in=$DAYS"
+    [[ -n "$OWNER" ]] && url+="&target_name=$OWNER"
+    for perm in "${TOKEN_PERMISSIONS[@]}"; do
+        url+="&$perm"
+    done
+    printf '%s\n' "$url"
+}
+
+if [[ "$COMMAND" == url ]]; then
+    token_form_url "sandvault-${REPOSITORY/\//-}" "Select+only+$REPOSITORY+for+read-only+API+access"
+    exit 0
+fi
+
+SV="$WORKSPACE/sv"
+if [[ ! -x "$SV" ]]; then
+    echo >&2 "ERROR: sv not found at $SV"
+    exit 1
 fi
 
 # shellcheck source=helpers/sv-identity.sh
@@ -158,16 +192,7 @@ fi
 ###############################################################################
 # login: open the pre-filled token form
 ###############################################################################
-TOKEN_NAME="sandvault-$HOST_USER$SV_SUFFIX-$(date +%Y%m%d)"
-TOKEN_NAME="${TOKEN_NAME:0:40}"   # GitHub's limit
-TOKEN_URL="https://github.com/settings/personal-access-tokens/new"
-TOKEN_URL+="?name=$TOKEN_NAME"
-TOKEN_URL+="&description=Read-only+API+access+for+the+sandvault+sandbox"
-TOKEN_URL+="&expires_in=$DAYS"
-[[ -n "$OWNER" ]] && TOKEN_URL+="&target_name=$OWNER"
-for perm in "${TOKEN_PERMISSIONS[@]}"; do
-    TOKEN_URL+="&$perm"
-done
+TOKEN_URL=$(set -e; token_form_url "sandvault-$HOST_USER$SV_SUFFIX-$(date +%Y%m%d)" "Read-only+API+access+for+the+sandvault+sandbox")
 
 # Only prompt when the token isn't being piped in.
 if [[ -t 0 ]]; then
