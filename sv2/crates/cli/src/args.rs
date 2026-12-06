@@ -10,7 +10,8 @@
 //! sv2 policy new NAME [--from POLICY | --again] | rename OLD NEW
 //! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile NAME, --native,
-//!                                    --browser=NAME (-b=NAME), --ios
+//!                                    --browser=NAME (-b=NAME), --ios,
+//!                                    --clipboard-copy (-C)
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
 //! sv2 repair PATH | doctor
 //! sv2 migrate [PROFILE] [--from PATH] [--dry-run]
@@ -111,6 +112,9 @@ pub enum Cmd {
         browser: Option<String>,
         /// Give the session an iOS simulator, run on the host.
         ios: bool,
+        /// Make pbcopy in the session fail (SV2_PBCOPY_DECLINE), so programs
+        /// that fall back to OSC 52 copy to the host clipboard (#445).
+        clipboard_copy: bool,
         agent: String,
         args: Vec<OsString>,
     },
@@ -237,6 +241,7 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
     let mut native = false;
     let mut browser = None;
     let mut ios = false;
+    let mut clipboard_copy = false;
     let mut i = 0;
     while i < args.len() {
         let Some(a) = args[i].to_str() else { break };
@@ -271,6 +276,8 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
             browser = Some(wanted);
         } else if a == "--ios" {
             ios = true;
+        } else if a == "--clipboard-copy" || a == "-C" {
+            clipboard_copy = true;
         } else {
             return Err(format!("unknown option '{a}'"));
         }
@@ -295,6 +302,7 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
         native,
         browser,
         ios,
+        clipboard_copy,
         agent,
         args: args[i + 1..].to_vec(),
     })
@@ -605,6 +613,7 @@ mod tests {
             native: false,
             browser: None,
             ios: false,
+            clipboard_copy: false,
             agent: agent.into(),
             args: vec![],
         }
@@ -616,6 +625,7 @@ mod tests {
             native: false,
             browser: None,
             ios: false,
+            clipboard_copy: false,
             agent: "shell".into(),
             args: os(args),
         }
@@ -1063,6 +1073,7 @@ mod tests {
             native: false,
             browser: Some(browser.into()),
             ios: false,
+            clipboard_copy: false,
             agent: "shell".into(),
             args: vec![],
         };
@@ -1119,6 +1130,7 @@ mod tests {
             native: false,
             browser: browser.map(Into::into),
             ios: true,
+            clipboard_copy: false,
             agent: "shell".into(),
             args: vec![],
         };
@@ -1142,12 +1154,39 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_copy_is_an_option_before_the_agent() {
+        let with = |profile: &str| Cmd::Run {
+            profile: profile.into(),
+            native: false,
+            browser: None,
+            ios: false,
+            clipboard_copy: true,
+            agent: "shell".into(),
+            args: vec![],
+        };
+        assert_eq!(p(&["--clipboard-copy", "shell"]), Ok(with("default")));
+        assert_eq!(p(&["-C", "shell"]), Ok(with("default")));
+        assert_eq!(
+            p(&["run", "-C", "--clipboard-copy", "s"]),
+            Ok(with("default"))
+        );
+        assert_eq!(p(&["-p", "work", "-C", "s"]), Ok(with("work")));
+        // After the agent it is the agent's; it is not shortened and
+        // takes no value.
+        assert_eq!(p(&["shell", "-C"]), Ok(run("default", &["-C"])));
+        for bad in ["--clipboard", "--clipboard-copy=yes", "-c", "--osc52"] {
+            assert!(p(&[bad, "shell"]).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn native_is_an_option_before_the_agent() {
         let native = |profile: &str| Cmd::Run {
             profile: profile.into(),
             native: true,
             browser: None,
             ios: false,
+            clipboard_copy: false,
             agent: "shell".into(),
             args: vec![],
         };
@@ -1276,6 +1315,7 @@ mod tests {
                 native: false,
                 browser: None,
                 ios: false,
+                clipboard_copy: false,
                 agent: "pi".into(),
                 args: vec![]
             })

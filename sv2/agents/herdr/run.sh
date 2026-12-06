@@ -19,4 +19,10 @@ if [[ -n "${SV_IOS_SIMULATOR_UDID:-}" ]]; then
     echo >&2 "sv2: herdr cannot run with --ios: its server outlives this session, and its panes would keep the name of a simulator that is deleted when the session ends. Run herdr without it, and an agent that needs a simulator in a session of its own (sv2 --ios claude)."
     exit 2
 fi
+# herdr copies a selection, and the OSC 52 of programs in its panes, by
+# running pbcopy, and writes OSC 52 to the outer terminal itself only when
+# pbcopy fails. With SV2_PBCOPY_DECLINE the stand-in pbcopy fails, so herdr's
+# copies reach the host user's clipboard (#445). The server and its panes
+# inherit it.
+export SV2_PBCOPY_DECLINE=1
 exec "$@"

@@ -2020,6 +2020,17 @@ no_inject = ["update"]
         let out = run(None);
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout), "a b --session\n");
+        // herdr, its server and its panes get SV2_PBCOPY_DECLINE, so its
+        // copies reach the host clipboard through OSC 52 (#445).
+        let out = std::process::Command::new("/bin/bash")
+            .args(["-c", &text, "sv2-wrapper-herdr", "/usr/bin/printenv"])
+            .arg("SV2_PBCOPY_DECLINE")
+            .env_remove("SV2_PBCOPY_DECLINE")
+            .env_remove("SV_BROWSER_ENDPOINT")
+            .env_remove("SV_IOS_SIMULATOR_UDID")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
         let out = run(Some("http://127.0.0.1:9222"));
         assert_eq!(out.status.code(), Some(2));
         assert_eq!(String::from_utf8_lossy(&out.stdout), "");

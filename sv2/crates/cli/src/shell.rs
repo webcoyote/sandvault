@@ -338,13 +338,7 @@ mod tests {
 
         fn command(&self, v: &[OsString]) -> Command {
             let mut c = Command::new(&v[0]);
-            // SV2_NO_OSC52: the stand-in pbcopy would otherwise write each
-            // copy to the terminal cargo test runs in, onto its user's
-            // clipboard.
-            c.args(&v[1..])
-                .env_clear()
-                .env("HOME", &self.home)
-                .env("SV2_NO_OSC52", "1");
+            c.args(&v[1..]).env_clear().env("HOME", &self.home);
             c
         }
 
@@ -913,54 +907,36 @@ mod tests {
         }
     }
 
-    /// pbcopy also writes the copy to the session's terminal as OSC 52, for
-    /// the general pasteboard only, and not with SV2_NO_OSC52, which the
-    /// launcher sets for `sv2 clipboard paste` (the host clipboard coming
-    /// in must not go back out). The launcher runs on a pseudo-terminal
-    /// from script(1), which records what reaches the terminal.
+    /// With SV2_PBCOPY_DECLINE (sv2 -C, herdr's wrapper), pbcopy reads its
+    /// input, writes nothing and fails without a word, so a program that
+    /// falls back to OSC 52 when pbcopy fails (herdr) does (#445).
     #[test]
-    fn pbcopy_writes_osc52_to_the_terminal() {
-        let s = Scratch::new("osc52");
-        let typescript = s.root.join("typescript");
-        let on_terminal = |env: &[&str], kind: &Kind, args: &[&str]| {
-            let v = argv(&os(env), s.dir.as_os_str(), kind, &os(args));
-            let status = Command::new("/usr/bin/script")
-                .arg("-q")
-                .arg(&typescript)
-                .args(&v)
-                .env_clear()
-                .env("HOME", &s.home)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .status()
-                .unwrap();
-            assert!(status.success());
-            std::fs::read(&typescript).unwrap()
+    fn pbcopy_fails_with_sv2_pbcopy_decline() {
+        let s = Scratch::new("nocopy");
+        s.stdout(&["/bin/sh", "-c", "echo before | pbcopy"]);
+        // 1 MiB, more than a pipe holds, under pipefail: the writer must
+        // not get SIGPIPE.
+        let disabled = |env: &[&str], board: &str| {
+            let cmd = format!("/usr/bin/head -c 1048576 /dev/zero | pbcopy {board}; echo $?");
+            let v = argv(
+                &os(env),
+                s.dir.as_os_str(),
+                &Kind::Shell,
+                &os(&["/bin/bash", "-o", "pipefail", "-c", &cmd]),
+            );
+            s.command(&v).stdin(Stdio::null()).output().unwrap()
         };
-        let copy = |pbcopy: &str| format!("printf 'hé $x' | {pbcopy}");
-        let osc52 = b"\x1b]52;c;aMOpICR4\x07";
-        let has = |out: &[u8], what: &[u8]| out.windows(what.len()).any(|w| w == what);
-
-        let out = on_terminal(&[], &Kind::Shell, &["/bin/sh", "-c", &copy("pbcopy")]);
-        assert!(has(&out, osc52), "{}", String::from_utf8_lossy(&out));
-        assert_eq!(s.stdout(&["pbpaste"]), "hé $x");
-
-        let out = on_terminal(
-            &["SV2_NO_OSC52=1"],
-            &Kind::Shell,
-            &["/bin/sh", "-c", &copy("pbcopy")],
-        );
-        assert!(!has(&out, b"\x1b]52"), "{}", String::from_utf8_lossy(&out));
-        let out = on_terminal(
-            &[],
-            &Kind::Shell,
-            &["/bin/sh", "-c", &copy("pbcopy -pboard find")],
-        );
-        assert!(!has(&out, b"\x1b]52"), "{}", String::from_utf8_lossy(&out));
-        assert_eq!(s.stdout(&["pbpaste", "-pboard", "find"]), "hé $x");
-        // What sv2 clipboard paste runs: the stand-in, fed the host's text.
-        let out = on_terminal(&[], &Kind::Clipboard("pbcopy"), &[]);
-        assert!(!has(&out, b"\x1b]52"), "{}", String::from_utf8_lossy(&out));
+        for board in ["", "-pboard find"] {
+            let out = disabled(&["SV2_PBCOPY_DECLINE=1"], board);
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n", "{board}");
+            assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{board}");
+        }
+        assert_eq!(s.stdout(&["pbpaste"]), "before\n");
+        assert_eq!(s.stdout(&["pbpaste", "-pboard", "find"]), "");
+        // Empty is unset.
+        let out = disabled(&["SV2_PBCOPY_DECLINE="], "");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "0\n");
+        assert_eq!(s.stdout(&["pbpaste"]).len(), 1048576);
     }
 
     /// The stand-ins are on PATH after the user's own directories, and put

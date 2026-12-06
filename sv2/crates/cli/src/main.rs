@@ -65,6 +65,7 @@ Options (before AGENT):
       --native                          use the agent's own install
   -b, --browser=NAME                    start that browser in the sandbox
       --ios                             let it run an iOS simulator
+  -C, --clipboard-copy                  pbcopy fails, so programs use OSC 52
 
 Names can be shortened: 'sv2 s' is 'sv2 shell'.
 ";
@@ -649,15 +650,28 @@ fn check_simctl() -> Result<(), String> {
     }
 }
 
-fn run(
-    sources: &agent::Sources,
-    profile: &str,
+/// The options of `sv2 run` besides the profile and the agent; see
+/// `Cmd::Run` for each.
+struct RunOptions {
     native: bool,
     browser: Option<String>,
     ios: bool,
+    clipboard_copy: bool,
+}
+
+fn run(
+    sources: &agent::Sources,
+    profile: &str,
+    options: RunOptions,
     agent: &str,
     agent_args: &[OsString],
 ) -> ExitCode {
+    let RunOptions {
+        native,
+        browser,
+        ios,
+        clipboard_copy,
+    } = options;
     // Read the definition first: a name that cannot be run should not
     // create a profile on the way to saying so.
     let def = if agent == SHELL {
@@ -722,6 +736,12 @@ fn run(
     let dir = shell::initial_dir(cwd.as_deref(), &p.workspace);
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
+    // --clipboard-copy: the stand-in pbcopy fails, so a program that falls
+    // back to OSC 52 when pbcopy fails (herdr) copies through the terminal
+    // to the user's clipboard (#445). herdr's wrapper sets it too.
+    if clipboard_copy {
+        env.push("SV2_PBCOPY_DECLINE=1".into());
+    }
     // For tests: a browser's install script then does not run.
     if browser.is_some() && std::env::var_os("SV2_NO_BROWSER_INSTALL").is_some() {
         env.push("SV2_NO_BROWSER_INSTALL=1".into());
@@ -911,9 +931,21 @@ fn main() -> ExitCode {
             native,
             browser,
             ios,
+            clipboard_copy,
             agent,
             args,
-        } => run(&sources, &profile, native, browser, ios, &agent, &args),
+        } => run(
+            &sources,
+            &profile,
+            RunOptions {
+                native,
+                browser,
+                ios,
+                clipboard_copy,
+            },
+            &agent,
+            &args,
+        ),
         Cmd::Repair(path) => match repair::run(&path) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
@@ -1232,7 +1264,7 @@ mod tests {
             assert_eq!(mentions, 1, "{name}");
         }
         assert!(
-            text.lines().count() <= 29,
+            text.lines().count() <= 30,
             "the help has grown: {} lines",
             text.lines().count()
         );
