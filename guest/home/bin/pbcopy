@@ -10,9 +10,17 @@
 # (#413), and agent TUIs that copy through them fail.
 #
 # These keep the session's clipboard in a file of the sandbox user's
-# instead: text only, shared by its sessions, and never the host user's
-# clipboard. Pasting images (Ctrl-V in Claude Code) still finds nothing:
-# that reads the pasteboard itself.
+# instead: text only, shared by its sessions. Pasting images (Ctrl-V in
+# Claude Code) still finds nothing: that reads the pasteboard itself.
+#
+# pbcopy also writes the copy to the terminal as OSC 52 (#445), and the
+# terminal puts it on the host user's clipboard, unless it has no OSC 52
+# (Terminal.app; it ignores the sequence) or its setting refuses. That is no
+# route the session lacked:
+# any process in it can write OSC 52 to its terminal. It is for programs
+# that copy through pbcopy, herdr among them: herdr runs pbcopy for its own
+# selections and for the OSC 52 of programs in its panes, and only writes
+# OSC 52 itself when pbcopy fails.
 set -euo pipefail
 
 name="${0##*/}"
@@ -48,6 +56,27 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# osc52 FILE: write FILE to the terminal as OSC 52 (ESC ] 52 ; c ; BASE64
+# BEL), for the terminal to put on the host clipboard. Best effort: the copy
+# is already in the sandbox clipboard, so pbcopy succeeds whatever happens
+# here. A process with no terminal (a daemon, a job started with setsid)
+# cannot open /dev/tty and skips it without a word.
+osc52() {
+    local size
+    size="$(/usr/bin/stat -f %z "$1")"
+    # Terminals cap what they accept, and 1 MiB is the limit of
+    # sv2 clipboard copy: larger stays in the sandbox clipboard.
+    if [[ "$size" -gt 1048576 ]]; then
+        echo >&2 "$name: $size bytes is too large to send to the terminal (OSC 52); copied to the sandbox clipboard only"
+        return 0
+    fi
+    { : >/dev/tty; } 2>/dev/null || return 0
+    # One printf, so the sequence goes out in one piece. macOS base64 does
+    # not wrap lines.
+    printf '\033]52;c;%s\a' "$(/usr/bin/base64 < "$1")" > /dev/tty \
+        || echo >&2 "$name: could not write to the terminal (OSC 52); copied to the sandbox clipboard only"
+}
+
 dir="$HOME/.local/state/sandvault/clipboard"
 file="$dir/$board"
 case "$name" in
@@ -61,6 +90,11 @@ case "$name" in
         /bin/cat > "$tmp"
         /bin/mv -f "$tmp" "$file"
         trap - EXIT
+        # SV_NO_OSC52: sv clipboard paste, which brings the host clipboard
+        # in and must not echo it back, and the tests.
+        if [[ "$board" == general && -z "${SV_NO_OSC52:-}" ]]; then
+            osc52 "$file"
+        fi
         ;;
     pbpaste)
         # Nothing copied yet pastes nothing, as /usr/bin/pbpaste does.

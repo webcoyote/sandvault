@@ -527,7 +527,9 @@ case "$KIND" in
             warn "launcher: clipboard: no SV2_CLIPBOARD_SHIM"
             exit 2
         fi
-        exec /bin/bash -c "$SHIM" "$1"
+        # sv2 clipboard paste brings the host clipboard in: pbcopy must not
+        # send it back to the terminal as OSC 52.
+        SV2_NO_OSC52=1 exec /bin/bash -c "$SHIM" "$1"
         ;;
     *)
         warn "launcher: unknown kind '$KIND'"
