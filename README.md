@@ -196,11 +196,11 @@ For local Git repositories, sandvault also wires remotes:
 
 ## Clipboard
 
-For security reasons, the sandbox must not be allowed direct access to the clipboard, so it cannot copy secret information it might contain, and cannot paste dangerous command prompts.
+The sandbox cannot read your clipboard: `pbpaste` in a session reads the sandbox's own clipboard, so the sandbox cannot see secrets you copied.
 
-Consequently, sandvault has its own implementation of `pbcopy` and `pbpaste` which cannot read or write your clipboard.
+`pbcopy` in a session writes the sandbox's clipboard, and also your clipboard when your terminal supports OSC 52 (Ghostty, cmux, iTerm2, kitty, WezTerm; Terminal.app ignores it). So agents' copy commands (Claude Code's `/copy` and copy-on-select) and herdr's mouse selections reach your clipboard.
 
-To move text between the sandbox and your clipboard, run these on the host:
+To move text between the sandbox and your clipboard by hand, run these on the host:
 
 ```bash
 sv clipboard copy                # copy the sandbox clipboard into yours
@@ -209,6 +209,16 @@ sv clipboard --profile work copy # copy from alternate sandvault profile
 ```
 
 You can also copy from a session by selecting text in your terminal using the mouse.
+
+**Your terminal decides whether the sandbox can write your clipboard.** Any program in a session can write OSC 52 to its terminal, with or without `pbcopy`, and replace your clipboard at any moment, for example with a command waiting for you to paste it into a host terminal. sandvault cannot stop that; only your terminal's setting can:
+
+| Terminal | Refuse writes | Ask before each write | Refuse reads (always do) |
+|---|---|---|---|
+| Ghostty | `clipboard-write = deny` | `clipboard-write = ask` | `clipboard-read = deny` |
+| kitty | leave `write-clipboard` out of `clipboard_control` | not available | leave `read-clipboard*` out |
+| iTerm2 | Settings > General > Selection: untick "Applications in terminal may access clipboard" | | |
+
+With writes refused, copies stay in the sandbox clipboard; fetch them with `sv clipboard copy`.
 
 ## GitHub API access (issues, PRs, CI logs)
 

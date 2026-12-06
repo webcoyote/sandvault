@@ -278,9 +278,13 @@ copies belong to it, and every sandbox of yours gets what is in it.
 
 ## The clipboard
 
-`pbcopy` and `pbpaste` in a session use the sandbox's own clipboard, so an
-agent's copy works and stays in the sandbox. Your clipboard and the
-sandbox's meet only when you run one of these on the host:
+`pbpaste` in a session reads the sandbox's own clipboard, so the sandbox
+cannot see what you copied. `pbcopy` writes the sandbox's clipboard, and
+also yours when your terminal supports OSC 52 (Ghostty, cmux, iTerm2,
+kitty, WezTerm; Terminal.app ignores it). So
+an agent's `/copy` and herdr's mouse selections reach your clipboard.
+
+To move text by hand, run one of these on the host:
 
 ```bash
 sv2 clipboard copy     # the sandbox's clipboard onto yours
@@ -295,9 +299,12 @@ is meant to have it, `sv2 clipboard paste --force`. Apple's Passwords
 app does not mark them, so `paste` cannot tell one of its passwords from
 other text: check what you copied last before you run it.
 
-A program in a session can also set your clipboard with the escape sequence
-OSC 52, if your terminal allows it; sv2 cannot stop that. Set your terminal
-to refuse or ask for OSC 52, and never to allow clipboard reads. See
+Any program in a session can write OSC 52 to its terminal, with or without
+`pbcopy`, and replace your clipboard at any moment; sv2 cannot stop that.
+Your terminal's setting can: refuse or ask for clipboard writes (Ghostty
+`clipboard-write`, kitty `clipboard_control`, iTerm2 "Applications in
+terminal may access clipboard"), and never allow clipboard reads. With
+writes refused, use `sv2 clipboard copy`. See
 [docs/SANDVAULT2-CLIPBOARD.md](docs/SANDVAULT2-CLIPBOARD.md).
 
 ## Git and GitHub from a sandbox

@@ -878,6 +878,9 @@ clipboard() {
         "HOME=/Users/$SANDVAULT_USER"
         "USER=$SANDVAULT_USER"
         "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
+        # paste brings the host clipboard in: pbcopy must not send it back
+        # to the terminal as OSC 52.
+        "SV_NO_OSC52=1"
         /usr/bin/sandbox-exec -f "$SANDBOX_PROFILE"
     )
     case "$action" in
