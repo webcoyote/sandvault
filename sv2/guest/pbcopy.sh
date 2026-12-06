@@ -15,10 +15,6 @@
 # asks (docs/SANDVAULT2-CLIPBOARD.md). Pasting images (Ctrl-V in Claude
 # Code) still finds nothing: that reads the pasteboard itself.
 #
-# pbcopy also writes the copy to the terminal as OSC 52, which puts it on
-# the host clipboard unless the terminal has no OSC 52 (it then ignores it)
-# or its setting refuses (#445; docs/SANDVAULT2-CLIPBOARD.md).
-#
 # The launcher writes this file into the sandbox home at the start of every
 # session (guest/launch.sh), and sv2 also runs it directly, as
 # `bash -c TEXT pbcopy`. It must run on /bin/bash 3.2.
@@ -57,24 +53,19 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# osc52 FILE: best effort, as the copy is in the file already. No terminal
-# (a daemon) skips it. At most 1 MiB, the limit of sv2 clipboard copy.
-osc52() {
-    local size
-    size="$(/usr/bin/stat -f %z "$1")"
-    if [[ "$size" -gt 1048576 ]]; then
-        echo >&2 "$name: $size bytes is too large to send to the terminal (OSC 52); copied to the sandbox clipboard only"
-        return 0
-    fi
-    { : >/dev/tty; } 2>/dev/null || return 0
-    printf '\033]52;c;%s\a' "$(/usr/bin/base64 < "$1")" > /dev/tty \
-        || echo >&2 "$name: could not write to the terminal (OSC 52); copied to the sandbox clipboard only"
-}
-
 dir="$HOME/.local/state/sandvault2/clipboard"
 file="$dir/$board"
 case "$name" in
     pbcopy)
+        # SV2_PBCOPY_DECLINE: set by sv2 -C and by herdr's wrapper. pbcopy
+        # then fails, so a program that falls back to OSC 52 when pbcopy
+        # fails (herdr does) writes the copy to the terminal, which puts it
+        # on the host user's clipboard (#445). Silent: herdr draws on this
+        # terminal. Read stdin first, so the writer gets no SIGPIPE.
+        if [[ -n "${SV2_PBCOPY_DECLINE:-}" ]]; then
+            /bin/cat >/dev/null
+            exit 1
+        fi
         umask 077
         /bin/mkdir -p "$dir"
         # Temp file and rename: a paste in another session never sees half
@@ -84,10 +75,6 @@ case "$name" in
         /bin/cat > "$tmp"
         /bin/mv -f "$tmp" "$file"
         trap - EXIT
-        # SV2_NO_OSC52: sv2 clipboard paste (launch.sh) and the tests.
-        if [[ "$board" == general && -z "${SV2_NO_OSC52:-}" ]]; then
-            osc52 "$file"
-        fi
         ;;
     pbpaste)
         # Nothing copied yet pastes nothing, as /usr/bin/pbpaste does.

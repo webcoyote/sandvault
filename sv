@@ -878,9 +878,6 @@ clipboard() {
         "HOME=/Users/$SANDVAULT_USER"
         "USER=$SANDVAULT_USER"
         "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
-        # paste brings the host clipboard in: pbcopy must not send it back
-        # to the terminal as OSC 52.
-        "SV_NO_OSC52=1"
         /usr/bin/sandbox-exec -f "$SANDBOX_PROFILE"
     )
     case "$action" in
@@ -1173,6 +1170,7 @@ USE_IOS_SIMULATOR=false
 USE_IOS_SIMULATOR_GUI=false
 FIX_PERMISSIONS=false
 NATIVE_INSTALL=false
+CLIPBOARD_COPY=false
 MODE=shell
 COMMAND_ARGS=()
 INITIAL_DIR=""
@@ -1201,6 +1199,7 @@ show_help() {
     echo "  -I, --ios-gui        Also show the Simulator.app window (implies --ios)"
     echo "  -c, --clone URL|PATH (removed — use sv-clone instead)"
     echo "  -N, --native-install Use native installers instead of Homebrew for AI tools"
+    echo "  -C, --clipboard-copy Make pbcopy fail, so programs copy to your clipboard via OSC 52"
     echo "  --fix-permissions    Fix umask and file permissions [standalone or with build]"
     echo "  --version            Show version information"
     echo ""
@@ -1313,6 +1312,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         -N|--native-install)
             NATIVE_INSTALL=true
+            shift
+            ;;
+        -C|--clipboard-copy)
+            CLIPBOARD_COPY=true
             shift
             ;;
         -c|--clone)
@@ -2572,6 +2575,15 @@ fi
 
 if [[ "$NATIVE_INSTALL" == "true" ]]; then
     EXTRA_ENV+=("SV_NATIVE_INSTALL=true")
+fi
+
+# --clipboard-copy: pbcopy in the session (guest/home/bin/pbcopy) fails, so
+# programs that fall back to OSC 52 when pbcopy fails (herdr) copy through
+# the terminal to the user's clipboard (#445). herdr's wrapper sets it too.
+# A nested session keeps the outer session's choice.
+if [[ "$CLIPBOARD_COPY" == "true" \
+    || ( "$NESTED" == "true" && -n "${SV_PBCOPY_DECLINE:-}" ) ]]; then
+    EXTRA_ENV+=("SV_PBCOPY_DECLINE=1")
 fi
 
 # Tell the guest whether sandbox-exec is off, so tools that start long-lived

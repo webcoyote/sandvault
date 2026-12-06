@@ -410,6 +410,17 @@ run_tests() {
     }
     queue_test test_help_lists_clipboard
 
+    test_help_lists_clipboard_copy() {
+        local output
+        output=$(set -e; sv_cmd --help 2>&1)
+        if [[ "$output" == *"-C, --clipboard-copy"* ]]; then
+            pass "--help lists --clipboard-copy"
+        else
+            fail "--help lists --clipboard-copy" "-C, --clipboard-copy" "$output"
+        fi
+    }
+    queue_test test_help_lists_clipboard_copy
+
     # An unknown action is a usage error, before sv looks for an install.
     test_clipboard_rejects_unknown_action() {
         local output st
@@ -1762,6 +1773,42 @@ STUB
     }
     queue_test test_herdr_wrapper_passthrough
 
+    # herdr copies through pbcopy and writes OSC 52 itself only when pbcopy
+    # fails (#445): the wrapper sets SV_PBCOPY_DECLINE for herdr, its server
+    # and its panes.
+    test_herdr_wrapper_sets_pbcopy_decline() {
+        local wrapper="$SCRIPT_DIR/../guest/home/bin/herdr"
+        local code
+        code=$(grep -vE '^[[:space:]]*#' "$wrapper" | sed 's/[[:space:]]#.*$//')
+        if grep -Eq '^export SV_PBCOPY_DECLINE=1$' <<< "$code"; then
+            pass "herdr wrapper sets SV_PBCOPY_DECLINE"
+        else
+            fail "herdr wrapper sets SV_PBCOPY_DECLINE" "export SV_PBCOPY_DECLINE=1" "$wrapper"
+        fi
+    }
+    queue_test test_herdr_wrapper_sets_pbcopy_decline
+
+    # With SV_PBCOPY_DECLINE (sv -C, herdr), pbcopy reads its input, writes
+    # nothing and exits 1 without a word. 1 MiB is more than a pipe holds:
+    # under pipefail, a writer killed by SIGPIPE would show as 141.
+    test_pbcopy_fails_with_pbcopy_decline() {
+        local bin="$SCRIPT_DIR/../guest/home/bin"
+        local home out err st
+        home="$(mktemp -d)"
+        printf 'before' | HOME="$home" "$bin/pbcopy"
+        err="$(/usr/bin/head -c 1048576 /dev/zero \
+            | HOME="$home" SV_PBCOPY_DECLINE=1 "$bin/pbcopy" 2>&1)" && st=0 || st=$?
+        out="$(HOME="$home" "$bin/pbpaste")"
+        rm -rf "$home"
+        if [[ "$st" == 1 && -z "$err" && "$out" == before ]]; then
+            pass "pbcopy fails with SV_PBCOPY_DECLINE"
+        else
+            fail "pbcopy fails with SV_PBCOPY_DECLINE" \
+                "exit 1, no message, clipboard unchanged" "$st | $err | $out"
+        fi
+    }
+    queue_test test_pbcopy_fails_with_pbcopy_decline
+
     test_herdr_wrapper_native_install() {
         local wrapper="$SCRIPT_DIR/../guest/home/bin/herdr"
         if [[ ! -x "$wrapper" ]]; then
@@ -2065,65 +2112,6 @@ STUB
         rm -rf "$dir"
     }
     queue_test test_clipboard_round_trip
-
-    # #445: the session's pbcopy writes the sandbox clipboard file and also
-    # the copy to its terminal as OSC 52, for the general pasteboard only,
-    # unless SV_NO_OSC52 is set (sv clipboard paste); it exits 0, also with
-    # no terminal to write to. Runs the guest script directly on a pty from
-    # script(1), with HOME in a temp dir.
-    test_pbcopy_osc52() {
-        local wrapper="$SCRIPT_DIR/../guest/home/bin/pbcopy"
-        local dir got want rc
-        dir="$(mktemp -d)"
-        # shellcheck disable=SC2016 # a literal $x is part of the test text
-        printf 'osc52 ✓ $x\n' > "$dir/in"
-        want="$(printf '\033]52;c;%s\a' "$(/usr/bin/base64 < "$dir/in")")"
-        # $1: what to put in the environment; $2...: pbcopy's arguments.
-        pbcopy_on_pty() {
-            local envs="$1"; shift
-            rm -rf "${dir:?}/home"
-            # $envs is a list of NAME=value words, or none.
-            # The inner bash expands its own $@ and $?.
-            # shellcheck disable=SC2086,SC2016
-            /usr/bin/script -q "$dir/ts" /usr/bin/env -i "HOME=$dir/home" PATH=/usr/bin:/bin $envs \
-                /bin/bash -c '"$@" < "$0"; echo "rc=$?"' "$dir/in" "$wrapper" "$@" \
-                </dev/null >/dev/null 2>&1 || true
-            /bin/cat "$dir/ts"
-        }
-        got="$(set -e; pbcopy_on_pty "")"
-        if [[ "$got" != *"$want"* || "$got" != *"rc=0"* ]] \
-            || ! /usr/bin/cmp -s "$dir/in" "$dir/home/.local/state/sandvault/clipboard/general"; then
-            fail "pbcopy writes OSC 52 and the file" \
-                "$(printf '%s' "$want" | /usr/bin/vis -c)" "$(printf '%s' "$got" | /usr/bin/vis -c)"
-            rm -rf "$dir"; return
-        fi
-        got="$(set -e; pbcopy_on_pty SV_NO_OSC52=1)"
-        if [[ "$got" == *$'\033]52'* || "$got" != *"rc=0"* ]] \
-            || ! /usr/bin/cmp -s "$dir/in" "$dir/home/.local/state/sandvault/clipboard/general"; then
-            fail "pbcopy with SV_NO_OSC52 writes no OSC 52" "rc=0, file, no OSC 52" "$(printf '%s' "$got" | /usr/bin/vis -c)"
-            rm -rf "$dir"; return
-        fi
-        got="$(set -e; pbcopy_on_pty "" -pboard find)"
-        if [[ "$got" == *$'\033]52'* || "$got" != *"rc=0"* ]]; then
-            fail "pbcopy -pboard find writes no OSC 52" "rc=0, no OSC 52" "$(printf '%s' "$got" | /usr/bin/vis -c)"
-            rm -rf "$dir"; return
-        fi
-        # No controlling terminal (setsid): /dev/tty cannot be opened.
-        rm -rf "${dir:?}/home"
-        rc=0
-        HOME="$dir/home" /usr/bin/python3 -I -c '
-import os, subprocess, sys
-os.setsid()
-sys.exit(subprocess.call([sys.argv[1]], stdin=open(sys.argv[2])))
-' "$wrapper" "$dir/in" || rc=$?
-        if [[ "$rc" -ne 0 ]] || ! /usr/bin/cmp -s "$dir/in" "$dir/home/.local/state/sandvault/clipboard/general"; then
-            fail "pbcopy with no terminal still copies" "exit 0 and the file" "exit $rc"
-        else
-            pass "pbcopy writes OSC 52 to its terminal, except for SV_NO_OSC52 and other pasteboards"
-        fi
-        rm -rf "$dir"
-    }
-    queue_test test_pbcopy_osc52
 
     ###############################################################################
     # Sandbox Identity Tests
