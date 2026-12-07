@@ -65,7 +65,7 @@ Options (before AGENT):
       --native                          use the agent's own install
   -b, --browser=NAME                    start that browser in the sandbox
       --ios                             let it run an iOS simulator
-  -C, --clipboard-copy                  pbcopy fails, so programs use OSC 52
+  -C, --clipboard=copy                  pbcopy fails, so programs use OSC 52
 
 Names can be shortened: 'sv2 s' is 'sv2 shell'.
 ";
@@ -736,7 +736,7 @@ fn run(
     let dir = shell::initial_dir(cwd.as_deref(), &p.workspace);
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
-    // --clipboard-copy: the stand-in pbcopy fails, so a program that falls
+    // --clipboard=copy: the stand-in pbcopy fails, so a program that falls
     // back to OSC 52 when pbcopy fails (herdr) copies through the terminal
     // to the user's clipboard (#445). herdr's wrapper sets it too.
     if clipboard_copy {

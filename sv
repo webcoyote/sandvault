@@ -1199,7 +1199,7 @@ show_help() {
     echo "  -I, --ios-gui        Also show the Simulator.app window (implies --ios)"
     echo "  -c, --clone URL|PATH (removed — use sv-clone instead)"
     echo "  -N, --native-install Use native installers instead of Homebrew for AI tools"
-    echo "  -C, --clipboard-copy Make pbcopy fail, so programs copy to your clipboard via OSC 52"
+    echo "  -C, --clipboard=copy Make pbcopy fail, so programs copy to your clipboard via OSC 52"
     echo "  --fix-permissions    Fix umask and file permissions [standalone or with build]"
     echo "  --version            Show version information"
     echo ""
@@ -1314,9 +1314,15 @@ while [[ $# -gt 0 ]]; do
             NATIVE_INSTALL=true
             shift
             ;;
-        -C|--clipboard-copy)
+        -C|--clipboard=copy)
             CLIPBOARD_COPY=true
             shift
+            ;;
+        --clipboard)
+            abort "--clipboard takes its mode after '=': --clipboard=copy"
+            ;;
+        --clipboard=*)
+            abort "unknown clipboard mode '${1#--clipboard=}': the only one is copy"
             ;;
         -c|--clone)
             abort "--clone has been removed from sv. Use sv-clone instead:\n  sv-clone <URL|PATH> [-- sv-args ...]"
@@ -2577,7 +2583,7 @@ if [[ "$NATIVE_INSTALL" == "true" ]]; then
     EXTRA_ENV+=("SV_NATIVE_INSTALL=true")
 fi
 
-# --clipboard-copy: pbcopy in the session (guest/home/bin/pbcopy) fails, so
+# --clipboard=copy: pbcopy in the session (guest/home/bin/pbcopy) fails, so
 # programs that fall back to OSC 52 when pbcopy fails (herdr) copy through
 # the terminal to the user's clipboard (#445). herdr's wrapper sets it too.
 # A nested session keeps the outer session's choice.

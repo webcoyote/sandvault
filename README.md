@@ -210,7 +210,7 @@ sv clipboard --profile work copy # copy from alternate sandvault profile
 
 You can also copy from a session by selecting text in your terminal using the mouse.
 
-Some programs copy through `pbcopy` and fall back to the terminal escape sequence OSC 52 only when `pbcopy` fails; the terminal then puts the copy on your clipboard. `sv -C` (`--clipboard-copy`) makes `pbcopy` in the session fail, for those programs. `sv herdr` does this always, so herdr's mouse selections reach your clipboard. Any program in a session can write OSC 52 itself, with or without `-C`: whether that reaches your clipboard is your terminal's setting.
+Some programs copy through `pbcopy` and fall back to the terminal escape sequence OSC 52 only when `pbcopy` fails; the terminal then puts the copy on your clipboard. `sv -C` (`--clipboard=copy`) makes `pbcopy` in the session fail, for those programs. `sv herdr` does this always, so herdr's mouse selections reach your clipboard. Any program in a session can write OSC 52 itself, with or without `-C`: whether that reaches your clipboard is your terminal's setting.
 
 ## GitHub API access (issues, PRs, CI logs)
 

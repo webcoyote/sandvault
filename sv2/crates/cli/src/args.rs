@@ -11,7 +11,7 @@
 //! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile NAME, --native,
 //!                                    --browser=NAME (-b=NAME), --ios,
-//!                                    --clipboard-copy (-C)
+//!                                    --clipboard=copy (-C)
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
 //! sv2 repair PATH | doctor
 //! sv2 migrate [PROFILE] [--from PATH] [--dry-run]
@@ -276,8 +276,14 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, String> {
             browser = Some(wanted);
         } else if a == "--ios" {
             ios = true;
-        } else if a == "--clipboard-copy" || a == "-C" {
+        } else if a == "--clipboard=copy" || a == "-C" {
             clipboard_copy = true;
+        } else if a == "--clipboard" {
+            return Err(format!("{a} takes its mode after '=': {a}=copy"));
+        } else if let Some(mode) = a.strip_prefix("--clipboard=") {
+            return Err(format!(
+                "unknown clipboard mode '{mode}': the only one is copy"
+            ));
         } else {
             return Err(format!("unknown option '{a}'"));
         }
@@ -1164,19 +1170,36 @@ mod tests {
             agent: "shell".into(),
             args: vec![],
         };
-        assert_eq!(p(&["--clipboard-copy", "shell"]), Ok(with("default")));
+        assert_eq!(p(&["--clipboard=copy", "shell"]), Ok(with("default")));
         assert_eq!(p(&["-C", "shell"]), Ok(with("default")));
         assert_eq!(
-            p(&["run", "-C", "--clipboard-copy", "s"]),
+            p(&["run", "-C", "--clipboard=copy", "s"]),
             Ok(with("default"))
         );
         assert_eq!(p(&["-p", "work", "-C", "s"]), Ok(with("work")));
         // After the agent it is the agent's; it is not shortened and
         // takes no value.
         assert_eq!(p(&["shell", "-C"]), Ok(run("default", &["-C"])));
-        for bad in ["--clipboard", "--clipboard-copy=yes", "-c", "--osc52"] {
+        for bad in [
+            "--clipboard",
+            "--clipboard=",
+            "--clipboard=paste",
+            "--clipboard=c",
+            "--clipboard-copy",
+            "-C=copy",
+            "-c",
+            "--osc52",
+        ] {
             assert!(p(&[bad, "shell"]).is_err(), "{bad}");
         }
+        assert_eq!(
+            p(&["--clipboard", "shell"]),
+            Err("--clipboard takes its mode after '=': --clipboard=copy".into())
+        );
+        assert_eq!(
+            p(&["--clipboard=paste", "shell"]),
+            Err("unknown clipboard mode 'paste': the only one is copy".into())
+        );
     }
 
     #[test]

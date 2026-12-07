@@ -413,13 +413,30 @@ run_tests() {
     test_help_lists_clipboard_copy() {
         local output
         output=$(set -e; sv_cmd --help 2>&1)
-        if [[ "$output" == *"-C, --clipboard-copy"* ]]; then
-            pass "--help lists --clipboard-copy"
+        if [[ "$output" == *"-C, --clipboard=copy"* ]]; then
+            pass "--help lists --clipboard=copy"
         else
-            fail "--help lists --clipboard-copy" "-C, --clipboard-copy" "$output"
+            fail "--help lists --clipboard=copy" "-C, --clipboard=copy" "$output"
         fi
     }
     queue_test test_help_lists_clipboard_copy
+
+    # copy is the only --clipboard mode; anything else is a usage error.
+    test_clipboard_option_rejects_other_modes() {
+        local arg output st
+        for arg in --clipboard --clipboard=paste --clipboard-copy; do
+            set +e
+            output=$(set -e; sv_cmd "$arg" shell 2>&1)
+            st=$?
+            set -e
+            if [[ "$st" -ne 0 && "$output" == *"clipboard"* ]]; then
+                pass "sv rejects $arg"
+            else
+                fail "sv rejects $arg" "non-zero exit naming the option" "$st | $output"
+            fi
+        done
+    }
+    queue_test test_clipboard_option_rejects_other_modes
 
     # An unknown action is a usage error, before sv looks for an install.
     test_clipboard_rejects_unknown_action() {
