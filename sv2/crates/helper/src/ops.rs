@@ -244,10 +244,7 @@ pub fn find_ssh_ports() -> SshPorts {
         Ok(Some(out)) if out.status.success() => {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         }
-        Ok(Some(out)) => Err(Error::new(
-            String::from_utf8_lossy(&out.stderr).trim(),
-            Obelus("startled spatula"),
-        )),
+        Ok(Some(out)) => Err(sshd_failed(&out, Obelus("startled spatula"))),
         Ok(None) => Err(sv2_common::Error::new(
             format!("{SSHD} -G did not answer."),
             Obelus("frazzled mongoose"),
@@ -509,7 +506,7 @@ fn build_profile(entry: &Entry, host_gid: u32, kept: &Kept) -> Res<()> {
     if let Some(e) = &found.sshd_error {
         let warning = e.clone().context(|m| {
             format!(
-                "sshd's configuration could not be read, so only port{} {} of this Mac {} closed to the sandbox. If sshd listens on another port, repair the configuration and run this command again. sshd said: {m}",
+                "sshd's configuration could not be read, so only port{} {} of this Mac {} closed to the sandbox. If sshd listens on another port, repair the configuration and run this command again: {m}",
                 if found.ports.len() == 1 { "" } else { "s" },
                 found.ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
                 if found.ports.len() == 1 { "is" } else { "are" },
@@ -1042,10 +1039,18 @@ fn sshd_parse(config: Option<&str>, obelus: Obelus) -> Res<String> {
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
-    Err(Error::new(
-        String::from_utf8_lossy(&out.stderr).trim(),
-        obelus,
-    ))
+    Err(sshd_failed(&out, obelus))
+}
+
+/// `sshd -G` that exited with a failure, and what it said, if anything.
+fn sshd_failed(out: &std::process::Output, obelus: Obelus) -> Error {
+    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said.trim();
+    if said.is_empty() {
+        Error::new(format!("{SSHD} -G failed ({})", out.status), obelus)
+    } else {
+        Error::new(format!("{SSHD} -G failed ({}): {said}", out.status), obelus)
+    }
 }
 
 fn validate_sshd_dropin(path: &str) -> Res<()> {

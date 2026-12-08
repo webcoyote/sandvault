@@ -110,7 +110,7 @@ obelus stays the one of the place that found the problem.
 | doleful radish | error | «…»: «e» | `cli/src/repair.rs` `repair_in` |
 | drowsy aardvark | error | an answer sv2 does not know: «rest» | `cli/src/wizard.rs` `read_back` |
 | drowsy basilisk | error | limit of «MAX_PROFILES_PER_USER» profiles per user reached. | `helper/src/ops.rs` `profile_add` |
-| drowsy bobbin | error | «…» | `cli/src/repair.rs` `list` |
+| drowsy bobbin | error | cannot read the directory: «…» | `cli/src/repair.rs` `list` |
 | drowsy bumblebee | error | unsafe value for the «key» in a sandbox profile | `common/src/policy.rs` `parts` |
 | drowsy buttonhook | usage error | sv2 user: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | drowsy hornpipe | error | cannot render a sandbox profile for an invalid name | `helper/src/sandbox.rs` `render` |
@@ -138,7 +138,7 @@ obelus stays the one of the place that found the problem.
 | forbidden marmot | error | macOS refused to change the account: «PERMISSION», and it has been refused. Run 'tccutil reset SystemPolicySysAdminFiles' so that macOS asks again, run this command again, and answer "Allow". | `helper/src/ds.rs` `refused_message` |
 | forlorn abacus | usage error | --from needs a path | `cli/src/args.rs` `parse_migrate` |
 | forlorn flagon | error | includes "«inc»", which includes it back: «…» -> «inc» | `common/src/policy.rs` `expand_one` |
-| forlorn kumquat | error | «…» | `helper/src/ops.rs` `validate_sshd_dropin` |
+| forlorn kumquat | error | «SSHD» -G failed («…») / «SSHD» -G failed («…»): «said» | `helper/src/ops.rs` `validate_sshd_dropin` |
 | forlorn lighthouse | error | cannot run sudo: «e» | `cli/src/credentials.rs` `gh_token` |
 | forlorn macaroon | error | a ) that closes nothing | `common/src/policy.rs` `form` |
 | forlorn parsnip | error | a file with no directory | `cli/src/policies.rs` `new_again` |
@@ -475,7 +475,7 @@ obelus stays the one of the place that found the problem.
 | smug buttonhook | error | «what» is not valid UTF-8 | `helper/src/main.rs` `utf8` |
 | smug hornpipe | error | --days must be a number from 1 to 366 | `cli/src/main.rs` `token_days` |
 | smug metronome | usage error | sv2 deploy-key: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_deploy_key` |
-| smug platypus | error | «…» | `helper/src/ops.rs` `check_sshd_reads_dropin` |
+| smug platypus | error | «SSHD» -G failed («…») / «SSHD» -G failed («…»): «said» | `helper/src/ops.rs` `check_sshd_reads_dropin` |
 | smug walrus | error | cannot find my own executable: «e» | `helper/src/ops.rs` `install_helper_binary` |
 | smug wheelbarrow | error | cannot read an ACL: «…» | `cli/src/repair.rs` `text` |
 | sneezy cassowary | error | includes "«inc»", which sv2 does not have | `common/src/policy.rs` `expand_one` |
@@ -510,7 +510,7 @@ obelus stays the one of the place that found the problem.
 | startled omelette | error | an account or group named «account» exists but is not in the registry; refusing to adopt it. | `helper/src/ops.rs` `profile_add` |
 | startled pelican | error | «…»: «e» | `cli/src/policies.rs` `open` |
 | startled pretzel | error | the sandbox file of profile '«profile»' was not rendered from the policy kept for it; run: sv2 profile set «profile» --policy «name» | `helper/src/ops.rs` `policy_matches` |
-| startled spatula | error | «…» | `helper/src/ops.rs` `find_ssh_ports` |
+| startled spatula | error | «SSHD» -G failed («…») / «SSHD» -G failed («…»): «said» | `helper/src/ops.rs` `find_ssh_ports` |
 | startled tortoise | error | the path must not contain '..' | `cli/src/repair.rs` `resolve` |
 | stoic cauldron | error | waitpid: «…» | `helper/src/sys.rs` `kill_all_processes_of` |
 | stoic figurine | error | «DEFAULT_POLICY» asks «key», which this sv2 does not know | `cli/src/wizard.rs` `render` |
@@ -591,7 +591,7 @@ obelus stays the one of the place that found the problem.
 | wistful platypus | error | line «start»: a string is not closed with " | `common/src/shadow.rs` `quoted` |
 | wistful puffin | error | «…» includes itself | `common/src/policy.rs` `render_items` |
 | wistful quokka | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
-| wobbly bandicoot | error | «…» | `cli/src/repair.rs` `list` |
+| wobbly bandicoot | error | cannot read the directory: «e» | `cli/src/repair.rs` `list` |
 | wobbly basilisk | error | invalid profile name '«profile»': use 1-16 characters from a-z and 0-9 | `helper/src/ops.rs` `profile_add` |
 | wobbly cabbage | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `edit_inner` |
 | wobbly gherkin | error | the policy is larger than «…» KiB. | `helper/src/ops.rs` `read_policy_from_stdin` |

@@ -513,7 +513,7 @@ pub(crate) fn list(dir: RawFd) -> Result<Vec<CString>, Error> {
     let dup = unsafe { libc::fcntl(dir, libc::F_DUPFD_CLOEXEC, 0) };
     if dup < 0 {
         return Err(Error::new(
-            io::Error::last_os_error().to_string(),
+            format!("cannot read the directory: {}", io::Error::last_os_error()),
             Obelus("drowsy bobbin"),
         ));
     }
@@ -524,7 +524,10 @@ pub(crate) fn list(dir: RawFd) -> Result<Vec<CString>, Error> {
         let e = io::Error::last_os_error();
         // SAFETY: as above: fdopendir did not take it.
         unsafe { libc::close(dup) };
-        return Err(Error::new(e.to_string(), Obelus("wobbly bandicoot")));
+        return Err(Error::new(
+            format!("cannot read the directory: {e}"),
+            Obelus("wobbly bandicoot"),
+        ));
     }
     // The duplicate shares its offset with `dir`.
     // SAFETY: `d` is an open stream.
@@ -816,7 +819,7 @@ impl Walk<'_> {
     fn children(&mut self, dir: RawFd, path: &Path, depth: usize) {
         let names = match list(dir) {
             Ok(n) => n,
-            Err(e) => return self.skip(path, format!("cannot list it: {}", e.shown())),
+            Err(e) => return self.skip(path, e.shown()),
         };
         for name in names {
             let child = path.join(OsStr::from_bytes(name.to_bytes()));

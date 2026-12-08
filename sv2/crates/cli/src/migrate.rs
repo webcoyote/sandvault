@@ -482,8 +482,7 @@ fn fate(name: &[u8], is_dir: bool, in_workspace: bool) -> Fate {
 /// Each entry at the top of the source, whether it is a directory, and its
 /// fate, sorted by name.
 fn plan(src: RawFd, ws: Option<RawFd>) -> Result<Vec<(CString, bool, Fate)>, Error> {
-    let mut names =
-        repair::list(src).map_err(|e| e.context(|m| format!("cannot list the source: {m}")))?;
+    let mut names = repair::list(src).map_err(|e| e.context(|m| format!("the source: {m}")))?;
     names.sort();
     Ok(names
         .into_iter()

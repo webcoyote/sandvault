@@ -169,9 +169,10 @@ def messages_made_with(body, param):
     return seen
 
 
-def messages_for_param(text, at, name, args):
+def messages_for_param(text, at, name, args, depth=0):
     """The messages a closure or function makes with the obelus given as one
-    of its parameters."""
+    of its parameters, also when it hands the obelus on to another function
+    (`sshd_failed(&out, obelus)`)."""
     position = len(top_level_args(args + "x")) - 1
     for pattern, is_fn in ((rf"let {name}\s*=\s*(?:move\s*)?\|([^|]*)\|", False),
                            (rf"fn {name}\s*\(([^)]*)\)", True)):
@@ -189,7 +190,18 @@ def messages_for_param(text, at, name, args):
         body = body_of(text, found, is_fn)
         if body is None:
             continue
-        seen = messages_made_with(body, params[position])
+        param = params[position]
+        seen = messages_made_with(body, param)
+        if not seen and depth < 3:
+            for call in re.finditer(r"\b([a-z_]\w*)\(", body):
+                inner_end = balanced_end(body, call.end())
+                inner = top_level_args(body[call.end():inner_end])
+                if param in inner and call.group(1) != "new":
+                    before = ", ".join(inner[:inner.index(param)]) + (", " if inner.index(param) else "")
+                    found = messages_for_param(text, len(text), call.group(1), before, depth + 1)
+                    if found:
+                        seen = found.split(" / ")
+                        break
         if seen:
             given = top_level_args(args + "x")[:-1]
             for p, a in zip(params, given):
