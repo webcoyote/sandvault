@@ -722,7 +722,7 @@ $LOGGED"
     # The one it cannot read is reported by the repair, which fails the run:
     # by its reason on the terminal, by its path in the log.
     check "migrate: a hard-linked file the sandbox cannot read fails the run and is named" "1 yes yes" \
-        "$rc $([[ "$OUT" == *"1 file has a second hard link"*locked-linked* ]] && echo yes || echo "$OUT") $([[ "$LOGGED" == *'skipped locked-linked: it has more than one hard link'* && "$LOGGED" != *'skipped hard-linked:'*'more than one'* ]] && echo yes || echo "$LOGGED")"
+        "$rc $([[ "$OUT" == *"1 file has a second hard link"*locked-linked* ]] && echo yes || echo "$OUT") $([[ "$LOGGED" == *'skipped locked-linked: multiple hard links'* && "$LOGGED" != *'skipped hard-linked:'*'more than one'* ]] && echo yes || echo "$LOGGED")"
     check "migrate: the entries moved, sandvault 1's own stayed, the existing name was not replaced" \
         "yes yes yes yes changed" \
         "$([[ -d "$WS/repo" && ! -e "$V1/repo" ]] && printf 'yes ')$([[ -f "$WS/notes dir/ünï file" ]] && printf 'yes ')$([[ -d "$V1/_sandvault" && -d "$V1/user" && -d "$V1/_tests" && -f "$V1/SANDVAULT-README.md" ]] && printf 'yes ')$([[ -d "$V1/tmp.AbCdE12345" && ! -e "$WS/tmp.AbCdE12345" ]] && printf 'yes ')$(/bin/cat "$WS/host-file" 2>&1)"
@@ -1067,9 +1067,16 @@ browser_session() { # NAME WORD: a session with that browser, asked what answers
     done
     check "browser: -b=$name is gone when its session has ended" "" \
         "$(/usr/bin/pgrep -u "$ACCOUNT" -lf "sv2-browser|lightpanda serve|moli serve" || true)"
+    # The watcher deletes the directory after the browser has stopped, and
+    # tries again for up to 5 seconds: a profile of Chrome's takes a while.
     # shellcheck disable=SC2016 # expanded in the session
-    check "browser: -b=$name leaves nothing in TMPDIR" "" \
-        "$(set -e; sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-browser.* "${TMPDIR:-/tmp}"/moli-storage-* 2>/dev/null' || true)"
+    left() { sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-browser.* "${TMPDIR:-/tmp}"/moli-storage-* 2>/dev/null' || true; }
+    n=0
+    while [[ -n "$(set -e; left)" && "$n" -lt 40 ]]; do
+        /bin/sleep 0.2
+        n=$((n + 1))
+    done
+    check "browser: -b=$name leaves nothing in TMPDIR" "" "$(set -e; left)"
 }
 LIGHTPANDA=""
 for BREW in /opt/homebrew /usr/local; do
@@ -1189,12 +1196,13 @@ refused "gh-token: something that is no token is refused" /bin/sh -c "echo hunte
 # sv2 doctor, from the same prefix: it finds this profile and its account,
 # asks sshd about the account, and reads the test agent's definition. (Its
 # exit status is not judged: it also reports on the user's other profiles.)
-OUT="$("$PREFIX/bin/sv2" doctor 2>&1 || true)"
-for want in "ok      installed, and the helper matches this sv2" \
-    "ok      profile '$P' ($ACCOUNT)" \
-    "ok      sshd refuses a login as $ACCOUNT" \
-    "ok      profile '$P' cannot connect to this Mac's SSH port" \
-    "note    agent 'sv2test' is not installed on this Mac"; do
+# In the C locale each line starts with its mark: + ok, - a note, x a problem.
+OUT="$(LC_ALL=C "$PREFIX/bin/sv2" doctor 2>&1 || true)"
+for want in "+ installed, and the helper matches this sv2" \
+    "+ profile '$P' ($ACCOUNT)" \
+    "+ sshd refuses a login as $ACCOUNT" \
+    "+ profile '$P' cannot connect to this Mac's SSH port" \
+    "- agent 'sv2test' is not installed on this Mac"; do
     if [[ "$OUT" == *"$want"* ]]; then
         pass "doctor: ${want#* }"
     else
@@ -1207,7 +1215,7 @@ done
 # that runs on the host. Here the whole prefix is in the workspace.
 /bin/cp -R "$PREFIX" "$WS/prefix"
 OUT="$("$WS/prefix/bin/sv2" --profile "$P" sv2test x 2>&1)" && RC=0 || RC=$?
-if [[ "$RC" -ne 0 && "$OUT" == *"refusing the agent definition"* && "$OUT" != *"$ACCOUNT|"* ]]; then
+if [[ "$RC" -ne 0 && "$OUT" == *"refusing the 'sv2test' agent in"* && "$OUT" != *"$ACCOUNT|"* ]]; then
     pass "agent: a definition inside the workspace is refused"
 else
     fail "agent: a definition inside the workspace is refused" "$OUT"

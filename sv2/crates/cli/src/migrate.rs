@@ -555,7 +555,7 @@ fn clones(ws: &OwnedFd) -> bool {
 }
 
 /// Repair the entries the walk left for having more than one name, which
-/// have one now: the session gave one name of each a clone of its own, and
+/// have one now (those it reported, and those it only logged, `shared`): the session gave one name of each a clone of its own, and
 /// the other name was left the only name of the old file, still of whoever
 /// owned it. Each is repaired as the walk would have, through its own walk
 /// down from the workspace (no link is followed on the way), and what that
@@ -569,13 +569,21 @@ fn repair_cloned(
     owners: repair::Owners,
     stats: &mut repair::Stats,
 ) {
-    let (now_one, still): (Vec<_>, Vec<_>) = std::mem::take(&mut stats.skipped)
+    let one_name =
+        |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.nlink() == 1);
+    let (mut now_one, still): (Vec<_>, Vec<_>) = std::mem::take(&mut stats.skipped)
         .into_iter()
-        .partition(|(path, why)| {
-            *why == repair::Skip::HardLinked
-                && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.nlink() == 1)
-        });
+        .partition(|(path, why)| *why == repair::Skip::HardLinked && one_name(path));
     stats.skipped = still;
+    let (shared_one, shared_still): (Vec<_>, Vec<_>) = std::mem::take(&mut stats.shared)
+        .into_iter()
+        .partition(|path| one_name(path));
+    stats.shared = shared_still;
+    now_one.extend(
+        shared_one
+            .into_iter()
+            .map(|path| (path, repair::Skip::HardLinked)),
+    );
     let total = now_one.len();
     for (i, (path, _)) in now_one.into_iter().enumerate() {
         report.progress(|| {
@@ -602,6 +610,7 @@ fn repair_cloned(
             Ok(again) => {
                 stats.repaired += again.repaired;
                 stats.unchanged += again.unchanged;
+                stats.shared.extend(again.shared);
                 stats.skipped.extend(again.skipped);
             }
             Err(e) => stats.skipped.push((path, repair::Skip::Other(e.shown()))),
@@ -1254,7 +1263,12 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
             Ok(st) => report.finish(
                 &format!(
                     "[2/4] Repairing  {} files",
-                    grouped(st.repaired + st.unchanged + st.skipped.len() as u64)
+                    grouped(
+                        st.repaired
+                            + st.unchanged
+                            + st.shared.len() as u64
+                            + st.skipped.len() as u64
+                    )
                 ),
                 since,
             ),
@@ -1793,14 +1807,14 @@ mod overlay {
         /// The whole reason, for the log.
         pub fn why(self) -> &'static str {
             match self {
-                Left::Git => "a repository's .git: in every sandbox home it would make the whole home a work tree of that repository",
-                Left::Link => "a symbolic link: none is copied from a directory sandvault 1's sandbox could write",
-                Left::HardLinked => "it has more than one hard link: its other name could be any file of yours",
-                Left::TooBig => "larger than 16 MB, which is no configuration file",
-                Left::Name => "its name is not UTF-8 or has a tab or a newline, which the overlay cannot hold",
+                Left::Git => "a repository's .git; would make every sandbox home a work tree of that repository",
+                Left::Link => "symbolic link; never copied from a directory sandvault 1's sandbox could write",
+                Left::HardLinked => "multiple hard links; the other name could be any file of yours",
+                Left::TooBig => "larger than 16 MB; too large for a configuration file",
+                Left::Name => "name not UTF-8, or has a tab or newline; the overlay cannot hold it",
                 Left::Nested => "nested too deeply",
-                Left::Special => "not a regular file or a directory",
-                Left::Changed => "it changed while being examined",
+                Left::Special => "not a regular file or directory",
+                Left::Changed => "changed while being examined",
             }
         }
 
@@ -1812,7 +1826,7 @@ mod overlay {
                 Left::Git => "repositories",
                 Left::Link if one => "symbolic link",
                 Left::Link => "symbolic links",
-                Left::HardLinked => "more than one hard link",
+                Left::HardLinked => "multiple hard links",
                 Left::TooBig => "over 16 MB",
                 Left::Name if one => "unusual name",
                 Left::Name => "unusual names",

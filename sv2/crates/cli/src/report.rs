@@ -207,18 +207,24 @@ impl Text {
             words.push(word);
         }
         let mut lines = Vec::new();
-        let (mut line, mut used) = (Text::new(), first);
+        let (mut line, mut used, mut count) = (Text::new(), first, 0);
         for w in words {
             let ww = w.width();
-            if !line.is_empty() && used + 1 + ww > width {
+            // A word wider than any line (a long path) starts a line of its
+            // own, unless that would leave one word alone on the line
+            // before it ("in" before the path): it overflows either way.
+            let too_wide = rest + ww > width;
+            let alone = count == 1 && used < width;
+            if !line.is_empty() && used + 1 + ww > width && !(too_wide && alone) {
                 lines.push(std::mem::take(&mut line));
-                used = rest;
+                (used, count) = (rest, 0);
             }
             if !line.is_empty() {
                 line.push(Look::Plain, " ");
                 used += 1;
             }
             used += ww;
+            count += 1;
             line = line.append(w);
         }
         lines.push(line);
@@ -449,6 +455,8 @@ struct Log {
     file: BufWriter<File>,
     /// As the user is shown it: `~/...`.
     shown: String,
+    /// Where it is, for a link to it.
+    path: std::path::PathBuf,
     /// The first error writing it; later ones are not looked at.
     error: Option<std::io::Error>,
 }
@@ -516,6 +524,7 @@ impl Report {
                     report.log = Some(Log {
                         file: BufWriter::new(f),
                         shown: tilde(&path, home),
+                        path: path.clone(),
                         error: None,
                     });
                     return Ok(report);
@@ -686,6 +695,16 @@ impl Report {
         }
     }
 
+    /// `mark`, as this stream shows it.
+    pub fn mark(&self, mark: Mark) -> Text {
+        self.out_style.mark(mark)
+    }
+
+    /// A line, whole: not wrapped.
+    pub fn line(&mut self, text: Text) {
+        self.write(self.out, &text);
+    }
+
     /// A paragraph, wrapped.
     pub fn para(&mut self, text: Text) {
         let width = self.width(self.out);
@@ -830,16 +849,44 @@ impl Drop for Report {
                 log.error = Some(e);
             }
         }
-        let mut line = Text::new().dim("Log:").plain(" ").path(log.shown.as_str());
-        if let Some(e) = &log.error {
-            line = line.add(Look::Warn, format!(" (not all of it was written: {e})"));
+        let color = self.out_style.color;
+        // On a terminal (where color is), the path is a link to the file:
+        // a click opens it where the terminal knows links (OSC 8), and
+        // elsewhere the escapes show nothing.
+        let mut path = Text::new().path(log.shown.as_str()).render(color);
+        if color {
+            path = hyperlink(&file_url(&log.path), &path);
         }
-        let text = line.render(self.out_style.color);
+        let mut text = Text::new().dim("Log:").plain(" ").render(color) + &path;
+        if let Some(e) = &log.error {
+            text += &Text::new()
+                .add(Look::Warn, format!(" (not all of it was written: {e})"))
+                .render(color);
+        }
         match self.out {
             Stream::Out => println!("\n{text}"),
             Stream::Err => eprintln!("\n{text}"),
         }
     }
+}
+
+/// `text`, as a link to `url` (OSC 8).
+fn hyperlink(url: &str, text: &str) -> String {
+    format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
+}
+
+/// A `file://` URL for `path`, with every byte but the safe ones
+/// percent-encoded: no escape, space or control can end the link early.
+fn file_url(path: &Path) -> String {
+    let mut url = String::from("file://");
+    for &b in std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()) {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            url.push(char::from(b));
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
 }
 
 /// How long a step took: `0.1s`, `42s`, `1m48s`.
@@ -994,6 +1041,24 @@ mod tests {
     }
 
     #[test]
+    fn the_log_is_a_link_that_nothing_in_its_name_can_end() {
+        assert_eq!(
+            file_url(Path::new(
+                "/Users/pat/.local/state/sandvault2/logs/repair-a_b-1.log"
+            )),
+            "file:///Users/pat/.local/state/sandvault2/logs/repair-a_b-1.log"
+        );
+        assert_eq!(
+            file_url(Path::new("/a b/\x1b]8;;x\x07/é")),
+            "file:///a%20b/%1B%5D8%3B%3Bx%07/%C3%A9"
+        );
+        assert_eq!(
+            hyperlink("file:///l", "~/l"),
+            "\x1b]8;;file:///l\x1b\\~/l\x1b]8;;\x1b\\"
+        );
+    }
+
+    #[test]
     fn what_the_sandbox_wrote_cannot_steer_the_terminal() {
         assert_eq!(escaped(b"plain\ttext"), "plain\ttext");
         assert_eq!(escaped(b"\x1b[2Jgone\r"), "\\u{1b}[2Jgone\\r");
@@ -1014,10 +1079,17 @@ mod tests {
             first.0.contains(&(Look::Path, "/a/long/path".to_string())),
             "{first:?}"
         );
-        // A word wider than the line stays whole.
-        let long = Text::from("x ".to_string() + &"y".repeat(30));
-        assert_eq!(long.wrap(20, 0, 0).len(), 2);
-        assert_eq!(long.wrap(20, 0, 0)[1].to_plain(), "y".repeat(30));
+        // A word wider than the line stays whole, on a line of its own,
+        // unless that leaves one word alone on the line before it.
+        let y = "y".repeat(30);
+        let long = Text::from(format!("one two three four in {y} z"));
+        let lines: Vec<String> = long.wrap(20, 4, 4).iter().map(Text::to_plain).collect();
+        assert_eq!(lines, ["one two three", "four in", &y, "z"]);
+        let lines: Vec<String> = long.wrap(22, 4, 4).iter().map(Text::to_plain).collect();
+        assert_eq!(lines, ["one two three four", &format!("in {y}"), "z"]);
+        // Two in a row do not share a line.
+        let two = Text::from("y".repeat(30) + " " + &"w".repeat(30));
+        assert_eq!(two.wrap(20, 0, 0).len(), 2);
         // An obelus stays with the end of its error.
         let error = Text::new()
             .plain("Stopped before moving anything: 412 directories do not belong to you.")

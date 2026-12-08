@@ -633,8 +633,10 @@ What does not carry over:
 sv2 doctor
 ```
 
-It changes nothing and needs no password. Each line is `ok`, `note` or
-`PROBLEM`, and a problem says what to run.
+It changes nothing and needs no password. Each line starts with `✓` (fine),
+`·` (worth knowing) or `✗` (a problem), and a problem says what to run. A
+note or a problem has a blank line after it. Where `✓` cannot show, the
+marks are `+`, `-` and `x`. Color follows `--color` and `NO_COLOR`.
 
 A line from `sv2` that starts with `Error:` is why a command stopped; one
 that starts with `Warning:` is a problem it went on after. Other lines
@@ -657,7 +659,10 @@ there get, and so do files an agent moves in from its own home.
 and repaired. When it has to skip some, it lists the reasons, each with how
 many, where most of them are, an example and what to do, and lists every
 one in a log that it names:
-`~/.local/state/sandvault2/logs/repair-PROFILE-DATE-TIME.log`.
+`~/.local/state/sandvault2/logs/repair-PROFILE-DATE-TIME.log`. A file with
+a second hard link is never changed (its other name may be outside the
+workspace); one that you and the sandbox can both read already is only
+counted and logged, as builds and package managers make many of them.
 
 **An error message ends in two odd words in brackets**, such as
 `(loitering pelican)`. They identify the place in the code that raised the

@@ -754,6 +754,20 @@ for the user; this is why the steps are what they are.
   old file and still of whoever owned it (until 2026-11-29 these were only
   left out of the summary, unrepaired). What the
   sandbox cannot read stays, and is reported.
+- *Hard-linked files that need nothing (2026-12-08).* A workspace of the
+  author's had 60,303 files with a second name, every one of them reported:
+  cargo's `target/` and pnpm's `node_modules/`, 34,122 of them the sandbox
+  account's own (built in a session) with both accounts in the ACL. Such a
+  file is still never changed, but when the host user and the sandbox
+  account can both read it as it is, it is counted and logged, not
+  reported (`both_can_read` in `crates/cli/src/repair.rs`): changing
+  nothing, it grants nothing. Read from the open file's owner, mode and
+  ACL, and erring toward reporting: any deny entry, or a right that might
+  come only through a group other than everyone, counts as none. Lost with
+  it: the report of a planted link to a file of the host's that everyone
+  can read already (the log still has it), and a hint for a file the
+  sandbox can read but not write. `migrate` repairs these too once its
+  clones leave them one name.
 - *`user/`.* The default workspace's `user/` is copied into
   `~/.config/sandvault2/home`. sandvault 1's sandbox could write it, and the
   overlay goes to every profile with links followed, so only regular files
@@ -1007,7 +1021,11 @@ Decisions this milestone made:
     - `sv2 repair`, and the automatic pass after `profile add`: when the
       walk skips entries of the sandbox account that refused the host user,
       `sv2` runs the command through `launch` (as the sandbox user, under
-      the profile) and walks once more. Nothing is launched when there is
+      the profile) and walks once more what it skipped, and what is below
+      it: the first walk does not go into an entry it skips, so the rest
+      needs no second look. Nothing is launched when there is
+      no such entry.
+    - `profile remove`: the helper runs the command as the sandbox UID
       after the account's processes are killed and before the account is
       deleted (helper version 7). `sv2`'s ownership pass afterwards takes
       the entries over. After the account is gone nobody but root could.
@@ -1882,8 +1900,11 @@ Decisions this milestone made:
     the user would be given what is in it.
 - **Doctor (2026-11-26).** `sv2 doctor` looks and reports; it changes
   nothing, asks for no password, and runs as the host user
-  (`crates/cli/src/doctor.rs`). Each line is `ok`, `note` or `PROBLEM`, a
-  problem says what to run, and the exit status is 1 when there is one.
+  (`crates/cli/src/doctor.rs`). Each line is a mark (`✓` fine, `·` a note,
+  `✗` a problem; `+`, `-`, `x` without UTF-8) and the line, whole (the
+  terminal wraps it), colored as `color.rs` decides. A note or a problem has
+  a blank line after it. A problem says what to run, and the exit status is
+  1 when there is one.
   - *The installation:* the helper is there, answers, and matches this
     `sv2`; the caller is in `sv2-users`.
   - *The caller's profiles:* one left `adding` or `removing` is a problem,

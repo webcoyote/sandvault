@@ -33,6 +33,7 @@ use sv2_common::{
 };
 
 use crate::agent::{self, Sources};
+use crate::report::{self, Look, Mark, Stream, Text};
 use crate::{args, call_command, home, in_allowed_group, parse_profile_list, ProfileLine};
 
 const SSHD: &str = "/usr/sbin/sshd";
@@ -47,8 +48,9 @@ pub enum Level {
     Problem,
 }
 
+/// What was found, line by line.
 #[derive(Debug, Default)]
-pub struct Report(pub Vec<(Level, String)>);
+pub struct Report(Vec<(Level, String)>);
 
 impl Report {
     fn ok(&mut self, line: impl Into<String>) {
@@ -65,7 +67,46 @@ impl Report {
         self.0.iter().filter(|(l, _)| *l == Level::Problem).count()
     }
 
-    pub fn text(&self) -> String {
+    /// On standard output, a mark and the line, whole: the terminal wraps
+    /// it. A note or a problem has a blank line after it, so that the long
+    /// ones stand apart. Colored as `color.rs` decides; the marks say the
+    /// same without color (`+`, `-` and `x` where `✓`, `·` and `✗` would
+    /// not show).
+    fn print(&self) {
+        let mut out = report::Report::terminal(Stream::Out);
+        for line in self.shown(&|m| out.mark(m)) {
+            out.line(line);
+        }
+    }
+
+    /// The lines `print` prints, with `mark`'s marks; an empty one is a
+    /// blank line.
+    fn shown(&self, mark: &dyn Fn(Mark) -> Text) -> Vec<Text> {
+        let mut lines = Vec::new();
+        for (level, line) in &self.0 {
+            let (m, text) = match level {
+                Level::Ok => (Mark::Done, Text::from(line.as_str())),
+                Level::Note => (Mark::Info, Text::from(line.as_str())),
+                Level::Problem => (Mark::Failed, Text::new().add(Look::Bad, line.as_str())),
+            };
+            lines.push(mark(m).plain(" ").append(text));
+            if *level != Level::Ok {
+                lines.push(Text::new());
+            }
+        }
+        if lines.last().is_some_and(|l| !l.is_empty()) {
+            lines.push(Text::new());
+        }
+        lines.push(match self.problems() {
+            0 => Text::new().add(Look::Good, "nothing is wrong"),
+            n => Text::new().add(Look::BadBold, format!("{n} to put right")),
+        });
+        lines
+    }
+
+    /// Without marks, for the tests.
+    #[cfg(test)]
+    fn text(&self) -> String {
         let mut out = String::new();
         for (level, line) in &self.0 {
             let tag = match level {
@@ -317,7 +358,7 @@ pub fn check_agents(sources: &Sources, brew: Option<&str>, report: &mut Report) 
         let def = match sources.load(name) {
             Ok(def) => def,
             Err(e) => {
-                report.problem(format!("agent '{name}' cannot be used: {}", e.shown()));
+                report.problem(e.shown());
                 continue;
             }
         };
@@ -355,7 +396,7 @@ pub fn check_browsers(sources: &Sources, report: &mut Report) {
     for name in sources.names() {
         match crate::browser::load(sources, &name) {
             Ok(b) => report.ok(format!("browser '{name}' ({})", b.dir.display())),
-            Err(e) => report.problem(format!("browser '{name}' cannot be used: {}", e.shown())),
+            Err(e) => report.problem(e.shown()),
         }
     }
 }
@@ -367,16 +408,11 @@ pub fn check_browsers(sources: &Sources, report: &mut Report) {
 pub fn run(sources: &Sources) -> ExitCode {
     let mut report = Report::default();
     examine(sources, &mut report);
-    print!("{}", report.text());
-    match report.problems() {
-        0 => {
-            println!("nothing is wrong");
-            ExitCode::SUCCESS
-        }
-        n => {
-            println!("{n} to put right");
-            ExitCode::FAILURE
-        }
+    report.print();
+    if report.problems() == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -760,6 +796,26 @@ mod tests {
         assert_eq!(
             r.text(),
             "ok      fine\nnote    by the way\nPROBLEM broken; run: fix\n"
+        );
+    }
+
+    #[test]
+    fn a_note_or_a_problem_has_a_blank_line_after_it() {
+        let shown = |r: &Report| -> String {
+            let mark = |m: Mark| Text::from(format!("{m:?}"));
+            r.shown(&mark).iter().map(|t| t.to_plain() + "\n").collect()
+        };
+        let mut r = Report::default();
+        r.ok("fine");
+        r.ok("also fine");
+        assert_eq!(shown(&r), "Done fine\nDone also fine\n\nnothing is wrong\n");
+        r.note("by the way");
+        r.ok("fine again");
+        r.problem("broken; run: fix");
+        assert_eq!(
+            shown(&r),
+            "Done fine\nDone also fine\nInfo by the way\n\nDone fine again\n\
+             Failed broken; run: fix\n\n1 to put right\n"
         );
     }
 }

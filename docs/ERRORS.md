@@ -27,11 +27,11 @@ obelus stays the one of the place that found the problem.
 | befuddled camshaft | error | cannot run «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
 | befuddled cobbler | error | «path» is not a root-owned, protected directory | `cli/src/repair.rs` `open_workspace` |
 | befuddled narwhal | error | cannot find your home directory | `cli/src/agent.rs` `create` |
-| befuddled thimble | error | cannot stat it: «e» | `cli/src/repair.rs` `take_ownership` |
+| befuddled thimble | error | cannot stat: «e» | `cli/src/repair.rs` `take_ownership` |
 | bewildered croquet | error | /usr/bin/find did not end cleanly: «e» | `cli/src/migrate.rs` `foreign_directories` |
 | bewildered earwig | error | the sandbox's clipboard holds U+«…» on line «line», a character a terminal acts on or that changes how text reads; your clipboard was not changed. To see it in the sandbox: pbpaste \| cat -v | `cli/src/clipboard.rs` `check_copied` |
 | bewildered lighthouse | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
-| bewildered mandolin | error | cannot clear its set-group-ID bit: «…» | `cli/src/repair.rs` `take_group` |
+| bewildered mandolin | error | cannot clear set-group-ID bit: «…» | `cli/src/repair.rs` `take_group` |
 | bewildered omelette | error | shell is part of sv2 and has no definition | `cli/src/main.rs` `agent_new` |
 | bewildered platypus | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `placed_of` |
 | bewildered rutabaga | error | the sandbox file of profile '«profile»' does not say which policy it has; run: sv2 profile add «profile» | `helper/src/ops.rs` `policy_matches` |
@@ -49,7 +49,7 @@ obelus stays the one of the place that found the problem.
 | bumbling cassowary | error | create «tmp»: «e» | `helper/src/sys.rs` `write_atomic` |
 | bumbling marionette | error | «…»: «e» | `cli/src/migrate.rs` `migrate` |
 | bumbling teacup | error | «…»: «e» | `cli/src/home.rs` `walk` |
-| bumbling ukulele | error | cannot clear its set-ID bits: «…» | `cli/src/repair.rs` `clear_set_id` |
+| bumbling ukulele | error | cannot clear set-ID bits: «…» | `cli/src/repair.rs` `clear_set_id` |
 | capricious anvil | error | create «HELPER_DIR»: «e» | `helper/src/ops.rs` `install_helper_binary` |
 | capricious cabbage | error | run sv2 as yourself, not as root | `helper/src/main.rs` `caller_from_sudo` |
 | capricious chinchilla | error | could not drop privileges to UID «uid» | `helper/src/sys.rs` `kill_all_processes_of` |
@@ -68,7 +68,7 @@ obelus stays the one of the place that found the problem.
 | clumsy bumblebee | error | the workspace was not opened | `cli/src/migrate.rs` `migrate` |
 | clumsy caravel | error | regex is not part of a policy: use literal, subpath or prefix | `common/src/policy.rs` `filter` |
 | clumsy dumpling | error | «…» is a symbolic link; give the directory itself. | `cli/src/migrate.rs` `open_source` |
-| clumsy foghorn | error | cannot stat it: «e» | `cli/src/repair.rs` `take_group` |
+| clumsy foghorn | error | cannot stat: «e» | `cli/src/repair.rs` `take_group` |
 | clumsy kumquat | usage error | which repository? Name it as OWNER/REPO | `cli/src/args.rs` `parse_deploy_key` |
 | clumsy puffin | usage error | sv2 policy: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | contrite buttonhook | error | read «path»: «e» | `helper/src/ops.rs` `read_kept_policy` |
@@ -107,7 +107,7 @@ obelus stays the one of the place that found the problem.
 | doleful figurine | error | «…»: «e» | `cli/src/policies.rs` `write_new` |
 | doleful flagon | error | «r» is built in and cannot be «verb»; a policy or component of yours can include it, and add rules after it: (include "«r»") | `cli/src/policies.rs` `refuse_builtin` |
 | doleful meerkat | error | string contains a NUL byte | `helper/src/sys.rs` `cstring` |
-| doleful radish | error | «…»: «e» | `cli/src/repair.rs` `repair_in` |
+| doleful radish | error | «…»: «e» | `cli/src/repair.rs` `target` |
 | drowsy aardvark | error | an answer sv2 does not know: «rest» | `cli/src/wizard.rs` `read_back` |
 | drowsy basilisk | error | limit of «MAX_PROFILES_PER_USER» profiles per user reached. | `helper/src/ops.rs` `profile_add` |
 | drowsy bobbin | error | cannot read the directory: «…» | `cli/src/repair.rs` `list` |
@@ -142,7 +142,7 @@ obelus stays the one of the place that found the problem.
 | forlorn lighthouse | error | cannot run sudo: «e» | `cli/src/credentials.rs` `gh_token` |
 | forlorn macaroon | error | a ) that closes nothing | `common/src/policy.rs` `form` |
 | forlorn parsnip | error | a file with no directory | `cli/src/policies.rs` `new_again` |
-| forlorn thimble | error | it did not end up as an ordinary file of yours | `cli/src/repair.rs` `take_ownership` |
+| forlorn thimble | error | not an ordinary file of yours afterwards | `cli/src/repair.rs` `take_ownership` |
 | frazzled barnacle | error | a file with no directory | `cli/src/policies.rs` `edit_inner` |
 | frazzled cuttlefish | error | sv2-helper not found beside «…» | `cli/src/main.rs` `bundled_helper` |
 | frazzled hornpipe | error | «program» «…» failed («…»): «…» | `helper/src/sys.rs` `run_ok` |
@@ -151,7 +151,7 @@ obelus stays the one of the place that found the problem.
 | frazzled nutmeg | error | cannot ask the questions: «e» | `cli/src/wizard.rs` `ask` |
 | frazzled ottoman | usage error | --owner must be a GitHub user or organization name | `cli/src/args.rs` `parse_gh_token` |
 | fretful barnacle | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
-| fretful foghorn | error | cannot change its group: «…» | `cli/src/repair.rs` `take_group` |
+| fretful foghorn | error | cannot change group: «…» | `cli/src/repair.rs` `take_group` |
 | fretful jackdaw | error | rename «tmp» to «dst»: «e» | `helper/src/sys.rs` `write_atomic` |
 | fretful turnip | error | expected a form that starts with ( | `common/src/policy.rs` `form` |
 | fretful wheelbarrow | error | cannot run «SUDO»: «e» | `cli/src/main.rs` `ensure_profile` |
@@ -190,7 +190,7 @@ obelus stays the one of the place that found the problem.
 | gregarious bandicoot | usage error | sv2 doctor: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | gregarious cormorant | error | includes "«inc»", and you have no «what» of that name; sv2's is "«builtin_ref»" / includes "«inc»", and you have no «what» of that name | `common/src/policy.rs` `expand_one` |
 | gregarious spatula | error | «r» has «n» rules that do not do what they seem to: | `cli/src/policies.rs` `refusal` |
-| gregarious ukulele | error | cannot clear its set-ID bits: «…» | `cli/src/repair.rs` `take_ownership` |
+| gregarious ukulele | error | cannot clear set-ID bits: «…» | `cli/src/repair.rs` `take_ownership` |
 | grumpy bandicoot | error | «…» is neither a file nor a directory | `cli/src/home.rs` `walk` |
 | grumpy croquet | error | fcntl: «…» | `helper/src/sys.rs` `keep_across_exec` |
 | grumpy gondola | error | registry line «lineno»: duplicate account | `helper/src/registry.rs` `parse` |
@@ -302,7 +302,7 @@ obelus stays the one of the place that found the problem.
 | meandering lamppost | error | profile '«profile»' is «…»; finish with: sv2 profile «…» «profile» | `cli/src/migrate.rs` `migrate` |
 | meandering lighthouse | error | profile '«profile»' is «…»; finish with: sv2 profile «verb» «profile» | `cli/src/main.rs` `ensure_profile` |
 | meandering unicycle | error | «…» is not a plain file | `cli/src/policies.rs` `read` |
-| meddlesome ferret | error | refusing «…» in «…»: «why», so a sandbox could change «…». Keep «…» where only you or an administrator can write. | `cli/src/agent.rs` `refuse_if_sandbox_writable_as` |
+| meddlesome ferret | error | refusing «…» in '«…»': «why» so a sandbox could change «…». Keep «…» where only you or an administrator can write. | `cli/src/agent.rs` `refuse_if_sandbox_writable_as` |
 | mellow bagpipe | error | cannot render a policy with an invalid name | `common/src/policy.rs` `parts` |
 | mellow okapi | error | tar has no output | `cli/src/home.rs` `send` |
 | mellow puffin | error | registry line «lineno»: duplicate profile | `helper/src/registry.rs` `parse` |
@@ -363,7 +363,7 @@ obelus stays the one of the place that found the problem.
 | persnickety alpaca | error | chdir /: «e» | `helper/src/launch.rs` `stage2` |
 | persnickety cobbler | usage error | '«word»' is ambiguous: it could be «…» | `cli/src/args.rs` `resolve` |
 | persnickety croquet | error | cannot read an ACL: «…» | `cli/src/repair.rs` `bytes` |
-| petulant bellows | error | «…»: «e» | `cli/src/repair.rs` `repair_in` |
+| petulant bellows | error | «…»: «e» | `cli/src/repair.rs` `target` |
 | petulant cassowary | error | its account has an unexpected name | `cli/src/doctor.rs` `examine` |
 | petulant cauldron | error | cannot run «SUDO»: «e» | `cli/src/main.rs` `admin` |
 | petulant mongoose | error | «kind» takes one of «…», not '«family»' | `common/src/policy.rs` `filter` |
@@ -375,7 +375,7 @@ obelus stays the one of the place that found the problem.
 | placid kettle | error | '«s»' is not a repository; write it as OWNER/REPO | `cli/src/credentials.rs` `parse` |
 | placid radish | error | removal of profile '«profile»' did not finish; run: sv2 profile remove «profile» | `helper/src/ops.rs` `profile_add` |
 | plucky flamingo | error | cannot run sandbox-exec: «e» | `cli/src/policies.rs` `load` |
-| plucky kettle | error | «…» is a symbolic link | `cli/src/repair.rs` `repair_in` |
+| plucky kettle | error | «…» is a symbolic link | `cli/src/repair.rs` `target` |
 | plucky snorkel | error | cannot run «SUDO»: «err» | `cli/src/main.rs` `run` |
 | pompous barnacle | error | the definition of «agent» has no install of its own ([install.guest]); run it without --native | `cli/src/main.rs` `run` |
 | pompous camshaft | error | ready must be a line of plain text with «PORT» in it once | `cli/src/browser.rs` `parse` |
@@ -416,10 +416,10 @@ obelus stays the one of the place that found the problem.
 | reclusive badger | error | unexpected ACL entry: «line» | `cli/src/repair.rs` `inherited_acl_text` |
 | reclusive blunderbuss | error | «…»: «e» | `cli/src/credentials.rs` `deploy_key` |
 | reclusive doorknob | error | «file» is larger than «…» KB | `cli/src/agent.rs` `read_script` |
-| reclusive dormouse | error | «…»: «e» | `cli/src/repair.rs` `repair_in` |
+| reclusive dormouse | error | «…»: «e» | `cli/src/repair.rs` `new` |
 | reclusive griffin | error | there is a «r» already; to change it: sv2 policy edit «r», or if sv2 policy new made it: sv2 policy new «r» --again | `cli/src/policies.rs` `new` |
 | reclusive jackdaw | usage error | url takes no --owner or --no-browser: it only prints, and the owner is the repository's | `cli/src/args.rs` `parse_gh_token` |
-| reclusive lamppost | error | cannot take ownership of it: «…» | `cli/src/repair.rs` `take_ownership` |
+| reclusive lamppost | error | cannot take ownership: «…» | `cli/src/repair.rs` `take_ownership` |
 | reclusive pickle | error | a string may not contain a backslash | `common/src/policy.rs` `tokenize` |
 | reluctant porter | error | could not move «…» of «total» | `cli/src/migrate.rs` `migrate` |
 | restless badger | error | «…» is larger than a policy may be («…» KiB) | `cli/src/policies.rs` `read` |
@@ -428,7 +428,7 @@ obelus stays the one of the place that found the problem.
 | restless compass | error | cannot wait for «SUDO»: «e» | `cli/src/policies.rs` `call_with_policy` |
 | restless croquet | error | «kind» takes one string in quotes | `common/src/policy.rs` `string_arg` |
 | restless dumpling | error | no profile named '«profile»' | `helper/src/ops.rs` `profile_remove` |
-| restless lighthouse | error | cannot stat it: «e» | `cli/src/repair.rs` `take_ownership` |
+| restless lighthouse | error | cannot stat: «e» | `cli/src/repair.rs` `take_ownership` |
 | restless mandolin | error | line «line»: («head» ...) is not a form this check can follow, so it cannot say which rules apply | `common/src/shadow.rs` `collect` |
 | rickety jackdaw | error | env may set at most 16 variables | `cli/src/agent.rs` `parse` |
 | rickety lobster | error | refusing to signal UID 0 | `helper/src/sys.rs` `kill_all_processes_of` |
@@ -442,7 +442,7 @@ obelus stays the one of the place that found the problem.
 | rumpled lamppost | error | --native does not apply to shell: there is nothing to install | `cli/src/main.rs` `run` |
 | rumpled pocketwatch | error | fork: «…» | `helper/src/sys.rs` `kill_all_processes_of` |
 | rumpled quartermaster | error | cannot replace «…» with the new text: «e». | `cli/src/policies.rs` `new_again` |
-| rumpled unicycle | error | «…» is a symbolic link | `cli/src/repair.rs` `repair_in` |
+| rumpled unicycle | error | «…» is a symbolic link | `cli/src/repair.rs` `target` |
 | sassy aardvark | error | no_inject and inject_last must list plain subcommand names | `cli/src/agent.rs` `parse` |
 | sassy bagpipe | error | a string is not closed with " | `common/src/policy.rs` `tokenize` |
 | sassy gondola | usage error | an argument is not valid UTF-8 | `cli/src/args.rs` `parse` |
@@ -487,7 +487,7 @@ obelus stays the one of the place that found the problem.
 | solemn figurine | error | cannot find your home directory | `cli/src/migrate.rs` `migrate` |
 | solemn gazebo | error | cannot run /usr/bin/sandbox-exec: «err» | `helper/src/launch.rs` `stage2` |
 | solemn lozenge | error | account «account» does not have UID «…» | `helper/src/launch.rs` `stage2` |
-| solemn macaroon | error | cannot stat it: «e» | `cli/src/repair.rs` `clear_set_id` |
+| solemn macaroon | error | cannot stat: «e» | `cli/src/repair.rs` `clear_set_id` |
 | solemn muffin | error | «…» has an entry with a tab or a newline in its name | `cli/src/home.rs` `walk` |
 | solemn seahorse | error | «user» is a sandbox account. | `helper/src/ops.rs` `check_allowable_user` |
 | sprightly narwhal | usage error | sv2 user: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
@@ -554,7 +554,7 @@ obelus stays the one of the place that found the problem.
 | unflappable ocelot | error | '«name»' cannot be the name of a «…»: use a-z, 0-9 and '-', starting with a letter or digit | `cli/src/agent.rs` `create` |
 | unflappable snorkel | error | «…»: «e» | `cli/src/policies.rs` `ensure_dir` |
 | unruly barnacle | error | registry line «lineno»: bad host user | `helper/src/registry.rs` `parse` |
-| unruly blunderbuss | error | cannot clear its set-ID bits: «…» | `cli/src/repair.rs` `take_ownership` |
+| unruly blunderbuss | error | cannot clear set-ID bits: «…» | `cli/src/repair.rs` `take_ownership` |
 | unruly bumblebee | error | «…» already exists; edit it, or remove it first | `cli/src/agent.rs` `create` |
 | unruly dirigible | error | cannot read the answer: «e» | `cli/src/migrate.rs` `stop_v1` |
 | unruly dormouse | error | cannot read the token: «e» | `cli/src/credentials.rs` `gh_token` |
