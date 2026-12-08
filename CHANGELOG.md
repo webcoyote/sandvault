@@ -11,6 +11,34 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
+## [1.46.0] - 2026-12-07
+
+### sv 1.46.0
+
+#### Added
+
+- Add `-D` / `--pbcopy=decline`, which makes `pbcopy` fail in the session so programs that fall back to OSC 52 copy to your clipboard through the terminal instead ([#447](https://github.com/webcoyote/sandvault/pull/447), [#453](https://github.com/webcoyote/sandvault/pull/453))
+
+#### Fixed
+
+- Fix copying a selection in `sv herdr` not reaching your clipboard: herdr now copies through OSC 52, if your terminal allows it. Restart a herdr server that is already running to pick up the fix ([#447](https://github.com/webcoyote/sandvault/pull/447)) — thanks @tallpsmith for the report!
+- Fix `sv` printing many `getcwd: cannot access parent directories` errors when run from a directory the sandbox user cannot read, such as `sv --rebuild build` from your home folder ([#452](https://github.com/webcoyote/sandvault/pull/452))
+
+### sv2 0.5.0 (pre-release)
+
+#### Added
+
+- Add `-D` / `--pbcopy=decline`, which makes `pbcopy` fail in the session so programs that fall back to OSC 52 copy to your clipboard through the terminal instead ([#447](https://github.com/webcoyote/sandvault/pull/447), [#453](https://github.com/webcoyote/sandvault/pull/453))
+
+#### Fixed
+
+- Fix copying a selection in herdr not reaching your clipboard: herdr now copies through OSC 52, if your terminal allows it. Restart a herdr server that is already running to pick up the fix ([#447](https://github.com/webcoyote/sandvault/pull/447)) — thanks @tallpsmith for the report!
+
+### Thanks to 2 contributors!
+
+- [@tallpsmith](https://github.com/tallpsmith)
+- [@webcoyote](https://github.com/webcoyote)
+
 ## [1.45.0] - 2026-12-03
 
 ### sv 1.45.0
