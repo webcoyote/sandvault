@@ -857,12 +857,21 @@ fn labeled(label: &str, sgr: &str, msg: &str, color: bool) -> String {
     let mut p = Page::new(color);
     p.paint(sgr, label);
     p.plain(" ");
-    match obelus_at(msg) {
+    // A message of several lines ends its first with the obelus (the
+    // last may end with something to copy); one line ends with it.
+    let (first, rest) = msg
+        .split_once('\n')
+        .map_or((msg, None), |(f, r)| (f, Some(r)));
+    match obelus_at(first) {
         Some(at) => {
-            p.plain(&msg[..at]);
-            p.paint(DIM, &msg[at..]);
+            p.plain(&first[..at]);
+            p.paint(DIM, &first[at..]);
         }
-        None => p.plain(msg),
+        None => p.plain(first),
+    }
+    if let Some(rest) = rest {
+        p.nl();
+        p.plain(rest);
     }
     p.nl();
     p.text
@@ -1226,6 +1235,11 @@ mod tests {
             )
         );
         assert_eq!(split_obelus("no obelus"), ("no obelus", None));
+        // Several lines: the obelus ends the first, and only it is dimmed.
+        assert_eq!(
+            error_line("x has a rule that does not do what it seems to: (dapper mackerel)\n    mine, line 2: (allow signal)", true),
+            "\x1b[1;31mError:\x1b[0m x has a rule that does not do what it seems to: \x1b[2m(dapper mackerel)\x1b[0m\n    mine, line 2: (allow signal)\n"
+        );
         assert_eq!(
             obelus_at("on your clipboard (1, see above). (gilded teaspoon)"),
             Some(34)

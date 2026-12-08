@@ -338,11 +338,11 @@ fn a_refusal_lists_every_rule_that_does_nothing() {
     assert_eq!(refusal(&r("mine"), &[]), None);
     assert_eq!(
         refusal(&r("mine"), &["mine, line 1: a".to_string()]).unwrap(),
-        "mine has a rule that does not do what it seems to:\n    mine, line 1: a"
+        "mine has a rule that does not do what it seems to: (fastidious dumpling)\n    mine, line 1: a"
     );
     assert_eq!(
         refusal(&r("component/tools"), &["a".to_string(), "b".to_string()]).unwrap(),
-        "component/tools has 2 rules that do not do what they seem to:\n    a\n    b"
+        "component/tools has 2 rules that do not do what they seem to: (gregarious spatula)\n    a\n    b"
     );
 }
 

@@ -243,7 +243,8 @@ impl Store {
                 None => Ok(None),
             }
         };
-        expand_placed(&me, &read).map_err(|e| format!("{e} {}", Obelus("meandering armadillo")))
+        // The parser's message already ends with its obelus.
+        expand_placed(&me, &read).map_err(String::from)
     }
 }
 
@@ -338,8 +339,16 @@ fn render_name(r: &Ref) -> String {
 fn refusal(r: &Ref, errors: &[String]) -> Option<String> {
     let head = match errors.len() {
         0 => return None,
-        1 => format!("{r} has a rule that does not do what it seems to:"),
-        n => format!("{r} has {n} rules that do not do what they seem to:"),
+        // The obelus ends the first line: the last one ends with a mark
+        // to copy into the policy (`;; sv2-accept: ...`).
+        1 => format!(
+            "{r} has a rule that does not do what it seems to: {}",
+            Obelus("fastidious dumpling")
+        ),
+        n => format!(
+            "{r} has {n} rules that do not do what they seem to: {}",
+            Obelus("gregarious spatula")
+        ),
     };
     Some(format!("{head}\n    {}", errors.join("\n    ")))
 }

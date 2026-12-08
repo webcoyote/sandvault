@@ -881,6 +881,14 @@ impl std::fmt::Display for ExpandError {
     }
 }
 
+/// The message, as it is: it ends with the obelus of the place that found
+/// the mistake, so a caller passing it on adds none of its own.
+impl From<ExpandError> for String {
+    fn from(e: ExpandError) -> String {
+        e.to_string()
+    }
+}
+
 /// The key of a comment that accepts a finding of `validate` for the rule or
 /// the include on the line below it: `;; sv2-accept: never-applies`. Only
 /// comments may stand between the two.

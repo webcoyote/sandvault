@@ -8,7 +8,7 @@ do not edit it by hand.
 In a message, «name» is filled in when it is shown, and «…» is a value
 given by position, often the operating system's own error.
 
-593 obelus.
+594 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -124,6 +124,7 @@ given by position, often the operating system's own error.
 | fastidious alpaca | error | cannot read the output of «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
 | fastidious clarinet | error | «…»: «e» | `cli/src/policies.rs` `ensure_dir` |
 | fastidious cuttlefish | error | cannot read the ACL of «…»: «e» | `cli/src/repair.rs` `from_root` |
+| fastidious dumpling | error | «r» has a rule that does not do what it seems to: | `cli/src/policies.rs` `refusal` |
 | fastidious gherkin | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `show` |
 | fastidious gramophone | error | "«path»" is not an absolute path: start it with /, $HOME or $WORKSPACE | `common/src/policy.rs` `check_path` |
 | fickle canoe | error | system_prompt flag '«flag»' is not a long option | `cli/src/agent.rs` `parse` |
@@ -190,6 +191,7 @@ given by position, often the operating system's own error.
 | glum trombone | error | read «path»: «e» | `helper/src/ops.rs` `read_kept_policy` |
 | gregarious bandicoot | usage error | sv2 doctor: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | gregarious cormorant | error | «…» | `common/src/policy.rs` `expand_one` |
+| gregarious spatula | error | «r» has «n» rules that do not do what they seem to: | `cli/src/policies.rs` `refusal` |
 | gregarious ukulele | error | cannot clear its set-ID bits: «…» | `cli/src/repair.rs` `take_ownership` |
 | grumpy bandicoot | error | «…» is neither a file nor a directory | `cli/src/home.rs` `walk` |
 | grumpy croquet | error | fcntl: «…» | `helper/src/sys.rs` `keep_across_exec` |
@@ -299,7 +301,6 @@ given by position, often the operating system's own error.
 | lumbering turnip | error | «…» has an entry whose name is not UTF-8 | `cli/src/home.rs` `walk` |
 | lumbering unicycle | error | the installed helper or its files are out of date; an admin must run: sv2 install | `cli/src/main.rs` `explain_call_failure` |
 | meandering albatross | error | the directory vanished | `cli/src/policies.rs` `new` |
-| meandering armadillo | error | «e» | `cli/src/policies.rs` `expand_placed` |
 | meandering capybara | error | cannot list the source: «e» | `cli/src/migrate.rs` `plan` |
 | meandering chinchilla | error | cannot run an editor: «e» | `cli/src/policies.rs` `run_editor` |
 | meandering lamppost | error | profile '«profile»' is «…»; finish with: sv2 profile «…» «profile» | `cli/src/migrate.rs` `migrate` |
