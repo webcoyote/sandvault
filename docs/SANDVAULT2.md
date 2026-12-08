@@ -1882,8 +1882,11 @@ Decisions this milestone made:
     the user would be given what is in it.
 - **Doctor (2026-11-26).** `sv2 doctor` looks and reports; it changes
   nothing, asks for no password, and runs as the host user
-  (`crates/cli/src/doctor.rs`). Each line is `ok`, `note` or `PROBLEM`, a
-  problem says what to run, and the exit status is 1 when there is one.
+  (`crates/cli/src/doctor.rs`). Each line is a mark (`✓` fine, `·` a note,
+  `✗` a problem; `+`, `-`, `x` without UTF-8) and the line, whole (the
+  terminal wraps it), colored as `color.rs` decides. A note or a problem has
+  a blank line after it. A problem says what to run, and the exit status is
+  1 when there is one.
   - *The installation:* the helper is there, answers, and matches this
     `sv2`; the caller is in `sv2-users`.
   - *The caller's profiles:* one left `adding` or `removing` is a problem,

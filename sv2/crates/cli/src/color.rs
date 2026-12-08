@@ -1,5 +1,5 @@
 //! Whether `sv2` colors what it prints: one answer, for the help, the
-//! reports of `migrate` and `repair`, `gh-token login` and the questions of
+//! reports of `migrate`, `repair` and `doctor`, `gh-token login` and the questions of
 //! `sv2 policy new` alike.
 //!
 //! The first rule that applies decides, for stdout and stderr separately:

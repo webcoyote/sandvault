@@ -302,7 +302,7 @@ obelus stays the one of the place that found the problem.
 | meandering lamppost | error | profile '«profile»' is «…»; finish with: sv2 profile «…» «profile» | `cli/src/migrate.rs` `migrate` |
 | meandering lighthouse | error | profile '«profile»' is «…»; finish with: sv2 profile «verb» «profile» | `cli/src/main.rs` `ensure_profile` |
 | meandering unicycle | error | «…» is not a plain file | `cli/src/policies.rs` `read` |
-| meddlesome ferret | error | refusing «…» in «…»: «why», so a sandbox could change «…». Keep «…» where only you or an administrator can write. | `cli/src/agent.rs` `refuse_if_sandbox_writable_as` |
+| meddlesome ferret | error | refusing «…» in '«…»': «why» so a sandbox could change «…». Keep «…» where only you or an administrator can write. | `cli/src/agent.rs` `refuse_if_sandbox_writable_as` |
 | mellow bagpipe | error | cannot render a policy with an invalid name | `common/src/policy.rs` `parts` |
 | mellow okapi | error | tar has no output | `cli/src/home.rs` `send` |
 | mellow puffin | error | registry line «lineno»: duplicate profile | `helper/src/registry.rs` `parse` |

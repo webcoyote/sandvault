@@ -1288,8 +1288,14 @@ fn sandbox_can_write(path: &Path) -> Result<Option<String>, Error> {
 /// What a directory `refuse_if_sandbox_writable_as` examines holds, for
 /// its message.
 pub struct Guarded {
-    /// One of them: "the agent definition".
+    /// What a definition is, named for its directory's name: "agent" makes
+    /// "the 'pi' agent". `None`: the directory holds many, and `one` says
+    /// what is refused.
+    pub kind: Option<&'static str>,
+    /// What is refused, when `kind` is `None`.
     pub one: &'static str,
+    /// What the reason is about: "the definition file".
+    pub holder: &'static str,
     /// What a sandbox could do by changing one.
     pub consequence: &'static str,
     /// All of them: "definitions".
@@ -1298,20 +1304,35 @@ pub struct Guarded {
 
 impl Guarded {
     pub const DEFINITION: Guarded = Guarded {
-        one: "the agent definition",
-        consequence: "what the definition makes sv2 run on this Mac",
+        kind: Some("agent"),
+        one: "",
+        holder: "the definition file",
+        consequence: "what the sv2 host user runs outside the sandbox",
         all: "definitions",
     };
     pub const BROWSER: Guarded = Guarded {
-        one: "the browser definition",
-        consequence: "what the definition makes sv2 run on this Mac",
+        kind: Some("browser"),
+        one: "",
+        holder: "the definition file",
+        consequence: "what the sv2 host user runs outside the sandbox",
         all: "definitions",
     };
     pub const POLICY: Guarded = Guarded {
-        one: "the policy",
+        kind: None,
+        one: "the policies",
+        holder: "the directory",
         consequence: "the rules of its own sandbox",
         all: "policies",
     };
+
+    /// What is refused in `dir`: "the 'pi' agent".
+    fn what(&self, dir: &Path) -> String {
+        match (self.kind, dir.file_name()) {
+            (Some(kind), Some(name)) => format!("the '{}' {kind}", name.to_string_lossy()),
+            (Some(kind), None) => format!("the {kind}"),
+            (None, _) => self.one.to_string(),
+        }
+    }
 }
 
 /// Refuse a definition directory that a sandbox account can change: it, a
@@ -1325,13 +1346,13 @@ impl Guarded {
 /// `what` is what the directory holds, for the message.
 pub fn refuse_if_sandbox_writable_as(dir: &Path, what: &Guarded) -> Result<(), Error> {
     let refuse = |why: &str| {
-        Err(Error::new(format!("refusing {} in {}: {why}, so a sandbox could change {}. Keep {} where only you or an administrator can write.", what.one, dir.display(), what.consequence, what.all), Obelus("meddlesome ferret")))
+        Err(Error::new(format!("refusing {} in '{}': {why} so a sandbox could change {}. Keep {} where only you or an administrator can write.", what.what(dir), dir.display(), what.consequence, what.all), Obelus("meddlesome ferret")))
     };
     if !dir.is_absolute() || dir.components().any(|c| matches!(c, Component::ParentDir)) {
-        return refuse("its path is not a resolved one");
+        return refuse("the path is not a resolved one");
     }
     if dir.starts_with(WORKSPACE_ROOT) {
-        return refuse("it is inside a sandbox workspace");
+        return refuse(&format!("{} is inside a sandbox workspace", what.holder));
     }
     let mut parts = dir.components().skip(1);
     if parts.next().is_some_and(|c| c.as_os_str() == "Users")
@@ -1340,7 +1361,10 @@ pub fn refuse_if_sandbox_writable_as(dir: &Path, what: &Guarded) -> Result<(), E
             .and_then(|c| c.as_os_str().to_str())
             .is_some_and(is_sandbox_principal)
     {
-        return refuse("it is inside a sandbox account's home");
+        return refuse(&format!(
+            "{} is inside a sandbox account's home",
+            what.holder
+        ));
     }
 
     let mut examine: Vec<PathBuf> = dir.ancestors().map(Path::to_path_buf).collect();
@@ -2524,7 +2548,7 @@ no_inject = ["update"]
         let refused = |why: &str| {
             let err = s.load("claude").unwrap_err();
             assert!(
-                err.message().contains("refusing the agent definition"),
+                err.message().contains("refusing the 'claude' agent in '"),
                 "{err:?}"
             );
             assert!(err.message().contains(why), "expected '{why}' in: {err:?}");

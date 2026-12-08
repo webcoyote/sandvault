@@ -207,18 +207,24 @@ impl Text {
             words.push(word);
         }
         let mut lines = Vec::new();
-        let (mut line, mut used) = (Text::new(), first);
+        let (mut line, mut used, mut count) = (Text::new(), first, 0);
         for w in words {
             let ww = w.width();
-            if !line.is_empty() && used + 1 + ww > width {
+            // A word wider than any line (a long path) starts a line of its
+            // own, unless that would leave one word alone on the line
+            // before it ("in" before the path): it overflows either way.
+            let too_wide = rest + ww > width;
+            let alone = count == 1 && used < width;
+            if !line.is_empty() && used + 1 + ww > width && !(too_wide && alone) {
                 lines.push(std::mem::take(&mut line));
-                used = rest;
+                (used, count) = (rest, 0);
             }
             if !line.is_empty() {
                 line.push(Look::Plain, " ");
                 used += 1;
             }
             used += ww;
+            count += 1;
             line = line.append(w);
         }
         lines.push(line);
@@ -686,6 +692,16 @@ impl Report {
         }
     }
 
+    /// `mark`, as this stream shows it.
+    pub fn mark(&self, mark: Mark) -> Text {
+        self.out_style.mark(mark)
+    }
+
+    /// A line, whole: not wrapped.
+    pub fn line(&mut self, text: Text) {
+        self.write(self.out, &text);
+    }
+
     /// A paragraph, wrapped.
     pub fn para(&mut self, text: Text) {
         let width = self.width(self.out);
@@ -1014,10 +1030,17 @@ mod tests {
             first.0.contains(&(Look::Path, "/a/long/path".to_string())),
             "{first:?}"
         );
-        // A word wider than the line stays whole.
-        let long = Text::from("x ".to_string() + &"y".repeat(30));
-        assert_eq!(long.wrap(20, 0, 0).len(), 2);
-        assert_eq!(long.wrap(20, 0, 0)[1].to_plain(), "y".repeat(30));
+        // A word wider than the line stays whole, on a line of its own,
+        // unless that leaves one word alone on the line before it.
+        let y = "y".repeat(30);
+        let long = Text::from(format!("one two three four in {y} z"));
+        let lines: Vec<String> = long.wrap(20, 4, 4).iter().map(Text::to_plain).collect();
+        assert_eq!(lines, ["one two three", "four in", &y, "z"]);
+        let lines: Vec<String> = long.wrap(22, 4, 4).iter().map(Text::to_plain).collect();
+        assert_eq!(lines, ["one two three four", &format!("in {y}"), "z"]);
+        // Two in a row do not share a line.
+        let two = Text::from("y".repeat(30) + " " + &"w".repeat(30));
+        assert_eq!(two.wrap(20, 0, 0).len(), 2);
         // An obelus stays with the end of its error.
         let error = Text::new()
             .plain("Stopped before moving anything: 412 directories do not belong to you.")

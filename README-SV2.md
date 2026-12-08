@@ -633,8 +633,10 @@ What does not carry over:
 sv2 doctor
 ```
 
-It changes nothing and needs no password. Each line is `ok`, `note` or
-`PROBLEM`, and a problem says what to run.
+It changes nothing and needs no password. Each line starts with `✓` (fine),
+`·` (worth knowing) or `✗` (a problem), and a problem says what to run. A
+note or a problem has a blank line after it. Where `✓` cannot show, the
+marks are `+`, `-` and `x`. Color follows `--color` and `NO_COLOR`.
 
 A line from `sv2` that starts with `Error:` is why a command stopped; one
 that starts with `Warning:` is a problem it went on after. Other lines
