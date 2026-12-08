@@ -15,6 +15,7 @@
 use std::path::Path;
 
 use sv2_common::policy::{self, builtin, fingerprint, DEFAULT_POLICY};
+use sv2_common::Obelus;
 
 /// The yes-or-no questions, by the key `sv2/default` marks them with: a
 /// label and a description each.
@@ -129,14 +130,20 @@ pub fn folder(typed: &str, home: Option<&Path>) -> Result<String, String> {
         path
     };
     if !path.starts_with('/') {
-        return Err(format!("{typed}: write a folder as a path from / or ~"));
+        return Err(format!(
+            "{typed}: write a folder as a path from / or ~ {}",
+            Obelus("impish chinchilla")
+        ));
     }
     if path.contains('$') {
-        return Err(format!("{typed}: a folder of yours has no $ in it"));
+        return Err(format!(
+            "{typed}: a folder of yours has no $ in it {}",
+            Obelus("sleepy porcupine")
+        ));
     }
     policy::parse(&folder_rule(&path, true))
         .map(|_| path)
-        .map_err(|e| format!("{typed}: {}", e.message))
+        .map_err(|e| format!("{typed}: {} {}", e.message, Obelus("lumbering doorknob")))
 }
 
 /// The policy file for `name` from `default_text` (sv2/default's) and the
@@ -173,7 +180,8 @@ pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<Strin
         match key {
             Some(key) if !ASKED.iter().any(|(k, _, _)| *k == key) => {
                 return Err(format!(
-                    "{DEFAULT_POLICY} asks {key}, which this sv2 does not know"
+                    "{DEFAULT_POLICY} asks {key}, which this sv2 does not know {}",
+                    Obelus("stoic figurine")
                 ))
             }
             Some(key) if !answers.get(key) => {
@@ -184,7 +192,8 @@ pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<Strin
     }
     if slots != 1 {
         return Err(format!(
-            "{DEFAULT_POLICY} has {slots} places for folders, not one"
+            "{DEFAULT_POLICY} has {slots} places for folders, not one {}",
+            Obelus("dithering flagon")
         ));
     }
     // Clipboard: commented out; no policy can apply it, as a session can set
@@ -278,13 +287,18 @@ pub fn read_back(text: &str) -> Result<Made, String> {
             // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
             // ("clipboard", w) => {
             // answers.clipboard = Clipboard::from_word(w).ok_or_else(|| {
-            // format!("clipboard {w}: the answer is none, to-host or both-ways")
+            // format!("clipboard {w}: the answer is none, to-host or both-ways {}", Obelus("tipsy muffin"))
             // })?
             // }
             (k, "yes" | "no") if ASKED.iter().any(|(a, _, _)| *a == k) => {
                 answers.set(k, value == "yes")
             }
-            _ => return Err(format!("an answer sv2 does not know: {rest}")),
+            _ => {
+                return Err(format!(
+                    "an answer sv2 does not know: {rest} {}",
+                    Obelus("drowsy aardvark")
+                ))
+            }
         }
     }
     Ok(Made::Answers { answers, untouched })
@@ -608,10 +622,14 @@ pub fn ask(name: &str, now: &Answers, home: Option<&Path>) -> Result<Answers, St
         .run(&mut answers);
     match result {
         Ok(()) => Ok(answers),
-        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
-            Err("cancelled; nothing was written".to_string())
-        }
-        Err(e) => Err(format!("cannot ask the questions: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Err(format!(
+            "cancelled; nothing was written {}",
+            Obelus("pensive blunderbuss")
+        )),
+        Err(e) => Err(format!(
+            "cannot ask the questions: {e} {}",
+            Obelus("frazzled nutmeg")
+        )),
     }
 }
 

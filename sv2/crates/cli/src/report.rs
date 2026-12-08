@@ -481,8 +481,13 @@ impl Report {
     /// `repair-PROFILE`) and when.
     pub fn open(home: &Path, what: &str, out: Stream) -> Result<Report, String> {
         let dir = home.join(LOGS);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            format!(
+                "cannot create {}: {e} {}",
+                dir.display(),
+                Obelus("bashful pretzel")
+            )
+        })?;
         let stamp = now();
         let mut n = 1;
         loop {
@@ -509,7 +514,13 @@ impl Report {
                     return Ok(report);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
-                Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+                Err(e) => {
+                    return Err(format!(
+                        "cannot create {}: {e} {}",
+                        path.display(),
+                        Obelus("raucous kumquat")
+                    ))
+                }
             }
         }
     }
@@ -519,10 +530,16 @@ impl Report {
     pub fn open_or_terminal(home: Option<&Path>, what: &str, out: Stream) -> Report {
         let opened = match home {
             Some(home) => Report::open(home, what, out),
-            None => Err("cannot find your home directory for the log".to_string()),
+            None => Err(format!(
+                "cannot find your home directory for the log {}",
+                Obelus("jovial chinchilla")
+            )),
         };
         opened.unwrap_or_else(|e| {
-            eprintln!("sv2: {e}; only an overview is shown");
+            crate::warn(&format!(
+                "{e}; only an overview is shown {}",
+                Obelus("intrepid anvil")
+            ));
             Report::terminal(out)
         })
     }

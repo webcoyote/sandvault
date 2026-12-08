@@ -11,7 +11,7 @@
 use sv2_common::policy::{self, Kept, Vars};
 use sv2_common::{
     account_name, home_path, valid_host_user, valid_profile, workspace_path, workspace_user_dir,
-    PROFILE_PARAM_IOS, WORKSPACE_ROOT,
+    Obelus, PROFILE_PARAM_IOS, WORKSPACE_ROOT,
 };
 
 /// `ssh_ports` are the ports of this Mac's sshd that were found; port 22 is
@@ -23,7 +23,10 @@ pub fn render(
     ssh_ports: &[u16],
 ) -> Result<String, String> {
     if !valid_host_user(host_user) || !valid_profile(profile) {
-        return Err("cannot render a sandbox profile for an invalid name".to_string());
+        return Err(format!(
+            "cannot render a sandbox profile for an invalid name {}",
+            Obelus("drowsy hornpipe")
+        ));
     }
     let account = account_name(host_user, profile);
     let vars = Vars {

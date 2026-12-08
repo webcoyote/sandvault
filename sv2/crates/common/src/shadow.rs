@@ -41,6 +41,8 @@ use std::fmt;
 use std::iter::Peekable;
 use std::str::Chars;
 
+use crate::Obelus;
+
 // ---------------------------------------------------------------------------
 // The text of a profile
 // ---------------------------------------------------------------------------
@@ -76,13 +78,19 @@ fn quoted(chars: &mut Peekable<Chars>, line: &mut u32, pattern: bool) -> Result<
     let mut s = String::new();
     loop {
         let Some(c) = chars.next() else {
-            return Err(format!("line {start}: a string is not closed with \""));
+            return Err(format!(
+                "line {start}: a string is not closed with \" {}",
+                Obelus("lofty weasel")
+            ));
         };
         match c {
             '"' => return Ok(s),
             '\\' => {
                 let Some(next) = chars.next() else {
-                    return Err(format!("line {start}: a string is not closed with \""));
+                    return Err(format!(
+                        "line {start}: a string is not closed with \" {}",
+                        Obelus("wistful platypus")
+                    ));
                 };
                 if pattern || !matches!(next, '"' | '\\') {
                     s.push('\\');
@@ -128,7 +136,10 @@ fn read(text: &str, first_line: u32) -> Result<Vec<Sexp>, String> {
             }
             ')' => {
                 let Some((items, start)) = open.pop() else {
-                    return Err(format!("line {line}: a ) that closes nothing"));
+                    return Err(format!(
+                        "line {line}: a ) that closes nothing {}",
+                        Obelus("peckish crankshaft")
+                    ));
                 };
                 Sexp::List(items, start)
             }
@@ -155,7 +166,10 @@ fn read(text: &str, first_line: u32) -> Result<Vec<Sexp>, String> {
         }
     }
     match open.last() {
-        Some((_, start)) => Err(format!("line {start}: a ( that is not closed")),
+        Some((_, start)) => Err(format!(
+            "line {start}: a ( that is not closed {}",
+            Obelus("sneezy kumquat")
+        )),
         None => Ok(top),
     }
 }
@@ -284,14 +298,18 @@ fn rule(allow: bool, items: &[Sexp], at: Place) -> Result<Rule, String> {
             Sexp::List(..) => filters.push(filter(item)),
             other => {
                 return Err(format!(
-                    "line {line}: {} is not where an operation or a filter may be",
-                    other.text()
+                    "line {line}: {} is not where an operation or a filter may be {}",
+                    other.text(),
+                    Obelus("dapper cauldron")
                 ))
             }
         }
     }
     if operations.is_empty() {
-        return Err(format!("line {line}: a rule names no operation"));
+        return Err(format!(
+            "line {line}: a rule names no operation {}",
+            Obelus("pensive gondola")
+        ));
     }
     if filters.is_empty() {
         filters.push(Filter {
@@ -310,10 +328,17 @@ fn rule(allow: bool, items: &[Sexp], at: Place) -> Result<Rule, String> {
 /// The rules of one top-level form, in the order the profile has them.
 fn collect(form: &Sexp, segment: usize, rules: &mut Vec<Rule>) -> Result<(), String> {
     let Sexp::List(items, line) = form else {
-        return Err(format!("{} is outside every form", form.text()));
+        return Err(format!(
+            "{} is outside every form {}",
+            form.text(),
+            Obelus("cranky porcupine")
+        ));
     };
     let Some(Sexp::Atom(head)) = items.first() else {
-        return Err(format!("line {line}: a form does not start with a name"));
+        return Err(format!(
+            "line {line}: a form does not start with a name {}",
+            Obelus("gallant basilisk")
+        ));
     };
     match head.as_str() {
         "version" => {}
@@ -334,7 +359,8 @@ fn collect(form: &Sexp, segment: usize, rules: &mut Vec<Rule>) -> Result<(), Str
         }
         _ => {
             return Err(format!(
-                "line {line}: ({head} ...) is not a form this check can follow, so it cannot say which rules apply"
+                "line {line}: ({head} ...) is not a form this check can follow, so it cannot say which rules apply {}",
+                Obelus("restless mandolin")
             ))
         }
     }
@@ -1179,7 +1205,7 @@ mod tests {
             findings(&split).unwrap_err(),
             Unreadable {
                 segment: 1,
-                message: "line 9: a ( that is not closed".to_string()
+                message: "line 9: a ( that is not closed (sneezy kumquat)".to_string()
             }
         );
     }

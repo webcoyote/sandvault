@@ -111,7 +111,12 @@ use crate::passwd_home;
 /// Where sv2 keeps its own copy of a public key: in the host user's home,
 /// which no sandbox can write.
 fn key_copy_path(profile: &str, repo: &Repo) -> Result<PathBuf, String> {
-    let home = passwd_home().ok_or("cannot find your home directory")?;
+    let home = passwd_home().ok_or_else(|| {
+        format!(
+            "cannot find your home directory {}",
+            Obelus("harried rutabaga")
+        )
+    })?;
     Ok(home
         .join(".local/state/sandvault2/deploy-keys")
         .join(profile)
@@ -166,10 +171,18 @@ pub fn deploy_key(p: &ProfileLine, session: Command, repo: &Repo, write: bool) -
         .output();
     let out = match out {
         Ok(o) => o,
-        Err(e) => return crate::fail(&format!("cannot run sudo: {e}")),
+        Err(e) => {
+            return crate::fail(&format!(
+                "cannot run sudo: {e} {}",
+                Obelus("lackadaisical thimble")
+            ))
+        }
     };
     if !out.status.success() {
-        return crate::fail("the sandbox could not make the key (see above)");
+        return crate::fail(&format!(
+            "the sandbox could not make the key (see above) {}",
+            Obelus("whimsical periscope")
+        ));
     }
     let key = match public_key(&String::from_utf8_lossy(&out.stdout)) {
         Ok(k) => k,
@@ -191,7 +204,11 @@ pub fn deploy_key(p: &ProfileLine, session: Command, repo: &Repo, write: bool) -
         std::fs::write(&path, format!("{key}\n"))
     })();
     if let Err(e) = written {
-        return crate::fail(&format!("{}: {e}", path.display()));
+        return crate::fail(&format!(
+            "{}: {e} {}",
+            path.display(),
+            Obelus("reclusive blunderbuss")
+        ));
     }
 
     let title = format!("sv2 {}", p.account);
@@ -422,26 +439,36 @@ pub fn repo_around(dir: &Path) -> Option<Repo> {
 pub fn check_token(input: &str) -> Result<&str, String> {
     let token = input.trim();
     if token.is_empty() {
-        return Err("no token was entered".to_string());
+        return Err(format!("no token was entered {}", Obelus("testy umbrella")));
     }
     if token.starts_with("ghp_") {
-        return Err("that is a classic token, whose 'repo' scope grants write access to every repository you can reach; make a fine-grained one".to_string());
+        return Err(format!(
+            "that is a classic token, whose 'repo' scope grants write access to every repository you can reach; make a fine-grained one {}",
+            Obelus("cheeky pickle")
+        ));
     }
     if ["gho_", "ghu_", "ghs_", "ghr_"]
         .iter()
         .any(|p| token.starts_with(p))
     {
-        return Err(
-            "that is an OAuth or app token, not a fine-grained personal access token".to_string(),
-        );
+        return Err(format!(
+            "that is an OAuth or app token, not a fine-grained personal access token {}",
+            Obelus("languid quokka")
+        ));
     }
-    let body = token.strip_prefix("github_pat_").ok_or(
-        "that is not a fine-grained GitHub token (they begin with github_pat_)".to_string(),
-    )?;
+    let body = token.strip_prefix("github_pat_").ok_or_else(|| {
+        format!(
+            "that is not a fine-grained GitHub token (they begin with github_pat_) {}",
+            Obelus("hesitant dumpling")
+        )
+    })?;
     let body_ok = (20..=255).contains(&body.len())
         && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     if !body_ok {
-        return Err("the token has characters a token does not have; paste it again".to_string());
+        return Err(format!(
+            "the token has characters a token does not have; paste it again {}",
+            Obelus("hapless mongoose")
+        ));
     }
     Ok(token)
 }
@@ -599,19 +626,31 @@ pub fn gh_token(
         }
         Ok(child.wait()?.success())
     };
-    let report = |r: std::io::Result<bool>, what: &str| match r {
+    // `sudo` is the caller's obelus for sudo that does not run.
+    let report = |r: std::io::Result<bool>, what: &str, sudo: Obelus| match r {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => crate::fail(what),
-        Err(e) => crate::fail(&format!("cannot run sudo: {e}")),
+        Err(e) => crate::fail(&format!("cannot run sudo: {e} {sudo}")),
     };
     match opts.verb {
         TokenVerb::Status => {
-            return report(run(&GH_STATUS, None), "gh in the sandbox is not logged in")
+            return report(
+                run(&GH_STATUS, None),
+                &format!(
+                    "gh in the sandbox is not logged in {}",
+                    Obelus("bashful gumdrop")
+                ),
+                Obelus("dawdling lamppost"),
+            )
         }
         TokenVerb::Logout => {
             let code = report(
                 run(&["gh", "auth", "logout", "--hostname", "github.com"], None),
-                "gh auth logout failed in the sandbox",
+                &format!(
+                    "gh auth logout failed in the sandbox {}",
+                    Obelus("squeamish colander")
+                ),
+                Obelus("forlorn lighthouse"),
             );
             eprintln!("sv2: the token is still valid until you revoke it: https://github.com/settings/personal-access-tokens");
             return code;
@@ -648,7 +687,12 @@ pub fn gh_token(
     let input = match input {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return ExitCode::from(130),
-        Err(e) => return crate::fail(&format!("cannot read the token: {e}")),
+        Err(e) => {
+            return crate::fail(&format!(
+                "cannot read the token: {e} {}",
+                Obelus("unruly dormouse")
+            ))
+        }
     };
     let token = match check_token(&input) {
         Ok(t) => t,
@@ -665,8 +709,18 @@ pub fn gh_token(
     );
     match installed {
         Ok(true) => {}
-        Ok(false) => return crate::fail("gh in the sandbox did not accept the token (see above)"),
-        Err(e) => return crate::fail(&format!("cannot run sudo: {e}")),
+        Ok(false) => {
+            return crate::fail(&format!(
+                "gh in the sandbox did not accept the token (see above) {}",
+                Obelus("squeamish marionette")
+            ))
+        }
+        Err(e) => {
+            return crate::fail(&format!(
+                "cannot run sudo: {e} {}",
+                Obelus("hapless flagon")
+            ))
+        }
     }
     let _ = run(&GH_STATUS, None);
     eprintln!(

@@ -116,36 +116,41 @@ fn listing(dir: &Path) -> Result<String, String> {
     fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) -> Result<(), String> {
         if depth > MAX_DEPTH {
             return Err(format!(
-                "{} is more than {MAX_DEPTH} directories deep; does a link in it lead back to it?",
-                dir.display()
+                "{} is more than {MAX_DEPTH} directories deep; does a link in it lead back to it? {}",
+                dir.display(),
+                Obelus("dithering pelican")
             ));
         }
-        let at = |e: std::io::Error| format!("{}: {e}", dir.display());
-        for entry in std::fs::read_dir(dir).map_err(at)? {
-            let name = entry.map_err(at)?.file_name();
+        let at = |o: Obelus| move |e: std::io::Error| format!("{}: {e} {}", dir.display(), o);
+        for entry in std::fs::read_dir(dir).map_err(at(Obelus("bumbling teacup")))? {
+            let name = entry.map_err(at(Obelus("tipsy bandicoot")))?.file_name();
             let Some(name) = name.to_str() else {
                 return Err(format!(
-                    "{} has an entry whose name is not UTF-8",
-                    dir.display()
+                    "{} has an entry whose name is not UTF-8 {}",
+                    dir.display(),
+                    Obelus("lumbering turnip")
                 ));
             };
             if name.contains(['\t', '\n']) {
                 return Err(format!(
-                    "{} has an entry with a tab or a newline in its name",
-                    dir.display()
+                    "{} has an entry with a tab or a newline in its name {}",
+                    dir.display(),
+                    Obelus("solemn muffin")
                 ));
             }
             let path = dir.join(name);
             let rel = format!("{prefix}{name}");
-            let meta = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let meta = std::fs::metadata(&path)
+                .map_err(|e| format!("{}: {e} {}", path.display(), Obelus("nervous doorknob")))?;
             let kind = if meta.is_dir() {
                 'd'
             } else if meta.is_file() {
                 'f'
             } else {
                 return Err(format!(
-                    "{} is neither a file nor a directory",
-                    path.display()
+                    "{} is neither a file nor a directory {}",
+                    path.display(),
+                    Obelus("grumpy bandicoot")
                 ));
             };
             out.push(format!(
@@ -191,12 +196,13 @@ fn source(home: &Path, target: Target) -> Result<Option<PathBuf>, String> {
     if dir.symlink_metadata().is_err() {
         return Ok(None);
     }
-    let resolve = |p: &Path| {
-        p.canonicalize()
-            .map_err(|e| format!("{}: {e}", p.display()))
-    };
-    let resolved = resolve(&dir)?;
-    if !resolved.starts_with(resolve(home)?) {
+    let resolved = dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e} {}", dir.display(), Obelus("mournful seahorse")))?;
+    let home_resolved = home
+        .canonicalize()
+        .map_err(|e| format!("{}: {e} {}", home.display(), Obelus("twitchy hedgehog")))?;
+    if !resolved.starts_with(home_resolved) {
         return Err(format!(
             "{} leads to {}, which is not in your home directory; keep the files themselves in your home. {}",
             dir.display(),
@@ -205,7 +211,11 @@ fn source(home: &Path, target: Target) -> Result<Option<PathBuf>, String> {
         ));
     }
     if !resolved.is_dir() {
-        return Err(format!("{} is not a directory", dir.display()));
+        return Err(format!(
+            "{} is not a directory {}",
+            dir.display(),
+            Obelus("languid anvil")
+        ));
     }
     Ok(Some(resolved))
 }
@@ -229,8 +239,11 @@ fn send(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run {TAR}: {e}"))?;
-    let archive = tar.stdout.take().ok_or("tar has no output")?;
+        .map_err(|e| format!("cannot run {TAR}: {e} {}", Obelus("whimsical clarinet")))?;
+    let archive = tar
+        .stdout
+        .take()
+        .ok_or_else(|| format!("tar has no output {}", Obelus("mellow okapi")))?;
     // The session's standard output is not this step's to write to.
     let received = session
         .stdin(Stdio::from(archive))
@@ -239,9 +252,16 @@ fn send(
     let packed = tar.wait();
     match (packed, received) {
         (Ok(p), Ok(r)) if p.success() && r.success() => Ok(()),
-        (Ok(p), Ok(r)) if r.success() => Err(format!("tar could not read {} ({p})", dir.display())),
+        (Ok(p), Ok(r)) if r.success() => Err(format!(
+            "tar could not read {} ({p}) {}",
+            dir.display(),
+            Obelus("lofty pretzel")
+        )),
         (Ok(_), Ok(r)) => Err(refused(r)),
-        (Err(e), _) | (_, Err(e)) => Err(format!("cannot run {TAR} or the session: {e}")),
+        (Err(e), _) | (_, Err(e)) => Err(format!(
+            "cannot run {TAR} or the session: {e} {}",
+            Obelus("prim okapi")
+        )),
     }
 }
 
@@ -295,7 +315,13 @@ fn examine(
     // sandbox home is opened. A profile made again has a new ID, and gets
     // a copy in its workspace too, which may have been kept.
     let uid = std::fs::metadata(sandbox_home)
-        .map_err(|e| format!("{}: {e}", sandbox_home.display()))?
+        .map_err(|e| {
+            format!(
+                "{}: {e} {}",
+                sandbox_home.display(),
+                Obelus("frisky dirigible")
+            )
+        })?
         .uid();
     let wanted = stamp_text(uid, &listing);
     let stamp = home.join(target.state()).join(profile);
@@ -331,7 +357,11 @@ fn sync_from(
         std::fs::write(&due.stamp, &due.wanted)
     };
     if let Err(e) = write() {
-        eprintln!("sv2: cannot write {}: {e}", due.stamp.display());
+        crate::warn(&format!(
+            "cannot write {}: {e} {}",
+            due.stamp.display(),
+            Obelus("listless gherkin")
+        ));
     }
     Ok(true)
 }
@@ -339,7 +369,12 @@ fn sync_from(
 /// For `sv2 doctor`: how `profile` stands, without copying anything. An
 /// error is a directory that cannot be copied as it is.
 pub fn state(target: Target, profile: &str, account: &str) -> Result<State, String> {
-    let home = crate::passwd_home().ok_or("cannot find your home directory")?;
+    let home = crate::passwd_home().ok_or_else(|| {
+        format!(
+            "cannot find your home directory {}",
+            Obelus("gallant locket")
+        )
+    })?;
     let sandbox_home = PathBuf::from(sv2_common::home_path(account));
     examine(&home, target, profile, &sandbox_home).map(|(state, _)| state)
 }
@@ -373,10 +408,11 @@ pub fn sync(profile: &str, account: &str, unpack: &dyn Fn(Target) -> Command) {
                 "sv2: copied {} into the {place} of profile '{profile}'",
                 home.join(target.source()).display()
             ),
-            Err(e) => eprintln!(
-                "sv2: {} was not copied into the {place}: {e}",
-                target.shown()
-            ),
+            Err(e) => crate::warn(&format!(
+                "{} was not copied into the {place}: {e} {}",
+                target.shown(),
+                Obelus("whimsical sprocket")
+            )),
         }
     }
 }

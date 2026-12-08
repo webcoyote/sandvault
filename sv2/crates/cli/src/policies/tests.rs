@@ -129,9 +129,9 @@ fn a_users_name_is_never_a_builtin() {
         "(allow signal)\n(allow sysctl-read)\n"
     );
     // On the command line too.
-    let e = not_found(&r("offline"));
+    let e = not_found(&r("offline"), Obelus("mirthful crankshaft"));
     assert!(e.contains("you have no policy offline"), "{e}");
-    let e = not_found(&r("component/core"));
+    let e = not_found(&r("component/core"), Obelus("sluggish eggbeater"));
     assert!(e.contains("sv2's is sv2/component/core"), "{e}");
 }
 

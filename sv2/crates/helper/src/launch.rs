@@ -18,7 +18,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 use sv2_common::{
-    account_name, home_path, valid_host_user, valid_profile, workspace_path, HELPER_PATH,
+    account_name, home_path, valid_host_user, valid_profile, workspace_path, Obelus, HELPER_PATH,
     LAUNCH_IOS,
 };
 
@@ -60,14 +60,20 @@ fn check_command(cmd: &OsString) -> Res<()> {
     if cmd.as_encoded_bytes().first() == Some(&b'/') {
         Ok(())
     } else {
-        Err("the command must be an absolute path".to_string())
+        Err(format!(
+            "the command must be an absolute path {}",
+            Obelus("sassy wombat")
+        ))
     }
 }
 
 pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
     let (profile, ios, argv) = split_launch_args(args)?;
     if !valid_profile(profile) {
-        return Err(format!("invalid profile name '{profile}'"));
+        return Err(format!(
+            "invalid profile name '{profile}' {}",
+            Obelus("intrepid saxophone")
+        ));
     }
     // Shared, and deliberately inherited by stage 2: `profile-remove` takes
     // the lock exclusively, so it waits until this session's process is the
@@ -75,18 +81,22 @@ pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
     let lock = ops::lock(false)?;
     let reg = ops::load_registry()?;
     ops::reject_sandbox_caller(&reg, caller)?;
-    let entry = reg
-        .find(caller.uid, profile)
-        .ok_or_else(|| format!("no profile named '{profile}'; run: sv2 profile add {profile}"))?;
+    let entry = reg.find(caller.uid, profile).ok_or_else(|| {
+        format!(
+            "no profile named '{profile}'; run: sv2 profile add {profile} {}",
+            Obelus("tousled compass")
+        )
+    })?;
     if entry.state != State::Active {
         return Err(format!(
-            "profile '{profile}' is {}; run: sv2 profile {} {profile}",
+            "profile '{profile}' is {}; run: sv2 profile {} {profile} {}",
             entry.state.as_str(),
             if entry.state == State::Adding {
                 "add"
             } else {
                 "remove"
-            }
+            },
+            Obelus("hapless teacup")
         ));
     }
     // No session on files that are missing or that another version wrote:
@@ -99,8 +109,9 @@ pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
     let kept = ops::read_kept_policy(&entry.host_user, &entry.profile)?;
     if ios && !kept.includes(IOS_COMPONENT) {
         return Err(format!(
-            "--ios needs a policy that includes {IOS_COMPONENT}, and profile '{profile}' has policy {}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY}",
-            kept.name
+            "--ios needs a policy that includes {IOS_COMPONENT}, and profile '{profile}' has policy {}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY} {}",
+            kept.name,
+            Obelus("pompous macaroon")
         ));
     }
     ops::check_ssh_ports_closed(&entry.host_user, &entry.profile)?;
@@ -120,7 +131,10 @@ pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
         .env_clear()
         .current_dir("/")
         .exec();
-    Err(format!("cannot run /bin/launchctl: {err}"))
+    Err(format!(
+        "cannot run /bin/launchctl: {err} {}",
+        Obelus("contrite rutabaga")
+    ))
 }
 
 pub struct Stage2Args<'a> {
@@ -193,7 +207,13 @@ pub fn stage2(args: &[OsString]) -> Res<()> {
     // the UID the registry recorded, or the name and the ID disagree.
     match sys::passwd_by_name(&account) {
         Some(pw) if pw.uid == a.id => {}
-        _ => return Err(format!("account {account} does not have UID {}", a.id)),
+        _ => {
+            return Err(format!(
+                "account {account} does not have UID {} {}",
+                a.id,
+                Obelus("solemn lozenge")
+            ))
+        }
     }
     sys::become_user(a.id, a.id, &account)?;
     // The per-user temp dir is created on demand for the UID that asks, so
@@ -205,7 +225,8 @@ pub fn stage2(args: &[OsString]) -> Res<()> {
     if std::env::set_current_dir(&workspace).is_err()
         && std::env::set_current_dir(home_path(&account)).is_err()
     {
-        std::env::set_current_dir("/").map_err(|e| format!("chdir /: {e}"))?;
+        std::env::set_current_dir("/")
+            .map_err(|e| format!("chdir /: {e} {}", Obelus("persnickety alpaca")))?;
     }
 
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
@@ -222,7 +243,10 @@ pub fn stage2(args: &[OsString]) -> Res<()> {
     // Releases the registry lock inherited from stage 1, and anything else.
     sys::close_inherited_fds();
     let err = cmd.exec();
-    Err(format!("cannot run /usr/bin/sandbox-exec: {err}"))
+    Err(format!(
+        "cannot run /usr/bin/sandbox-exec: {err} {}",
+        Obelus("solemn gazebo")
+    ))
 }
 
 #[cfg(test)]

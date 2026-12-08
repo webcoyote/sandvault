@@ -34,6 +34,8 @@
 
 use std::path::{Path, PathBuf};
 
+use sv2_common::Obelus;
+
 use crate::agent::{self, Brew, Candidate, DefKind, Sources};
 
 /// The schema this `sv2` reads.
@@ -152,11 +154,18 @@ impl Browser {
         text: &str,
         read_script: &dyn Fn(&str) -> Result<String, String>,
     ) -> Result<Browser, String> {
-        let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+        let file: File = toml::from_str(text).map_err(|e| {
+            format!(
+                "cannot parse it: {} {}",
+                e.to_string().trim_end(),
+                Obelus("puzzled seahorse")
+            )
+        })?;
         if file.schema != SCHEMA {
             return Err(format!(
-                "it is written for schema {}, and this sv2 reads schema {SCHEMA}",
-                file.schema
+                "it is written for schema {}, and this sv2 reads schema {SCHEMA} {}",
+                file.schema,
+                Obelus("frisky ocelot")
             ));
         }
         agent::check_description(&file.description)?;
@@ -166,7 +175,8 @@ impl Browser {
                 read_script(name)
             } else {
                 Err(format!(
-                    "{key} '{name}' must be the name of a .sh file in the definition's directory"
+                    "{key} '{name}' must be the name of a .sh file in the definition's directory {}",
+                    Obelus("sheepish turnip")
                 ))
             }
         };
@@ -174,7 +184,10 @@ impl Browser {
             None => None,
             Some(h) => {
                 if h.binary.is_empty() || h.binary.len() > 8 {
-                    return Err("install.host.binary must list between 1 and 8 paths".into());
+                    return Err(format!(
+                        "install.host.binary must list between 1 and 8 paths {}",
+                        Obelus("languid figurine")
+                    ));
                 }
                 let binary = h
                     .binary
@@ -182,7 +195,8 @@ impl Browser {
                     .map(|s| match agent::parse_candidate(s)? {
                         c @ (Candidate::Brew(_) | Candidate::Absolute(_)) => Ok(c),
                         Candidate::Home(_) => Err(format!(
-                            "'{s}' in install.host.binary: the host's install is outside the sandbox home, so the path starts with {{brew}}/ or /"
+                            "'{s}' in install.host.binary: the host's install is outside the sandbox home, so the path starts with {{brew}}/ or / {}",
+                            Obelus("gallant chinchilla")
                         )),
                     })
                     .collect::<Result<Vec<_>, String>>()?;
@@ -196,11 +210,19 @@ impl Browser {
                         formula: None,
                         cask: Some(c),
                     }) => Some(Brew::Cask(c)),
-                    Some(_) => return Err("brew must name one formula or one cask".into()),
+                    Some(_) => {
+                        return Err(format!(
+                            "brew must name one formula or one cask {}",
+                            Obelus("amiable hedgehog")
+                        ))
+                    }
                 };
                 if let Some(Brew::Formula(p) | Brew::Cask(p)) = &brew {
                     if !agent::valid_package(p) {
-                        return Err(format!("'{p}' is not a plain Homebrew package name"));
+                        return Err(format!(
+                            "'{p}' is not a plain Homebrew package name {}",
+                            Obelus("jittery colander")
+                        ));
                     }
                 }
                 Some(HostInstall {
@@ -219,12 +241,16 @@ impl Browser {
         if ready.matches(PORT).count() != 1 || ready.len() > 200 || !agent::plain_text(&ready, 200)
         {
             return Err(format!(
-                "ready must be a line of plain text with {PORT} in it once"
+                "ready must be a line of plain text with {PORT} in it once {}",
+                Obelus("pompous camshaft")
             ));
         }
         if let Some(told) = &file.run.told {
             if told.is_empty() || !agent::plain_text(told, 1000) {
-                return Err("told must be plain text, on one line".into());
+                return Err(format!(
+                    "told must be plain text, on one line {}",
+                    Obelus("bashful cormorant")
+                ));
             }
         }
         Ok(Browser {

@@ -84,7 +84,7 @@ impl Page {
     }
 
     fn title(&mut self) {
-        self.paint(TITLE, "sandvault-v2");
+        self.paint(TITLE, "sandvault2");
         self.plain(" (sv2) ");
         self.paint(DIM, VERSION);
         self.plain(" · run AI agents in a sandboxed macOS user account");
@@ -604,7 +604,7 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             p.nl();
             p.plain("A sandbox has its own clipboard: pbcopy and pbpaste in a session use it.");
             p.nl();
-            p.plain("It reaches the host clipboard only through these commands, run on the host.");
+            p.plain("It reaches the host clipboard through these commands, run on the host.");
             p.nl();
             p.heading("USAGE");
             let col = 44;
@@ -832,6 +832,52 @@ pub fn page(topic: Topic, agents: &[String], browsers: &[String], color: bool) -
     p.text
 }
 
+/// The obelus at the end of `msg` (docs/OBELUS.md), as the index where it
+/// starts: two lowercase words in brackets, after a space, last. Every
+/// error and warning ends with one, so the last such pair is it.
+pub fn obelus_at(msg: &str) -> Option<usize> {
+    let open = msg.rfind(" (")? + 1;
+    let inner = msg[open..].strip_prefix('(')?.strip_suffix(')')?;
+    let words: Vec<&str> = inner.split(' ').collect();
+    let lower = |w: &&str| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase());
+    (words.len() == 2 && words.iter().all(lower)).then_some(open)
+}
+
+/// `msg` without the obelus at its end, and the obelus.
+pub fn split_obelus(msg: &str) -> (&str, Option<&str>) {
+    match obelus_at(msg) {
+        Some(at) => (msg[..at].trim_end(), Some(&msg[at..])),
+        None => (msg, None),
+    }
+}
+
+/// One line of an error or a warning: the word in its color, the message,
+/// and its obelus, if it has one, dim.
+fn labeled(label: &str, sgr: &str, msg: &str, color: bool) -> String {
+    let mut p = Page::new(color);
+    p.paint(sgr, label);
+    p.plain(" ");
+    match obelus_at(msg) {
+        Some(at) => {
+            p.plain(&msg[..at]);
+            p.paint(DIM, &msg[at..]);
+        }
+        None => p.plain(msg),
+    }
+    p.nl();
+    p.text
+}
+
+/// A runtime error, for stderr: `Error: MESSAGE (obelus)`.
+pub fn error_line(msg: &str, color: bool) -> String {
+    labeled("Error:", DANGER, msg, color)
+}
+
+/// A problem sv2 goes on after, for stderr: `Warning: MESSAGE`.
+pub fn warning_line(msg: &str, color: bool) -> String {
+    labeled("Warning:", WARN_BOLD, msg, color)
+}
+
 /// A usage error, for stderr:
 ///
 /// ```text
@@ -843,13 +889,19 @@ pub fn page(topic: Topic, agents: &[String], browsers: &[String], color: bool) -
 /// ```
 pub fn usage_error(e: &UsageError, browsers: &[String], color: bool) -> String {
     let mut p = Page::new(color);
-    p.paint("1;31", "Error:");
+    p.paint(DANGER, "Error:");
     p.plain(" ");
-    p.plain(&e.message);
+    // The obelus ends the line, after "Did you mean".
+    let (text, obelus) = split_obelus(&e.message);
+    p.plain(text);
     if let Some(name) = &e.suggestion {
         p.plain(". Did you mean ");
         p.paint(LITERAL, name);
         p.plain("?");
+    }
+    if let Some(obelus) = obelus {
+        p.plain(" ");
+        p.paint(DIM, obelus);
     }
     p.nl();
     let usage: Vec<&str> = if !e.usage.is_empty() {
@@ -994,7 +1046,7 @@ mod tests {
     #[test]
     fn the_short_page() {
         let text = page(Topic::Short, &agents(), &browsers(), false);
-        assert!(text.starts_with(&format!("sandvault-v2 (sv2) {VERSION} · ")));
+        assert!(text.starts_with(&format!("sandvault2 (sv2) {VERSION} · ")));
         for want in [
             "  sv2 [OPTIONS] AGENT [ARGS...]\n",
             "  shell  agy  claude  codex  gemini  herdr  muse  opencode  pi\n",
@@ -1101,14 +1153,14 @@ mod tests {
     #[test]
     fn a_usage_error_with_a_suggestion_and_no_command() {
         let e = UsageError {
-            message: "unknown command or agent 'cluade'".into(),
+            message: "unknown command or agent 'cluade' (dapper mackerel)".into(),
             suggestion: Some("claude".into()),
             more: true,
             ..UsageError::default()
         };
         assert_eq!(
             error(e),
-            "Error: unknown command or agent 'cluade'. Did you mean claude?\n  \
+            "Error: unknown command or agent 'cluade'. Did you mean claude? (dapper mackerel)\n  \
              more: sv2 --help\n"
         );
     }
@@ -1136,6 +1188,47 @@ mod tests {
         assert_eq!(
             error("an argument is not valid UTF-8".into()),
             "Error: an argument is not valid UTF-8\n"
+        );
+    }
+
+    #[test]
+    fn runtime_errors_and_warnings() {
+        assert_eq!(
+            error_line("no profile named 'work'", false),
+            "Error: no profile named 'work'\n"
+        );
+        assert_eq!(
+            warning_line("uv was not installed; going on without it", false),
+            "Warning: uv was not installed; going on without it\n"
+        );
+        // The obelus is dim, and only a true one: two lowercase words.
+        assert_eq!(
+            error_line("could not read it (1, see above). (wistful abacus)", true),
+            "\x1b[1;31mError:\x1b[0m could not read it (1, see above). \x1b[2m(wistful abacus)\x1b[0m\n"
+        );
+        for not_one in [
+            "the key (see above). (Two Words)",
+            "ran (1, see above)",
+            "ends (Two Words)",
+            "ends (three small words)",
+            "(a b)",
+            "ends (see above) here",
+        ] {
+            assert_eq!(obelus_at(not_one), None, "{not_one}");
+        }
+        assert_eq!(obelus_at("x. (dapper mackerel)"), Some(3));
+        // After a command, with no period.
+        assert_eq!(
+            split_obelus("create it with: sv2 profile add work (tidy flamingo)"),
+            (
+                "create it with: sv2 profile add work",
+                Some("(tidy flamingo)")
+            )
+        );
+        assert_eq!(split_obelus("no obelus"), ("no obelus", None));
+        assert_eq!(
+            obelus_at("on your clipboard (1, see above). (gilded teaspoon)"),
+            Some(34)
         );
     }
 }

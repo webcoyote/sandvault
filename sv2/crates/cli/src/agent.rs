@@ -290,10 +290,16 @@ pub(crate) fn parse_candidate(s: &str) -> Result<Candidate, String> {
     } else if let Some(r) = s.strip_prefix('/') {
         (Candidate::Absolute, r)
     } else {
-        return Err(format!("binary '{s}' must start with ~/, {{brew}}/ or /"));
+        return Err(format!(
+            "binary '{s}' must start with ~/, {{brew}}/ or / {}",
+            Obelus("startled okapi")
+        ));
     };
     if !plain_relative_path(rest) {
-        return Err(format!("binary '{s}' is not a plain path"));
+        return Err(format!(
+            "binary '{s}' is not a plain path {}",
+            Obelus("jaunty weasel")
+        ));
     }
     Ok(make(rest.to_string()))
 }
@@ -352,7 +358,8 @@ pub const MAX_DESCRIPTION: usize = 60;
 pub(crate) fn check_description(text: &str) -> Result<(), String> {
     if text.trim().is_empty() || text.trim() != text || !plain_text(text, MAX_DESCRIPTION) {
         return Err(format!(
-            "description must be one line of plain text, at most {MAX_DESCRIPTION} characters"
+            "description must be one line of plain text, at most {MAX_DESCRIPTION} characters {}",
+            Obelus("indignant compass")
         ));
     }
     Ok(())
@@ -373,7 +380,8 @@ pub(crate) fn check_summary(text: &str) -> Result<String, String> {
         || text.lines().any(|l| l.chars().count() > SUMMARY_WIDTH)
     {
         return Err(format!(
-            "summary must be text of at most {MAX_SUMMARY} bytes, in lines of at most {SUMMARY_WIDTH} characters, with no tabs or other control characters"
+            "summary must be text of at most {MAX_SUMMARY} bytes, in lines of at most {SUMMARY_WIDTH} characters, with no tabs or other control characters {}",
+            Obelus("startled lozenge")
         ));
     }
     Ok(text.to_string())
@@ -393,37 +401,49 @@ impl Definition {
         text: &str,
         read_script: &dyn Fn(&str) -> Result<String, String>,
     ) -> Result<Definition, String> {
-        let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+        let file: File = toml::from_str(text).map_err(|e| {
+            format!(
+                "cannot parse it: {} {}",
+                e.to_string().trim_end(),
+                Obelus("rumpled flugelhorn")
+            )
+        })?;
         if file.schema != SCHEMA {
             return Err(format!(
-                "it is written for schema {}, and this sv2 reads schema {SCHEMA}",
-                file.schema
+                "it is written for schema {}, and this sv2 reads schema {SCHEMA} {}",
+                file.schema,
+                Obelus("tousled wheelbarrow")
             ));
         }
         check_description(&file.description)?;
         let summary = check_summary(&file.summary)?;
         let paths = |list: &[String], what: &str, in_home: bool| {
             if list.is_empty() || list.len() > 8 {
-                return Err(format!("{what} must list between 1 and 8 paths"));
+                return Err(format!(
+                    "{what} must list between 1 and 8 paths {}",
+                    Obelus("jittery periscope")
+                ));
             }
             list.iter()
                 .map(|s| match parse_candidate(s)? {
                     c @ Candidate::Home(_) if in_home => Ok(c),
                     c @ (Candidate::Brew(_) | Candidate::Absolute(_)) if !in_home => Ok(c),
                     _ if in_home => Err(format!(
-                        "'{s}' in {what}: the program's own installer puts it in the sandbox home, so the path starts with ~/"
+                        "'{s}' in {what}: the program's own installer puts it in the sandbox home, so the path starts with ~/ {}",
+                        Obelus("nervous griffin")
                     )),
                     _ => Err(format!(
-                        "'{s}' in {what}: the host's install is outside the sandbox home, so the path starts with {{brew}}/ or /"
+                        "'{s}' in {what}: the host's install is outside the sandbox home, so the path starts with {{brew}}/ or / {}",
+                        Obelus("indignant weasel")
                     )),
                 })
                 .collect::<Result<Vec<_>, String>>()
         };
         if file.install.host.is_none() && file.install.guest.is_none() {
-            return Err(
-                "it has neither [install.host] nor [install.guest], so there is no program to run"
-                    .to_string(),
-            );
+            return Err(format!(
+                "it has neither [install.host] nor [install.guest], so there is no program to run {}",
+                Obelus("hopeful unicycle")
+            ));
         }
         let (host_binary, brew) = match file.install.host {
             None => (Vec::new(), None),
@@ -439,14 +459,22 @@ impl Definition {
                         formula: None,
                         cask: Some(c),
                     }) => Some(Brew::Cask(c)),
-                    Some(_) => return Err("brew must name one formula or one cask".to_string()),
+                    Some(_) => {
+                        return Err(format!(
+                            "brew must name one formula or one cask {}",
+                            Obelus("hesitant unicycle")
+                        ))
+                    }
                 };
                 (binary, brew)
             }
         };
         if let Some(Brew::Formula(p) | Brew::Cask(p)) = &brew {
             if !valid_package(p) {
-                return Err(format!("'{p}' is not a plain Homebrew package name"));
+                return Err(format!(
+                    "'{p}' is not a plain Homebrew package name {}",
+                    Obelus("testy kettle")
+                ));
             }
         }
         let script = |key: &str, name: &str| {
@@ -454,7 +482,8 @@ impl Definition {
                 read_script(name)
             } else {
                 Err(format!(
-                    "{key} '{name}' must be the name of a .sh file in the definition's directory"
+                    "{key} '{name}' must be the name of a .sh file in the definition's directory {}",
+                    Obelus("solemn barnacle")
                 ))
             }
         };
@@ -478,14 +507,18 @@ impl Definition {
         };
         if let Some(flag) = &file.run.bypass_flag {
             if !valid_flag(flag) {
-                return Err(format!("bypass_flag '{flag}' is not a long option"));
+                return Err(format!(
+                    "bypass_flag '{flag}' is not a long option {}",
+                    Obelus("capricious spatula")
+                ));
             }
         }
         for list in [&file.run.no_inject, &file.run.inject_last] {
             if list.len() > 64 || !list.iter().all(|s| valid_agent_name(s)) {
-                return Err(
-                    "no_inject and inject_last must list plain subcommand names".to_string()
-                );
+                return Err(format!(
+                    "no_inject and inject_last must list plain subcommand names {}",
+                    Obelus("sassy aardvark")
+                ));
             }
         }
         if let Some(both) = file
@@ -494,10 +527,16 @@ impl Definition {
             .iter()
             .find(|s| file.run.inject_last.contains(s))
         {
-            return Err(format!("'{both}' is in both no_inject and inject_last"));
+            return Err(format!(
+                "'{both}' is in both no_inject and inject_last {}",
+                Obelus("hopeful caravel")
+            ));
         }
         if !file.run.inject_last.is_empty() && file.run.bypass_flag.is_none() {
-            return Err("inject_last needs a bypass_flag to place".to_string());
+            return Err(format!(
+                "inject_last needs a bypass_flag to place {}",
+                Obelus("restless camshaft")
+            ));
         }
         let prompt = match file.run.system_prompt {
             None => None,
@@ -511,41 +550,59 @@ impl Definition {
             }) => {
                 if !valid_setting_key(&key) {
                     return Err(format!(
-                        "system_prompt config key '{key}' must be lower case words joined by '.', '_' or '-'"
+                        "system_prompt config key '{key}' must be lower case words joined by '.', '_' or '-' {}",
+                        Obelus("cranky turnip")
                     ));
                 }
                 Some(Prompt::Setting { flag, key })
             }
             Some(_) => {
-                return Err("system_prompt needs one of flag or config".to_string());
+                return Err(format!(
+                    "system_prompt needs one of flag or config {}",
+                    Obelus("puzzled omelette")
+                ));
             }
         };
         if let Some(flag) = prompt.as_ref().map(Prompt::flag) {
             if !valid_flag(flag) {
-                return Err(format!("system_prompt flag '{flag}' is not a long option"));
+                return Err(format!(
+                    "system_prompt flag '{flag}' is not a long option {}",
+                    Obelus("fickle canoe")
+                ));
             }
             if file.run.bypass_flag.as_deref() == Some(flag) {
                 return Err(format!(
-                    "'{flag}' is both bypass_flag and the system_prompt flag"
+                    "'{flag}' is both bypass_flag and the system_prompt flag {}",
+                    Obelus("nervous wombat")
                 ));
             }
         }
         if let Some(text) = &file.run.grants {
             if text.is_empty() || !plain_text(text, 200) {
-                return Err("grants must be a short line of plain text".to_string());
+                return Err(format!(
+                    "grants must be a short line of plain text {}",
+                    Obelus("blithe bagpipe")
+                ));
             }
         }
         if file.run.env.len() > 16 {
-            return Err("env may set at most 16 variables".to_string());
+            return Err(format!(
+                "env may set at most 16 variables {}",
+                Obelus("rickety jackdaw")
+            ));
         }
         for (name, value) in &file.run.env {
             if !valid_env_name(name) {
                 return Err(format!(
-                    "env may not set '{name}': names are upper case, and those sv2 sets itself are taken"
+                    "env may not set '{name}': names are upper case, and those sv2 sets itself are taken {}",
+                    Obelus("frisky okapi")
                 ));
             }
             if !plain_text(value, 1024) {
-                return Err(format!("the value of {name} must be plain text"));
+                return Err(format!(
+                    "the value of {name} must be plain text {}",
+                    Obelus("capricious doorknob")
+                ));
             }
         }
         Ok(Definition {
@@ -897,17 +954,22 @@ impl Opened {
         let path = self.dir.join(file);
         let meta = path
             .symlink_metadata()
-            .map_err(|e| format!("{file}: {e}"))?;
+            .map_err(|e| format!("{file}: {e} {}", Obelus("prim thimble")))?;
         if !meta.is_file() {
-            return Err(format!("{file} is not a regular file"));
+            return Err(format!(
+                "{file} is not a regular file {}",
+                Obelus("obstinate lamppost")
+            ));
         }
         if meta.len() > MAX_SCRIPT_BYTES {
             return Err(format!(
-                "{file} is larger than {} KB",
-                MAX_SCRIPT_BYTES / 1024
+                "{file} is larger than {} KB {}",
+                MAX_SCRIPT_BYTES / 1024,
+                Obelus("reclusive doorknob")
             ));
         }
-        std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))
+        std::fs::read_to_string(&path)
+            .map_err(|e| format!("{file}: {e} {}", Obelus("blithe metronome")))
     }
 }
 
@@ -976,19 +1038,27 @@ impl Sources {
     pub fn open(&self, name: &str) -> Result<Opened, String> {
         let (noun, file) = (self.kind.noun(), self.kind.file());
         if !valid_agent_name(name) {
-            return Err(format!("unknown {noun} '{name}'"));
+            return Err(format!(
+                "unknown {noun} '{name}' {}",
+                Obelus("nonchalant figurine")
+            ));
         }
         let (dir, users) = [(&self.user, true), (&self.builtin, false)]
             .into_iter()
             .filter_map(|(d, users)| Some((d.as_ref()?.join(name), users)))
             .find(|(d, _)| d.join(file).is_file())
-            .ok_or_else(|| format!("unknown {noun} '{name}'"))?;
+            .ok_or_else(|| format!("unknown {noun} '{name}' {}", Obelus("cranky bandicoot")))?;
         let dir = dir
             .canonicalize()
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+            .map_err(|e| format!("{}: {e} {}", dir.display(), Obelus("placid bumblebee")))?;
         refuse_if_sandbox_writable_as(&dir, self.kind.guarded())?;
-        let text = std::fs::read_to_string(dir.join(file))
-            .map_err(|e| format!("{noun} definition {}: {file}: {e}", dir.display()))?;
+        let text = std::fs::read_to_string(dir.join(file)).map_err(|e| {
+            format!(
+                "{noun} definition {}: {file}: {e} {}",
+                dir.display(),
+                Obelus("scatterbrained dirigible")
+            )
+        })?;
         let origin = match users {
             false => Origin::BuiltIn,
             true if dir.join(DEV_COPY_MARKER).is_file() => Origin::DevCopy,
@@ -1039,14 +1109,17 @@ impl Sources {
     pub fn create(&self, name: &str, from: Option<&str>) -> Result<PathBuf, String> {
         if !valid_agent_name(name) {
             return Err(format!(
-                "'{name}' cannot be the name of a {}: use a-z, 0-9 and '-', starting with a letter or digit",
-                self.kind.noun()
+                "'{name}' cannot be the name of a {}: use a-z, 0-9 and '-', starting with a letter or digit {}",
+                self.kind.noun(),
+                Obelus("unflappable ocelot")
             ));
         }
-        let user = self
-            .user
-            .as_ref()
-            .ok_or("cannot find your home directory")?;
+        let user = self.user.as_ref().ok_or_else(|| {
+            format!(
+                "cannot find your home directory {}",
+                Obelus("befuddled narwhal")
+            )
+        })?;
         // What goes into the new directory, read before anything is made.
         let files: Vec<(String, Vec<u8>)> = match from {
             None => self
@@ -1062,10 +1135,17 @@ impl Sources {
                     DefKind::Browser => crate::browser::load(self, other)?.dir,
                 };
                 let mut files = Vec::new();
-                let entries =
-                    std::fs::read_dir(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+                let entries = std::fs::read_dir(&source).map_err(|e| {
+                    format!(
+                        "{}: {e} {}",
+                        source.display(),
+                        Obelus("capricious wheelbarrow")
+                    )
+                })?;
                 for entry in entries {
-                    let entry = entry.map_err(|e| format!("{}: {e}", source.display()))?;
+                    let entry = entry.map_err(|e| {
+                        format!("{}: {e} {}", source.display(), Obelus("chipper hourglass"))
+                    })?;
                     let Ok(file) = entry.file_name().into_string() else {
                         continue;
                     };
@@ -1073,34 +1153,52 @@ impl Sources {
                     if file.starts_with('.') || !entry.path().is_file() {
                         continue;
                     }
-                    let bytes = std::fs::read(entry.path())
-                        .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+                    let bytes = std::fs::read(entry.path()).map_err(|e| {
+                        format!(
+                            "{}: {e} {}",
+                            entry.path().display(),
+                            Obelus("hesitant meerkat")
+                        )
+                    })?;
                     files.push((file, bytes));
                 }
                 files
             }
         };
-        std::fs::create_dir_all(user).map_err(|e| format!("{}: {e}", user.display()))?;
+        std::fs::create_dir_all(user)
+            .map_err(|e| format!("{}: {e} {}", user.display(), Obelus("startled aardvark")))?;
         let dir = user.join(name);
         match make_dir(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(format!(
-                    "{} already exists; edit it, or remove it first",
-                    dir.display()
+                    "{} already exists; edit it, or remove it first {}",
+                    dir.display(),
+                    Obelus("unruly bumblebee")
                 ))
             }
-            Err(e) => return Err(format!("{}: {e}", dir.display())),
+            Err(e) => {
+                return Err(format!(
+                    "{}: {e} {}",
+                    dir.display(),
+                    Obelus("rambunctious basilisk")
+                ))
+            }
         }
         for (file, bytes) in files {
-            std::fs::write(dir.join(&file), bytes)
-                .map_err(|e| format!("{}: {e}", dir.join(&file).display()))?;
+            std::fs::write(dir.join(&file), bytes).map_err(|e| {
+                format!(
+                    "{}: {e} {}",
+                    dir.join(&file).display(),
+                    Obelus("startled doorknob")
+                )
+            })?;
         }
         // Say so now if sv2 would refuse to read what it has just written
         // (a config directory that others can write, for one).
         let resolved = dir
             .canonicalize()
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+            .map_err(|e| format!("{}: {e} {}", dir.display(), Obelus("jittery canoe")))?;
         refuse_if_sandbox_writable_as(&resolved, self.kind.guarded())?;
         Ok(dir)
     }
@@ -1250,9 +1348,16 @@ pub fn refuse_if_sandbox_writable_as(dir: &Path, what: &Guarded) -> Result<(), S
 
     let mut examine: Vec<PathBuf> = dir.ancestors().map(Path::to_path_buf).collect();
     examine.reverse();
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e} {}", dir.display(), Obelus("dawdling tortoise")))?;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let entry = entry.map_err(|e| {
+            format!(
+                "{}: {e} {}",
+                dir.display(),
+                Obelus("scatterbrained pocketwatch")
+            )
+        })?;
         examine.push(entry.path());
     }
     for path in examine {

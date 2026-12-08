@@ -39,7 +39,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use sv2_common::{
-    install_version, install_version_differences, valid_host_user, EXIT_VERSION_MISMATCH,
+    install_version, install_version_differences, valid_host_user, Obelus, EXIT_VERSION_MISMATCH,
     MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES,
 };
 
@@ -52,22 +52,40 @@ const USAGE: &str = "sv2-helper is run by sv2; see: sv2 --help";
 /// this is the only identity there is; sudo sets it and the caller cannot
 /// override it.
 fn caller_from_sudo() -> Res<Caller> {
-    let raw = std::env::var("SUDO_UID").map_err(|_| "SUDO_UID is not set; run through sudo")?;
+    let raw = std::env::var("SUDO_UID").map_err(|_| {
+        format!(
+            "SUDO_UID is not set; run through sudo {}",
+            Obelus("mischievous thimble")
+        )
+    })?;
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("SUDO_UID is not a number".to_string());
+        return Err(format!(
+            "SUDO_UID is not a number {}",
+            Obelus("rumpled griffin")
+        ));
     }
-    let uid: u32 = raw.parse().map_err(|_| "SUDO_UID is out of range")?;
+    let uid: u32 = raw
+        .parse()
+        .map_err(|_| format!("SUDO_UID is out of range {}", Obelus("intrepid bellows")))?;
     if uid == 0 {
-        return Err("run sv2 as yourself, not as root".to_string());
+        return Err(format!(
+            "run sv2 as yourself, not as root {}",
+            Obelus("capricious cabbage")
+        ));
     }
-    let pw = sys::passwd_by_uid(uid).ok_or_else(|| format!("no account has UID {uid}"))?;
+    let pw = sys::passwd_by_uid(uid)
+        .ok_or_else(|| format!("no account has UID {uid} {}", Obelus("pensive chinchilla")))?;
     if pw.uid != uid {
-        return Err("account lookup returned a different UID".to_string());
+        return Err(format!(
+            "account lookup returned a different UID {}",
+            Obelus("cheeky periscope")
+        ));
     }
     if !valid_host_user(&pw.name) {
         return Err(format!(
-            "user name '{}' has characters or a length sandvault2 does not support",
-            pw.name
+            "user name '{}' has characters or a length sandvault2 does not support {}",
+            pw.name,
+            Obelus("jovial thimble")
         ));
     }
     Ok(Caller {
@@ -81,21 +99,27 @@ fn one_arg<'a>(args: &'a [OsString], what: &str) -> Res<&'a str> {
     match args {
         [a] => a
             .to_str()
-            .ok_or_else(|| format!("{what} is not valid UTF-8")),
-        _ => Err(format!("expected exactly one argument: {what}")),
+            .ok_or_else(|| format!("{what} is not valid UTF-8 {}", Obelus("sluggish radish"))),
+        _ => Err(format!(
+            "expected exactly one argument: {what} {}",
+            Obelus("lanky earwig")
+        )),
     }
 }
 
 fn utf8<'a>(arg: &'a OsString, what: &str) -> Res<&'a str> {
     arg.to_str()
-        .ok_or_else(|| format!("{what} is not valid UTF-8"))
+        .ok_or_else(|| format!("{what} is not valid UTF-8 {}", Obelus("smug buttonhook")))
 }
 
 fn no_args(args: &[OsString]) -> Res<()> {
     if args.is_empty() {
         Ok(())
     } else {
-        Err("unexpected arguments".to_string())
+        Err(format!(
+            "unexpected arguments {}",
+            Obelus("indignant pickle")
+        ))
     }
 }
 
@@ -106,7 +130,8 @@ fn run() -> Result<ExitCode, String> {
     sys::set_umask();
     sys::reset_signals();
     sys::ignore_terminal_stops();
-    std::env::set_current_dir("/").map_err(|e| format!("chdir /: {e}"))?;
+    std::env::set_current_dir("/")
+        .map_err(|e| format!("chdir /: {e} {}", Obelus("crestfallen capybara")))?;
 
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mode = args.first().and_then(|a| a.to_str()).ok_or(USAGE)?;
@@ -127,8 +152,9 @@ fn run() -> Result<ExitCode, String> {
         // sv2 adds what to run (`explain_call_failure`): this line is what
         // differs, so an upgrade says which part is out of date.
         eprintln!(
-            "sv2-helper: the installed helper does not match this sv2: {}",
-            install_version_differences(&mine, version)
+            "Error: the installed helper does not match this sv2: {} {}",
+            install_version_differences(&mine, version),
+            Obelus("sluggish puffin")
         );
         return Ok(ExitCode::from(EXIT_VERSION_MISMATCH));
     }
@@ -151,7 +177,12 @@ fn run() -> Result<ExitCode, String> {
                 let kept = ops::read_policy_from_stdin(policy)?;
                 ops::profile_add(&caller, name, Some(&kept))?
             }
-            _ => return Err("expected NAME [POLICY]".to_string()),
+            _ => {
+                return Err(format!(
+                    "expected NAME [POLICY] {}",
+                    Obelus("solemn bagpipe")
+                ))
+            }
         },
         (MODE_CALL, "profile-set") => match rest {
             [name, policy] => {
@@ -159,7 +190,7 @@ fn run() -> Result<ExitCode, String> {
                 let kept = ops::read_policy_from_stdin(policy)?;
                 ops::profile_set(&caller, name, &kept)?
             }
-            _ => return Err("expected NAME POLICY".to_string()),
+            _ => return Err(format!("expected NAME POLICY {}", Obelus("timid pangolin"))),
         },
         (MODE_CALL, "profile-stop") => ops::profile_stop(&caller, one_arg(rest, "NAME")?)?,
         (MODE_CALL, "profile-remove") => ops::profile_remove(&caller, one_arg(rest, "NAME")?)?,
@@ -179,13 +210,23 @@ fn run() -> Result<ExitCode, String> {
             let all_profiles = match rest {
                 [] => false,
                 [word] if word.to_str() == Some(UNINSTALL_ALL_PROFILES) => true,
-                _ => return Err("unexpected arguments".to_string()),
+                _ => {
+                    return Err(format!(
+                        "unexpected arguments {}",
+                        Obelus("jittery metronome")
+                    ))
+                }
             };
             ops::uninstall(all_profiles)?
         }
         (MODE_ADMIN, "user-allow") => ops::user_allow(one_arg(rest, "USER")?)?,
         (MODE_ADMIN, "user-deny") => ops::user_deny(one_arg(rest, "USER")?)?,
-        _ => return Err(format!("unknown verb '{verb}' for mode '{mode}'")),
+        _ => {
+            return Err(format!(
+                "unknown verb '{verb}' for mode '{mode}' {}",
+                Obelus("doleful abacus")
+            ))
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -197,7 +238,10 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("sv2-helper: {e}");
+            // As sv2 says an error; lines that only inform keep
+            // "sv2-helper:". No color: sudo does not pass NO_COLOR or
+            // --color on, so the helper cannot know what was asked for.
+            eprintln!("Error: {e}");
             ExitCode::FAILURE
         }
     }

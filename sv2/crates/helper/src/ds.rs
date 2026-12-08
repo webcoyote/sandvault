@@ -103,10 +103,11 @@ fn try_write(program: &str, args: &[&str]) -> Result<(), WriteError> {
         return Err(WriteError::Permission(refused_message()));
     }
     Err(WriteError::Tool(format!(
-        "{} failed ({}): {}",
+        "{} failed ({}): {} {}",
         command_line(program, args),
         out.status,
-        stderr.trim()
+        stderr.trim(),
+        Obelus("amiable rutabaga")
     )))
 }
 
@@ -132,7 +133,11 @@ fn read_attr(record: &str, attr: &str) -> Res<Option<String>> {
         if stderr.contains("eDSRecordNotFound") {
             return Ok(None);
         }
-        return Err(format!("dscl -read {record} {attr}: {}", stderr.trim()));
+        return Err(format!(
+            "dscl -read {record} {attr}: {} {}",
+            stderr.trim(),
+            Obelus("worried hornpipe")
+        ));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     Ok(Some(parse_attr(&stdout, attr).unwrap_or_default()))
@@ -189,7 +194,8 @@ fn ensure_record_with_id(record: &str, attr: &str, id: u32) -> Res<()> {
         Some(v) if v == id.to_string() => return Ok(()),
         Some(v) => {
             return Err(format!(
-                "{record} exists with {attr} '{v}', expected {id}; refusing to modify it"
+                "{record} exists with {attr} '{v}', expected {id}; refusing to modify it {}",
+                Obelus("whimsical abacus")
             ))
         }
     }
@@ -268,11 +274,15 @@ pub fn purge_member(name: &str, group: &str) -> Res<()> {
         write_if_there(DSCL, &[".", "-delete", &record, "GroupMembers", &uuid])?;
     }
     if has_token(&read_attr(&record, "GroupMembership")?, name) {
-        return Err(format!("could not remove {name} from the {group} group"));
+        return Err(format!(
+            "could not remove {name} from the {group} group {}",
+            Obelus("glum flugelhorn")
+        ));
     }
     if !uuid.is_empty() && has_token(&read_attr(&record, "GroupMembers")?, &uuid) {
         return Err(format!(
-            "could not remove {name} (by UUID) from the {group} group"
+            "could not remove {name} (by UUID) from the {group} group {}",
+            Obelus("zealous trombone")
         ));
     }
     Ok(())

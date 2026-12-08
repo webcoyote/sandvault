@@ -91,15 +91,24 @@ pub fn read_kept_policy(host_user: &str, profile: &str) -> Res<Kept> {
     let path = kept_policy_file(host_user, profile);
     match std::fs::metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Kept::default_policy()),
-        Err(e) => return Err(format!("read {path}: {e}")),
+        Err(e) => {
+            return Err(format!(
+                "read {path}: {e} {}",
+                Obelus("contrite buttonhook")
+            ))
+        }
         // Root's own file, but no unbounded read for all that.
         Ok(m) if m.len() > (MAX_POLICY_BYTES + 128) as u64 => {
-            return Err(format!("{path} is larger than a policy may be"))
+            return Err(format!(
+                "{path} is larger than a policy may be. {}",
+                Obelus("zealous armadillo")
+            ))
         }
         Ok(_) => {}
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?;
-    Kept::parse(&text).map_err(|e| format!("{path}: {e}"))
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("read {path}: {e} {}", Obelus("glum trombone")))?;
+    Kept::parse(&text).map_err(|e| format!("{path}: {e} {}", Obelus("nervous omelette")))
 }
 
 fn sshd_dropin_path() -> String {
@@ -113,20 +122,21 @@ fn sudoers_path() -> String {
 /// A root-owned file must carry the version this helper writes. A file that
 /// is missing, unreadable, or carries another number is an error ending in
 /// `fix`.
-fn check_stamp(path: &str, key: &str, wanted: u32, fix: &str) -> Res<()> {
+/// `obelus` is the caller's: each file checked has its own.
+fn check_stamp(path: &str, key: &str, wanted: u32, fix: &str, obelus: Obelus) -> Res<()> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("{path} is missing; {fix}"))
+            return Err(format!("{path} is missing; {fix} {obelus}"))
         }
-        Err(e) => return Err(format!("read {path}: {e}")),
+        Err(e) => return Err(format!("read {path}: {e} {obelus}")),
     };
     match stamped_version(&text, key) {
         Some(v) if v == wanted => Ok(()),
         Some(v) => Err(format!(
-            "{path} is version {v} and this helper writes version {wanted}; {fix}"
+            "{path} is version {v} and this helper writes version {wanted}; {fix} {obelus}"
         )),
-        None => Err(format!("{path} carries no version; {fix}")),
+        None => Err(format!("{path} carries no version; {fix} {obelus}")),
     }
 }
 
@@ -137,12 +147,19 @@ fn check_stamp(path: &str, key: &str, wanted: u32, fix: &str) -> Res<()> {
 /// on stale ones.
 pub fn check_installed_files() -> Res<()> {
     const FIX: &str = "an admin must run: sv2 install";
-    check_stamp(&sudoers_path(), SUDOERS_STAMP, SUDOERS_VERSION, FIX)?;
+    check_stamp(
+        &sudoers_path(),
+        SUDOERS_STAMP,
+        SUDOERS_VERSION,
+        FIX,
+        Obelus("pensive walrus"),
+    )?;
     check_stamp(
         &sshd_dropin_path(),
         SSHD_DROPIN_STAMP,
         SSHD_DROPIN_VERSION,
         FIX,
+        Obelus("crestfallen hourglass"),
     )
 }
 
@@ -156,8 +173,9 @@ pub fn check_profile_file(host_user: &str, profile: &str) -> Res<()> {
     // which would fail the same way.
     if let Err(e) = sandbox::render(host_user, profile, &kept, &[]) {
         return Err(format!(
-            "the policy of profile '{profile}' ({}) does not render: {e}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY}",
-            kept.name
+            "the policy of profile '{profile}' ({}) does not render: {e}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY} {}",
+            kept.name,
+            Obelus("cranky griffin")
         ));
     }
     let path = profile_file(host_user, profile);
@@ -166,8 +184,10 @@ pub fn check_profile_file(host_user: &str, profile: &str) -> Res<()> {
         SANDBOX_PROFILE_STAMP,
         SANDBOX_PROFILE_VERSION,
         &format!("run: sv2 profile add {profile}"),
+        Obelus("sheepish trombone"),
     )?;
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("read {path}: {e} {}", Obelus("wobbly pickle")))?;
     policy_matches(profile, &text, &kept)
 }
 
@@ -176,10 +196,12 @@ fn policy_matches(profile: &str, rendered: &str, kept: &Kept) -> Res<()> {
     match policy::rendered_policy(rendered) {
         Some((name, print)) if name == kept.name && print == kept.fingerprint() => Ok(()),
         Some((name, _)) => Err(format!(
-            "the sandbox file of profile '{profile}' was not rendered from the policy kept for it; run: sv2 profile set {profile} --policy {name}"
+            "the sandbox file of profile '{profile}' was not rendered from the policy kept for it; run: sv2 profile set {profile} --policy {name} {}",
+            Obelus("startled pretzel")
         )),
         None => Err(format!(
-            "the sandbox file of profile '{profile}' does not say which policy it has; run: sv2 profile add {profile}"
+            "the sandbox file of profile '{profile}' does not say which policy it has; run: sv2 profile add {profile} {}",
+            Obelus("bewildered rutabaga")
         )),
     }
 }
@@ -224,7 +246,10 @@ pub fn find_ssh_ports() -> SshPorts {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         }
         Ok(Some(out)) => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-        Ok(None) => Err(format!("{SSHD} -G did not answer")),
+        Ok(None) => Err(format!(
+            "{SSHD} -G did not answer. {}",
+            Obelus("frazzled mongoose")
+        )),
         Err(e) => Err(e),
     };
     ssh_ports_from(services.as_deref(), sshd.as_deref().map_err(|e| e.clone()))
@@ -239,8 +264,9 @@ fn ports_left_open_error(profile: &str, profile_text: &str, wanted: &[u16]) -> R
     }
     let list: Vec<String> = open.iter().map(u16::to_string).collect();
     Err(format!(
-        "this Mac's sshd listens on port {}, which the sandbox file of profile '{profile}' does not close; run: sv2 profile add {profile}",
-        list.join(" and on port ")
+        "this Mac's sshd listens on port {}, which the sandbox file of profile '{profile}' does not close; run: sv2 profile add {profile} {}",
+        list.join(" and on port "),
+        Obelus("contrite muffin")
     ))
 }
 
@@ -250,7 +276,8 @@ fn ports_left_open_error(profile: &str, profile_text: &str, wanted: &[u16]) -> R
 /// more ports than are found now is accepted.
 pub fn check_ssh_ports_closed(host_user: &str, profile: &str) -> Res<()> {
     let path = profile_file(host_user, profile);
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("read {path}: {e} {}", Obelus("impish pangolin")))?;
     ports_left_open_error(profile, &text, &find_ssh_ports().ports)
 }
 
@@ -260,22 +287,31 @@ pub fn lock(exclusive: bool) -> Res<Lock> {
 
 pub fn load_registry() -> Res<Registry> {
     let path = registry_path();
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("read {path}: {e} (is sandvault2 installed? run: sv2 install)"))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        format!(
+            "read {path}: {e} (is sandvault2 installed? run: sv2 install) {}",
+            Obelus("intrepid armadillo")
+        )
+    })?;
     Registry::parse(&text)
 }
 
 fn save_registry(reg: &Registry) -> Res<()> {
     let text = reg.serialize();
     // Never write a registry the next run would refuse to read.
-    Registry::parse(&text).map_err(|e| format!("internal error: {e}"))?;
+    Registry::parse(&text)
+        .map_err(|e| format!("internal error: {e} {}", Obelus("gleeful narwhal")))?;
     sys::write_atomic(STATE_DIR, REGISTRY_NAME, text.as_bytes(), 0o600, |_| Ok(()))
 }
 
 /// A sandbox account must never drive the helper, whatever group it is in.
 pub fn reject_sandbox_caller(reg: &Registry, caller: &Caller) -> Res<()> {
     if reg.is_sandbox_id(caller.uid) {
-        return Err(format!("{} is a sandbox account", caller.name));
+        return Err(format!(
+            "{} is a sandbox account. {}",
+            caller.name,
+            Obelus("cheeky weasel")
+        ));
     }
     Ok(())
 }
@@ -300,15 +336,27 @@ pub fn read_policy_from_stdin(name: &str) -> Res<Kept> {
         .lock()
         .take(MAX_POLICY_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("cannot read the policy from standard input: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "cannot read the policy from standard input: {e} {}",
+                Obelus("gallant clarinet")
+            )
+        })?;
     if bytes.len() > MAX_POLICY_BYTES {
         return Err(format!(
-            "the policy is larger than {} KiB",
-            MAX_POLICY_BYTES / 1024
+            "the policy is larger than {} KiB. {}",
+            MAX_POLICY_BYTES / 1024,
+            Obelus("wobbly gherkin")
         ));
     }
-    let text = String::from_utf8(bytes).map_err(|_| "the policy is not valid UTF-8")?;
-    let items = policy::parse(&text).map_err(|e| format!("policy {name}: {e}"))?;
+    let text = String::from_utf8(bytes).map_err(|_| {
+        format!(
+            "the policy is not valid UTF-8. {}",
+            Obelus("jovial tortoise")
+        )
+    })?;
+    let items = policy::parse(&text)
+        .map_err(|e| format!("policy {name}: {e} {}", Obelus("sheepish clarinet")))?;
     let kept = Kept {
         name: name.to_string(),
         items,
@@ -317,13 +365,14 @@ pub fn read_policy_from_stdin(name: &str) -> Res<Kept> {
     // change, not found when the profile is rendered.
     sandbox::render("check", "check", &kept, &[])
         .map(|_| kept)
-        .map_err(|e| format!("policy {name}: {e}"))
+        .map_err(|e| format!("policy {name}: {e} {}", Obelus("bewildered cauldron")))
 }
 
 pub fn profile_add(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res<()> {
     if !valid_profile(profile) {
         return Err(format!(
-            "invalid profile name '{profile}': use 1-16 characters from a-z and 0-9"
+            "invalid profile name '{profile}': use 1-16 characters from a-z and 0-9 {}",
+            Obelus("wobbly basilisk")
         ));
     }
     let _lock = lock(true)?;
@@ -334,7 +383,8 @@ pub fn profile_add(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res
     match reg.find(caller.uid, profile).map(|e| e.state) {
         Some(State::Removing) => {
             return Err(format!(
-                "removal of profile '{profile}' did not finish; run: sv2 profile remove {profile}"
+                "removal of profile '{profile}' did not finish; run: sv2 profile remove {profile} {}",
+                Obelus("placid radish")
             ));
         }
         // `adding`: a killed run left off somewhere below. `active`: run the
@@ -343,19 +393,22 @@ pub fn profile_add(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res
         None => {
             if reg.for_user(caller.uid).count() >= MAX_PROFILES_PER_USER {
                 return Err(format!(
-                    "limit of {MAX_PROFILES_PER_USER} profiles per user reached"
+                    "limit of {MAX_PROFILES_PER_USER} profiles per user reached. {}",
+                    Obelus("drowsy basilisk")
                 ));
             }
             if reg.account_taken_by_other(caller.uid, &caller.name, profile) {
                 return Err(format!(
-                    "the registry lists profile '{profile}' for another user named {}; an admin must remove it",
-                    caller.name
+                    "the registry lists profile '{profile}' for another user named {}; an admin must remove it. {}",
+                    caller.name,
+                    Obelus("intrepid alpaca")
                 ));
             }
             let account = sv2_common::account_name(&caller.name, profile);
             if ds::user_exists(&account)? || ds::group_exists(&account)? {
                 return Err(format!(
-                    "an account or group named {account} exists but is not in the registry; refusing to adopt it"
+                    "an account or group named {account} exists but is not in the registry; refusing to adopt it. {}",
+                    Obelus("startled omelette")
                 ));
             }
             let id = reg.allocate_id(sys::id_in_use)?;
@@ -371,10 +424,12 @@ pub fn profile_add(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res
         }
     }
 
-    let entry = reg
-        .find(caller.uid, profile)
-        .cloned()
-        .ok_or("internal error: entry vanished")?;
+    let entry = reg.find(caller.uid, profile).cloned().ok_or_else(|| {
+        format!(
+            "internal error: entry vanished. {}",
+            Obelus("dithering hourglass")
+        )
+    })?;
     // The policy asked for; otherwise the one it has, so that `add` run
     // again to repair a profile keeps its policy.
     let kept = match policy {
@@ -401,24 +456,30 @@ pub fn profile_add(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res
 /// The caller's active profile `profile`, under a lock it holds.
 fn active_entry(caller: &Caller, profile: &str, exclusive: bool) -> Res<(Lock, Entry)> {
     if !valid_profile(profile) {
-        return Err(format!("invalid profile name '{profile}'"));
+        return Err(format!(
+            "invalid profile name '{profile}' {}",
+            Obelus("pensive dumpling")
+        ));
     }
     let lock = lock(exclusive)?;
     let reg = load_registry()?;
     reject_sandbox_caller(&reg, caller)?;
-    let entry = reg
-        .find(caller.uid, profile)
-        .cloned()
-        .ok_or_else(|| format!("no profile named '{profile}'; run: sv2 profile add {profile}"))?;
+    let entry = reg.find(caller.uid, profile).cloned().ok_or_else(|| {
+        format!(
+            "no profile named '{profile}'; run: sv2 profile add {profile} {}",
+            Obelus("verbose narwhal")
+        )
+    })?;
     if entry.state != State::Active {
         return Err(format!(
-            "profile '{profile}' is {}; run: sv2 profile {} {profile}",
+            "profile '{profile}' is {}; run: sv2 profile {} {profile} {}",
             entry.state.as_str(),
             if entry.state == State::Adding {
                 "add"
             } else {
                 "remove"
-            }
+            },
+            Obelus("nervous quokka")
         ));
     }
     Ok((lock, entry))
@@ -462,10 +523,11 @@ fn build_profile(entry: &Entry, host_gid: u32, kept: &Kept) -> Res<()> {
     let found = find_ssh_ports();
     if let Some(e) = &found.sshd_error {
         eprintln!(
-            "sv2-helper: sshd's configuration could not be read, so only port{} {} of this Mac {} closed to the sandbox. If sshd listens on another port, repair the configuration and run this command again. sshd said: {e}",
+            "Warning: sshd's configuration could not be read, so only port{} {} of this Mac {} closed to the sandbox. If sshd listens on another port, repair the configuration and run this command again. sshd said: {e} {}",
             if found.ports.len() == 1 { "" } else { "s" },
             found.ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
             if found.ports.len() == 1 { "is" } else { "are" },
+            Obelus("testy muffin"),
         );
     }
     write_profile_file(entry, kept, &found.ports)
@@ -478,7 +540,8 @@ fn join_sandbox_group(account: &str) -> Res<()> {
     match ds::group_real_name(SANDBOX_GROUP)? {
         Some(real) if real == SANDBOX_GROUP_REAL_NAME => ds::add_member(account, SANDBOX_GROUP),
         _ => Err(format!(
-            "the {SANDBOX_GROUP} group is missing or was not created by sv2; an admin must run: sv2 install"
+            "the {SANDBOX_GROUP} group is missing or was not created by sv2; an admin must run: sv2 install {}",
+            Obelus("blustery pancake")
         )),
     }
 }
@@ -493,8 +556,9 @@ fn ensure_home(entry: &Entry, account: &str) -> Res<()> {
         let st = sys::fstat(&home)?;
         if st.uid != entry.id && st.uid != 0 {
             return Err(format!(
-                "/Users/{account} exists and belongs to UID {}; refusing to use it",
-                st.uid
+                "/Users/{account} exists and belongs to UID {}; refusing to use it. {}",
+                st.uid,
+                Obelus("timid mongoose")
             ));
         }
     }
@@ -548,14 +612,16 @@ fn ensure_workspace(entry: &Entry, account: &str, host_gid: u32) -> Res<()> {
 
     let path = workspace_path(&entry.host_user, &entry.profile);
     let created = sys::mkdir_at(&user_dir, &entry.profile, 0o700)?;
-    let ws = sys::open_dir_at(&user_dir, &entry.profile).map_err(|e| format!("{path}: {e}"))?;
+    let ws = sys::open_dir_at(&user_dir, &entry.profile)
+        .map_err(|e| format!("{path}: {e} {}", Obelus("hasty pangolin")))?;
     if !created {
         // Left by an earlier `profile remove` because it was not empty.
         let st = sys::fstat(&ws)?;
         if st.uid != entry.host_uid && st.uid != 0 {
             return Err(format!(
-                "{path} exists and belongs to UID {}; refusing to use it",
-                st.uid
+                "{path} exists and belongs to UID {}; refusing to use it. {}",
+                st.uid,
+                Obelus("sheepish saxophone")
             ));
         }
     }
@@ -583,7 +649,10 @@ fn validate_sandbox_profile(path: &str) -> Res<()> {
     let nobody = sys::passwd_by_name(LOAD_TEST_ACCOUNT)
         .filter(|pw| pw.uid != 0 && pw.gid != 0)
         .ok_or_else(|| {
-            format!("no unprivileged account named {LOAD_TEST_ACCOUNT} to test the profile as")
+            format!(
+                "no unprivileged account named {LOAD_TEST_ACCOUNT} to test the profile as. {}",
+                Obelus("flustered dormouse")
+            )
         })?;
     // Both ways a session can be started: without the simulator and with.
     for ios in [false, true] {
@@ -597,14 +666,16 @@ fn validate_sandbox_profile(path: &str) -> Res<()> {
         )?
         .ok_or_else(|| {
             format!(
-                "rendered sandbox profile did not load within {} seconds",
-                LOAD_TEST_LIMIT.as_secs()
+                "rendered sandbox profile did not load within {} seconds. {}",
+                LOAD_TEST_LIMIT.as_secs(),
+                Obelus("wary lobster")
             )
         })?;
         if !out.status.success() {
             return Err(format!(
-                "rendered sandbox profile does not load: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                "rendered sandbox profile does not load: {} {}",
+                String::from_utf8_lossy(&out.stderr).trim(),
+                Obelus("hopeful turnip")
             ));
         }
     }
@@ -653,13 +724,19 @@ fn write_profile_file(entry: &Entry, kept: &Kept, ssh_ports: &[u16]) -> Res<()> 
 
 pub fn profile_remove(caller: &Caller, profile: &str) -> Res<()> {
     if !valid_profile(profile) {
-        return Err(format!("invalid profile name '{profile}'"));
+        return Err(format!(
+            "invalid profile name '{profile}' {}",
+            Obelus("lackadaisical basilisk")
+        ));
     }
     let _lock = lock(true)?;
     let mut reg = load_registry()?;
     reject_sandbox_caller(&reg, caller)?;
     if reg.find(caller.uid, profile).is_none() {
-        return Err(format!("no profile named '{profile}'"));
+        return Err(format!(
+            "no profile named '{profile}' {}",
+            Obelus("restless dumpling")
+        ));
     }
     remove_entry(&mut reg, caller.uid, profile)
 }
@@ -670,8 +747,9 @@ fn processes_remain(uid: u32) -> Res<bool> {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
         _ => Err(format!(
-            "pgrep failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            "pgrep failed: {} {}",
+            String::from_utf8_lossy(&out.stderr).trim(),
+            Obelus("lofty lozenge")
         )),
     }
 }
@@ -723,7 +801,7 @@ fn run_as_sandbox(id: u32, program: &str, args: &[&str]) -> Res<()> {
         .gid(id)
         .status()
         .map(|_| ())
-        .map_err(|e| format!("cannot run {program}: {e}"))
+        .map_err(|e| format!("cannot run {program}: {e} {}", Obelus("blithe puffin")))
 }
 
 /// Before the account goes, have it let the host user at what it owns in the
@@ -777,7 +855,8 @@ fn remove_home(entry: &Entry, account: &str) -> Res<()> {
         }
     }
     Err(format!(
-        "{home} could not be emptied as {account}; remove its contents and run the removal again"
+        "{home} could not be emptied as {account}; remove its contents and run the removal again. {}",
+        Obelus("sleepy walrus")
     ))
 }
 
@@ -799,8 +878,9 @@ fn rmdir_home(users: &std::os::fd::OwnedFd, account: &str, home: &str) -> Res<bo
             sys::Rmdir::Refused if Instant::now() < deadline => sleep(Duration::from_millis(100)),
             sys::Rmdir::Refused => {
                 return Err(format!(
-                    "macOS still refuses to remove {home} {} seconds after the account was deleted; run the removal again",
-                    HOME_RELEASE_WAIT.as_secs()
+                    "macOS still refuses to remove {home} {} seconds after the account was deleted; run the removal again. {}",
+                    HOME_RELEASE_WAIT.as_secs(),
+                    Obelus("sassy parsnip")
                 ))
             }
         }
@@ -808,10 +888,12 @@ fn rmdir_home(users: &std::os::fd::OwnedFd, account: &str, home: &str) -> Res<bo
 }
 
 fn remove_entry(reg: &mut Registry, host_uid: u32, profile: &str) -> Res<()> {
-    let entry = reg
-        .find(host_uid, profile)
-        .cloned()
-        .ok_or("internal error: entry vanished")?;
+    let entry = reg.find(host_uid, profile).cloned().ok_or_else(|| {
+        format!(
+            "internal error: entry vanished. {}",
+            Obelus("placid bagpipe")
+        )
+    })?;
     let account = entry.account();
 
     reg.set_state(host_uid, profile, State::Removing);
@@ -913,8 +995,9 @@ fn validate_sudoers(path: &str) -> Res<()> {
         return Ok(());
     }
     Err(format!(
-        "generated sudoers file is not valid: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
+        "generated sudoers file is not valid: {} {}",
+        String::from_utf8_lossy(&out.stderr).trim(),
+        Obelus("puzzled muffin")
     ))
 }
 
@@ -973,9 +1056,12 @@ fn sshd_parse(config: Option<&str>) -> Res<String> {
 }
 
 fn validate_sshd_dropin(path: &str) -> Res<()> {
-    sshd_parse(Some(path))
-        .map(|_| ())
-        .map_err(|e| format!("generated sshd drop-in is not valid: {e}"))
+    sshd_parse(Some(path)).map(|_| ()).map_err(|e| {
+        format!(
+            "generated sshd drop-in is not valid: {e} {}",
+            Obelus("forlorn kumquat")
+        )
+    })
 }
 
 /// Whether a configuration printed by `sshd -G` denies the sandbox group.
@@ -996,23 +1082,35 @@ fn denies_sandbox_group(printed: &str) -> bool {
 fn check_sshd_reads_dropin(config: Option<&str>) -> Res<()> {
     let shown = config.unwrap_or("/etc/ssh/sshd_config");
     let printed = sshd_parse(config).map_err(|e| {
-        format!("sshd rejects its configuration ({shown}), so SSH logins of sandbox accounts cannot be ruled out; fix it and run the install again: {e}")
+        format!(
+            "sshd rejects its configuration ({shown}), so SSH logins of sandbox accounts cannot be ruled out; fix it and run the install again: {e} {}",
+            Obelus("smug platypus")
+        )
     })?;
     if denies_sandbox_group(&printed) {
         return Ok(());
     }
     Err(format!(
-        "sshd does not read {}: {shown} needs the line 'Include {SSHD_DROPIN_DIR}/*' before any other setting; add it and run the install again",
-        sshd_dropin_path()
+        "sshd does not read {}: {shown} needs the line 'Include {SSHD_DROPIN_DIR}/*' before any other setting; add it and run the install again. {}",
+        sshd_dropin_path(),
+        Obelus("pompous umbrella")
     ))
 }
 
 fn install_sshd_dropin() -> Res<()> {
     let dir = sys::open_dir(SSHD_DROPIN_DIR)
-        .map_err(|e| format!("{e}: this sshd has no drop-in directory, so SSH logins of sandbox accounts cannot be refused"))?;
+        .map_err(|e| {
+            format!(
+                "{e}: this sshd has no drop-in directory, so SSH logins of sandbox accounts cannot be refused. {}",
+                Obelus("rambunctious ocelot")
+            )
+        })?;
     let st = sys::fstat(&dir)?;
     if st.uid != 0 || st.mode & 0o022 != 0 {
-        return Err(format!("{SSHD_DROPIN_DIR} is not a root-only directory"));
+        return Err(format!(
+            "{SSHD_DROPIN_DIR} is not a root-only directory. {}",
+            Obelus("sullen colander")
+        ));
     }
     sys::write_atomic(
         SSHD_DROPIN_DIR,
@@ -1036,7 +1134,8 @@ fn ensure_sandbox_group(reg: &mut Registry) -> Res<()> {
         }
         Some(real) if real == SANDBOX_GROUP_REAL_NAME => Ok(()),
         Some(real) => Err(format!(
-            "a group named {SANDBOX_GROUP} already exists ('{real}') and was not created by sv2; refusing to use it"
+            "a group named {SANDBOX_GROUP} already exists ('{real}') and was not created by sv2; refusing to use it. {}",
+            Obelus("hesitant beanstalk")
         )),
     }
 }
@@ -1091,7 +1190,8 @@ fn ensure_allowed_group() -> Res<()> {
         None => ds::create_group_auto_id(ALLOWED_GROUP, ALLOWED_GROUP_REAL_NAME),
         Some(real) if real == ALLOWED_GROUP_REAL_NAME => Ok(()),
         Some(real) => Err(format!(
-            "a group named {ALLOWED_GROUP} already exists ('{real}') and was not created by sv2; refusing to use it"
+            "a group named {ALLOWED_GROUP} already exists ('{real}') and was not created by sv2; refusing to use it. {}",
+            Obelus("bashful bobbin")
         )),
     }
 }
@@ -1106,20 +1206,34 @@ fn ensure_allowed_group() -> Res<()> {
 /// it before sudo ran it, and been root outright. The defence is where the
 /// file is installed from, not here.
 fn install_helper_binary() -> Res<()> {
-    let me = std::env::current_exe().map_err(|e| format!("cannot find my own executable: {e}"))?;
+    let me = std::env::current_exe().map_err(|e| {
+        format!(
+            "cannot find my own executable: {e} {}",
+            Obelus("smug walrus")
+        )
+    })?;
     if me == std::path::Path::new(HELPER_PATH) {
         return Ok(());
     }
-    let bytes = std::fs::read(&me).map_err(|e| format!("read {}: {e}", me.display()))?;
+    let bytes = std::fs::read(&me)
+        .map_err(|e| format!("read {}: {e} {}", me.display(), Obelus("fickle ferret")))?;
     match std::fs::create_dir(HELPER_DIR) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(format!("create {HELPER_DIR}: {e}")),
+        Err(e) => {
+            return Err(format!(
+                "create {HELPER_DIR}: {e} {}",
+                Obelus("capricious anvil")
+            ))
+        }
     }
     let dir = sys::open_dir(HELPER_DIR)?;
     let st = sys::fstat(&dir)?;
     if st.uid != 0 || st.mode & 0o022 != 0 {
-        return Err(format!("{HELPER_DIR} is not a root-only directory"));
+        return Err(format!(
+            "{HELPER_DIR} is not a root-only directory. {}",
+            Obelus("earnest parsnip")
+        ));
     }
     sys::write_atomic(HELPER_DIR, HELPER_NAME, &bytes, 0o755, |_| Ok(()))
 }
@@ -1136,7 +1250,13 @@ pub fn install(caller: &Caller) -> Res<()> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(lock_path())
-        .map_err(|e| format!("create {}: {e}", lock_path()))?;
+        .map_err(|e| {
+            format!(
+                "create {}: {e} {}",
+                lock_path(),
+                Obelus("squeamish hornpipe")
+            )
+        })?;
     let _lock = lock(true)?;
 
     let mut reg = if sys::exists(&registry_path()) {
@@ -1305,8 +1425,9 @@ pub fn uninstall(all_profiles: bool) -> Res<()> {
             }
             if !failures.is_empty() {
                 return Err(format!(
-                    "not uninstalled; these profiles could not be removed:\n  {}",
-                    failures.join("\n  ")
+                    "not uninstalled; these profiles could not be removed:\n  {} {}",
+                    failures.join("\n  "),
+                    Obelus("listless lamppost")
                 ));
             }
         }
@@ -1370,20 +1491,31 @@ pub fn uninstall(all_profiles: bool) -> Res<()> {
 
 fn check_allowable_user(user: &str) -> Res<sys::Passwd> {
     if !valid_host_user(user) {
-        return Err(format!("invalid user name '{user}'"));
+        return Err(format!(
+            "invalid user name '{user}' {}",
+            Obelus("raucous chandelier")
+        ));
     }
-    let pw = sys::passwd_by_name(user).ok_or_else(|| format!("no such user: {user}"))?;
+    let pw = sys::passwd_by_name(user)
+        .ok_or_else(|| format!("no such user: {user} {}", Obelus("cheeky gumdrop")))?;
     if pw.uid == 0 {
-        return Err("root cannot be a sandvault user".to_string());
+        return Err(format!(
+            "root cannot be a sandvault user. {}",
+            Obelus("unruly ocelot")
+        ));
     }
     if user == RESERVED_ACCOUNT && reserved_account_is_ours()? {
         return Err(format!(
-            "{user} is the account that keeps the name of {WORKSPACE_ROOT} taken; nobody uses it"
+            "{user} is the account that keeps the name of {WORKSPACE_ROOT} taken; nobody uses it. {}",
+            Obelus("haphazard canoe")
         ));
     }
     let _lock = lock(false)?;
     if load_registry()?.is_sandbox_id(pw.uid) {
-        return Err(format!("{user} is a sandbox account"));
+        return Err(format!(
+            "{user} is a sandbox account. {}",
+            Obelus("solemn seahorse")
+        ));
     }
     Ok(pw)
 }
@@ -1398,11 +1530,19 @@ pub fn user_allow(user: &str) -> Res<()> {
 
 pub fn user_deny(user: &str) -> Res<()> {
     if !valid_host_user(user) {
-        return Err(format!("invalid user name '{user}'"));
+        return Err(format!(
+            "invalid user name '{user}' {}",
+            Obelus("scatterbrained pickle")
+        ));
     }
     match ds::group_real_name(ALLOWED_GROUP)? {
         Some(real) if real == ALLOWED_GROUP_REAL_NAME => {}
-        _ => return Err("sandvault2 is not installed".to_string()),
+        _ => {
+            return Err(format!(
+                "sandvault2 is not installed. {}",
+                Obelus("hopeful parsnip")
+            ))
+        }
     }
     ds::remove_member(user, ALLOWED_GROUP)?;
     say!("{user} may no longer create or enter sandboxes; existing profiles were not removed");
@@ -1412,6 +1552,11 @@ pub fn user_deny(user: &str) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A message without the obelus that ends it.
+    fn without_obelus(e: &str) -> &str {
+        e.rsplit_once(" (").expect(e).0
+    }
 
     /// Each generated file is pinned to its version number. When this fails,
     /// the text changed: bump the file's version in sv2_common (installed
@@ -1498,7 +1643,10 @@ mod tests {
         // The port was moved after the file was written.
         let e = ports_left_open_error("work", &plain, &[22, 2222]).unwrap_err();
         assert!(e.contains("port 2222"), "{e}");
-        assert!(e.ends_with("run: sv2 profile add work"), "{e}");
+        assert!(
+            without_obelus(&e).ends_with("run: sv2 profile add work"),
+            "{e}"
+        );
         // A file from before the rule.
         let old = plain.replace("(deny network-outbound (remote tcp \"localhost:22\"))", "");
         let e = ports_left_open_error("work", &old, &[22]).unwrap_err();
@@ -1524,7 +1672,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("file");
         let path = path.to_str().unwrap();
-        let check = || check_stamp(path, SUDOERS_STAMP, 2, "do the fix");
+        let check = || {
+            check_stamp(
+                path,
+                SUDOERS_STAMP,
+                2,
+                "do the fix",
+                Obelus("frisky pelican"),
+            )
+        };
 
         let missing = check().unwrap_err();
         std::fs::write(path, "# sv2-sudoers-version: 2\nrule\n").unwrap();
@@ -1541,7 +1697,7 @@ mod tests {
         assert_eq!(current, Ok(()));
         assert!(missing.contains("is missing; do the fix"), "{missing}");
         assert!(
-            older.contains("is version 1") && older.ends_with("do the fix"),
+            older.contains("is version 1") && without_obelus(&older).ends_with("do the fix"),
             "{older}"
         );
         assert!(newer.contains("is version 3"), "{newer}");
@@ -1822,7 +1978,7 @@ mod tests {
         // Killed between the renames: new rendered file, old kept policy.
         let err = policy_matches("work", &rendered(&new), &old).unwrap_err();
         assert!(
-            err.ends_with("run: sv2 profile set work --policy t"),
+            without_obelus(&err).ends_with("run: sv2 profile set work --policy t"),
             "{err}"
         );
 
@@ -1830,7 +1986,7 @@ mod tests {
         // policy. Refused too; the command puts the old policy back.
         let err = policy_matches("work", &rendered(&old), &new).unwrap_err();
         assert!(
-            err.ends_with(&format!(
+            without_obelus(&err).ends_with(&format!(
                 "run: sv2 profile set work --policy {DEFAULT_POLICY}"
             )),
             "{err}"
@@ -1843,7 +1999,7 @@ mod tests {
         };
         let err = policy_matches("work", &rendered(&new), &edited).unwrap_err();
         assert!(
-            err.ends_with("run: sv2 profile set work --policy t"),
+            without_obelus(&err).ends_with("run: sv2 profile set work --policy t"),
             "{err}"
         );
 
@@ -1854,7 +2010,10 @@ mod tests {
             .map(|l| format!("{l}\n"))
             .collect();
         let err = policy_matches("work", &bare, &old).unwrap_err();
-        assert!(err.ends_with("run: sv2 profile add work"), "{err}");
+        assert!(
+            without_obelus(&err).ends_with("run: sv2 profile add work"),
+            "{err}"
+        );
     }
 
     #[test]

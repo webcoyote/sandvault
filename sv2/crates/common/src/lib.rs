@@ -518,6 +518,9 @@ mod ssh_port_tests {
 }
 
 #[cfg(test)]
+mod obelus_check;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

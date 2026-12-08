@@ -444,14 +444,14 @@ fn include_errors_name_the_policy() {
     assert!(e.error.message.contains("a -> b -> a"), "{e}");
     assert_eq!(
         e.to_string(),
-        "policy b, line 3: includes \"a\", which includes it back: a -> b -> a"
+        "policy b, line 3: includes \"a\", which includes it back: a -> b -> a (forlorn flagon)"
     );
 
     let e = expand_user_includes("c", &read).unwrap_err();
     assert_eq!((e.policy.as_str(), e.error.line), ("c", 1));
     assert_eq!(
         e.error.message,
-        "includes \"nowhere\", and you have no policy of that name"
+        "includes \"nowhere\", and you have no policy of that name (gregarious cormorant)"
     );
 
     // A mistake in an included policy is reported in that policy.
@@ -1175,11 +1175,11 @@ fn a_mark_that_accepts_nothing_it_can_name_is_refused() {
     };
     assert_eq!(
         refused(";; sv2-accept: never\n(allow signal)"),
-        "policy mine, line 1: sv2-accept: takes never-applies or does-not-undo, not 'never'"
+        "policy mine, line 1: sv2-accept: takes never-applies or does-not-undo, not 'never' (prim quokka)"
     );
     assert_eq!(
         refused("(allow signal)\n;; sv2-accept:\n(allow signal)"),
-        "policy mine, line 2: sv2-accept: names what it accepts: never-applies or does-not-undo"
+        "policy mine, line 2: sv2-accept: names what it accepts: never-applies or does-not-undo (bashful thimble)"
     );
     // Not above a rule or an include: an empty line between, the end of the
     // text, or inside a rule.
@@ -1190,7 +1190,7 @@ fn a_mark_that_accepts_nothing_it_can_name_is_refused() {
     ] {
         let e = refused(text);
         assert!(
-            e.ends_with("sv2-accept: goes on the line above a rule or an include, with nothing but comments between"),
+            e.contains("sv2-accept: goes on the line above a rule or an include, with nothing but comments between ("),
             "{text}: {e}"
         );
     }

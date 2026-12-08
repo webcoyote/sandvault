@@ -27,8 +27,8 @@ use std::process::{Command, ExitCode, Stdio};
 
 use sv2_common::{
     local_ports_left_open, sandbox_profile_file, ssh_ports, ssh_ports_in_services,
-    ssh_ports_in_sshd_config, ALLOWED_GROUP, EXIT_VERSION_MISMATCH, HELPER_PATH, SANDBOX_GROUP,
-    SERVICES_FILE,
+    ssh_ports_in_sshd_config, Obelus, ALLOWED_GROUP, EXIT_VERSION_MISMATCH, HELPER_PATH,
+    SANDBOX_GROUP, SERVICES_FILE,
 };
 
 use crate::agent::{self, Sources};
@@ -462,9 +462,15 @@ fn examine(sources: &Sources, report: &mut Report) {
             &ports,
             sshd_error.as_deref(),
             &|p| {
-                let user = host_user_of(p).ok_or("its account has an unexpected name")?;
+                let user = host_user_of(p).ok_or_else(|| {
+                    format!(
+                        "its account has an unexpected name {}",
+                        Obelus("petulant cassowary")
+                    )
+                })?;
                 let path = sandbox_profile_file(user, &p.name);
-                std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))
+                std::fs::read_to_string(&path)
+                    .map_err(|e| format!("{path}: {e} {}", Obelus("nonchalant sprocket")))
             },
             report,
         );

@@ -87,11 +87,11 @@ pub fn set_umask() {
 }
 
 fn cstring(s: &str) -> Res<CString> {
-    CString::new(s).map_err(|_| "string contains a NUL byte".to_string())
+    CString::new(s).map_err(|_| format!("string contains a NUL byte {}", Obelus("doleful meerkat")))
 }
 
-fn os_err(what: &str) -> String {
-    format!("{what}: {}", io::Error::last_os_error())
+fn os_err(what: &str, obelus: Obelus) -> String {
+    format!("{what}: {} {obelus}", io::Error::last_os_error())
 }
 
 pub struct Passwd {
@@ -158,7 +158,7 @@ where
         .current_dir("/")
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("cannot run {program}: {e}"))
+        .map_err(|e| format!("cannot run {program}: {e} {}", Obelus("bashful crankshaft")))
 }
 
 /// Run a system tool that may not come back, for at most `limit`. `None`
@@ -198,7 +198,10 @@ where
 {
     use std::os::unix::process::CommandExt;
     if uid == 0 || gid == 0 {
-        return Err(format!("{program} must not run as root here"));
+        return Err(format!(
+            "{program} must not run as root here {}",
+            Obelus("lofty rutabaga")
+        ));
     }
     let mut cmd = Command::new(program);
     // With a UID set and no groups given, std clears the supplementary
@@ -221,14 +224,19 @@ fn run_command_timed(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run {program}: {e}"))?;
+        .map_err(|e| format!("cannot run {program}: {e} {}", Obelus("befuddled camshaft")))?;
     let start = Instant::now();
     let mut noticed = false;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {}
-            Err(e) => return Err(format!("cannot wait for {program}: {e}")),
+            Err(e) => {
+                return Err(format!(
+                    "cannot wait for {program}: {e} {}",
+                    Obelus("startled buttonhook")
+                ))
+            }
         }
         let waited = start.elapsed();
         if waited >= limit {
@@ -242,10 +250,12 @@ fn run_command_timed(
         }
         sleep(Duration::from_millis(20));
     }
-    child
-        .wait_with_output()
-        .map(Some)
-        .map_err(|e| format!("cannot read the output of {program}: {e}"))
+    child.wait_with_output().map(Some).map_err(|e| {
+        format!(
+            "cannot read the output of {program}: {e} {}",
+            Obelus("fastidious alpaca")
+        )
+    })
 }
 
 /// Run a system tool; a non-zero exit is an error carrying its stderr.
@@ -260,13 +270,14 @@ where
         return Ok(());
     }
     Err(format!(
-        "{program} {} failed ({}): {}",
+        "{program} {} failed ({}): {} {}",
         args.iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join(" "),
         out.status,
-        String::from_utf8_lossy(&out.stderr).trim()
+        String::from_utf8_lossy(&out.stderr).trim(),
+        Obelus("frazzled hornpipe")
     ))
 }
 
@@ -285,7 +296,7 @@ pub fn fstat(fd: &OwnedFd) -> Res<Stat> {
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `st` is a valid out-pointer; fstat fills it on success.
     if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
-        return Err(os_err("fstat"));
+        return Err(os_err("fstat", Obelus("mirthful beanstalk")));
     }
     Ok(Stat {
         uid: st.st_uid,
@@ -305,7 +316,7 @@ pub fn open_dir(path: &str) -> Res<OwnedFd> {
         .custom_flags(DIR_FLAGS)
         .open(path)
         .map(OwnedFd::from)
-        .map_err(|e| format!("open {path}: {e}"))
+        .map_err(|e| format!("open {path}: {e} {}", Obelus("rickety muffin")))
 }
 
 /// Open `name` inside `parent` as a directory, without following a link.
@@ -314,7 +325,7 @@ pub fn open_dir_at(parent: &OwnedFd, name: &str) -> Res<OwnedFd> {
     // SAFETY: as open_dir.
     let fd = unsafe { libc::openat(parent.as_raw_fd(), c.as_ptr(), DIR_FLAGS) };
     if fd < 0 {
-        return Err(os_err(&format!("open {name}")));
+        return Err(os_err(&format!("open {name}"), Obelus("flustered flagon")));
     }
     // SAFETY: fd is a fresh descriptor owned by nobody else.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
@@ -331,7 +342,10 @@ pub fn mkdir_at(parent: &OwnedFd, name: &str, mode: libc::mode_t) -> Res<bool> {
     if err.kind() == io::ErrorKind::AlreadyExists {
         return Ok(false);
     }
-    Err(format!("mkdir {name}: {err}"))
+    Err(format!(
+        "mkdir {name}: {err} {}",
+        Obelus("rambunctious teacup")
+    ))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -357,7 +371,7 @@ pub fn try_rmdir_at(parent: &OwnedFd, name: &str) -> Res<Rmdir> {
         Some(libc::ENOENT) => Ok(Rmdir::Removed),
         Some(libc::ENOTEMPTY) | Some(libc::EEXIST) => Ok(Rmdir::NotEmpty),
         Some(libc::EPERM) => Ok(Rmdir::Refused),
-        _ => Err(format!("rmdir {name}: {err}")),
+        _ => Err(format!("rmdir {name}: {err} {}", Obelus("frisky platypus"))),
     }
 }
 
@@ -367,18 +381,22 @@ pub fn rmdir_at(parent: &OwnedFd, name: &str) -> Res<bool> {
     match try_rmdir_at(parent, name)? {
         Rmdir::Removed => Ok(true),
         Rmdir::NotEmpty => Ok(false),
-        Rmdir::Refused => Err(format!("rmdir {name}: Operation not permitted")),
+        Rmdir::Refused => Err(format!(
+            "rmdir {name}: Operation not permitted {}",
+            Obelus("flustered locket")
+        )),
     }
 }
 
 pub fn fchown(fd: &OwnedFd, uid: u32, gid: u32) -> Res<()> {
-    std::os::unix::fs::fchown(fd, Some(uid), Some(gid)).map_err(|e| format!("fchown: {e}"))
+    std::os::unix::fs::fchown(fd, Some(uid), Some(gid))
+        .map_err(|e| format!("fchown: {e} {}", Obelus("raucous pangolin")))
 }
 
 pub fn fchmod(fd: &OwnedFd, mode: libc::mode_t) -> Res<()> {
     // SAFETY: plain system call on an owned descriptor.
     if unsafe { libc::fchmod(fd.as_raw_fd(), mode) } != 0 {
-        return Err(os_err("fchmod"));
+        return Err(os_err("fchmod", Obelus("nervous spatula")));
     }
     Ok(())
 }
@@ -388,11 +406,13 @@ pub fn fchmod(fd: &OwnedFd, mode: libc::mode_t) -> Res<()> {
 /// error: somebody other than sandvault2 made it, and it is theirs.
 pub fn ensure_root_dir_at(parent: &OwnedFd, name: &str, shown: &str) -> Res<OwnedFd> {
     mkdir_at(parent, name, 0o755)?;
-    let fd = open_dir_at(parent, name).map_err(|e| format!("{shown}: {e}"))?;
+    let fd = open_dir_at(parent, name)
+        .map_err(|e| format!("{shown}: {e} {}", Obelus("worried compass")))?;
     let st = fstat(&fd)?;
     if !st.is_dir || st.uid != 0 {
         return Err(format!(
-            "{shown} exists and is not a root-owned directory; refusing to use it"
+            "{shown} exists and is not a root-owned directory; refusing to use it {}",
+            Obelus("sprightly puffin")
         ));
     }
     // Ours (root-owned): set the group and mode we expect.
@@ -407,7 +427,7 @@ pub fn ensure_root_dir(path: &str) -> Res<OwnedFd> {
     let (parent, name) = path
         .rsplit_once('/')
         .filter(|(p, n)| !p.is_empty() && !n.is_empty())
-        .ok_or_else(|| format!("bad directory path {path}"))?;
+        .ok_or_else(|| format!("bad directory path {path} {}", Obelus("listless figurine")))?;
     let parent_fd = open_dir(parent)?;
     ensure_root_dir_at(&parent_fd, name, path)
 }
@@ -448,16 +468,18 @@ pub fn write_atomic(
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(&tmp)
-            .map_err(|e| format!("create {tmp}: {e}"))?;
-        f.write_all(data).map_err(|e| format!("write {tmp}: {e}"))?;
+            .map_err(|e| format!("create {tmp}: {e} {}", Obelus("bumbling cassowary")))?;
+        f.write_all(data)
+            .map_err(|e| format!("write {tmp}: {e} {}", Obelus("huffy nutmeg")))?;
         let fd: OwnedFd = f.into();
         fchown(&fd, 0, 0)?;
         fchmod(&fd, mode)?;
         File::from(fd)
             .sync_all()
-            .map_err(|e| format!("fsync {tmp}: {e}"))?;
+            .map_err(|e| format!("fsync {tmp}: {e} {}", Obelus("frisky dumpling")))?;
         validate(&tmp)?;
-        std::fs::rename(&tmp, &dst).map_err(|e| format!("rename {tmp} to {dst}: {e}"))
+        std::fs::rename(&tmp, &dst)
+            .map_err(|e| format!("rename {tmp} to {dst}: {e} {}", Obelus("fretful jackdaw")))
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -470,7 +492,7 @@ pub fn remove_file(path: &str) -> Res<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("remove {path}: {e}")),
+        Err(e) => Err(format!("remove {path}: {e} {}", Obelus("lanky albatross"))),
     }
 }
 
@@ -545,7 +567,12 @@ impl Lock {
             .write(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
-            .map_err(|e| format!("open {path}: {e} (is sandvault2 installed? run: sv2 install)"))?;
+            .map_err(|e| {
+                format!(
+                    "open {path}: {e} (is sandvault2 installed? run: sv2 install) {}",
+                    Obelus("earnest platypus")
+                )
+            })?;
         let op = libc::LOCK_NB
             | if exclusive {
                 libc::LOCK_EX
@@ -569,7 +596,7 @@ impl Lock {
             match err.raw_os_error() {
                 Some(libc::EWOULDBLOCK) => {}
                 Some(libc::EINTR) => continue,
-                _ => return Err(format!("lock {path}: {err}")),
+                _ => return Err(format!("lock {path}: {err} {}", Obelus("gallant camshaft"))),
             }
             let waited = start.elapsed();
             if waited >= wait {
@@ -604,7 +631,7 @@ impl Lock {
     pub fn keep_across_exec(&self) -> Res<()> {
         // SAFETY: plain system call on an open descriptor.
         if unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_SETFD, 0) } != 0 {
-            return Err(os_err("fcntl"));
+            return Err(os_err("fcntl", Obelus("grumpy croquet")));
         }
         Ok(())
     }
@@ -722,7 +749,10 @@ pub fn become_user(uid: u32, gid: u32, account: &str) -> Res<()> {
     if unsafe { drop_privileges(uid, gid, Some(&name)) } {
         Ok(())
     } else {
-        Err(format!("could not drop privileges to {account}"))
+        Err(format!(
+            "could not drop privileges to {account} {}",
+            Obelus("harried locket")
+        ))
     }
 }
 
@@ -761,14 +791,17 @@ const STOP_PASSES: u32 = 16;
 )]
 pub fn kill_all_processes_of(uid: u32, gid: u32) -> Res<()> {
     if uid == 0 || gid == 0 {
-        return Err("refusing to signal UID 0".to_string());
+        return Err(format!(
+            "refusing to signal UID 0 {}",
+            Obelus("rickety lobster")
+        ));
     }
     // SAFETY: the helper is single-threaded; the child calls only
     // async-signal-safe functions and then _exit.
     unsafe {
         let pid = libc::fork();
         if pid < 0 {
-            return Err(os_err("fork"));
+            return Err(os_err("fork", Obelus("rumpled pocketwatch")));
         }
         if pid == 0 {
             // As root, kill(-1) would signal the whole system. drop_privileges
@@ -800,13 +833,16 @@ pub fn kill_all_processes_of(uid: u32, gid: u32) -> Res<()> {
                 continue;
             }
             if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                return Err(os_err("waitpid"));
+                return Err(os_err("waitpid", Obelus("stoic cauldron")));
             }
         }
         // Ending by a signal is expected. Exit status 1 is not: the child
         // could not become `uid`, and signalled nothing.
         if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) != 0 {
-            return Err(format!("could not drop privileges to UID {uid}"));
+            return Err(format!(
+                "could not drop privileges to UID {uid} {}",
+                Obelus("capricious chinchilla")
+            ));
         }
     }
     Ok(())

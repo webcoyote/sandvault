@@ -55,7 +55,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Instant;
 
-use sv2_common::{account_name, valid_host_user, valid_profile, WORKSPACE_ROOT};
+use sv2_common::{account_name, valid_host_user, valid_profile, Obelus, WORKSPACE_ROOT};
 
 use crate::accounts;
 use crate::report::{escaped, grouped, walking, Item, Look, Mark, Progress, Report, Stream, Text};
@@ -144,13 +144,19 @@ impl Drop for Acl {
 
 impl Acl {
     fn from_text(text: &str) -> Result<Acl, String> {
-        let c = CString::new(text).map_err(|_| "ACL text contains a NUL byte".to_string())?;
+        let c = CString::new(text).map_err(|_| {
+            format!(
+                "ACL text contains a NUL byte {}",
+                Obelus("zealous macaroon")
+            )
+        })?;
         // SAFETY: `c` is a valid NUL-terminated string for the call.
         let p = unsafe { acl_from_text(c.as_ptr()) };
         if p.is_null() {
             return Err(format!(
-                "the system rejected an ACL: {}",
-                io::Error::last_os_error()
+                "the system rejected an ACL: {} {}",
+                io::Error::last_os_error(),
+                Obelus("whimsical anvil")
             ));
         }
         Ok(Acl(p))
@@ -176,8 +182,9 @@ impl Acl {
         let p = unsafe { acl_to_text(self.0, std::ptr::null_mut()) };
         if p.is_null() {
             return Err(format!(
-                "cannot read an ACL: {}",
-                io::Error::last_os_error()
+                "cannot read an ACL: {} {}",
+                io::Error::last_os_error(),
+                Obelus("smug wheelbarrow")
             ));
         }
         // SAFETY: acl_to_text returned a NUL-terminated string, freed only
@@ -193,18 +200,18 @@ impl Acl {
     /// entry carries the account's name, which the system looks up for
     /// every ACL it prints.
     fn bytes(&self) -> Result<Vec<u8>, String> {
-        let failed = || format!("cannot read an ACL: {}", io::Error::last_os_error());
+        let failed = |o: Obelus| format!("cannot read an ACL: {} {o}", io::Error::last_os_error());
         // SAFETY: self.0 is a live ACL.
         let size = unsafe { acl_size(self.0) };
         let Ok(len) = usize::try_from(size) else {
-            return Err(failed());
+            return Err(failed(Obelus("persnickety croquet")));
         };
         let mut buf = vec![0u8; len];
         // SAFETY: self.0 is a live ACL, and the buffer is as large as
         // acl_size says the copy needs.
         let n = unsafe { acl_copy_ext_native(buf.as_mut_ptr().cast(), self.0, size) };
         let Ok(n) = usize::try_from(n) else {
-            return Err(failed());
+            return Err(failed(Obelus("frisky clarinet")));
         };
         buf.truncate(n);
         Ok(buf)
@@ -245,21 +252,24 @@ pub fn inherited_acl_text(parent: &str, is_dir: bool) -> Result<String, String> 
     ];
     let mut lines = parent.lines();
     if lines.next() != Some(ACL_HEADER) {
-        return Err("unexpected ACL format".to_string());
+        return Err(format!(
+            "unexpected ACL format {}",
+            Obelus("restless cauldron")
+        ));
     }
     let mut out = format!("{ACL_HEADER}\n");
     for line in lines.filter(|l| !l.is_empty()) {
-        let bad = || format!("unexpected ACL entry: {line}");
+        let bad = |o: Obelus| format!("unexpected ACL entry: {line} {o}");
         let fields: Vec<&str> = line.split(':').collect();
         let [kind, uuid, name, id, tag_flags, rights] = fields.as_slice() else {
-            return Err(bad());
+            return Err(bad(Obelus("dapper pangolin")));
         };
         let mut tf = tag_flags.split(',');
         let tag = tf.next().filter(|t| matches!(*t, "allow" | "deny"));
-        let tag = tag.ok_or_else(bad)?;
+        let tag = tag.ok_or_else(|| bad(Obelus("reclusive badger")))?;
         let flags: Vec<&str> = tf.collect();
         if flags.iter().any(|f| !KNOWN_FLAGS.contains(f)) {
-            return Err(bad());
+            return Err(bad(Obelus("sullen griffin")));
         }
         let wanted = if is_dir {
             "directory_inherit"
@@ -301,8 +311,13 @@ pub fn resolve(arg: &OsStr, cwd: Option<&Path>, host_user: &str) -> Result<Targe
     let abs: PathBuf = if arg_path.is_absolute() {
         arg_path.to_path_buf()
     } else {
-        cwd.ok_or("cannot find the current directory")?
-            .join(arg_path)
+        cwd.ok_or_else(|| {
+            format!(
+                "cannot find the current directory {}",
+                Obelus("obstinate unicycle")
+            )
+        })?
+        .join(arg_path)
     };
     let mut parts: Vec<&OsStr> = Vec::new();
     for c in abs.components() {
@@ -310,14 +325,19 @@ pub fn resolve(arg: &OsStr, cwd: Option<&Path>, host_user: &str) -> Result<Targe
             Component::RootDir | Component::CurDir => {}
             Component::Normal(p) => parts.push(p),
             Component::ParentDir => {
-                return Err("the path must not contain '..'".to_string());
+                return Err(format!(
+                    "the path must not contain '..' {}",
+                    Obelus("startled tortoise")
+                ));
             }
-            Component::Prefix(_) => return Err("unsupported path".to_string()),
+            Component::Prefix(_) => {
+                return Err(format!("unsupported path {}", Obelus("dithering dormouse")))
+            }
         }
     }
-    let outside = || {
+    let outside = |o: Obelus| {
         format!(
-            "{} is not inside one of your workspaces ({WORKSPACE_ROOT}/{host_user}/PROFILE)",
+            "{} is not inside one of your workspaces ({WORKSPACE_ROOT}/{host_user}/PROFILE) {o}",
             abs.display()
         )
     };
@@ -330,12 +350,12 @@ pub fn resolve(arg: &OsStr, cwd: Option<&Path>, host_user: &str) -> Result<Targe
         .collect();
     let n = root_parts.len();
     if parts.len() < n + 2 || parts[..n] != root_parts[..] || parts[n] != OsStr::new(host_user) {
-        return Err(outside());
+        return Err(outside(Obelus("whimsical gondola")));
     }
     let profile = parts[n + 1]
         .to_str()
         .filter(|p| valid_profile(p))
-        .ok_or_else(outside)?;
+        .ok_or_else(|| outside(Obelus("nonchalant hedgehog")))?;
     Ok(Target {
         profile: profile.to_string(),
         rel: parts[n + 2..].iter().map(|p| (*p).to_owned()).collect(),
@@ -399,7 +419,13 @@ impl Models {
     /// From the ACL of the open workspace directory `root`.
     fn from_root(root: RawFd, root_path: &Path) -> Result<Models, String> {
         let root_acl = Acl::of_fd(root)
-            .map_err(|e| format!("cannot read the ACL of {}: {e}", root_path.display()))?
+            .map_err(|e| {
+                format!(
+                    "cannot read the ACL of {}: {e} {}",
+                    root_path.display(),
+                    Obelus("fastidious cuttlefish")
+                )
+            })?
             .map(|a| a.text())
             .transpose()?
             .unwrap_or_else(|| format!("{ACL_HEADER}\n"));
@@ -408,8 +434,9 @@ impl Models {
         let header_only = format!("{ACL_HEADER}\n");
         if file_model == header_only || dir_model == header_only {
             return Err(format!(
-                "{} has no inheritable ACL to copy",
-                root_path.display()
+                "{} has no inheritable ACL to copy {}",
+                root_path.display(),
+                Obelus("contrite chandelier")
             ));
         }
         let file_acl = Acl::from_text(&file_model)?;
@@ -433,7 +460,8 @@ pub enum What {
 }
 
 pub(crate) fn cstr(name: &OsStr) -> Result<CString, String> {
-    CString::new(name.as_bytes()).map_err(|_| "name contains a NUL byte".to_string())
+    CString::new(name.as_bytes())
+        .map_err(|_| format!("name contains a NUL byte {}", Obelus("raucous wheelbarrow")))
 }
 
 pub(crate) fn fstat(fd: RawFd) -> io::Result<libc::stat> {
@@ -531,7 +559,11 @@ unsafe fn read_names(d: *mut libc::DIR) -> io::Result<Vec<CString>> {
                 None | Some(0) => Ok(names),
                 Some(_) => Err(io::Error::new(
                     e.kind(),
-                    format!("reading it stopped after {} entries: {e}", names.len()),
+                    format!(
+                        "reading it stopped after {} entries: {e} {}",
+                        names.len(),
+                        Obelus("nervous hedgehog")
+                    ),
                 )),
             };
         }
@@ -551,15 +583,16 @@ unsafe fn read_names(d: *mut libc::DIR) -> io::Result<Vec<CString>> {
 /// either.
 fn clear_set_id(fd: RawFd) -> Result<(), String> {
     const SET_ID: libc::mode_t = libc::S_ISUID | libc::S_ISGID;
-    let st = fstat(fd).map_err(|e| e.to_string())?;
+    let st = fstat(fd).map_err(|e| format!("cannot stat it: {e} {}", Obelus("solemn macaroon")))?;
     if st.st_mode & SET_ID == 0 {
         return Ok(());
     }
     // SAFETY: `fd` is an open descriptor.
     if unsafe { libc::fchmod(fd, st.st_mode & 0o7777 & !SET_ID) } != 0 {
         return Err(format!(
-            "cannot clear its set-ID bits: {}",
-            io::Error::last_os_error()
+            "cannot clear its set-ID bits: {} {}",
+            io::Error::last_os_error(),
+            Obelus("bumbling ukulele")
         ));
     }
     Ok(())
@@ -700,7 +733,8 @@ impl Walk<'_> {
     /// lets only the owner, whatever the ACL says).
     fn take_ownership(&self, fd: RawFd, st: &libc::stat) -> Result<(), String> {
         const SET_ID: libc::mode_t = libc::S_ISUID | libc::S_ISGID;
-        let clear_set_id = |mode: libc::mode_t| -> Result<(), String> {
+        // `o` is the caller's obelus: the two calls fail for different reasons.
+        let clear_set_id = |mode: libc::mode_t, o: Obelus| -> Result<(), String> {
             if mode & SET_ID == 0 {
                 return Ok(());
             }
@@ -709,23 +743,33 @@ impl Walk<'_> {
                 Ok(())
             } else {
                 Err(format!(
-                    "cannot clear its set-ID bits: {}",
+                    "cannot clear its set-ID bits: {} {o}",
                     io::Error::last_os_error()
                 ))
             }
         };
-        clear_set_id(st.st_mode)?;
+        clear_set_id(st.st_mode, Obelus("unruly blunderbuss"))?;
         // SAFETY: `fd` is an open descriptor; a GID of -1 leaves the group.
         if unsafe { libc::fchown(fd, self.host_uid, libc::gid_t::MAX) } != 0 {
             return Err(format!(
-                "cannot take ownership of it: {}",
-                io::Error::last_os_error()
+                "cannot take ownership of it: {} {}",
+                io::Error::last_os_error(),
+                Obelus("reclusive lamppost")
             ));
         }
-        clear_set_id(fstat(fd).map_err(|e| e.to_string())?.st_mode)?;
-        let now = fstat(fd).map_err(|e| e.to_string())?;
+        clear_set_id(
+            fstat(fd)
+                .map_err(|e| format!("cannot stat it: {e} {}", Obelus("restless lighthouse")))?
+                .st_mode,
+            Obelus("gregarious ukulele"),
+        )?;
+        let now = fstat(fd)
+            .map_err(|e| format!("cannot stat it: {e} {}", Obelus("befuddled thimble")))?;
         if now.st_uid != self.host_uid || now.st_mode & SET_ID != 0 {
-            return Err("it did not end up as an ordinary file of yours".to_string());
+            return Err(format!(
+                "it did not end up as an ordinary file of yours {}",
+                Obelus("forlorn thimble")
+            ));
         }
         Ok(())
     }
@@ -735,21 +779,24 @@ impl Walk<'_> {
     /// so the bit is cleared first; as the owner the host user may, and
     /// nobody else can set it again.
     fn take_group(&self, fd: RawFd, gid: u32) -> Result<(), String> {
-        let st = fstat(fd).map_err(|e| e.to_string())?;
+        let st =
+            fstat(fd).map_err(|e| format!("cannot stat it: {e} {}", Obelus("clumsy foghorn")))?;
         if st.st_mode & libc::S_ISGID != 0 && st.st_mode & libc::S_IFMT != libc::S_IFDIR {
             // SAFETY: `fd` is an open descriptor.
             if unsafe { libc::fchmod(fd, st.st_mode & 0o7777 & !libc::S_ISGID) } != 0 {
                 return Err(format!(
-                    "cannot clear its set-group-ID bit: {}",
-                    io::Error::last_os_error()
+                    "cannot clear its set-group-ID bit: {} {}",
+                    io::Error::last_os_error(),
+                    Obelus("bewildered mandolin")
                 ));
             }
         }
         // SAFETY: `fd` is an open descriptor; a UID of -1 leaves the owner.
         if unsafe { libc::fchown(fd, libc::uid_t::MAX, gid) } != 0 {
             return Err(format!(
-                "cannot change its group: {}",
-                io::Error::last_os_error()
+                "cannot change its group: {} {}",
+                io::Error::last_os_error(),
+                Obelus("fretful foghorn")
             ));
         }
         Ok(())
@@ -801,7 +848,13 @@ pub fn repair_in(
         What::OwnershipOnly => None,
     };
     let dev = fstat(root.as_raw_fd())
-        .map_err(|e| format!("{}: {e}", root_path.display()))?
+        .map_err(|e| {
+            format!(
+                "{}: {e} {}",
+                root_path.display(),
+                Obelus("reclusive dormouse")
+            )
+        })?
         .st_dev;
     let mut walk = Walk {
         host_uid,
@@ -831,9 +884,13 @@ pub fn repair_in(
         // open reports a link as "not a directory".
         let next = open_at(dir, &name, true).map_err(|e| match lstat_at(dir, &name) {
             Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFLNK => {
-                format!("{} is a symbolic link", path.display())
+                format!(
+                    "{} is a symbolic link {}",
+                    path.display(),
+                    Obelus("plucky kettle")
+                )
             }
-            _ => format!("{}: {e}", path.display()),
+            _ => format!("{}: {e} {}", path.display(), Obelus("petulant bellows")),
         })?;
         held = Some(next);
     }
@@ -841,9 +898,19 @@ pub fn repair_in(
     let dir = held.as_ref().map_or(root.as_raw_fd(), |fd| fd.as_raw_fd());
     let name = cstr(last)?;
     match lstat_at(dir, &name) {
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) => {
+            return Err(format!(
+                "{}: {e} {}",
+                path.display(),
+                Obelus("doleful radish")
+            ))
+        }
         Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFLNK => {
-            return Err(format!("{} is a symbolic link", path.display()));
+            return Err(format!(
+                "{} is a symbolic link {}",
+                path.display(),
+                Obelus("rumpled unicycle")
+            ));
         }
         Ok(_) => {}
     }
@@ -859,42 +926,70 @@ pub(crate) fn open_workspace(
     host_uid: u32,
     profile: &str,
 ) -> Result<OwnedFd, String> {
-    let root_only = |fd: &OwnedFd, path: &str| -> Result<(), String> {
-        let st = fstat(fd.as_raw_fd()).map_err(|e| format!("{path}: {e}"))?;
+    // The caller's two obelus: for a directory it cannot stat, and for
+    // one that is not root's.
+    let root_only = |fd: &OwnedFd, path: &str, stat: Obelus, owner: Obelus| {
+        let st = fstat(fd.as_raw_fd()).map_err(|e| format!("{path}: {e} {stat}"))?;
         if st.st_uid != 0 || st.st_mode & 0o022 != 0 {
-            return Err(format!("{path} is not a root-owned, protected directory"));
+            return Err(format!(
+                "{path} is not a root-owned, protected directory {owner}"
+            ));
         }
-        Ok(())
+        Ok::<(), String>(())
     };
-    let not_installed = |e: io::Error| format!("{WORKSPACE_ROOT}: {e} (is sandvault2 installed?)");
+    let not_installed = |e: io::Error| {
+        format!(
+            "{WORKSPACE_ROOT}: {e} (is sandvault2 installed?) {}",
+            Obelus("testy alpaca")
+        )
+    };
     let top = open_dir_path(WORKSPACE_ROOT).map_err(not_installed)?;
-    root_only(&top, WORKSPACE_ROOT)?;
+    root_only(
+        &top,
+        WORKSPACE_ROOT,
+        Obelus("mirthful seahorse"),
+        Obelus("worried umbrella"),
+    )?;
 
     let user_path = format!("{WORKSPACE_ROOT}/{host_user}");
-    let no_profile = |_: io::Error| {
-        format!("no workspace for profile '{profile}'; create it with: sv2 profile add {profile}")
+    let no_profile = |o: Obelus| {
+        format!(
+            "no workspace for profile '{profile}'; create it with: sv2 profile add {profile} {o}"
+        )
     };
-    let user_dir =
-        open_at(top.as_raw_fd(), &cstr(OsStr::new(host_user))?, true).map_err(no_profile)?;
-    root_only(&user_dir, &user_path)?;
+    let user_dir = open_at(top.as_raw_fd(), &cstr(OsStr::new(host_user))?, true)
+        .map_err(|_| no_profile(Obelus("frisky colander")))?;
+    root_only(
+        &user_dir,
+        &user_path,
+        Obelus("tardy ferret"),
+        Obelus("befuddled cobbler"),
+    )?;
 
     let ws_path = format!("{user_path}/{profile}");
-    let ws =
-        open_at(user_dir.as_raw_fd(), &cstr(OsStr::new(profile))?, true).map_err(no_profile)?;
-    let st = fstat(ws.as_raw_fd()).map_err(|e| format!("{ws_path}: {e}"))?;
+    let ws = open_at(user_dir.as_raw_fd(), &cstr(OsStr::new(profile))?, true)
+        .map_err(|_| no_profile(Obelus("sullen dormouse")))?;
+    let st =
+        fstat(ws.as_raw_fd()).map_err(|e| format!("{ws_path}: {e} {}", Obelus("unruly squid")))?;
     if st.st_uid != host_uid {
-        return Err(format!("{ws_path} does not belong to you"));
+        return Err(format!(
+            "{ws_path} does not belong to you {}",
+            Obelus("blithe pretzel")
+        ));
     }
     Ok(ws)
 }
 
 pub(crate) fn current_user() -> Result<(u32, String), String> {
     let uid = accounts::uid();
-    let me = accounts::by_uid(uid).ok_or_else(|| format!("no account for UID {uid}"))?;
-    let name = me
-        .name
-        .into_string()
-        .map_err(|_| "your user name is not valid UTF-8".to_string())?;
+    let me = accounts::by_uid(uid)
+        .ok_or_else(|| format!("no account for UID {uid} {}", Obelus("hasty gumdrop")))?;
+    let name = me.name.into_string().map_err(|_| {
+        format!(
+            "your user name is not valid UTF-8 {}",
+            Obelus("sleepy mandolin")
+        )
+    })?;
     Ok((uid, name))
 }
 
@@ -979,7 +1074,10 @@ pub(crate) fn repair_with_hand_back(
 pub fn run(arg: &OsStr) -> Result<bool, String> {
     let (host_uid, host_user) = current_user()?;
     if !valid_host_user(&host_user) {
-        return Err(format!("unsupported user name '{host_user}'"));
+        return Err(format!(
+            "unsupported user name '{host_user}' {}",
+            Obelus("prim chinchilla")
+        ));
     }
     let cwd = std::env::current_dir().ok();
     let target = resolve(arg, cwd.as_deref(), &host_user)?;
@@ -988,8 +1086,10 @@ pub fn run(arg: &OsStr) -> Result<bool, String> {
     let sandbox_uid = accounts::by_name(&account_name(&host_user, &target.profile)).map(|a| a.uid);
     if sandbox_uid.is_none() {
         return Err(format!(
-            "profile '{0}' has no sandbox account; create it with: sv2 profile add {0}",
-            target.profile
+            "profile '{}' has no sandbox account; create it with: sv2 profile add {} {}",
+            target.profile,
+            target.profile,
+            Obelus("quizzical gherkin")
         ));
     }
     let mut progress = Progress::new();
@@ -1314,7 +1414,10 @@ fn automatic(profile: &str, what: What) {
                 report.items("Needs your attention", true);
             }
         }
-        Err(e) => eprintln!("sv2: could not check the kept files in the workspace: {e}"),
+        Err(e) => crate::warn(&format!(
+            "could not check the kept files in the workspace: {e} {}",
+            Obelus("chipper caravel")
+        )),
     }
 }
 

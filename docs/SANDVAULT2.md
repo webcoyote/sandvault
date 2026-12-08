@@ -436,8 +436,23 @@ error says what is wrong and shows the usage (`help.rs`).
 - Every page fits 80 columns, and a unit test checks each.
 - A usage error goes to stderr and exits 2: `Error: MESSAGE`, then the
   usage of the command and `more: sv2 help COMMAND`. An unknown command or
-  agent within two edits of a known one adds "Did you mean NAME?". Usage
-  errors carry no obelus (`docs/OBELUS.md`): they explain themselves.
+  agent within two edits of a known one adds "Did you mean NAME?", before
+  the obelus that ends it.
+  Checks of an option's value (`--days`, `--owner`, `--native` with
+  `shell`) are made while parsing, so they are usage errors too.
+- Every other message says what it is by its first word: `Error:` (bold
+  red) for an error, then the message and its obelus (dim); `Warning:` (yellow) for a problem sv2 goes on after; `sv2:` for a
+  line that only informs. A search for `Error:` or `Warning:` finds the
+  problems and nothing else. `sv2-helper` writes `Error:` and `Warning:`
+  the same way, without color (sudo passes neither `--color` nor
+  `NO_COLOR` on), and `sv2-helper:` on lines that inform. `migrate` and
+  `repair` keep `✗ Error:` in their list of steps (`report.rs`).
+- **Decided (2026-12-07):** every error and warning ends with its own
+  obelus, usage errors included, one for each place in the code
+  (`docs/OBELUS.md`), so that each can have a page on the web.
+  `docs/ERRORS.md` lists them all, made by `scripts/list-obelus`. Tests in
+  `sv2-common` (`obelus_check.rs`) read the source for places that make an
+  error or a warning without one.
 - Every option is written with `=` in the help (`-p=PROFILE`,
   `-b=BROWSER`); `-p=NAME` is accepted wherever `-p NAME` is.
 - Color (`color.rs`), for stdout and stderr each: `--color=always|never`
