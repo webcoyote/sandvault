@@ -11,9 +11,11 @@ mod agent;
 mod args;
 mod browser;
 mod clipboard;
+mod color;
 mod credentials;
 mod defs;
 mod doctor;
+mod help;
 mod home;
 mod identity;
 mod migrate;
@@ -37,39 +39,6 @@ use args::Cmd;
 
 const SUDO: &str = "/usr/bin/sudo";
 
-/// One line for each command, and no more: what a command refuses, and
-/// its lesser options, are in its own usage message and in the documents.
-const HELP: &str = "\
-sv2: run AI agents in a separate, sandboxed macOS user account
-
-Usage:
-  sv2 [run] [OPTIONS] AGENT [ARGS...]   run AGENT in a sandbox
-  sv2 profile add|set|remove|list       manage sandbox profiles
-  sv2 policy list|show|new|edit|check   what a profile's sandbox allows
-
-  sv2 deploy-key OWNER/REPO [--write]   make a GitHub deploy key in a sandbox
-  sv2 gh-token login|status|logout|url  a read-only GitHub token for a sandbox
-  sv2 clipboard copy|paste              move text between a sandbox and you
-
-  sv2 install                           install sv2 (sudo)
-  sv2 uninstall [--all-profiles]        remove sv2 (sudo)
-  sv2 user allow|deny USER              let USER use sandboxes, or not (sudo)
-  sv2 agent list|describe|new           the agents there are; write your own
-  sv2 browser list|describe|new         the same for browsers
-  sv2 doctor                            report problems and how to fix them
-  sv2 repair PATH                       fix access to files in a workspace
-  sv2 migrate [PROFILE] [--from PATH]   move a sandvault 1 workspace into sv2
-
-Options (before AGENT):
-  -p, --profile NAME                    profile to use (default: default)
-      --native                          use the agent's own install
-  -b, --browser=NAME                    start that browser in the sandbox
-      --ios                             let it run an iOS simulator
-  -D, --pbcopy=decline                  pbcopy fails, so programs use OSC 52
-
-Names can be shortened: 'sv2 s' is 'sv2 shell'.
-";
-
 /// The agent that needs no definition. It is part of sv2, so that
 /// `sv2 run shell` works whatever state the definitions are in; a
 /// definition of the same name is never used.
@@ -83,20 +52,24 @@ fn agent_names(sources: &agent::Sources) -> Vec<String> {
     names
 }
 
-fn help(names: &[String], browsers: &[String]) -> String {
-    format!(
-        "{HELP}Agents: {}\nBrowsers: {}\n",
-        names.join(", "),
-        browsers.join(", ")
-    )
-}
-
 /// The host user's home, from the account record and not from `HOME`,
 /// which the caller's environment sets.
 fn passwd_home() -> Option<PathBuf> {
     let me = accounts::by_uid(accounts::uid())?;
     let dir = me.home.to_str()?;
     dir.starts_with('/').then(|| PathBuf::from(dir))
+}
+
+/// A command line sv2 does not accept: said on stderr, and exit 2.
+fn usage_error(e: &args::UsageError) -> ExitCode {
+    let browsers = if e.browsers {
+        agent::Sources::locate(agent::DefKind::Browser).names()
+    } else {
+        Vec::new()
+    };
+    let color = color::enabled(report::Stream::Err);
+    eprint!("{}", help::usage_error(e, &browsers, color));
+    ExitCode::from(2)
 }
 
 fn fail(msg: &str) -> ExitCode {
@@ -867,20 +840,30 @@ fn main() -> ExitCode {
         return fail("do not run sv2 as root or with sudo; it asks for sudo itself when needed");
     }
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Color is settled first, so that every message, a usage error too,
+    // follows --color.
+    let argv = match args::take_color(&argv) {
+        Ok((argv, when)) => {
+            color::set(when);
+            argv
+        }
+        Err(e) => {
+            color::set(color::When::Auto);
+            return usage_error(&e);
+        }
+    };
     let sources = agent::Sources::locate(agent::DefKind::Agent);
     let names = agent_names(&sources);
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let cmd = match args::parse(&argv, &name_refs) {
         Ok(c) => c,
-        Err(e) => {
-            eprintln!("sv2: {e}");
-            return ExitCode::from(2);
-        }
+        Err(e) => return usage_error(&e),
     };
     match cmd {
-        Cmd::Help => {
+        Cmd::Help(topic) => {
             let browsers = agent::Sources::locate(agent::DefKind::Browser).names();
-            print!("{}", help(&names, &browsers));
+            let color = color::enabled(report::Stream::Out);
+            print!("{}", help::page(topic, &names, &browsers, color));
             ExitCode::SUCCESS
         }
         Cmd::Version => {
@@ -1239,35 +1222,30 @@ mod tests {
         assert!(!shell::IOS_TOLD.starts_with('-'));
     }
 
-    /// The help stays short: one line a command, nothing wider than a
-    /// terminal, the agents on one line.
+    /// `sv2 --help` stays short, and `sv2 help all` has a line for every
+    /// command.
     #[test]
-    fn help_is_one_line_a_command() {
+    fn the_short_help_stays_short_and_help_all_names_every_command() {
         let names: Vec<String> = ["shell", "claude", "codex"].map(String::from).to_vec();
         let browsers: Vec<String> = ["chrome", "moli"].map(String::from).to_vec();
-        let text = help(&names, &browsers);
+        let short = help::page(args::Topic::Short, &names, &browsers, false);
         assert!(
-            text.ends_with("Agents: shell, claude, codex\nBrowsers: chrome, moli\n"),
-            "{text}"
+            short.lines().count() <= 30,
+            "the short help has grown: {} lines",
+            short.lines().count()
         );
-        for line in text.lines() {
-            assert!(line.len() <= 80, "wider than 80 columns: {line}");
-        }
-        let commands: Vec<&str> = text.lines().filter(|l| l.starts_with("  sv2 ")).collect();
-        assert_eq!(commands.len(), 14, "{commands:#?}");
-        // Every command is there, once.
-        for name in args::SUBCOMMANDS.iter().filter(|n| **n != "help") {
-            let mentions = commands
-                .iter()
-                .filter(|l| l.split([' ', '[', ']']).any(|w| w == *name))
+        let all = help::page(args::Topic::All, &names, &browsers, false);
+        for name in args::SUBCOMMANDS
+            .iter()
+            .filter(|n| !["help", "run"].contains(n))
+        {
+            let lines = all
+                .lines()
+                .filter(|l| l.trim_start().split([' ', '[']).next() == Some(*name))
                 .count();
-            assert_eq!(mentions, 1, "{name}");
+            assert!(lines >= 1, "help all has no line for {name}");
         }
-        assert!(
-            text.lines().count() <= 30,
-            "the help has grown: {} lines",
-            text.lines().count()
-        );
+        assert!(all.contains("sv2 [run] [OPTIONS] AGENT [ARGS...]"));
     }
 
     #[test]

@@ -531,11 +531,6 @@ fn read_masked(prompt: &str) -> std::io::Result<String> {
     result.map(|_| String::from_utf8_lossy(&line).into_owned())
 }
 
-/// Whether to color what is printed: on a terminal, unless `NO_COLOR` is set.
-fn paint(terminal: bool) -> bool {
-    terminal && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
-}
-
 /// What `gh-token login` says before it asks for the token. GitHub's form
 /// cannot be given the repositories, so the user is told which to choose.
 fn token_steps(url: &str, repo: Option<&Repo>, opening: bool, color: bool) -> String {
@@ -633,7 +628,7 @@ pub fn gh_token(
                 &url,
                 opts.repo.as_ref(),
                 opts.open_browser,
-                paint(std::io::stderr().is_terminal())
+                crate::color::enabled(crate::report::Stream::Err)
             )
         );
         if opts.open_browser {

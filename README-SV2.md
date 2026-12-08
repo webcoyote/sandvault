@@ -94,8 +94,11 @@ inside the sandbox. So it refuses a browser (`-b`) and `--ios`: the
 browser and the simulator stop with the session, and the panes would keep
 their names.
 
-`sv2 --help` lists every command and the agents it knows. Names can be
-shortened: `sv2 s` is `sv2 shell`.
+`sv2 --help` shows how to run an agent and the commands used most.
+`sv2 help all` lists every command and option, `sv2 help examples` shows
+examples, and `sv2 help COMMAND` (or `sv2 COMMAND --help`) explains one
+command. Names can be shortened: `sv2 s` is `sv2 shell`, and
+`sv2 help ex` is `sv2 help examples`.
 
 - The first run creates the `default` profile. Others are made with
   `sv2 profile add NAME`, listed with `sv2 profile list`, and removed with
@@ -107,7 +110,14 @@ shortened: `sv2 s` is `sv2 shell`.
   It is the place to put what the agent should work on.
 - The sandbox account is `sv2-YOU-PROFILE`, with its home in `/Users`.
 - Options (`-p`, `--native`, `-b`, `--ios`) come before
-  the agent's name. Everything after it goes to the agent unchanged.
+  the agent's name. Everything after it goes to the agent unchanged, so
+  `sv2 claude --help` is Claude Code's help; `sv2 help claude` is sv2's.
+  `-p=work` and `-p work` are the same.
+- Input piped into `sv2` reaches the agent: `git diff | sv2 claude -p "review"`,
+  or `sv2 shell < setup.sh` to run a host script in the sandbox.
+- Color is used on a terminal only. `--color=always`, `--color=never` or
+  `--color=auto` before the command changes that; so do `NO_COLOR=1`
+  (no color) and `CLICOLOR_FORCE=1` (color in a pipe too) in the environment.
 
 
 ## What a sandbox can and cannot do
@@ -355,7 +365,7 @@ sv2 -b=chrome claude        # Chrome, headless
 `-b=NAME` and `--browser=NAME` are the same. The name always follows `=`
 (`-b chrome` is an error), so that a bare `-b` can one day mean a default
 browser.
-`sv2 --help` lists the browsers there are.
+`sv2 browser list` and `sv2 help all` list the browsers there are.
 
 The browser runs inside the sandbox, as the sandbox account, for as long as
 the session does. A page it loads reaches what the agent reaches and nothing

@@ -423,6 +423,29 @@ fits exactly one name: `sv2 s` and `sv2 sh` are `sv2 shell`, and `sv2 p l` is
   matched there.
 - Options and profile names are not shortened.
 
+**Decided (2026-12-07, TASK-0044):** the help comes in layers, and a usage
+error says what is wrong and shows the usage (`help.rs`).
+
+- `sv2`, `sv2 --help` and `sv2 help` print a short page: the usage, the
+  agents, `-p`, `-b` and `--ios`, and four commands (profile, policy,
+  clipboard, doctor). `sv2 help all` lists every command and option,
+  `sv2 help examples` shows examples, and `sv2 help COMMAND` or
+  `sv2 COMMAND --help` one command. A topic is shortened as a command is,
+  and an agent's name gives the page of `run`. `sv2 AGENT --help` is the
+  agent's own: everything after the agent's name is the agent's.
+- Every page fits 80 columns, and a unit test checks each.
+- A usage error goes to stderr and exits 2: `Error: MESSAGE`, then the
+  usage of the command and `more: sv2 help COMMAND`. An unknown command or
+  agent within two edits of a known one adds "Did you mean NAME?". Usage
+  errors carry no obelus (`docs/OBELUS.md`): they explain themselves.
+- Every option is written with `=` in the help (`-p=PROFILE`,
+  `-b=BROWSER`); `-p=NAME` is accepted wherever `-p NAME` is.
+- Color (`color.rs`), for stdout and stderr each: `--color=always|never`
+  before the command; else `NO_COLOR` turns it off and `CLICOLOR_FORCE`
+  on; else color only on a terminal. The reports of `migrate` and
+  `repair`, `gh-token login` and the questions of `policy new` follow the
+  same answer.
+
 ## Agents
 
 `NAME` in `sv2 run NAME` selects an agent definition. Adding an agent means
@@ -1611,7 +1634,7 @@ Decisions this milestone made:
     refusal of a directory a sandbox could write is the same ("the
     browser definition"), because a definition decides what Homebrew
     installs on the host. `sv2 browser new NAME [--from BROWSER]` writes
-    one, `sv2 --help` lists them, `sv2 doctor` reads each, and
+    one, `sv2 help all` lists them, `sv2 doctor` reads each, and
     `scripts/sv2-dev-copy-definitions` (until now `sv2-dev-agents`; the
     marker it leaves in each copy keeps its old name, so that earlier
     copies are still its own) copies them for a development build with

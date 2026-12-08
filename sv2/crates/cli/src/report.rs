@@ -9,10 +9,10 @@
 //!
 //! On a terminal the layout fits 80 columns (or a narrower terminal): text
 //! is wrapped, while paths and commands are kept whole so they can be
-//! copied. Elsewhere (a pipe, a file, the log) every line is whole. Color is
-//! used only on a terminal and never with `NO_COLOR`, and nothing depends
-//! on it: marks, headings and numbers read the same without. The log gets
-//! the same text without color.
+//! copied. Elsewhere (a pipe, a file, the log) every line is whole. Color
+//! follows `color.rs` (on a terminal, unless `--color` or `NO_COLOR` says
+//! otherwise), and nothing depends on it: marks, headings and numbers read
+//! the same without. The log gets the same text without color.
 //!
 //! The log is in `~/.local/state/sandvault2/logs`, which is the host
 //! user's alone; it is made new for each run and never written through a
@@ -311,10 +311,9 @@ impl Style {
                 std::io::stderr().as_raw_fd(),
             ),
         };
-        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
-            || std::env::var_os("TERM").is_some_and(|t| t == "dumb");
         Style {
-            color: tty && !no_color,
+            // --color, NO_COLOR, CLICOLOR_FORCE and the terminal: color.rs.
+            color: crate::color::enabled(stream),
             unicode: utf8_locale(),
             // Wrapped for a reader only: in a pipe, a file or the log, a
             // line is whole, for grep and the like.
