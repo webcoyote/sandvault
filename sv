@@ -1515,6 +1515,13 @@ fi
 INITIAL_DIR="$(cd "${INITIAL_DIR:-"${PWD}"}" 2>/dev/null && pwd -P || echo "$INITIAL_DIR")"
 readonly INITIAL_DIR
 
+# The caller's directory is recorded above and every path from here on is
+# absolute, so leave it. Commands run as the sandvault user inherit the working
+# directory; when the sandvault user cannot read it (e.g. somewhere under the
+# host's home), every bash they start prints "shell-init: error retrieving
+# current directory: getcwd: cannot access parent directories".
+cd /
+
 
 ###############################################################################
 # Umask check
