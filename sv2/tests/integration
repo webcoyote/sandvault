@@ -1067,9 +1067,16 @@ browser_session() { # NAME WORD: a session with that browser, asked what answers
     done
     check "browser: -b=$name is gone when its session has ended" "" \
         "$(/usr/bin/pgrep -u "$ACCOUNT" -lf "sv2-browser|lightpanda serve|moli serve" || true)"
+    # The watcher deletes the directory after the browser has stopped, and
+    # tries again for up to 5 seconds: a profile of Chrome's takes a while.
     # shellcheck disable=SC2016 # expanded in the session
-    check "browser: -b=$name leaves nothing in TMPDIR" "" \
-        "$(set -e; sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-browser.* "${TMPDIR:-/tmp}"/moli-storage-* 2>/dev/null' || true)"
+    left() { sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-browser.* "${TMPDIR:-/tmp}"/moli-storage-* 2>/dev/null' || true; }
+    n=0
+    while [[ -n "$(set -e; left)" && "$n" -lt 40 ]]; do
+        /bin/sleep 0.2
+        n=$((n + 1))
+    done
+    check "browser: -b=$name leaves nothing in TMPDIR" "" "$(set -e; left)"
 }
 LIGHTPANDA=""
 for BREW in /opt/homebrew /usr/local; do
