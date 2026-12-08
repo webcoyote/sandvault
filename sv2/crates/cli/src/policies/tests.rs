@@ -57,9 +57,14 @@ fn reads_only_plain_files_of_a_bounded_size() {
     assert!(store
         .read(&r("link"))
         .unwrap_err()
+        .message()
         .contains("not a plain file"));
     s.put("big", &";".repeat(MAX_POLICY_BYTES + 1));
-    assert!(store.read(&r("big")).unwrap_err().contains("larger than"));
+    assert!(store
+        .read(&r("big"))
+        .unwrap_err()
+        .message()
+        .contains("larger than"));
 }
 
 #[test]
@@ -108,7 +113,7 @@ fn expands_with_an_edited_text_in_place_of_the_file() {
     let e = store
         .expand(&r("mine"), Some("\n(allow default)"))
         .unwrap_err();
-    assert!(e.starts_with("policy mine, line 2: "), "{e}");
+    assert!(e.message().starts_with("policy mine, line 2: "), "{e:?}");
 }
 
 /// A file of the user's never stands for a built-in of the same name, and
@@ -122,17 +127,20 @@ fn a_users_name_is_never_a_builtin() {
         "(include \"default\")\n(include \"component/network\")\n",
     );
     let e = s.store().expand(&r("mine"), None).unwrap_err();
-    assert!(e.contains("sv2's is \"sv2/component/network\""), "{e}");
+    assert!(
+        e.message().contains("sv2's is \"sv2/component/network\""),
+        "{e:?}"
+    );
     s.put("component/network", "(allow sysctl-read)\n");
     assert_eq!(
         policy::to_text(&s.store().expand(&r("mine"), None).unwrap()),
         "(allow signal)\n(allow sysctl-read)\n"
     );
     // On the command line too.
-    let e = not_found(&r("offline"));
-    assert!(e.contains("you have no policy offline"), "{e}");
-    let e = not_found(&r("component/core"));
-    assert!(e.contains("sv2's is sv2/component/core"), "{e}");
+    let e = not_found(&r("offline"), Obelus("mirthful crankshaft"));
+    assert!(e.message().contains("you have no policy offline"), "{e:?}");
+    let e = not_found(&r("component/core"), Obelus("sluggish eggbeater"));
+    assert!(e.message().contains("sv2's is sv2/component/core"), "{e:?}");
 }
 
 #[test]
@@ -181,7 +189,10 @@ fn a_builtin_policy_is_kept_as_an_include_of_itself() {
 fn components_are_not_policies() {
     for reference in ["sv2/component/core", "component/tools"] {
         let e = resolve(reference).unwrap_err();
-        assert!(e.contains("is a component, not a policy"), "{e}");
+        assert!(
+            e.message().contains("is a component, not a policy"),
+            "{e:?}"
+        );
     }
     let s = Scratch::new("components");
     for b in BUILTINS.iter().filter(|b| b.is_component()) {
@@ -193,11 +204,18 @@ fn components_are_not_policies() {
 fn builtins_cannot_be_edited_renamed_or_removed() {
     for verb in ["edited", "renamed", "removed"] {
         let e = refuse_builtin(&r("sv2/default"), verb).unwrap_err();
-        assert!(e.contains(&format!("cannot be {verb}")), "{e}");
-        assert!(e.contains("sv2 policy new NAME --from sv2/default"), "{e}");
+        assert!(e.message().contains(&format!("cannot be {verb}")), "{e:?}");
+        assert!(
+            e.message()
+                .contains("sv2 policy new NAME --from sv2/default"),
+            "{e:?}"
+        );
         let e = refuse_builtin(&r("sv2/component/core"), verb).unwrap_err();
-        assert!(e.contains("(include \"sv2/component/core\")"), "{e}");
-        assert!(!e.contains("--from"), "{e}");
+        assert!(
+            e.message().contains("(include \"sv2/component/core\")"),
+            "{e:?}"
+        );
+        assert!(!e.message().contains("--from"), "{e:?}");
     }
     assert!(refuse_builtin(&r("mine"), "edited").is_ok());
     assert!(refuse_builtin(&r("component/mine"), "edited").is_ok());
@@ -223,7 +241,7 @@ fn new_files_parse_and_explain_themselves() {
         let text = new_text(target, from.as_ref());
         let placed = store
             .expand_placed(target, Some(&text))
-            .unwrap_or_else(|e| panic!("{e}\n{text}"));
+            .unwrap_or_else(|e| panic!("{e:?}\n{text}"));
         // And no rule of it is kept from applying, or overrides a built-in.
         let verdict = policy::validate(&render_name(target), &placed, &vars()).unwrap();
         assert_eq!(verdict, policy::Verdict::default(), "{text}");
@@ -337,12 +355,16 @@ fn policy_list_fits_80_columns() {
 fn a_refusal_lists_every_rule_that_does_nothing() {
     assert_eq!(refusal(&r("mine"), &[]), None);
     assert_eq!(
-        refusal(&r("mine"), &["mine, line 1: a".to_string()]).unwrap(),
-        "mine has a rule that does not do what it seems to:\n    mine, line 1: a"
+        refusal(&r("mine"), &["mine, line 1: a".to_string()])
+            .unwrap()
+            .shown(),
+        "mine has a rule that does not do what it seems to: (fastidious dumpling)\n    mine, line 1: a"
     );
     assert_eq!(
-        refusal(&r("component/tools"), &["a".to_string(), "b".to_string()]).unwrap(),
-        "component/tools has 2 rules that do not do what they seem to:\n    a\n    b"
+        refusal(&r("component/tools"), &["a".to_string(), "b".to_string()])
+            .unwrap()
+            .shown(),
+        "component/tools has 2 rules that do not do what they seem to: (gregarious spatula)\n    a\n    b"
     );
 }
 
@@ -392,8 +414,9 @@ fn a_rule_that_does_nothing_is_named_by_its_file_and_line() {
     s.put("component/early", &format!(";; sv2-accept: never\n{early}"));
     let e = placed_of(&s.store(), &r("mine")).unwrap_err();
     assert!(
-        e.starts_with("policy component/early, line 1: sv2-accept: takes "),
-        "{e}"
+        e.message()
+            .starts_with("policy component/early, line 1: sv2-accept: takes "),
+        "{e:?}"
     );
     // A built-in is an include of itself, and has nothing to say.
     for b in BUILTINS {

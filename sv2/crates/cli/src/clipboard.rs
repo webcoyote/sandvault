@@ -28,6 +28,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::process::{Command, ExitCode, Stdio};
 
+use sv2_common::Error;
 use sv2_common::Obelus;
 
 use crate::ProfileLine;
@@ -108,30 +109,42 @@ pub struct Checked {
 }
 
 /// Checks what the sandbox's clipboard held, before the host's gets it.
-pub fn check_copied(bytes: &[u8]) -> Result<Checked, String> {
+pub fn check_copied(bytes: &[u8]) -> Result<Checked, Error> {
     if bytes.is_empty() {
-        return Err("the sandbox's clipboard is empty; your clipboard was not changed".into());
+        return Err(Error::new(
+            "the sandbox's clipboard is empty; your clipboard was not changed",
+            Obelus("haphazard anvil"),
+        ));
     }
     if bytes.len() > MAX_COPY {
-        return Err(format!(
-            "the sandbox's clipboard holds {} bytes, more than the {MAX_COPY} that \
+        return Err(Error::new(
+            format!(
+                "the sandbox's clipboard holds {} bytes, more than the {MAX_COPY} that \
              sv2 clipboard copy takes; your clipboard was not changed",
-            bytes.len()
+                bytes.len()
+            ),
+            Obelus("giddy nutmeg"),
         ));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| {
-        "the sandbox's clipboard is not UTF-8 text; your clipboard was not changed".to_string()
+        Error::new(
+            "the sandbox's clipboard is not UTF-8 text; your clipboard was not changed",
+            Obelus("cheeky croquet"),
+        )
     })?;
     let mut chars = text.chars().peekable();
     let mut line = 1;
     let mut hidden = 0;
     while let Some(c) = chars.next() {
         if refused(c, chars.peek().copied()) {
-            return Err(format!(
-                "the sandbox's clipboard holds U+{:04X} on line {line}, a character a \
+            return Err(Error::new(
+                format!(
+                    "the sandbox's clipboard holds U+{:04X} on line {line}, a character a \
                  terminal acts on or that changes how text reads; your clipboard was \
                  not changed. To see it in the sandbox: pbpaste | cat -v",
-                c as u32
+                    c as u32
+                ),
+                Obelus("bewildered earwig"),
             ));
         }
         if c == '\n' {
@@ -212,17 +225,14 @@ fn copy(
     p: &ProfileLine,
     mut session: Command,
     pasteboard: Option<&OsString>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Error> {
     let out = session
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
         .output()
-        .map_err(|e| format!("cannot run sudo: {e}"))?;
+        .map_err(|e| Error::new(format!("cannot run sudo: {e}"), Obelus("giddy aardvark")))?;
     if !out.status.success() {
-        return Err(format!(
-            "the sandbox could not read its clipboard ({}, see above); your clipboard was not changed",
-            out.status
-        ));
+        return Err(Error::new(format!("the sandbox could not read its clipboard ({}, see above); your clipboard was not changed", out.status), Obelus("sprightly pancake")));
     }
     let checked = check_copied(&out.stdout)?;
     let mut host = host_command("write", pasteboard)
@@ -230,19 +240,27 @@ fn copy(
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|e| format!("cannot run /usr/bin/osascript: {e}"))?;
+        .map_err(|e| {
+            Error::new(
+                format!("cannot run /usr/bin/osascript: {e}"),
+                Obelus("intrepid radish"),
+            )
+        })?;
     let written = host
         .stdin
         .take()
         .expect("stdin is piped")
         .write_all(checked.text.as_bytes());
-    let status = host
-        .wait()
-        .map_err(|e| format!("/usr/bin/osascript did not end cleanly: {e}"))?;
+    let status = host.wait().map_err(|e| {
+        Error::new(
+            format!("/usr/bin/osascript did not end cleanly: {e}"),
+            Obelus("glum albatross"),
+        )
+    })?;
     if written.is_err() || !status.success() {
-        return Err(format!(
-            "could not put the text on your clipboard ({status}, see above). {}",
-            Obelus("gilded teaspoon")
+        return Err(Error::new(
+            format!("could not put the text on your clipboard ({status}, see above)."),
+            Obelus("gilded teaspoon"),
         ));
     }
     Ok(copy_report(&checked, &p.name))
@@ -253,29 +271,38 @@ fn paste(
     mut session: Command,
     pasteboard: Option<&OsString>,
     force: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Error> {
     let op = if force { "read-concealed" } else { "read" };
     let out = host_command(op, pasteboard)
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
         .output()
-        .map_err(|e| format!("cannot run /usr/bin/osascript: {e}"))?;
+        .map_err(|e| {
+            Error::new(
+                format!("cannot run /usr/bin/osascript: {e}"),
+                Obelus("gleeful aardvark"),
+            )
+        })?;
     let concealed = match out.status.code() {
         Some(0) => false,
         Some(5) if force => true,
         Some(3) => {
-            return Err(
+            return Err(Error::new(
                 "your clipboard holds a password (marked concealed by a password manager); \
-                 not pasted. To paste it anyway: sv2 clipboard paste --force"
-                    .into(),
-            )
+                 not pasted. To paste it anyway: sv2 clipboard paste --force",
+                Obelus("woebegone macaroon"),
+            ))
         }
-        Some(4) => return Err("your clipboard has no text; nothing was pasted".into()),
+        Some(4) => {
+            return Err(Error::new(
+                "your clipboard has no text; nothing was pasted",
+                Obelus("glum narwhal"),
+            ))
+        }
         _ => {
-            return Err(format!(
-                "could not read your clipboard ({}, see above). {}",
-                out.status,
-                Obelus("wistful abacus")
+            return Err(Error::new(
+                format!("could not read your clipboard ({}, see above).", out.status),
+                Obelus("wistful abacus"),
             ))
         }
     };
@@ -284,18 +311,27 @@ fn paste(
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|e| format!("cannot run sudo: {e}"))?;
+        .map_err(|e| {
+            Error::new(
+                format!("cannot run sudo: {e}"),
+                Obelus("verbose crankshaft"),
+            )
+        })?;
     let written = child
         .stdin
         .take()
         .expect("stdin is piped")
         .write_all(&out.stdout);
-    let status = child
-        .wait()
-        .map_err(|e| format!("sudo did not end cleanly: {e}"))?;
+    let status = child.wait().map_err(|e| {
+        Error::new(
+            format!("sudo did not end cleanly: {e}"),
+            Obelus("twitchy nutmeg"),
+        )
+    })?;
     if written.is_err() || !status.success() {
-        return Err(format!(
-            "the sandbox could not keep the text in its clipboard ({status}, see above)"
+        return Err(Error::new(
+            format!("the sandbox could not keep the text in its clipboard ({status}, see above)"),
+            Obelus("hopeful cobbler"),
         ));
     }
     let what = if concealed { "a password of " } else { "" };
@@ -329,11 +365,17 @@ mod tests {
             (b"\x00", "U+0000"),
         ] {
             let e = check_copied(bad).unwrap_err();
-            assert!(e.contains(what), "{bad:?}: {e}");
-            assert!(e.contains("your clipboard was not changed"), "{e}");
+            assert!(e.message().contains(what), "{bad:?}: {e:?}");
+            assert!(
+                e.message().contains("your clipboard was not changed"),
+                "{e:?}"
+            );
         }
         let big = vec![b'a'; MAX_COPY + 1];
-        assert!(check_copied(&big).unwrap_err().contains("more than"));
+        assert!(check_copied(&big)
+            .unwrap_err()
+            .message()
+            .contains("more than"));
         assert!(check_copied(&big[1..]).is_ok());
     }
 

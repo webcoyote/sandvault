@@ -55,6 +55,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::time::Instant;
 
+use sv2_common::Error;
 use sv2_common::{valid_host_user, valid_profile, workspace_path, Obelus, WORKSPACE_ROOT};
 
 use crate::report::{
@@ -126,7 +127,7 @@ fn source_path(
     home: &Path,
     user: &str,
     profile: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, Error> {
     let Some(from) = from else {
         let name = if profile == sv2_common::DEFAULT_PROFILE {
             format!("sv-{user}")
@@ -139,7 +140,13 @@ fn source_path(
     let abs = if given.is_absolute() {
         given.to_path_buf()
     } else {
-        cwd.ok_or("cannot find the current directory")?.join(given)
+        cwd.ok_or_else(|| {
+            Error::new(
+                "cannot find the current directory",
+                Obelus("timid umbrella"),
+            )
+        })?
+        .join(given)
     };
     let mut clean = PathBuf::from("/");
     for c in abs.components() {
@@ -147,25 +154,37 @@ fn source_path(
             Component::RootDir | Component::CurDir => {}
             Component::Normal(p) => clean.push(p),
             Component::ParentDir | Component::Prefix(_) => {
-                return Err("the path must not contain '..'".to_string());
+                return Err(Error::new(
+                    "the path must not contain '..'",
+                    Obelus("sluggish chinchilla"),
+                ));
             }
         }
     }
     if clean == Path::new("/") {
-        return Err("the source cannot be /".to_string());
+        return Err(Error::new(
+            "the source cannot be /",
+            Obelus("gleeful armadillo"),
+        ));
     }
     // Everything in it would move: a slip of the keyboard must not move
     // the user's home.
     if home.starts_with(&clean) {
-        return Err(format!(
-            "{} is your home directory or holds it; give the sandvault 1 workspace",
-            clean.display()
+        return Err(Error::new(
+            format!(
+                "{} is your home directory or holds it; give the sandvault 1 workspace.",
+                clean.display()
+            ),
+            Obelus("crestfallen albatross"),
         ));
     }
     if clean.starts_with(WORKSPACE_ROOT) {
-        return Err(format!(
-            "{} is already in sv2's workspaces; give the sandvault 1 workspace",
-            clean.display()
+        return Err(Error::new(
+            format!(
+                "{} is already in sv2's workspaces; give the sandvault 1 workspace.",
+                clean.display()
+            ),
+            Obelus("hesitant clarinet"),
         ));
     }
     Ok(clean)
@@ -173,38 +192,45 @@ fn source_path(
 
 /// Open the source without following a link at its last component, and
 /// check that it is a directory of the host user's.
-fn open_source(path: &Path, host_uid: u32) -> Result<OwnedFd, String> {
+fn open_source(path: &Path, host_uid: u32) -> Result<OwnedFd, Error> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(format!("{} is not a directory", path.display()));
+        return Err(Error::new(
+            format!("{} is not a directory", path.display()),
+            Obelus("mirthful mongoose"),
+        ));
     };
     let parent_c = CString::new(parent.as_os_str().as_bytes())
-        .map_err(|_| "the path contains a NUL byte".to_string())?;
-    let parent_fd = repair::open_at(libc::AT_FDCWD, &parent_c, true)
-        .map_err(|e| format!("{}: {e}", parent.display()))?;
+        .map_err(|_| Error::new("the path contains a NUL byte", Obelus("sassy marionette")))?;
+    let parent_fd = repair::open_at(libc::AT_FDCWD, &parent_c, true).map_err(|e| {
+        Error::new(
+            format!("{}: {e}", parent.display()),
+            Obelus("lackadaisical jackdaw"),
+        )
+    })?;
     let name_c = repair::cstr(name)?;
     let fd = match repair::open_at(parent_fd.as_raw_fd(), &name_c, true) {
         Ok(fd) => fd,
         Err(e) => {
             return Err(match repair::lstat_at(parent_fd.as_raw_fd(), &name_c) {
-                Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFLNK => format!(
-                    "{} is a symbolic link; give the directory itself",
-                    path.display()
+                Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFLNK => Error::new(
+                    format!(
+                        "{} is a symbolic link; give the directory itself.",
+                        path.display()
+                    ),
+                    Obelus("clumsy dumpling"),
                 ),
-                Ok(st) if st.st_mode & libc::S_IFMT != libc::S_IFDIR => {
-                    format!("{} is not a directory", path.display())
-                }
-                _ => format!("{}: {e}", path.display()),
+                Ok(st) if st.st_mode & libc::S_IFMT != libc::S_IFDIR => Error::new(
+                    format!("{} is not a directory", path.display()),
+                    Obelus("woebegone canoe"),
+                ),
+                _ => Error::new(format!("{}: {e}", path.display()), Obelus("rumpled flagon")),
             })
         }
     };
-    let st = repair::fstat(fd.as_raw_fd()).map_err(|e| format!("{}: {e}", path.display()))?;
+    let st = repair::fstat(fd.as_raw_fd())
+        .map_err(|e| Error::new(format!("{}: {e}", path.display()), Obelus("timid bellows")))?;
     if st.st_uid != host_uid {
-        return Err(format!(
-            "{} does not belong to you (UID {}). If it is your sandvault 1 workspace, run 'sv --fix-permissions' first. {}",
-            path.display(),
-            st.st_uid,
-            Obelus("unclaimed haversack")
-        ));
+        return Err(Error::new(format!("{} does not belong to you (UID {}). If it is your sandvault 1 workspace, run 'sv --fix-permissions' first.", path.display(), st.st_uid), Obelus("unclaimed haversack")));
     }
     Ok(fd)
 }
@@ -252,7 +278,7 @@ fn foreign_directories(
     paths: &[PathBuf],
     host_uid: u32,
     also: Option<u32>,
-) -> Result<Option<(PathBuf, usize)>, String> {
+) -> Result<Option<(PathBuf, usize)>, Error> {
     use std::io::BufRead;
     use std::os::unix::ffi::OsStringExt;
     if paths.is_empty() {
@@ -278,7 +304,12 @@ fn foreign_directories(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|e| format!("cannot run /usr/bin/find: {e}"))?;
+        .map_err(|e| {
+            Error::new(
+                format!("cannot run /usr/bin/find: {e}"),
+                Obelus("hapless hornpipe"),
+            )
+        })?;
     let (mut first, mut n) = (None, 0);
     if let Some(out) = child.stdout.take() {
         for found in std::io::BufReader::new(out).split(0) {
@@ -292,36 +323,44 @@ fn foreign_directories(
             }
         }
     }
-    let status = child
-        .wait()
-        .map_err(|e| format!("/usr/bin/find did not end cleanly: {e}"))?;
+    let status = child.wait().map_err(|e| {
+        Error::new(
+            format!("/usr/bin/find did not end cleanly: {e}"),
+            Obelus("bewildered croquet"),
+        )
+    })?;
     if let Some(first) = first {
         return Ok(Some((first, n)));
     }
     if !status.success() {
-        return Err(format!(
-            "/usr/bin/find could not look through the source ({status}). {}",
-            Obelus("tangled spelunker")
+        return Err(Error::new(
+            format!("/usr/bin/find could not look through the source ({status})."),
+            Obelus("tangled spelunker"),
         ));
     }
     Ok(None)
 }
 
 /// Whether any process runs as `uid`.
-fn has_processes(uid: u32) -> Result<bool, String> {
+fn has_processes(uid: u32) -> Result<bool, Error> {
     let status = std::process::Command::new("/usr/bin/pgrep")
         .args(["-U", &uid.to_string()])
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .status()
-        .map_err(|e| format!("cannot run /usr/bin/pgrep: {e}"))?;
+        .map_err(|e| {
+            Error::new(
+                format!("cannot run /usr/bin/pgrep: {e}"),
+                Obelus("quizzical aardvark"),
+            )
+        })?;
     match status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        _ => Err(format!(
-            "/usr/bin/pgrep could not list processes ({status}). {}",
-            Obelus("skittish census")
+        _ => Err(Error::new(
+            format!("/usr/bin/pgrep could not list processes ({status})."),
+            Obelus("skittish census"),
         )),
     }
 }
@@ -340,19 +379,14 @@ fn is_yes(answer: &str) -> bool {
 /// user's: never stopped, and neither is root.
 fn stop_v1(account: &str, v1_uid: u32, own_uid: u32) -> Result<(), ExitCode> {
     use std::io::{BufRead, IsTerminal, Write};
-    let fail = |e: String| crate::fail(&e);
+    let fail = |e: Error| crate::fail(&e);
     let by_hand =
         format!("sudo /bin/launchctl bootout user/{v1_uid}; sudo /usr/bin/pkill -9 -U {v1_uid}");
     if v1_uid == 0 || v1_uid == own_uid {
-        return Err(fail(format!(
-            "the sandvault 1 account {account} has the user ID {v1_uid}, which is root's or yours; sv2 stops no process of it. {}",
-            Obelus("impostor weathervane")
-        )));
+        return Err(fail(Error::new(format!("the sandvault 1 account {account} has the user ID {v1_uid}, which is root's or yours; sv2 stops no process of it."), Obelus("impostor weathervane"))));
     }
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
-        return Err(fail(format!(
-            "processes of the sandvault 1 account {account} are running; run sv2 migrate in a terminal and it asks to stop them, or stop them yourself: {by_hand}"
-        )));
+        return Err(fail(Error::new(format!("processes of the sandvault 1 account {account} are running; run sv2 migrate in a terminal and it asks to stop them, or stop them yourself: {by_hand}"), Obelus("nervous bagpipe"))));
     }
     eprint!(
         "sv2: processes of the sandvault 1 account {account} are running, and must stop before the workspace moves. Every sandvault 1 session of this workspace ends, and what is unsaved in it is lost. Stop them? [y/N] "
@@ -362,12 +396,15 @@ fn stop_v1(account: &str, v1_uid: u32, own_uid: u32) -> Result<(), ExitCode> {
     match std::io::stdin().lock().read_line(&mut answer) {
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Err(ExitCode::from(130)),
-        Err(e) => return Err(fail(format!("cannot read the answer: {e}"))),
+        Err(e) => {
+            return Err(fail(Error::new(
+                format!("cannot read the answer: {e}"),
+                Obelus("unruly dirigible"),
+            )))
+        }
     }
     if !is_yes(&answer) {
-        return Err(fail(format!(
-            "nothing moved: the sandvault 1 account {account} still runs. Run sv2 migrate again to stop it, or stop it yourself: {by_hand}"
-        )));
+        return Err(fail(Error::new(format!("nothing moved: the sandvault 1 account {account} still runs. Run sv2 migrate again to stop it, or stop it yourself: {by_hand}"), Obelus("obstinate umbrella"))));
     }
     let sudo = |args: &[&str]| {
         let mut cmd = std::process::Command::new(crate::SUDO);
@@ -387,12 +424,22 @@ fn stop_v1(account: &str, v1_uid: u32, own_uid: u32) -> Result<(), ExitCode> {
     let _ = sudo(&["/bin/launchctl", "bootout", &domain])
         .stderr(Stdio::null())
         .status()
-        .map_err(|e| fail(format!("cannot run {}: {e}", crate::SUDO)))?;
+        .map_err(|e| {
+            fail(Error::new(
+                format!("cannot run {}: {e}", crate::SUDO),
+                Obelus("huffy rutabaga"),
+            ))
+        })?;
     // 0: some were stopped; 1: none were left. sudo also says 1 when it is
     // refused, which the check below catches.
     let _ = sudo(&["/usr/bin/pkill", "-9", "-U", &id])
         .status()
-        .map_err(|e| fail(format!("cannot run {}: {e}", crate::SUDO)))?;
+        .map_err(|e| {
+            fail(Error::new(
+                format!("cannot run {}: {e}", crate::SUDO),
+                Obelus("bumbling caravel"),
+            ))
+        })?;
     // A killed process is gone once its parent reaps it.
     for _ in 0..50 {
         if !has_processes(v1_uid).map_err(fail)? {
@@ -400,10 +447,7 @@ fn stop_v1(account: &str, v1_uid: u32, own_uid: u32) -> Result<(), ExitCode> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    Err(fail(format!(
-        "processes of the sandvault 1 account {account} are still running after sv2 tried to stop them; stop them yourself, then run sv2 migrate again: {by_hand}. {}",
-        Obelus("lingering marmot")
-    )))
+    Err(fail(Error::new(format!("processes of the sandvault 1 account {account} are still running after sv2 tried to stop them; stop them yourself, then run sv2 migrate again: {by_hand}."), Obelus("lingering marmot"))))
 }
 
 /// `tmp.` and ten letters or digits: what `mktemp -d` names a directory
@@ -437,8 +481,8 @@ fn fate(name: &[u8], is_dir: bool, in_workspace: bool) -> Fate {
 
 /// Each entry at the top of the source, whether it is a directory, and its
 /// fate, sorted by name.
-fn plan(src: RawFd, ws: Option<RawFd>) -> Result<Vec<(CString, bool, Fate)>, String> {
-    let mut names = repair::list(src).map_err(|e| format!("cannot list the source: {e}"))?;
+fn plan(src: RawFd, ws: Option<RawFd>) -> Result<Vec<(CString, bool, Fate)>, Error> {
+    let mut names = repair::list(src).map_err(|e| e.context(|m| format!("the source: {m}")))?;
     names.sort();
     Ok(names
         .into_iter()
@@ -560,7 +604,7 @@ fn repair_cloned(
                 stats.unchanged += again.unchanged;
                 stats.skipped.extend(again.skipped);
             }
-            Err(e) => stats.skipped.push((path, repair::Skip::Other(e))),
+            Err(e) => stats.skipped.push((path, repair::Skip::Other(e.shown()))),
         }
     }
     report.erase();
@@ -791,14 +835,21 @@ struct Entries<'a> {
 }
 
 fn migrate(req: &Request) -> Result<bool, ExitCode> {
-    let fail = |e: String| Report::terminal(Stream::Out).fail(&e);
+    let fail = |e: Error| Report::terminal(Stream::Out).fail(&e);
     let (uid, user) = repair::current_user().map_err(fail)?;
     if !valid_host_user(&user) {
-        return Err(fail(format!("unsupported user name '{user}'")));
+        return Err(fail(Error::new(
+            format!("unsupported user name '{user}'"),
+            Obelus("squeamish inkwell"),
+        )));
     }
     let profile = req.profile.as_str();
-    let home =
-        crate::passwd_home().ok_or_else(|| fail("cannot find your home directory".into()))?;
+    let home = crate::passwd_home().ok_or_else(|| {
+        fail(Error::new(
+            "cannot find your home directory",
+            Obelus("solemn figurine"),
+        ))
+    })?;
     let cwd = std::env::current_dir().ok();
     let source =
         source_path(req.from.as_deref(), cwd.as_deref(), &home, &user, profile).map_err(fail)?;
@@ -807,41 +858,46 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         .and_then(OsStr::to_str)
         .and_then(|n| v1_profile(n, &user));
     if v1 == Some(Some(sv2_common::DEFAULT_PROFILE.to_string())) && !req.explicit {
-        return Err(fail(format!(
-            "{} is the workspace of a sandvault 1 profile named 'default', which is not sandvault 1's default workspace (/Users/Shared/sv-{user}); say which sv2 profile it goes to: sv2 migrate PROFILE --from {}",
-            source.display(),
-            source.display()
-        )));
+        return Err(fail(Error::new(format!("{} is the workspace of a sandvault 1 profile named 'default', which is not sandvault 1's default workspace (/Users/Shared/sv-{user}); say which sv2 profile it goes to: sv2 migrate PROFILE --from {}", source.display(), source.display()), Obelus("nervous gramophone"))));
     }
     let src = open_source(&source, uid).map_err(fail)?;
-    let src_st = repair::fstat(src.as_raw_fd()).map_err(|e| fail(e.to_string()))?;
+    let src_st = repair::fstat(src.as_raw_fd()).map_err(|e| {
+        fail(Error::new(
+            format!("{}: {e}", source.display()),
+            Obelus("earnest scallop"),
+        ))
+    })?;
     if holds_home(&src_st, &home) {
-        return Err(fail(format!(
-            "{} is your home directory or holds it; give the sandvault 1 workspace",
-            source.display()
+        return Err(fail(Error::new(
+            format!(
+                "{} is your home directory or holds it; give the sandvault 1 workspace.",
+                source.display()
+            ),
+            Obelus("unruly snorkel"),
         )));
     }
     if !looks_like_v1(src.as_raw_fd()) {
-        return Err(fail(format!(
-            "{} does not look like a sandvault 1 workspace: it has neither _sandvault nor SANDVAULT-README.md, and everything in it would move. {}",
-            source.display(),
-            Obelus("misplaced caravan")
-        )));
+        return Err(fail(Error::new(format!("{} does not look like a sandvault 1 workspace: it has neither _sandvault nor SANDVAULT-README.md, and everything in it would move.", source.display()), Obelus("misplaced caravan"))));
     }
     // Never copied: the source has to be on the workspaces' volume.
     let root_dev = std::fs::metadata(WORKSPACE_ROOT)
-        .map_err(|e| fail(format!("{WORKSPACE_ROOT}: {e} (is sandvault2 installed?)")))?
+        .map_err(|e| {
+            fail(Error::new(
+                format!("{WORKSPACE_ROOT}: {e} (is sandvault2 installed?)"),
+                Obelus("quizzical dirigible"),
+            ))
+        })?
         .dev();
     if dev_of(&src_st) != root_dev {
-        return Err(fail(format!(
-            "{} is on another volume than {WORKSPACE_ROOT}. sv2 migrate moves files and never copies them; move the workspace to that volume first",
-            source.display()
-        )));
+        return Err(fail(Error::new(format!("{} is on another volume than {WORKSPACE_ROOT}. sv2 migrate moves files and never copies them; move the workspace to that volume first.", source.display()), Obelus("raucous hourglass"))));
     }
     // The path as git and the sandbox see it, for what the move changes.
-    let old = source
-        .canonicalize()
-        .map_err(|e| fail(format!("{}: {e}", source.display())))?;
+    let old = source.canonicalize().map_err(|e| {
+        fail(Error::new(
+            format!("{}: {e}", source.display()),
+            Obelus("bumbling marionette"),
+        ))
+    })?;
 
     // Dropped, however the run ends, it says where the log is.
     let mut report =
@@ -903,16 +959,24 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         let p = crate::list_profiles()?
             .into_iter()
             .find(|p| p.name == profile)
-            .ok_or_else(|| report.fail("the helper did not list the profile it just created"))?;
+            .ok_or_else(|| {
+                report.fail(&Error::new(
+                    "the helper did not list the profile it just created",
+                    Obelus("lanky lamppost"),
+                ))
+            })?;
         if p.state != "active" {
-            return Err(report.fail(&format!(
-                "profile '{profile}' is {}; finish with: sv2 profile {} {profile}",
-                p.state,
-                if p.state == "removing" {
-                    "remove"
-                } else {
-                    "add"
-                }
+            return Err(report.fail(&Error::new(
+                format!(
+                    "profile '{profile}' is {}; finish with: sv2 profile {} {profile}",
+                    p.state,
+                    if p.state == "removing" {
+                        "remove"
+                    } else {
+                        "add"
+                    }
+                ),
+                Obelus("meandering lamppost"),
             )));
         }
         Some(p)
@@ -1024,7 +1088,10 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         return Ok(true);
     }
     let (Some(p), Some(ws)) = (&p, &ws) else {
-        return Err(report.fail("the workspace was not opened"));
+        return Err(report.fail(&Error::new(
+            "the workspace was not opened",
+            Obelus("clumsy bumblebee"),
+        )));
     };
     // The lines of progress of the steps first, as each finishes; then
     // what came of them.
@@ -1073,7 +1140,12 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
             std::fs::create_dir_all(home.join(STATE))?;
             std::fs::write(&marker, format!("{}\n", old.display()))
         };
-        write().map_err(|e| report.fail(&format!("cannot write {}: {e}", marker.display())))?;
+        write().map_err(|e| {
+            report.fail(&Error::new(
+                format!("cannot write {}: {e}", marker.display()),
+                Obelus("harried pretzel"),
+            ))
+        })?;
         let total = entries.moves.len();
         let moving = Instant::now();
         let (mut moved, mut appeared, mut failed) = (0, Vec::new(), Vec::new());
@@ -1239,7 +1311,9 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
                 report.step(
                     Mark::Failed,
                     "Repair",
-                    Text::new().add(Look::Bad, format!("The moved files were not repaired: {e}")),
+                    Text::new()
+                        .add(Look::Bad, "The moved files were not repaired: ")
+                        .failure(&e),
                     &[],
                 );
             }
@@ -1496,7 +1570,7 @@ fn conflicts_item(report: &mut Report, out: &overlay::Outcome) {
 /// The step of the copy of `user/`; returns whether nothing failed.
 fn settings(
     report: &mut Report,
-    copied: &Result<Option<overlay::Outcome>, String>,
+    copied: &Result<Option<overlay::Outcome>, Error>,
     default: bool,
 ) -> bool {
     let shown_overlay = crate::home::SOURCE_SHOWN;
@@ -1504,12 +1578,7 @@ fn settings(
         Ok(None) => return true,
         Ok(Some(out)) => out,
         Err(e) => {
-            report.step(
-                Mark::Failed,
-                "Settings",
-                Text::new().add(Look::Bad, e.as_str()),
-                &[],
-            );
+            report.step(Mark::Failed, "Settings", Text::new().failure(e), &[]);
             return false;
         }
     };
@@ -1625,7 +1694,7 @@ fn settings(
 /// What a dry run says about the copy of `user/`.
 fn settings_preview(
     report: &mut Report,
-    copied: &Result<Option<overlay::Outcome>, String>,
+    copied: &Result<Option<overlay::Outcome>, Error>,
     default: bool,
 ) {
     let shown_overlay = crate::home::SOURCE_SHOWN;
@@ -1633,7 +1702,7 @@ fn settings_preview(
         Ok(None) => return,
         Ok(Some(out)) => out,
         Err(e) => {
-            report.attention(Item::new(Text::new().add(Look::Bad, e.as_str())));
+            report.attention(Item::new(Text::new().failure(e)));
             return;
         }
     };
@@ -1774,7 +1843,7 @@ mod overlay {
     pub fn walk(src: RawFd, dest: &Path, rel: &Path, depth: usize, copy: bool, out: &mut Outcome) {
         let mut names = match repair::list(src) {
             Ok(n) => n,
-            Err(e) => return out.failed.push((rel.to_path_buf(), e.to_string())),
+            Err(e) => return out.failed.push((rel.to_path_buf(), e.shown())),
         };
         names.sort();
         for name in names {
@@ -1919,16 +1988,25 @@ mod overlay {
     /// The copy (with `copy`) or the comparison of `user/` in the open
     /// sandvault 1 workspace `src` with `overlay`. `None` when there is no
     /// `user/`.
-    pub fn from_v1(src: &OwnedFd, overlay: &Path, copy: bool) -> Result<Option<Outcome>, String> {
+    pub fn from_v1(src: &OwnedFd, overlay: &Path, copy: bool) -> Result<Option<Outcome>, Error> {
         let user_c = CString::new("user").expect("no NUL");
         let fd = match repair::open_at(src.as_raw_fd(), &user_c, true) {
             Ok(fd) => fd,
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
-            Err(e) => return Err(format!("user/ was not looked at: {e}")),
+            Err(e) => {
+                return Err(Error::new(
+                    format!("user/ was not looked at: {e}"),
+                    Obelus("unflappable mandolin"),
+                ))
+            }
         };
         if copy {
-            std::fs::create_dir_all(overlay)
-                .map_err(|e| format!("cannot create {}: {e}", overlay.display()))?;
+            std::fs::create_dir_all(overlay).map_err(|e| {
+                Error::new(
+                    format!("cannot create {}: {e}", overlay.display()),
+                    Obelus("sleepy badger"),
+                )
+            })?;
         }
         let mut out = Outcome::default();
         walk(fd.as_raw_fd(), overlay, Path::new(""), 0, copy, &mut out);
@@ -2005,7 +2083,7 @@ mod tests {
         // The home, or what holds it.
         for home in ["/Users/pat", "/Users/pat/", "/Users", "."] {
             let e = src(Some(home), "x").unwrap_err();
-            assert!(e.contains("home directory"), "{home}: {e}");
+            assert!(e.message().contains("home directory"), "{home}: {e:?}");
         }
         assert!(src(Some("/Users/pat/old-sv-pat"), "x").is_ok());
     }
@@ -2041,19 +2119,19 @@ mod tests {
 
         std::os::unix::fs::symlink(&dir, s.0.join("link")).unwrap();
         let e = open_source(&s.0.join("link"), me()).unwrap_err();
-        assert!(e.contains("symbolic link"), "{e}");
+        assert!(e.message().contains("symbolic link"), "{e:?}");
 
         std::fs::write(s.0.join("file"), "").unwrap();
         let e = open_source(&s.0.join("file"), me()).unwrap_err();
-        assert!(e.contains("not a directory"), "{e}");
+        assert!(e.message().contains("not a directory"), "{e:?}");
 
         let e = open_source(&s.0.join("missing"), me()).unwrap_err();
-        assert!(e.contains("missing"), "{e}");
+        assert!(e.message().contains("missing"), "{e:?}");
 
         // Root's, as a directory someone else made in /Users/Shared would
         // be someone else's.
         let e = open_source(Path::new("/usr"), me()).unwrap_err();
-        assert!(e.contains("does not belong to you"), "{e}");
+        assert!(e.message().contains("does not belong to you"), "{e:?}");
     }
 
     #[test]

@@ -9,10 +9,10 @@
 //!
 //! On a terminal the layout fits 80 columns (or a narrower terminal): text
 //! is wrapped, while paths and commands are kept whole so they can be
-//! copied. Elsewhere (a pipe, a file, the log) every line is whole. Color is
-//! used only on a terminal and never with `NO_COLOR`, and nothing depends
-//! on it: marks, headings and numbers read the same without. The log gets
-//! the same text without color.
+//! copied. Elsewhere (a pipe, a file, the log) every line is whole. Color
+//! follows `color.rs` (on a terminal, unless `--color` or `NO_COLOR` says
+//! otherwise), and nothing depends on it: marks, headings and numbers read
+//! the same without. The log gets the same text without color.
 //!
 //! The log is in `~/.local/state/sandvault2/logs`, which is the host
 //! user's alone; it is made new for each run and never written through a
@@ -26,6 +26,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use sv2_common::Error;
 use sv2_common::Obelus;
 
 /// Where the logs go, below the home directory.
@@ -121,10 +122,17 @@ impl Text {
         self.add(Look::Path, s)
     }
 
-    /// The obelus of an error, at the end of it: never on a line of its
-    /// own.
+    /// The obelus of an error, at the end of it after a space: never on a
+    /// line of its own.
     pub fn obelus(self, o: Obelus) -> Text {
-        self.add(Look::Obelus, o.to_string())
+        self.plain(" ").add(Look::Obelus, format!("({})", o.0))
+    }
+
+    /// An error, in red, and its obelus.
+    pub fn failure(self, e: &Error) -> Text {
+        self.add(Look::Bad, e.message())
+            .plain(" ")
+            .add(Look::Obelus, format!("({})", e.obelus()))
     }
 
     pub fn push(&mut self, look: Look, s: impl Into<String>) {
@@ -311,10 +319,9 @@ impl Style {
                 std::io::stderr().as_raw_fd(),
             ),
         };
-        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
-            || std::env::var_os("TERM").is_some_and(|t| t == "dumb");
         Style {
-            color: tty && !no_color,
+            // --color, NO_COLOR, CLICOLOR_FORCE and the terminal: color.rs.
+            color: crate::color::enabled(stream),
             unicode: utf8_locale(),
             // Wrapped for a reader only: in a pipe, a file or the log, a
             // line is whole, for grep and the like.
@@ -480,10 +487,14 @@ impl Report {
 
     /// A report with a new log, named for what runs (`migrate-PROFILE`,
     /// `repair-PROFILE`) and when.
-    pub fn open(home: &Path, what: &str, out: Stream) -> Result<Report, String> {
+    pub fn open(home: &Path, what: &str, out: Stream) -> Result<Report, Error> {
         let dir = home.join(LOGS);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            Error::new(
+                format!("cannot create {}: {e}", dir.display()),
+                Obelus("bashful pretzel"),
+            )
+        })?;
         let stamp = now();
         let mut n = 1;
         loop {
@@ -510,7 +521,12 @@ impl Report {
                     return Ok(report);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
-                Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+                Err(e) => {
+                    return Err(Error::new(
+                        format!("cannot create {}: {e}", path.display()),
+                        Obelus("raucous kumquat"),
+                    ))
+                }
             }
         }
     }
@@ -520,10 +536,13 @@ impl Report {
     pub fn open_or_terminal(home: Option<&Path>, what: &str, out: Stream) -> Report {
         let opened = match home {
             Some(home) => Report::open(home, what, out),
-            None => Err("cannot find your home directory for the log".to_string()),
+            None => Err(Error::new(
+                "cannot find your home directory for the log",
+                Obelus("jovial chinchilla"),
+            )),
         };
         opened.unwrap_or_else(|e| {
-            eprintln!("sv2: {e}; only an overview is shown");
+            crate::warn(&e.context(|m| format!("{m}; only an overview is shown")));
             Report::terminal(out)
         })
     }
@@ -769,9 +788,9 @@ impl Report {
         ExitCode::FAILURE
     }
 
-    /// `fatal` for an error as text, in red.
-    pub fn fail(&mut self, msg: &str) -> ExitCode {
-        self.fatal(Text::new().add(Look::Bad, msg), None)
+    /// `fatal` for an error, in red, and its obelus.
+    pub fn fail(&mut self, e: &Error) -> ExitCode {
+        self.fatal(Text::new().failure(e), None)
     }
 
     /// A line of progress on the terminal; see `Progress::show`.

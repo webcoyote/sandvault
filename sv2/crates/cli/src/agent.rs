@@ -44,6 +44,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
+use sv2_common::Error;
 use sv2_common::{Obelus, WORKSPACE_ROOT};
 
 use crate::accounts;
@@ -282,7 +283,7 @@ fn plain_relative_path(s: &str) -> bool {
         })
 }
 
-pub(crate) fn parse_candidate(s: &str) -> Result<Candidate, String> {
+pub(crate) fn parse_candidate(s: &str) -> Result<Candidate, Error> {
     let (make, rest): (fn(String) -> Candidate, &str) = if let Some(r) = s.strip_prefix("~/") {
         (Candidate::Home, r)
     } else if let Some(r) = s.strip_prefix("{brew}/") {
@@ -290,10 +291,16 @@ pub(crate) fn parse_candidate(s: &str) -> Result<Candidate, String> {
     } else if let Some(r) = s.strip_prefix('/') {
         (Candidate::Absolute, r)
     } else {
-        return Err(format!("binary '{s}' must start with ~/, {{brew}}/ or /"));
+        return Err(Error::new(
+            format!("binary '{s}' must start with ~/, {{brew}}/ or /"),
+            Obelus("startled okapi"),
+        ));
     };
     if !plain_relative_path(rest) {
-        return Err(format!("binary '{s}' is not a plain path"));
+        return Err(Error::new(
+            format!("binary '{s}' is not a plain path"),
+            Obelus("jaunty weasel"),
+        ));
     }
     Ok(make(rest.to_string()))
 }
@@ -349,10 +356,13 @@ fn valid_flag(s: &str) -> bool {
 pub const MAX_DESCRIPTION: usize = 60;
 
 /// A definition's `description`: one short line of plain text.
-pub(crate) fn check_description(text: &str) -> Result<(), String> {
+pub(crate) fn check_description(text: &str) -> Result<(), Error> {
     if text.trim().is_empty() || text.trim() != text || !plain_text(text, MAX_DESCRIPTION) {
-        return Err(format!(
-            "description must be one line of plain text, at most {MAX_DESCRIPTION} characters"
+        return Err(Error::new(
+            format!(
+                "description must be one line of plain text, at most {MAX_DESCRIPTION} characters"
+            ),
+            Obelus("indignant compass"),
         ));
     }
     Ok(())
@@ -365,16 +375,14 @@ const SUMMARY_WIDTH: usize = 76;
 /// A definition's `summary`: lines of text for a terminal, without the
 /// newlines at the end. A tab or an escape would be the terminal's to
 /// interpret, so only newlines are let through.
-pub(crate) fn check_summary(text: &str) -> Result<String, String> {
+pub(crate) fn check_summary(text: &str) -> Result<String, Error> {
     let text = text.trim_end_matches('\n');
     if text.trim().is_empty()
         || text.len() > MAX_SUMMARY
         || text.chars().any(|c| c.is_control() && c != '\n')
         || text.lines().any(|l| l.chars().count() > SUMMARY_WIDTH)
     {
-        return Err(format!(
-            "summary must be text of at most {MAX_SUMMARY} bytes, in lines of at most {SUMMARY_WIDTH} characters, with no tabs or other control characters"
-        ));
+        return Err(Error::new(format!("summary must be text of at most {MAX_SUMMARY} bytes, in lines of at most {SUMMARY_WIDTH} characters, with no tabs or other control characters"), Obelus("startled lozenge")));
     }
     Ok(text.to_string())
 }
@@ -391,39 +399,46 @@ impl Definition {
         name: &str,
         dir: &Path,
         text: &str,
-        read_script: &dyn Fn(&str) -> Result<String, String>,
-    ) -> Result<Definition, String> {
-        let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+        read_script: &dyn Fn(&str) -> Result<String, Error>,
+    ) -> Result<Definition, Error> {
+        let file: File = toml::from_str(text).map_err(|e| {
+            Error::new(
+                format!("cannot parse it: {}", e.to_string().trim_end()),
+                Obelus("rumpled flugelhorn"),
+            )
+        })?;
         if file.schema != SCHEMA {
-            return Err(format!(
-                "it is written for schema {}, and this sv2 reads schema {SCHEMA}",
-                file.schema
+            return Err(Error::new(
+                format!(
+                    "it is written for schema {}, and this sv2 reads schema {SCHEMA}",
+                    file.schema
+                ),
+                Obelus("tousled wheelbarrow"),
             ));
         }
         check_description(&file.description)?;
         let summary = check_summary(&file.summary)?;
         let paths = |list: &[String], what: &str, in_home: bool| {
             if list.is_empty() || list.len() > 8 {
-                return Err(format!("{what} must list between 1 and 8 paths"));
+                return Err(Error::new(
+                    format!("{what} must list between 1 and 8 paths"),
+                    Obelus("jittery periscope"),
+                ));
             }
             list.iter()
                 .map(|s| match parse_candidate(s)? {
                     c @ Candidate::Home(_) if in_home => Ok(c),
                     c @ (Candidate::Brew(_) | Candidate::Absolute(_)) if !in_home => Ok(c),
-                    _ if in_home => Err(format!(
-                        "'{s}' in {what}: the program's own installer puts it in the sandbox home, so the path starts with ~/"
-                    )),
-                    _ => Err(format!(
-                        "'{s}' in {what}: the host's install is outside the sandbox home, so the path starts with {{brew}}/ or /"
-                    )),
+                    _ if in_home => Err(Error::new(format!("'{s}' in {what}: the program's own installer puts it in the sandbox home, so the path starts with ~/"), Obelus("nervous griffin"))),
+                    _ => Err(Error::new(format!("'{s}' in {what}: the host's install is outside the sandbox home, so the path starts with {{brew}}/ or /"), Obelus("indignant weasel"))),
                 })
-                .collect::<Result<Vec<_>, String>>()
+                .collect::<Result<Vec<_>, Error>>()
         };
         if file.install.host.is_none() && file.install.guest.is_none() {
-            return Err(
-                "it has neither [install.host] nor [install.guest], so there is no program to run"
-                    .to_string(),
-            );
+            return Err(Error::new(
+                "it has neither [install.host] nor [install.guest], so there is no program to run",
+                Obelus("hopeful unicycle"),
+            ));
         }
         let (host_binary, brew) = match file.install.host {
             None => (Vec::new(), None),
@@ -439,23 +454,29 @@ impl Definition {
                         formula: None,
                         cask: Some(c),
                     }) => Some(Brew::Cask(c)),
-                    Some(_) => return Err("brew must name one formula or one cask".to_string()),
+                    Some(_) => {
+                        return Err(Error::new(
+                            "brew must name one formula or one cask",
+                            Obelus("hesitant unicycle"),
+                        ))
+                    }
                 };
                 (binary, brew)
             }
         };
         if let Some(Brew::Formula(p) | Brew::Cask(p)) = &brew {
             if !valid_package(p) {
-                return Err(format!("'{p}' is not a plain Homebrew package name"));
+                return Err(Error::new(
+                    format!("'{p}' is not a plain Homebrew package name"),
+                    Obelus("testy kettle"),
+                ));
             }
         }
         let script = |key: &str, name: &str| {
             if valid_script_name(name) {
                 read_script(name)
             } else {
-                Err(format!(
-                    "{key} '{name}' must be the name of a .sh file in the definition's directory"
-                ))
+                Err(Error::new(format!("{key} '{name}' must be the name of a .sh file in the definition's directory"), Obelus("solemn barnacle")))
             }
         };
         let (guest_binary, guest_install) = match file.install.guest {
@@ -478,14 +499,18 @@ impl Definition {
         };
         if let Some(flag) = &file.run.bypass_flag {
             if !valid_flag(flag) {
-                return Err(format!("bypass_flag '{flag}' is not a long option"));
+                return Err(Error::new(
+                    format!("bypass_flag '{flag}' is not a long option"),
+                    Obelus("capricious spatula"),
+                ));
             }
         }
         for list in [&file.run.no_inject, &file.run.inject_last] {
             if list.len() > 64 || !list.iter().all(|s| valid_agent_name(s)) {
-                return Err(
-                    "no_inject and inject_last must list plain subcommand names".to_string()
-                );
+                return Err(Error::new(
+                    "no_inject and inject_last must list plain subcommand names",
+                    Obelus("sassy aardvark"),
+                ));
             }
         }
         if let Some(both) = file
@@ -494,10 +519,16 @@ impl Definition {
             .iter()
             .find(|s| file.run.inject_last.contains(s))
         {
-            return Err(format!("'{both}' is in both no_inject and inject_last"));
+            return Err(Error::new(
+                format!("'{both}' is in both no_inject and inject_last"),
+                Obelus("hopeful caravel"),
+            ));
         }
         if !file.run.inject_last.is_empty() && file.run.bypass_flag.is_none() {
-            return Err("inject_last needs a bypass_flag to place".to_string());
+            return Err(Error::new(
+                "inject_last needs a bypass_flag to place",
+                Obelus("restless camshaft"),
+            ));
         }
         let prompt = match file.run.system_prompt {
             None => None,
@@ -510,42 +541,54 @@ impl Definition {
                 config: Some(SettingFile { flag, key }),
             }) => {
                 if !valid_setting_key(&key) {
-                    return Err(format!(
-                        "system_prompt config key '{key}' must be lower case words joined by '.', '_' or '-'"
-                    ));
+                    return Err(Error::new(format!("system_prompt config key '{key}' must be lower case words joined by '.', '_' or '-'"), Obelus("cranky turnip")));
                 }
                 Some(Prompt::Setting { flag, key })
             }
             Some(_) => {
-                return Err("system_prompt needs one of flag or config".to_string());
+                return Err(Error::new(
+                    "system_prompt needs one of flag or config",
+                    Obelus("puzzled omelette"),
+                ));
             }
         };
         if let Some(flag) = prompt.as_ref().map(Prompt::flag) {
             if !valid_flag(flag) {
-                return Err(format!("system_prompt flag '{flag}' is not a long option"));
+                return Err(Error::new(
+                    format!("system_prompt flag '{flag}' is not a long option"),
+                    Obelus("fickle canoe"),
+                ));
             }
             if file.run.bypass_flag.as_deref() == Some(flag) {
-                return Err(format!(
-                    "'{flag}' is both bypass_flag and the system_prompt flag"
+                return Err(Error::new(
+                    format!("'{flag}' is both bypass_flag and the system_prompt flag"),
+                    Obelus("nervous wombat"),
                 ));
             }
         }
         if let Some(text) = &file.run.grants {
             if text.is_empty() || !plain_text(text, 200) {
-                return Err("grants must be a short line of plain text".to_string());
+                return Err(Error::new(
+                    "grants must be a short line of plain text",
+                    Obelus("blithe bagpipe"),
+                ));
             }
         }
         if file.run.env.len() > 16 {
-            return Err("env may set at most 16 variables".to_string());
+            return Err(Error::new(
+                "env may set at most 16 variables",
+                Obelus("rickety jackdaw"),
+            ));
         }
         for (name, value) in &file.run.env {
             if !valid_env_name(name) {
-                return Err(format!(
-                    "env may not set '{name}': names are upper case, and those sv2 sets itself are taken"
-                ));
+                return Err(Error::new(format!("env may not set '{name}': names are upper case, and those sv2 sets itself are taken"), Obelus("frisky okapi")));
             }
             if !plain_text(value, 1024) {
-                return Err(format!("the value of {name} must be plain text"));
+                return Err(Error::new(
+                    format!("the value of {name} must be plain text"),
+                    Obelus("capricious doorknob"),
+                ));
             }
         }
         Ok(Definition {
@@ -893,21 +936,25 @@ pub struct Opened {
 
 impl Opened {
     /// The text of a script in the directory, by file name.
-    pub fn read_script(&self, file: &str) -> Result<String, String> {
+    pub fn read_script(&self, file: &str) -> Result<String, Error> {
         let path = self.dir.join(file);
         let meta = path
             .symlink_metadata()
-            .map_err(|e| format!("{file}: {e}"))?;
+            .map_err(|e| Error::new(format!("{file}: {e}"), Obelus("prim thimble")))?;
         if !meta.is_file() {
-            return Err(format!("{file} is not a regular file"));
-        }
-        if meta.len() > MAX_SCRIPT_BYTES {
-            return Err(format!(
-                "{file} is larger than {} KB",
-                MAX_SCRIPT_BYTES / 1024
+            return Err(Error::new(
+                format!("{file} is not a regular file"),
+                Obelus("obstinate lamppost"),
             ));
         }
-        std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))
+        if meta.len() > MAX_SCRIPT_BYTES {
+            return Err(Error::new(
+                format!("{file} is larger than {} KB", MAX_SCRIPT_BYTES / 1024),
+                Obelus("reclusive doorknob"),
+            ));
+        }
+        std::fs::read_to_string(&path)
+            .map_err(|e| Error::new(format!("{file}: {e}"), Obelus("blithe metronome")))
     }
 }
 
@@ -973,22 +1020,37 @@ impl Sources {
     /// Find the definition of `name`, the user's if there is one, else
     /// the built-in, and read its file, refusing one a sandbox could
     /// change.
-    pub fn open(&self, name: &str) -> Result<Opened, String> {
+    pub fn open(&self, name: &str) -> Result<Opened, Error> {
         let (noun, file) = (self.kind.noun(), self.kind.file());
         if !valid_agent_name(name) {
-            return Err(format!("unknown {noun} '{name}'"));
+            return Err(Error::new(
+                format!("unknown {noun} '{name}'"),
+                Obelus("nonchalant figurine"),
+            ));
         }
         let (dir, users) = [(&self.user, true), (&self.builtin, false)]
             .into_iter()
             .filter_map(|(d, users)| Some((d.as_ref()?.join(name), users)))
             .find(|(d, _)| d.join(file).is_file())
-            .ok_or_else(|| format!("unknown {noun} '{name}'"))?;
-        let dir = dir
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+            .ok_or_else(|| {
+                Error::new(
+                    format!("unknown {noun} '{name}'"),
+                    Obelus("cranky bandicoot"),
+                )
+            })?;
+        let dir = dir.canonicalize().map_err(|e| {
+            Error::new(
+                format!("{}: {e}", dir.display()),
+                Obelus("placid bumblebee"),
+            )
+        })?;
         refuse_if_sandbox_writable_as(&dir, self.kind.guarded())?;
-        let text = std::fs::read_to_string(dir.join(file))
-            .map_err(|e| format!("{noun} definition {}: {file}: {e}", dir.display()))?;
+        let text = std::fs::read_to_string(dir.join(file)).map_err(|e| {
+            Error::new(
+                format!("{noun} definition {}: {file}: {e}", dir.display()),
+                Obelus("scatterbrained dirigible"),
+            )
+        })?;
         let origin = match users {
             false => Origin::BuiltIn,
             true if dir.join(DEV_COPY_MARKER).is_file() => Origin::DevCopy,
@@ -998,12 +1060,12 @@ impl Sources {
     }
 
     /// `what` about the definition in `dir`, for an error.
-    pub fn in_dir(&self, dir: &Path, what: String) -> String {
-        format!("{} definition {}: {what}", self.kind.noun(), dir.display())
+    pub fn in_dir(&self, dir: &Path, what: Error) -> Error {
+        what.context(|m| format!("{} definition {}: {m}", self.kind.noun(), dir.display()))
     }
 
     /// Read the agent definition of `name`.
-    pub fn load(&self, name: &str) -> Result<Definition, String> {
+    pub fn load(&self, name: &str) -> Result<Definition, Error> {
         let opened = self.open(name)?;
         let mut def =
             Definition::parse(name, &opened.dir, &opened.text, &|f| opened.read_script(f))
@@ -1036,17 +1098,16 @@ impl Sources {
     /// copy of the definition `from` (a built-in, to change it, or another
     /// of the user's). Returns the new directory. An existing definition
     /// is never replaced.
-    pub fn create(&self, name: &str, from: Option<&str>) -> Result<PathBuf, String> {
+    pub fn create(&self, name: &str, from: Option<&str>) -> Result<PathBuf, Error> {
         if !valid_agent_name(name) {
-            return Err(format!(
-                "'{name}' cannot be the name of a {}: use a-z, 0-9 and '-', starting with a letter or digit",
-                self.kind.noun()
-            ));
+            return Err(Error::new(format!("'{name}' cannot be the name of a {}: use a-z, 0-9 and '-', starting with a letter or digit", self.kind.noun()), Obelus("unflappable ocelot")));
         }
-        let user = self
-            .user
-            .as_ref()
-            .ok_or("cannot find your home directory")?;
+        let user = self.user.as_ref().ok_or_else(|| {
+            Error::new(
+                "cannot find your home directory",
+                Obelus("befuddled narwhal"),
+            )
+        })?;
         // What goes into the new directory, read before anything is made.
         let files: Vec<(String, Vec<u8>)> = match from {
             None => self
@@ -1062,10 +1123,19 @@ impl Sources {
                     DefKind::Browser => crate::browser::load(self, other)?.dir,
                 };
                 let mut files = Vec::new();
-                let entries =
-                    std::fs::read_dir(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+                let entries = std::fs::read_dir(&source).map_err(|e| {
+                    Error::new(
+                        format!("{}: {e}", source.display()),
+                        Obelus("capricious wheelbarrow"),
+                    )
+                })?;
                 for entry in entries {
-                    let entry = entry.map_err(|e| format!("{}: {e}", source.display()))?;
+                    let entry = entry.map_err(|e| {
+                        Error::new(
+                            format!("{}: {e}", source.display()),
+                            Obelus("chipper hourglass"),
+                        )
+                    })?;
                     let Ok(file) = entry.file_name().into_string() else {
                         continue;
                     };
@@ -1073,34 +1143,55 @@ impl Sources {
                     if file.starts_with('.') || !entry.path().is_file() {
                         continue;
                     }
-                    let bytes = std::fs::read(entry.path())
-                        .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+                    let bytes = std::fs::read(entry.path()).map_err(|e| {
+                        Error::new(
+                            format!("{}: {e}", entry.path().display()),
+                            Obelus("hesitant meerkat"),
+                        )
+                    })?;
                     files.push((file, bytes));
                 }
                 files
             }
         };
-        std::fs::create_dir_all(user).map_err(|e| format!("{}: {e}", user.display()))?;
+        std::fs::create_dir_all(user).map_err(|e| {
+            Error::new(
+                format!("{}: {e}", user.display()),
+                Obelus("startled aardvark"),
+            )
+        })?;
         let dir = user.join(name);
         match make_dir(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(format!(
-                    "{} already exists; edit it, or remove it first",
-                    dir.display()
+                return Err(Error::new(
+                    format!(
+                        "{} already exists; edit it, or remove it first",
+                        dir.display()
+                    ),
+                    Obelus("unruly bumblebee"),
                 ))
             }
-            Err(e) => return Err(format!("{}: {e}", dir.display())),
+            Err(e) => {
+                return Err(Error::new(
+                    format!("{}: {e}", dir.display()),
+                    Obelus("rambunctious basilisk"),
+                ))
+            }
         }
         for (file, bytes) in files {
-            std::fs::write(dir.join(&file), bytes)
-                .map_err(|e| format!("{}: {e}", dir.join(&file).display()))?;
+            std::fs::write(dir.join(&file), bytes).map_err(|e| {
+                Error::new(
+                    format!("{}: {e}", dir.join(&file).display()),
+                    Obelus("startled doorknob"),
+                )
+            })?;
         }
         // Say so now if sv2 would refuse to read what it has just written
         // (a config directory that others can write, for one).
         let resolved = dir
             .canonicalize()
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+            .map_err(|e| Error::new(format!("{}: {e}", dir.display()), Obelus("jittery canoe")))?;
         refuse_if_sandbox_writable_as(&resolved, self.kind.guarded())?;
         Ok(dir)
     }
@@ -1156,8 +1247,13 @@ fn acl_grants_sandbox_write(text: &str) -> Option<String> {
 }
 
 /// Why a sandbox account could change `path` itself, if it could.
-fn sandbox_can_write(path: &Path) -> Result<Option<String>, String> {
-    let at = |e: std::io::Error| format!("cannot examine {}: {e}", path.display());
+fn sandbox_can_write(path: &Path) -> Result<Option<String>, Error> {
+    let at = |e: std::io::Error| {
+        Error::new(
+            format!("cannot examine {}: {e}", path.display()),
+            Obelus("jovial porcupine"),
+        )
+    };
     let meta = path.symlink_metadata().map_err(at)?;
     // The directory was resolved, so only a file inside it can be a link.
     if meta.file_type().is_symlink() {
@@ -1176,7 +1272,13 @@ fn sandbox_can_write(path: &Path) -> Result<Option<String>, String> {
             return Ok(Some(format!("is writable by the group {group}")));
         }
     }
-    let acl = crate::repair::acl_text_of(path).map_err(at)?;
+    let acl = match crate::repair::acl_of(path).map_err(at)? {
+        Some(acl) => Some(
+            acl.text()
+                .map_err(|e| e.context(|m| format!("cannot examine {}: {m}", path.display())))?,
+        ),
+        None => None,
+    };
     Ok(acl
         .as_deref()
         .and_then(acl_grants_sandbox_write)
@@ -1221,16 +1323,9 @@ impl Guarded {
 /// directories into place.
 ///
 /// `what` is what the directory holds, for the message.
-pub fn refuse_if_sandbox_writable_as(dir: &Path, what: &Guarded) -> Result<(), String> {
+pub fn refuse_if_sandbox_writable_as(dir: &Path, what: &Guarded) -> Result<(), Error> {
     let refuse = |why: &str| {
-        Err(format!(
-            "refusing {} in {}: {why}, so a sandbox could change {}. Keep {} where only you or an administrator can write. {}",
-            what.one,
-            dir.display(),
-            what.consequence,
-            what.all,
-            Obelus("meddlesome ferret")
-        ))
+        Err(Error::new(format!("refusing {} in {}: {why}, so a sandbox could change {}. Keep {} where only you or an administrator can write.", what.one, dir.display(), what.consequence, what.all), Obelus("meddlesome ferret")))
     };
     if !dir.is_absolute() || dir.components().any(|c| matches!(c, Component::ParentDir)) {
         return refuse("its path is not a resolved one");
@@ -1250,9 +1345,19 @@ pub fn refuse_if_sandbox_writable_as(dir: &Path, what: &Guarded) -> Result<(), S
 
     let mut examine: Vec<PathBuf> = dir.ancestors().map(Path::to_path_buf).collect();
     examine.reverse();
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let entries = std::fs::read_dir(dir).map_err(|e| {
+        Error::new(
+            format!("{}: {e}", dir.display()),
+            Obelus("dawdling tortoise"),
+        )
+    })?;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let entry = entry.map_err(|e| {
+            Error::new(
+                format!("{}: {e}", dir.display()),
+                Obelus("scatterbrained pocketwatch"),
+            )
+        })?;
         examine.push(entry.path());
     }
     for path in examine {
@@ -1289,7 +1394,7 @@ bypass_flag = "--dangerously-skip-permissions"
 no_inject = ["update"]
 "#;
 
-    fn parse(text: &str) -> Result<Definition, String> {
+    fn parse(text: &str) -> Result<Definition, Error> {
         Definition::parse("claude", Path::new("/defs/claude"), text, &|name| {
             Ok(format!("# {name}\n"))
         })
@@ -1336,11 +1441,16 @@ no_inject = ["update"]
             Path::new("/defs/claude"),
             &CLAUDE.replace("no_inject", "wrapper = \"run.sh\"\nno_inject"),
             &|name| match name {
-                "run.sh" => Err(format!("{name}: No such file or directory")),
+                "run.sh" => Err(crate::test_error(format!(
+                    "{name}: No such file or directory"
+                ))),
                 _ => Ok(String::new()),
             },
         );
-        assert_eq!(unreadable.unwrap_err(), "run.sh: No such file or directory");
+        assert_eq!(
+            unreadable.unwrap_err().message(),
+            "run.sh: No such file or directory"
+        );
     }
 
     #[test]
@@ -1625,10 +1735,10 @@ no_inject = ["update"]
         }
         // A script that cannot be read is the definition's error.
         let err = Definition::parse("claude", Path::new("/d"), CLAUDE, &|_| {
-            Err("install.sh: gone".to_string())
+            Err(crate::test_error("install.sh: gone"))
         })
         .unwrap_err();
-        assert_eq!(err, "install.sh: gone");
+        assert_eq!(err.message(), "install.sh: gone");
     }
 
     #[test]
@@ -1876,9 +1986,10 @@ no_inject = ["update"]
             assert!(valid_agent_name(&name), "{name}");
             let text = std::fs::read_to_string(dir.join("agent.toml")).unwrap();
             let d = Definition::parse(&name, &dir, &text, &|file| {
-                std::fs::read_to_string(dir.join(file)).map_err(|e| format!("{file}: {e}"))
+                std::fs::read_to_string(dir.join(file))
+                    .map_err(|e| crate::test_error(format!("{file}: {e}")))
             })
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert!(d.guest_install.is_some(), "{name} has no installer");
             // gemini only: Homebrew deprecated its formula.
             if name == "gemini" {
@@ -2282,7 +2393,10 @@ no_inject = ["update"]
         assert_eq!(s.load("other").unwrap().dir, t.0.join("builtin/other"));
         for missing in ["nothere", "empty", "../builtin/other", "Not_A_Name", ""] {
             let err = s.load(missing).unwrap_err();
-            assert!(err.contains("unknown agent"), "{missing}: {err}");
+            assert!(
+                err.message().contains("unknown agent"),
+                "{missing}: {err:?}"
+            );
         }
     }
 
@@ -2292,7 +2406,7 @@ no_inject = ["update"]
             "my-agent",
             Path::new("/d"),
             &template_for("my-agent"),
-            &|_| Err("the template names no script".to_string()),
+            &|_| Err(crate::test_error("the template names no script")),
         )
         .unwrap();
         assert_eq!(d.host_binary, vec![Candidate::Brew("bin/my-agent".into())]);
@@ -2359,7 +2473,7 @@ no_inject = ["update"]
         // Never over something that is there, even an empty directory.
         for (name, from) in [("mine", None), ("claude", Some("claude"))] {
             let err = s.create(name, from).unwrap_err();
-            assert!(err.contains("already exists"), "{err}");
+            assert!(err.message().contains("already exists"), "{err:?}");
         }
         std::fs::create_dir(t.0.join("user/taken")).unwrap();
         assert!(s.create("taken", None).is_err());
@@ -2369,7 +2483,7 @@ no_inject = ["update"]
             assert!(s.create(bad, None).is_err(), "{bad:?}");
         }
         let err = s.create("other", Some("nothere")).unwrap_err();
-        assert!(err.contains("unknown agent"), "{err}");
+        assert!(err.message().contains("unknown agent"), "{err:?}");
         assert!(!t.0.join("user/other").exists());
     }
 
@@ -2388,14 +2502,17 @@ no_inject = ["update"]
             "schema = 1\ndescription = \"d\"\nsummary = \"s\"\n[install.host]\nbinary = 5\n",
         );
         let err = s.load("broken").unwrap_err();
-        assert!(err.contains(dir.to_str().unwrap()), "{err}");
+        assert!(err.message().contains(dir.to_str().unwrap()), "{err:?}");
 
         // The script is a link: it could point anywhere.
         let dir = t.definition("builtin/linked", CLAUDE);
         std::fs::remove_file(dir.join("install.sh")).unwrap();
         std::os::unix::fs::symlink("/etc/passwd", dir.join("install.sh")).unwrap();
         let err = s.load("linked").unwrap_err();
-        assert!(err.contains("install.sh is a symbolic link"), "{err}");
+        assert!(
+            err.message().contains("install.sh is a symbolic link"),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -2406,8 +2523,11 @@ no_inject = ["update"]
         s.load("claude").unwrap();
         let refused = |why: &str| {
             let err = s.load("claude").unwrap_err();
-            assert!(err.contains("refusing the agent definition"), "{err}");
-            assert!(err.contains(why), "expected '{why}' in: {err}");
+            assert!(
+                err.message().contains("refusing the agent definition"),
+                "{err:?}"
+            );
+            assert!(err.message().contains(why), "expected '{why}' in: {err:?}");
         };
 
         // World-writable: the directory, a directory above it, a file in it.
@@ -2454,7 +2574,7 @@ no_inject = ["update"]
         ] {
             let err =
                 refuse_if_sandbox_writable_as(Path::new(path), &Guarded::DEFINITION).unwrap_err();
-            assert!(err.contains(why), "{path}: {err}");
+            assert!(err.message().contains(why), "{path}: {err:?}");
         }
     }
 

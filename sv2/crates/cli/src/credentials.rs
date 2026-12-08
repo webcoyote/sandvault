@@ -19,6 +19,7 @@ use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use sv2_common::Error;
 use sv2_common::Obelus;
 
 use crate::ProfileLine;
@@ -43,8 +44,13 @@ pub struct Repo {
 impl Repo {
     /// Accepts `OWNER/REPO`, with or without `.git`. Not a URL: what host it
     /// is on, and how it is reached, are not the caller's to choose here.
-    pub fn parse(s: &str) -> Result<Repo, String> {
-        let bad = || format!("'{s}' is not a repository; write it as OWNER/REPO");
+    pub fn parse(s: &str) -> Result<Repo, Error> {
+        let bad = || {
+            Error::new(
+                format!("'{s}' is not a repository; write it as OWNER/REPO"),
+                Obelus("placid kettle"),
+            )
+        };
         let (owner, name) = s.split_once('/').ok_or_else(bad)?;
         let name = name.strip_suffix(".git").unwrap_or(name);
         let owner_ok = (1..=39).contains(&owner.len())
@@ -80,11 +86,11 @@ impl Repo {
 ///
 /// An ed25519 public key is always 68 characters of base64 that begin with
 /// the encoded key type.
-pub fn public_key(output: &str) -> Result<String, String> {
+pub fn public_key(output: &str) -> Result<String, Error> {
     let refuse = || {
-        format!(
-            "the sandbox did not answer with one ed25519 public key. {}",
-            Obelus("counterfeit sixpence")
+        Error::new(
+            "the sandbox did not answer with one ed25519 public key.",
+            Obelus("counterfeit sixpence"),
         )
     };
     let line = output.strip_suffix('\n').unwrap_or(output);
@@ -110,8 +116,13 @@ use crate::passwd_home;
 
 /// Where sv2 keeps its own copy of a public key: in the host user's home,
 /// which no sandbox can write.
-fn key_copy_path(profile: &str, repo: &Repo) -> Result<PathBuf, String> {
-    let home = passwd_home().ok_or("cannot find your home directory")?;
+fn key_copy_path(profile: &str, repo: &Repo) -> Result<PathBuf, Error> {
+    let home = passwd_home().ok_or_else(|| {
+        Error::new(
+            "cannot find your home directory",
+            Obelus("harried rutabaga"),
+        )
+    })?;
     Ok(home
         .join(".local/state/sandvault2/deploy-keys")
         .join(profile)
@@ -166,10 +177,18 @@ pub fn deploy_key(p: &ProfileLine, session: Command, repo: &Repo, write: bool) -
         .output();
     let out = match out {
         Ok(o) => o,
-        Err(e) => return crate::fail(&format!("cannot run sudo: {e}")),
+        Err(e) => {
+            return crate::fail(&Error::new(
+                format!("cannot run sudo: {e}"),
+                Obelus("lackadaisical thimble"),
+            ))
+        }
     };
     if !out.status.success() {
-        return crate::fail("the sandbox could not make the key (see above)");
+        return crate::fail(&Error::new(
+            "the sandbox could not make the key (see above)",
+            Obelus("whimsical periscope"),
+        ));
     }
     let key = match public_key(&String::from_utf8_lossy(&out.stdout)) {
         Ok(k) => k,
@@ -191,7 +210,10 @@ pub fn deploy_key(p: &ProfileLine, session: Command, repo: &Repo, write: bool) -
         std::fs::write(&path, format!("{key}\n"))
     })();
     if let Err(e) = written {
-        return crate::fail(&format!("{}: {e}", path.display()));
+        return crate::fail(&Error::new(
+            format!("{}: {e}", path.display()),
+            Obelus("reclusive blunderbuss"),
+        ));
     }
 
     let title = format!("sv2 {}", p.account);
@@ -419,29 +441,36 @@ pub fn repo_around(dir: &Path) -> Option<Repo> {
 /// The token in what was typed or piped in, if it is a fine-grained one.
 /// A classic token is refused: its `repo` scope writes to every repository
 /// its owner can reach.
-pub fn check_token(input: &str) -> Result<&str, String> {
+pub fn check_token(input: &str) -> Result<&str, Error> {
     let token = input.trim();
     if token.is_empty() {
-        return Err("no token was entered".to_string());
+        return Err(Error::new("no token was entered", Obelus("testy umbrella")));
     }
     if token.starts_with("ghp_") {
-        return Err("that is a classic token, whose 'repo' scope grants write access to every repository you can reach; make a fine-grained one".to_string());
+        return Err(Error::new("that is a classic token, whose 'repo' scope grants write access to every repository you can reach; make a fine-grained one", Obelus("cheeky pickle")));
     }
     if ["gho_", "ghu_", "ghs_", "ghr_"]
         .iter()
         .any(|p| token.starts_with(p))
     {
-        return Err(
-            "that is an OAuth or app token, not a fine-grained personal access token".to_string(),
-        );
+        return Err(Error::new(
+            "that is an OAuth or app token, not a fine-grained personal access token",
+            Obelus("languid quokka"),
+        ));
     }
-    let body = token.strip_prefix("github_pat_").ok_or(
-        "that is not a fine-grained GitHub token (they begin with github_pat_)".to_string(),
-    )?;
+    let body = token.strip_prefix("github_pat_").ok_or_else(|| {
+        Error::new(
+            "that is not a fine-grained GitHub token (they begin with github_pat_)",
+            Obelus("hesitant dumpling"),
+        )
+    })?;
     let body_ok = (20..=255).contains(&body.len())
         && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     if !body_ok {
-        return Err("the token has characters a token does not have; paste it again".to_string());
+        return Err(Error::new(
+            "the token has characters a token does not have; paste it again",
+            Obelus("hapless mongoose"),
+        ));
     }
     Ok(token)
 }
@@ -531,11 +560,6 @@ fn read_masked(prompt: &str) -> std::io::Result<String> {
     result.map(|_| String::from_utf8_lossy(&line).into_owned())
 }
 
-/// Whether to color what is printed: on a terminal, unless `NO_COLOR` is set.
-fn paint(terminal: bool) -> bool {
-    terminal && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
-}
-
 /// What `gh-token login` says before it asks for the token. GitHub's form
 /// cannot be given the repositories, so the user is told which to choose.
 fn token_steps(url: &str, repo: Option<&Repo>, opening: bool, color: bool) -> String {
@@ -604,19 +628,31 @@ pub fn gh_token(
         }
         Ok(child.wait()?.success())
     };
-    let report = |r: std::io::Result<bool>, what: &str| match r {
+    // `sudo` is the caller's obelus for sudo that does not run.
+    let report = |r: std::io::Result<bool>, what: &Error, sudo: Obelus| match r {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => crate::fail(what),
-        Err(e) => crate::fail(&format!("cannot run sudo: {e}")),
+        Err(e) => crate::fail(&Error::new(format!("cannot run sudo: {e}"), sudo)),
     };
     match opts.verb {
         TokenVerb::Status => {
-            return report(run(&GH_STATUS, None), "gh in the sandbox is not logged in")
+            return report(
+                run(&GH_STATUS, None),
+                &Error::new(
+                    "gh in the sandbox is not logged in",
+                    Obelus("bashful gumdrop"),
+                ),
+                Obelus("dawdling lamppost"),
+            )
         }
         TokenVerb::Logout => {
             let code = report(
                 run(&["gh", "auth", "logout", "--hostname", "github.com"], None),
-                "gh auth logout failed in the sandbox",
+                &Error::new(
+                    "gh auth logout failed in the sandbox",
+                    Obelus("squeamish colander"),
+                ),
+                Obelus("forlorn lighthouse"),
             );
             eprintln!("sv2: the token is still valid until you revoke it: https://github.com/settings/personal-access-tokens");
             return code;
@@ -633,7 +669,7 @@ pub fn gh_token(
                 &url,
                 opts.repo.as_ref(),
                 opts.open_browser,
-                paint(std::io::stderr().is_terminal())
+                crate::color::enabled(crate::report::Stream::Err)
             )
         );
         if opts.open_browser {
@@ -653,7 +689,12 @@ pub fn gh_token(
     let input = match input {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return ExitCode::from(130),
-        Err(e) => return crate::fail(&format!("cannot read the token: {e}")),
+        Err(e) => {
+            return crate::fail(&Error::new(
+                format!("cannot read the token: {e}"),
+                Obelus("unruly dormouse"),
+            ))
+        }
     };
     let token = match check_token(&input) {
         Ok(t) => t,
@@ -670,8 +711,18 @@ pub fn gh_token(
     );
     match installed {
         Ok(true) => {}
-        Ok(false) => return crate::fail("gh in the sandbox did not accept the token (see above)"),
-        Err(e) => return crate::fail(&format!("cannot run sudo: {e}")),
+        Ok(false) => {
+            return crate::fail(&Error::new(
+                "gh in the sandbox did not accept the token (see above)",
+                Obelus("squeamish marionette"),
+            ))
+        }
+        Err(e) => {
+            return crate::fail(&Error::new(
+                format!("cannot run sudo: {e}"),
+                Obelus("hapless flagon"),
+            ))
+        }
     }
     let _ = run(&GH_STATUS, None);
     eprintln!(
@@ -757,7 +808,8 @@ mod tests {
         for (why, text) in cases {
             let err = public_key(&text).expect_err(why);
             assert!(
-                err.contains("did not answer with one ed25519 public key"),
+                err.message()
+                    .contains("did not answer with one ed25519 public key"),
                 "{why}"
             );
         }
@@ -925,7 +977,7 @@ mod tests {
         ];
         for (bad, why) in cases {
             let err = check_token(&bad).unwrap_err();
-            assert!(err.contains(why), "{bad:?}: {err}");
+            assert!(err.message().contains(why), "{bad:?}: {err:?}");
         }
     }
 

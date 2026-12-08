@@ -18,8 +18,8 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 use sv2_common::{
-    account_name, home_path, valid_host_user, valid_profile, workspace_path, HELPER_PATH,
-    LAUNCH_IOS,
+    account_name, home_path, valid_host_user, valid_profile, workspace_path, Error, Obelus,
+    HELPER_PATH, LAUNCH_IOS,
 };
 
 use sv2_common::policy::{DEFAULT_POLICY, IOS_COMPONENT};
@@ -45,9 +45,14 @@ fn split_at_dashes(rest: &[OsString]) -> Option<(bool, &[OsString])> {
 }
 
 pub fn split_launch_args(args: &[OsString]) -> Res<(&str, bool, &[OsString])> {
-    const USAGE: &str = "usage: launch NAME [ios] -- COMMAND [ARGS...]";
-    let name = args.first().and_then(|a| a.to_str()).ok_or(USAGE)?;
-    let (ios, argv) = split_at_dashes(&args[1..]).ok_or(USAGE)?;
+    // The caller's obelus: each place that finds the arguments wrong.
+    let usage = |o: Obelus| Error::new("usage: launch NAME [ios] -- COMMAND [ARGS...]", o);
+    let name = args
+        .first()
+        .and_then(|a| a.to_str())
+        .ok_or_else(|| usage(Obelus("intrepid griffin")))?;
+    let (ios, argv) =
+        split_at_dashes(&args[1..]).ok_or_else(|| usage(Obelus("pensive crankshaft")))?;
     check_command(&argv[0])?;
     Ok((name, ios, argv))
 }
@@ -60,14 +65,20 @@ fn check_command(cmd: &OsString) -> Res<()> {
     if cmd.as_encoded_bytes().first() == Some(&b'/') {
         Ok(())
     } else {
-        Err("the command must be an absolute path".to_string())
+        Err(sv2_common::Error::new(
+            "the command must be an absolute path",
+            Obelus("sassy wombat"),
+        ))
     }
 }
 
 pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
     let (profile, ios, argv) = split_launch_args(args)?;
     if !valid_profile(profile) {
-        return Err(format!("invalid profile name '{profile}'"));
+        return Err(sv2_common::Error::new(
+            format!("invalid profile name '{profile}'"),
+            Obelus("intrepid saxophone"),
+        ));
     }
     // Shared, and deliberately inherited by stage 2: `profile-remove` takes
     // the lock exclusively, so it waits until this session's process is the
@@ -75,18 +86,24 @@ pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
     let lock = ops::lock(false)?;
     let reg = ops::load_registry()?;
     ops::reject_sandbox_caller(&reg, caller)?;
-    let entry = reg
-        .find(caller.uid, profile)
-        .ok_or_else(|| format!("no profile named '{profile}'; run: sv2 profile add {profile}"))?;
+    let entry = reg.find(caller.uid, profile).ok_or_else(|| {
+        sv2_common::Error::new(
+            format!("no profile named '{profile}'; run: sv2 profile add {profile}"),
+            Obelus("tousled compass"),
+        )
+    })?;
     if entry.state != State::Active {
-        return Err(format!(
-            "profile '{profile}' is {}; run: sv2 profile {} {profile}",
-            entry.state.as_str(),
-            if entry.state == State::Adding {
-                "add"
-            } else {
-                "remove"
-            }
+        return Err(sv2_common::Error::new(
+            format!(
+                "profile '{profile}' is {}; run: sv2 profile {} {profile}",
+                entry.state.as_str(),
+                if entry.state == State::Adding {
+                    "add"
+                } else {
+                    "remove"
+                }
+            ),
+            Obelus("hapless teacup"),
         ));
     }
     // No session on files that are missing or that another version wrote:
@@ -98,10 +115,7 @@ pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
     // The simulator's rule is in a policy, not in every profile.
     let kept = ops::read_kept_policy(&entry.host_user, &entry.profile)?;
     if ios && !kept.includes(IOS_COMPONENT) {
-        return Err(format!(
-            "--ios needs a policy that includes {IOS_COMPONENT}, and profile '{profile}' has policy {}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY}",
-            kept.name
-        ));
+        return Err(sv2_common::Error::new(format!("--ios needs a policy that includes {IOS_COMPONENT}, and profile '{profile}' has policy {}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY}", kept.name), Obelus("pompous macaroon")));
     }
     ops::check_ssh_ports_closed(&entry.host_user, &entry.profile)?;
     lock.keep_across_exec()?;
@@ -120,7 +134,10 @@ pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
         .env_clear()
         .current_dir("/")
         .exec();
-    Err(format!("cannot run /bin/launchctl: {err}"))
+    Err(sv2_common::Error::new(
+        format!("cannot run /bin/launchctl: {err}"),
+        Obelus("contrite rutabaga"),
+    ))
 }
 
 pub struct Stage2Args<'a> {
@@ -135,20 +152,28 @@ pub struct Stage2Args<'a> {
 /// `ID HOST_USER PROFILE -- ARGV...`. Stage 2 is only reachable by root (the
 /// sudoers line covers `call` alone), but it still checks what it is given.
 pub fn parse_stage2_args(args: &[OsString]) -> Res<Stage2Args<'_>> {
-    const BAD: &str = "stage2: bad arguments";
+    // The caller's obelus: each check of the arguments has its own.
+    let bad = |o: Obelus| Error::new("stage2: bad arguments", o);
     if args.len() < 5 {
-        return Err(BAD.to_string());
+        return Err(bad(Obelus("hasty croquet")));
     }
-    let (ios, argv) = split_at_dashes(&args[3..]).ok_or(BAD)?;
-    let id_str = args[0].to_str().ok_or(BAD)?;
+    let (ios, argv) =
+        split_at_dashes(&args[3..]).ok_or_else(|| bad(Obelus("perplexed cormorant")))?;
+    let id_str = args[0]
+        .to_str()
+        .ok_or_else(|| bad(Obelus("fretful barnacle")))?;
     if id_str.is_empty() || !id_str.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(BAD.to_string());
+        return Err(bad(Obelus("pensive bagpipe")));
     }
-    let id: u32 = id_str.parse().map_err(|_| BAD)?;
-    let host_user = args[1].to_str().ok_or(BAD)?;
-    let profile = args[2].to_str().ok_or(BAD)?;
+    let id: u32 = id_str.parse().map_err(|_| bad(Obelus("puzzled parsnip")))?;
+    let host_user = args[1]
+        .to_str()
+        .ok_or_else(|| bad(Obelus("peckish flagon")))?;
+    let profile = args[2]
+        .to_str()
+        .ok_or_else(|| bad(Obelus("perplexed meerkat")))?;
     if !(MIN_ID..=MAX_ID).contains(&id) || !valid_host_user(host_user) || !valid_profile(profile) {
-        return Err(BAD.to_string());
+        return Err(bad(Obelus("earnest basilisk")));
     }
     check_command(&argv[0])?;
     Ok(Stage2Args {
@@ -193,7 +218,12 @@ pub fn stage2(args: &[OsString]) -> Res<()> {
     // the UID the registry recorded, or the name and the ID disagree.
     match sys::passwd_by_name(&account) {
         Some(pw) if pw.uid == a.id => {}
-        _ => return Err(format!("account {account} does not have UID {}", a.id)),
+        _ => {
+            return Err(sv2_common::Error::new(
+                format!("account {account} does not have UID {}", a.id),
+                Obelus("solemn lozenge"),
+            ))
+        }
     }
     sys::become_user(a.id, a.id, &account)?;
     // The per-user temp dir is created on demand for the UID that asks, so
@@ -205,7 +235,9 @@ pub fn stage2(args: &[OsString]) -> Res<()> {
     if std::env::set_current_dir(&workspace).is_err()
         && std::env::set_current_dir(home_path(&account)).is_err()
     {
-        std::env::set_current_dir("/").map_err(|e| format!("chdir /: {e}"))?;
+        std::env::set_current_dir("/").map_err(|e| {
+            sv2_common::Error::new(format!("chdir /: {e}"), Obelus("persnickety alpaca"))
+        })?;
     }
 
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
@@ -222,7 +254,10 @@ pub fn stage2(args: &[OsString]) -> Res<()> {
     // Releases the registry lock inherited from stage 1, and anything else.
     sys::close_inherited_fds();
     let err = cmd.exec();
-    Err(format!("cannot run /usr/bin/sandbox-exec: {err}"))
+    Err(sv2_common::Error::new(
+        format!("cannot run /usr/bin/sandbox-exec: {err}"),
+        Obelus("solemn gazebo"),
+    ))
 }
 
 #[cfg(test)]

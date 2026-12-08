@@ -8,7 +8,7 @@ fn default_text() -> &'static str {
 /// The includes of a policy's text, in order.
 fn includes(text: &str) -> Vec<String> {
     parse(text)
-        .unwrap_or_else(|e| panic!("{e}\n{text}"))
+        .unwrap_or_else(|e| panic!("{}\n{text}", e.to_error().shown()))
         .into_iter()
         .filter_map(|i| match i {
             Item::Include { name, .. } => Some(name),
@@ -181,7 +181,10 @@ fn the_answers_read_back() {
         Made::NotMade
     );
     let bad = text.replace(";; sv2-answer: chrome no", ";; sv2-answer: printer yes");
-    assert!(read_back(&bad).unwrap_err().contains("printer yes"));
+    assert!(read_back(&bad)
+        .unwrap_err()
+        .message()
+        .contains("printer yes"));
     // Clipboard, for later:
     // let bad = text.replace("clipboard to-host", "clipboard always");
     // assert!(read_back(&bad).is_err());
@@ -206,10 +209,12 @@ fn a_default_without_its_markers_is_an_error() {
     let no_slot = default_text().replace(SLOT, ";; nothing");
     assert!(render("mine", &Answers::default(), &no_slot)
         .unwrap_err()
+        .message()
         .contains("places for folders"));
     let odd = default_text().replace("; sv2-ask: ios", "; sv2-ask: printer");
     assert!(render("mine", &Answers::default(), &odd)
         .unwrap_err()
+        .message()
         .contains("printer"));
 }
 

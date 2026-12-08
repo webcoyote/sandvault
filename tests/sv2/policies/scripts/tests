@@ -75,8 +75,8 @@ said() {
     /usr/bin/sed -E \
         -e 's/^sv2: note: ([a-z0-9/-]+), line ([0-9]+): .*$/note \1 line \2/' -e t \
         -e 's/^    ([a-z0-9/-]+), line ([0-9]+)[:,] .*;; sv2-accept: ([a-z-]+)$/error \1 line \2 \3/' -e t \
-        -e 's/^sv2: policy ([a-z0-9/-]+), line ([0-9]+): .*$/mistake \1 line \2/' -e t \
-        -e '/^sv2: [a-z0-9/-]+ has (a rule that does|[0-9]+ rules that do) not do what (it seems|they seem) to:$/d' \
+        -e 's/^Error: policy ([a-z0-9/-]+), line ([0-9]+): .*$/mistake \1 line \2/' -e t \
+        -e '/^Error: [a-z0-9/-]+ has (a rule that does|[0-9]+ rules that do) not do what (it seems|they seem) to: \([a-z]+ [a-z]+\)$/d' \
         -e 's/^/unexpected on standard error: /' \
         "$SCRATCH/err"
     [[ "$status" -ne 0 ]] || want="$name parses and loads"

@@ -10,8 +10,8 @@ fn refused(text: &str) -> PolicyError {
 /// Refused on `line`, with `words` in the message.
 fn refused_at(text: &str, line: u32, words: &str) {
     let e = refused(text);
-    assert_eq!(e.line, line, "{text:?}: {e}");
-    assert!(e.message.contains(words), "{text:?}: {e}");
+    assert_eq!(e.line, line, "{text:?}: {e:?}");
+    assert!(e.error.message().contains(words), "{text:?}: {e:?}");
 }
 
 fn kept(name: &str, items: Vec<Item>) -> Kept {
@@ -268,7 +268,7 @@ fn paths_start_with_home_or_workspace_and_no_other_name() {
         "/a/.hidden/..x",
     ] {
         parse(&format!("(allow file-read* (subpath \"{ok}\"))"))
-            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+            .unwrap_or_else(|e| panic!("{ok}: {e:?}"));
     }
     for (bad, words) in [
         ("$HOMEX/a", "no other $"),
@@ -314,7 +314,7 @@ fn refuses_an_allow_narrower_than_a_last_deny() {
         "file-ioctl",
         "mach-register",
     ] {
-        parse(&format!("(allow {op})")).unwrap_or_else(|e| panic!("{op}: {e}"));
+        parse(&format!("(allow {op})")).unwrap_or_else(|e| panic!("{op}: {e:?}"));
     }
 }
 
@@ -357,7 +357,7 @@ fn refuses_large_text_before_parsing() {
     // Too large, even when what is in it would not parse.
     let e = refused(&format!("{fits}{}", "(".repeat(rule.len())));
     assert_eq!(e.line, 0);
-    assert!(e.message.contains("at most 64 KiB"), "{e}");
+    assert!(e.error.message().contains("at most 64 KiB"), "{e:?}");
 }
 
 #[test]
@@ -392,7 +392,7 @@ fn policy_names() {
 // Includes of the user's own policies
 // ---------------------------------------------------------------------------
 
-fn files(list: &[(&str, &str)]) -> impl Fn(&str) -> Result<Option<String>, String> {
+fn files(list: &[(&str, &str)]) -> impl Fn(&str) -> Result<Option<String>, Error> {
     let list: Vec<(String, String)> = list
         .iter()
         .map(|(n, t)| ((*n).to_string(), (*t).to_string()))
@@ -441,17 +441,17 @@ fn include_errors_name_the_policy() {
     let e = expand_user_includes("a", &read).unwrap_err();
     assert_eq!(e.policy, "b");
     assert_eq!(e.error.line, 3);
-    assert!(e.error.message.contains("a -> b -> a"), "{e}");
+    assert!(e.error.error.message().contains("a -> b -> a"), "{e:?}");
     assert_eq!(
-        e.to_string(),
-        "policy b, line 3: includes \"a\", which includes it back: a -> b -> a"
+        Error::from(e).shown(),
+        "policy b, line 3: includes \"a\", which includes it back: a -> b -> a (forlorn flagon)"
     );
 
     let e = expand_user_includes("c", &read).unwrap_err();
     assert_eq!((e.policy.as_str(), e.error.line), ("c", 1));
     assert_eq!(
-        e.error.message,
-        "includes \"nowhere\", and you have no policy of that name"
+        e.error.error.shown(),
+        "includes \"nowhere\", and you have no policy of that name (gregarious cormorant)"
     );
 
     // A mistake in an included policy is reported in that policy.
@@ -459,15 +459,18 @@ fn include_errors_name_the_policy() {
     assert_eq!((e.policy.as_str(), e.error.line), ("bad", 1));
 
     let e = expand_user_includes("nowhere", &read).unwrap_err();
-    assert!(e.error.message.contains("no such policy"));
+    assert!(e.error.error.message().contains("no such policy"));
 
     // A read that fails says why.
-    let failing = |_: &str| -> Result<Option<String>, String> { Err("cannot read".into()) };
+    let failing = |_: &str| -> Result<Option<String>, Error> {
+        Err(Error::new("cannot read", Obelus("lumbering bellows")))
+    };
     assert_eq!(
         expand_user_includes("x", &failing)
             .unwrap_err()
             .error
-            .message,
+            .error
+            .message(),
         "cannot read"
     );
 }
@@ -481,14 +484,14 @@ fn includes_go_only_so_deep() {
             "(allow signal)".to_string(),
         )])
         .collect();
-    let read = |name: &str| -> Result<Option<String>, String> {
+    let read = |name: &str| -> Result<Option<String>, Error> {
         Ok(chain
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, t)| t.clone()))
     };
     let e = expand_user_includes("p0", &read).unwrap_err();
-    assert!(e.error.message.contains("deeper than"), "{e}");
+    assert!(e.error.error.message().contains("deeper than"), "{e:?}");
     // One fewer fits.
     let start = format!("p{}", 2);
     assert_eq!(
@@ -506,7 +509,10 @@ fn expanded_text_is_held_to_the_size_limit() {
         ("h2", &half),
     ]);
     let e = expand_user_includes("big", &read).unwrap_err();
-    assert!(e.error.message.contains("with its includes"), "{e}");
+    assert!(
+        e.error.error.message().contains("with its includes"),
+        "{e:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -518,7 +524,7 @@ fn expanded_text_is_held_to_the_size_limit() {
 #[test]
 fn builtin_policies_are_includes_of_components() {
     for b in BUILTINS.iter().filter(|b| !b.is_component()) {
-        let items = parse(b.text).unwrap_or_else(|e| panic!("{}: {e}", b.name));
+        let items = parse(b.text).unwrap_or_else(|e| panic!("{}: {e:?}", b.name));
         assert!(!items.is_empty(), "{}", b.name);
         for item in items {
             let Item::Include { name, .. } = item else {
@@ -690,11 +696,11 @@ fn a_policy_cannot_get_past_the_last_part() {
 fn render_refuses_what_the_helper_does_not_have() {
     let items = parse("(include \"sv2/component/no-such\")").unwrap();
     let e = render(&kept("mine", items), &vars(), &[]).unwrap_err();
-    assert!(e.contains("does not have"), "{e}");
+    assert!(e.message().contains("does not have"), "{e:?}");
     // One of the user's is replaced by sv2 before the helper sees it.
     let items = parse("(include \"component/tools\")").unwrap();
     let e = render(&kept("mine", items), &vars(), &[]).unwrap_err();
-    assert!(e.contains("one of the user's"), "{e}");
+    assert!(e.message().contains("one of the user's"), "{e:?}");
     // A component is no profile's policy.
     assert!(render(&kept("sv2/component/core", vec![]), &vars(), &[]).is_err());
     assert!(render(&kept("Bad Name", vec![]), &vars(), &[]).is_err());
@@ -708,7 +714,7 @@ fn every_builtin_renders() {
     for b in BUILTINS {
         let items = parse(&format!("(include \"{}\")", b.reference)).unwrap();
         let text = render(&kept("sv2/default", items), &vars(), &[])
-            .unwrap_or_else(|e| panic!("{}: {e}", b.name));
+            .unwrap_or_else(|e| panic!("{}: {e:?}", b.name));
         assert!(!text.contains("__"), "{}", b.name);
     }
 }
@@ -784,14 +790,18 @@ fn only_policies_can_be_set() {
     assert!(check_settable("mine").is_ok());
     let e = check_settable("sv2/component/core").unwrap_err();
     assert!(
-        e.contains("sv2/component/core is a component, not a policy"),
-        "{e}"
+        e.message()
+            .contains("sv2/component/core is a component, not a policy"),
+        "{e:?}"
     );
-    assert!(e.contains("(sv2/default)"), "{e}");
+    assert!(e.message().contains("(sv2/default)"), "{e:?}");
     for b in BUILTINS.iter().filter(|b| b.is_component()) {
         assert!(check_settable(b.reference).is_err(), "{}", b.reference);
     }
-    assert!(check_settable("Bad").unwrap_err().contains("does not name"));
+    assert!(check_settable("Bad")
+        .unwrap_err()
+        .message()
+        .contains("does not name"));
     // The ones a user picks come first.
     let first_component = BUILTINS.iter().position(Builtin::is_component).unwrap();
     assert!(BUILTINS[first_component..]
@@ -867,13 +877,17 @@ fn a_users_name_never_means_a_builtin() {
     let e = expand_user_includes("mine", &read).unwrap_err();
     assert!(
         e.error
-            .message
+            .error
+            .message()
             .contains("sv2's is \"sv2/component/network\""),
-        "{e}"
+        "{e:?}"
     );
     let read = files(&[("mine", "(include \"sv2/component/nope\")")]);
     let e = expand_user_includes("mine", &read).unwrap_err();
-    assert!(e.error.message.contains("which sv2 does not have"), "{e}");
+    assert!(
+        e.error.error.message().contains("which sv2 does not have"),
+        "{e:?}"
+    );
 }
 
 /// The built-ins' kinds are their directories: every file is listed, with
@@ -1169,17 +1183,15 @@ fn a_finding_is_accepted_on_the_line_above() {
 #[test]
 fn a_mark_that_accepts_nothing_it_can_name_is_refused() {
     let refused = |text: &str| {
-        expand_placed("mine", &files(&[("mine", text)]))
-            .unwrap_err()
-            .to_string()
+        Error::from(expand_placed("mine", &files(&[("mine", text)])).unwrap_err()).shown()
     };
     assert_eq!(
         refused(";; sv2-accept: never\n(allow signal)"),
-        "policy mine, line 1: sv2-accept: takes never-applies or does-not-undo, not 'never'"
+        "policy mine, line 1: sv2-accept: takes never-applies or does-not-undo, not 'never' (prim quokka)"
     );
     assert_eq!(
         refused("(allow signal)\n;; sv2-accept:\n(allow signal)"),
-        "policy mine, line 2: sv2-accept: names what it accepts: never-applies or does-not-undo"
+        "policy mine, line 2: sv2-accept: names what it accepts: never-applies or does-not-undo (bashful thimble)"
     );
     // Not above a rule or an include: an empty line between, the end of the
     // text, or inside a rule.
@@ -1190,7 +1202,7 @@ fn a_mark_that_accepts_nothing_it_can_name_is_refused() {
     ] {
         let e = refused(text);
         assert!(
-            e.ends_with("sv2-accept: goes on the line above a rule or an include, with nothing but comments between"),
+            e.contains("sv2-accept: goes on the line above a rule or an include, with nothing but comments between ("),
             "{text}: {e}"
         );
     }

@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod error;
+pub use error::Error;
 pub mod policy;
 pub mod shadow;
 
@@ -121,13 +123,12 @@ pub fn stamped_version(text: &str, key: &str) -> Option<u32> {
 /// `(two words)`. A test in this crate reads every source file and fails on
 /// an obelus that is used twice, is not two lowercase words, or is not a
 /// literal.
+///
+/// It has no `Display`: an obelus is never written into a message. It is
+/// given to `Error::new` (or a usage error) beside the message, and joined
+/// to it only when the error is shown (`Error::shown`).
+#[derive(Clone, Copy)]
 pub struct Obelus(pub &'static str);
-
-impl std::fmt::Display for Obelus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "({})", self.0)
-    }
-}
 
 /// Where `sv2 install` puts the root-owned helper. Outside the Homebrew
 /// prefix, which an admin user can write.
@@ -516,6 +517,9 @@ mod ssh_port_tests {
         assert_eq!(local_ports_left_open("(allow network*)\n", &[22]), [22]);
     }
 }
+
+#[cfg(test)]
+mod obelus_check;
 
 #[cfg(test)]
 mod tests {

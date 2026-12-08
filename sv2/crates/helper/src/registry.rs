@@ -33,7 +33,7 @@
 //! `MAX_ID`) were ever used up, allocation would fail; it does not start
 //! again from the bottom.
 
-use sv2_common::{account_name, valid_host_user, valid_profile, Obelus};
+use sv2_common::{account_name, valid_host_user, valid_profile, Error, Obelus};
 
 pub const HEADER: &str = "sv2-registry 1";
 
@@ -116,58 +116,67 @@ fn parse_u32(s: &str) -> Option<u32> {
 impl Registry {
     /// Strict: anything unexpected is an error, never skipped. A registry
     /// that does not parse stops the helper rather than being guessed at.
-    pub fn parse(text: &str) -> Result<Registry, String> {
+    pub fn parse(text: &str) -> Result<Registry, Error> {
         let mut lines = text.lines();
         if lines.next() != Some(HEADER) {
-            return Err(format!("registry: missing header '{HEADER}'"));
+            return Err(sv2_common::Error::new(
+                format!("registry: missing header '{HEADER}'"),
+                Obelus("rambunctious dormouse"),
+            ));
         }
         let mut next_id: Option<u32> = None;
         let mut reg = Registry::default();
         for (n, line) in lines.enumerate() {
             let lineno = n + 2;
-            let bad = |what: &str| format!("registry line {lineno}: {what}");
+            let bad = |what: &str, obelus: Obelus| {
+                sv2_common::Error::new(format!("registry line {lineno}: {what}"), obelus)
+            };
             let fields: Vec<&str> = line.split(' ').collect();
             match fields.as_slice() {
                 ["next-id", v] => {
                     if next_id.is_some() {
-                        return Err(bad("duplicate next-id"));
+                        return Err(bad("duplicate next-id", Obelus("mournful nutmeg")));
                     }
-                    let v = parse_u32(v).ok_or_else(|| bad("bad next-id"))?;
+                    let v = parse_u32(v)
+                        .ok_or_else(|| bad("bad next-id", Obelus("fickle capybara")))?;
                     if !(MIN_ID..=MAX_ID + 1).contains(&v) {
-                        return Err(bad("next-id out of range"));
+                        return Err(bad("next-id out of range", Obelus("huffy cobbler")));
                     }
                     next_id = Some(v);
                 }
                 ["profile", host_uid, host_user, profile, id, state] => {
-                    let host_uid = parse_u32(host_uid).ok_or_else(|| bad("bad host uid"))?;
-                    let id = parse_u32(id).ok_or_else(|| bad("bad id"))?;
-                    let state = State::parse(state).ok_or_else(|| bad("bad state"))?;
+                    let host_uid = parse_u32(host_uid)
+                        .ok_or_else(|| bad("bad host uid", Obelus("cranky unicycle")))?;
+                    let id =
+                        parse_u32(id).ok_or_else(|| bad("bad id", Obelus("dapper cabbage")))?;
+                    let state = State::parse(state)
+                        .ok_or_else(|| bad("bad state", Obelus("smug abacus")))?;
                     if host_uid == 0 {
-                        return Err(bad("host uid 0"));
+                        return Err(bad("host uid 0", Obelus("obstinate cassowary")));
                     }
                     if !valid_host_user(host_user) {
-                        return Err(bad("bad host user"));
+                        return Err(bad("bad host user", Obelus("unruly barnacle")));
                     }
                     if !valid_profile(profile) {
-                        return Err(bad("bad profile"));
+                        return Err(bad("bad profile", Obelus("rickety scallop")));
                     }
                     // The helper drops to this ID and signals every process
                     // that has it. It must never be a system or root ID.
                     if !(MIN_ID..=MAX_ID).contains(&id) {
-                        return Err(bad("id out of range"));
+                        return Err(bad("id out of range", Obelus("cheeky basilisk")));
                     }
                     if host_uid == id {
-                        return Err(bad("host uid equals sandbox id"));
+                        return Err(bad("host uid equals sandbox id", Obelus("wistful meerkat")));
                     }
                     for e in &reg.entries {
                         if e.id == id {
-                            return Err(bad("duplicate id"));
+                            return Err(bad("duplicate id", Obelus("rumpled cobbler")));
                         }
                         if e.host_user == *host_user && e.profile == *profile {
-                            return Err(bad("duplicate account"));
+                            return Err(bad("duplicate account", Obelus("grumpy gondola")));
                         }
                         if e.host_uid == host_uid && e.profile == *profile {
-                            return Err(bad("duplicate profile"));
+                            return Err(bad("duplicate profile", Obelus("mellow puffin")));
                         }
                     }
                     reg.entries.push(Entry {
@@ -178,14 +187,16 @@ impl Registry {
                         state,
                     });
                 }
-                _ => return Err(bad("unrecognized record")),
+                _ => return Err(bad("unrecognized record", Obelus("twitchy pickle"))),
             }
         }
-        reg.next_id = next_id.ok_or("registry: missing next-id")?;
+        reg.next_id = next_id.ok_or_else(|| {
+            sv2_common::Error::new("registry: missing next-id", Obelus("listless cormorant"))
+        })?;
         if let Some(e) = reg.entries.iter().find(|e| e.id >= reg.next_id) {
-            return Err(format!(
-                "registry: id {} is not below next-id {}",
-                e.id, reg.next_id
+            return Err(sv2_common::Error::new(
+                format!("registry: id {} is not below next-id {}", e.id, reg.next_id),
+                Obelus("stoic pickle"),
             ));
         }
         Ok(reg)
@@ -246,7 +257,7 @@ impl Registry {
     /// Pick the next ID that is free as both a UID and a GID, and advance
     /// `next_id` past it. `in_use` asks the system; the caller holds the
     /// registry lock.
-    pub fn allocate_id(&mut self, in_use: impl Fn(u32) -> bool) -> Result<u32, String> {
+    pub fn allocate_id(&mut self, in_use: impl Fn(u32) -> bool) -> Result<u32, Error> {
         let mut id = self.next_id.max(MIN_ID);
         while id <= MAX_ID {
             if !in_use(id) && !self.is_sandbox_id(id) {
@@ -255,11 +266,11 @@ impl Registry {
             }
             id += 1;
         }
-        Err(format!(
+        Err(sv2_common::Error::new(
             "No previously unused user ID is available. Reusing an ID could grant \
              the sandbox access to orphaned files. Search the Internet for \
-             \"macOS UID reuse and orphaned files\" for solutions. {}",
-            Obelus("dapper mackerel")
+             \"macOS UID reuse and orphaned files\" for solutions.",
+            Obelus("dapper mackerel"),
         ))
     }
 }
@@ -417,7 +428,7 @@ mod tests {
             entries: vec![],
         };
         assert_eq!(reg.allocate_id(|_| false).unwrap(), MAX_ID);
-        let err = reg.allocate_id(|_| false).unwrap_err();
+        let err = reg.allocate_id(|_| false).unwrap_err().shown();
         // The obelus is not repeated here: it names one place in the code.
         // It ends with its obelus, shown in brackets.
         assert!(

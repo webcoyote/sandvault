@@ -1,0 +1,1215 @@
+//! What `sv2` says about itself: `sv2 --help`, `sv2 help TOPIC`,
+//! `sv2 COMMAND --help`, and a usage error.
+//!
+//! `sv2 --help` is short: how to run an agent, its three most used
+//! options, and four commands. The rest is one command away: `help all`
+//! (every command and option), `help examples`, and `help COMMAND`. The
+//! text was agreed line by line with Pat on 2026-12-07 (TASK-0044).
+//!
+//! Every page fits 80 columns; a test checks each. Color follows
+//! `color.rs`, and nothing depends on it.
+
+use crate::args::{Topic, UsageError};
+use sv2_common::{Error, VERSION};
+
+/// The widest a page may be.
+pub const WIDTH: usize = 80;
+
+const BOLD: &str = "1";
+const TITLE: &str = "1;4";
+const LITERAL: &str = "32";
+const PLACEHOLDER: &str = "36";
+const DIM: &str = "2";
+const WARN: &str = "33";
+const WARN_BOLD: &str = "1;33";
+const DANGER: &str = "1;31";
+
+/// What a description ends with, after its plain text.
+#[derive(Clone, Copy)]
+enum Note<'a> {
+    None,
+    /// Context: `(default: default)`, `# use it`.
+    Dim(&'a str),
+    /// The command asks for a password.
+    Sudo,
+}
+
+/// A page being written.
+struct Page {
+    text: String,
+    color: bool,
+}
+
+impl Page {
+    fn new(color: bool) -> Page {
+        Page {
+            text: String::new(),
+            color,
+        }
+    }
+
+    fn paint(&mut self, sgr: &str, s: &str) {
+        if self.color && !s.is_empty() {
+            self.text.push_str(&format!("\x1b[{sgr}m{s}\x1b[0m"));
+        } else {
+            self.text.push_str(s);
+        }
+    }
+
+    fn plain(&mut self, s: &str) {
+        self.text.push_str(s);
+    }
+
+    fn nl(&mut self) {
+        self.text.push('\n');
+    }
+
+    /// A line of plain text, indented by two.
+    fn line(&mut self, s: &str) {
+        self.plain("  ");
+        self.plain(s);
+        self.nl();
+    }
+
+    /// A command line: literals green, PLACEHOLDERS cyan, and `[ ] | ...`
+    /// plain.
+    fn syn(&mut self, s: &str) {
+        for (kind, piece) in synopsis(s) {
+            match kind {
+                Piece::Literal => self.paint(LITERAL, piece),
+                Piece::Placeholder => self.paint(PLACEHOLDER, piece),
+                Piece::Mark => self.plain(piece),
+            }
+        }
+    }
+
+    fn title(&mut self) {
+        self.paint(TITLE, "sandvault2");
+        self.plain(" (sv2) ");
+        self.paint(DIM, VERSION);
+        self.plain(" · run AI agents in a sandboxed macOS user account");
+        self.nl();
+    }
+
+    /// A command's own page starts with its name and what it does.
+    fn command_title(&mut self, command: &str, what: &str) {
+        self.syn(&format!("sv2 {command}"));
+        self.plain(" — ");
+        self.plain(what);
+        self.nl();
+    }
+
+    fn heading(&mut self, s: &str) {
+        self.nl();
+        self.paint(BOLD, s);
+        self.nl();
+    }
+
+    fn heading_noted(&mut self, s: &str, note: &str) {
+        self.nl();
+        self.paint(BOLD, s);
+        self.plain(" ");
+        self.paint(DIM, note);
+        self.nl();
+    }
+
+    /// A command line alone on its line.
+    fn usage(&mut self, s: &str) {
+        self.plain("  ");
+        self.syn(s);
+        self.nl();
+    }
+
+    /// A command line in a column `col` wide, and what it does.
+    fn row(&mut self, syn: &str, desc: &str, note: Note, col: usize) {
+        self.plain("  ");
+        self.syn(syn);
+        let rest = !desc.is_empty() || !matches!(note, Note::None);
+        if rest {
+            let pad = col.saturating_sub(width(syn)).max(2);
+            self.plain(&" ".repeat(pad));
+        }
+        self.plain(desc);
+        match note {
+            Note::None => {}
+            Note::Dim(s) => {
+                if !desc.is_empty() {
+                    self.plain(" ");
+                }
+                self.paint(DIM, s);
+            }
+            Note::Sudo => {
+                self.plain(" ");
+                self.paint(WARN, "(sudo)");
+            }
+        }
+        self.nl();
+    }
+
+    /// Names in a row, in green, wrapped to the page.
+    fn names(&mut self, names: &[String]) {
+        let mut at = 2;
+        self.plain("  ");
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                if at + 2 + width(name) > WIDTH {
+                    self.nl();
+                    self.plain("  ");
+                    at = 2;
+                } else {
+                    self.plain("  ");
+                    at += 2;
+                }
+            }
+            self.paint(LITERAL, name);
+            at += width(name);
+        }
+        self.nl();
+    }
+
+    /// `More:  sv2 help all · sv2 help examples · ...`
+    fn more(&mut self, commands: &[&str]) {
+        self.nl();
+        self.paint(DIM, "More:");
+        self.plain("  ");
+        for (i, c) in commands.iter().enumerate() {
+            if i > 0 {
+                self.plain(" ");
+                self.paint(DIM, "·");
+                self.plain(" ");
+            }
+            self.syn(c);
+        }
+        self.nl();
+    }
+}
+
+/// Columns a piece of text takes; every character here is one wide.
+fn width(s: &str) -> usize {
+    s.chars().count()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Piece {
+    Literal,
+    Placeholder,
+    /// `[`, `]`, `|` and `...`: what reads as notation, not to be typed.
+    Mark,
+}
+
+/// A command line in pieces. A placeholder is two or more capitals, with
+/// `-` or `/` between them: `AGENT`, `OWNER/REPO`, `SESSION-TOKEN`.
+fn synopsis(s: &str) -> Vec<(Piece, &str)> {
+    let mut out: Vec<(Piece, &str)> = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut literal_from = 0;
+    while i < bytes.len() {
+        let mark = if s[i..].starts_with("...") {
+            3
+        } else if matches!(bytes[i], b'[' | b']' | b'|') {
+            1
+        } else {
+            0
+        };
+        let caps =
+            if bytes[i].is_ascii_uppercase() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+                let mut end = i;
+                let mut last_cap = i;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_uppercase() || bytes[end] == b'-' || bytes[end] == b'/')
+                {
+                    if bytes[end].is_ascii_uppercase() {
+                        last_cap = end;
+                    }
+                    end += 1;
+                }
+                let end = last_cap + 1;
+                let whole = end >= bytes.len() || !bytes[end].is_ascii_alphanumeric();
+                if end - i >= 2 && whole {
+                    end - i
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+        let (len, kind) = match (mark, caps) {
+            (m, _) if m > 0 => (m, Piece::Mark),
+            (_, c) if c > 0 => (c, Piece::Placeholder),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        if literal_from < i {
+            out.push((Piece::Literal, &s[literal_from..i]));
+        }
+        out.push((kind, &s[i..i + len]));
+        i += len;
+        literal_from = i;
+    }
+    if literal_from < s.len() {
+        out.push((Piece::Literal, &s[literal_from..]));
+    }
+    out
+}
+
+/// The options of `sv2 run` (and the shorthand) that most people use.
+fn common_options(p: &mut Page, browsers: &[String]) {
+    p.row(
+        "-p, --profile=PROFILE",
+        "which sandbox",
+        Note::Dim("(default: default)"),
+        COL,
+    );
+    // The browsers in brackets while they fit; else where to find them.
+    let listed = format!("({})", browsers.join(" "));
+    let fits = 2 + COL + width("browser in sandbox ") + width(&listed) <= WIDTH;
+    let note = if browsers.is_empty() {
+        Note::None
+    } else if fits {
+        Note::Dim(&listed)
+    } else {
+        Note::Dim("(sv2 browser list)")
+    };
+    p.row("-b, --browser=BROWSER", "browser in sandbox", note, COL);
+    p.row("    --ios", "iOS simulator in sandbox", Note::None, COL);
+}
+
+/// The options of `sv2 run` that fewer people need.
+fn other_options(p: &mut Page) {
+    p.row(
+        "    --native",
+        "use the agent's own installer",
+        Note::Dim("(default: Homebrew)"),
+        COL,
+    );
+    p.row(
+        "-D, --pbcopy=decline",
+        "disable pbcopy for apps that send OSC 52 to terminal",
+        Note::None,
+        COL,
+    );
+}
+
+/// Where the description of an option starts.
+const COL: usize = 24;
+
+fn short(p: &mut Page, agents: &[String], browsers: &[String]) {
+    p.title();
+    p.heading("USAGE");
+    p.usage("sv2 [OPTIONS] AGENT [ARGS...]");
+    p.heading("AGENTS");
+    p.names(agents);
+    p.heading_noted("OPTIONS", "(before AGENT; ARGS are passed to the agent)");
+    common_options(p, browsers);
+    p.heading("MANAGE");
+    let col = 12;
+    p.row(
+        "profile",
+        "add, change, remove, list sandboxes",
+        Note::None,
+        col,
+    );
+    p.row("policy", "configure sandbox permissions", Note::None, col);
+    p.row(
+        "clipboard",
+        "move between sandbox and host clipboards",
+        Note::None,
+        col,
+    );
+    p.row(
+        "doctor",
+        "find problems and how to fix them",
+        Note::None,
+        col,
+    );
+    p.more(&["sv2 help all", "sv2 help examples", "sv2 help COMMAND"]);
+}
+
+fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
+    p.title();
+    p.heading("USAGE");
+    p.usage("sv2 [run] [OPTIONS] AGENT [ARGS...]");
+    p.usage("sv2 COMMAND ...");
+    p.heading("AGENTS");
+    p.names(agents);
+    p.heading("BROWSERS");
+    p.names(browsers);
+
+    p.heading_noted("OPTIONS", "(before AGENT)");
+    common_options(p, &[]);
+    other_options(p);
+    p.row(
+        "    --color=WHEN",
+        "auto, always, never",
+        Note::Dim("(default: auto)"),
+        COL,
+    );
+
+    let col = 34;
+    p.heading("COMMANDS");
+    p.row(
+        "profile add|set|remove|list",
+        "manage sandboxes",
+        Note::None,
+        col,
+    );
+    p.row(
+        "policy list|show|new|edit|check",
+        "configure sandbox permissions",
+        Note::None,
+        col,
+    );
+    p.row(
+        "clipboard copy|paste",
+        "move between sandbox and host clipboards",
+        Note::None,
+        col,
+    );
+    p.row(
+        "repair PATH",
+        "fix access to files in a workspace",
+        Note::None,
+        col,
+    );
+    p.row(
+        "migrate [PROFILE]",
+        "move a sandvault 1 workspace into sv2",
+        Note::None,
+        col,
+    );
+    p.heading("GITHUB");
+    p.row(
+        "deploy-key OWNER/REPO [--write]",
+        "an SSH key for one repository",
+        Note::None,
+        col,
+    );
+    p.row(
+        "gh-token login|status|logout|url",
+        "a read-only token for gh",
+        Note::None,
+        col,
+    );
+    p.heading("DEFINITIONS");
+    p.row(
+        "agent list|describe|new",
+        "the agents there are; write your own",
+        Note::None,
+        col,
+    );
+    p.row(
+        "browser list|describe|new",
+        "the same for browsers",
+        Note::None,
+        col,
+    );
+    p.heading("SETUP");
+    p.row(
+        "doctor",
+        "find problems and how to fix them",
+        Note::None,
+        col,
+    );
+    p.row("install", "install sv2", Note::Sudo, col);
+    p.row("uninstall [--all-profiles]", "remove sv2", Note::Sudo, col);
+    p.row(
+        "user allow|deny USER",
+        "permit USER to use sandboxes",
+        Note::Sudo,
+        col,
+    );
+
+    p.heading("NOTES");
+    p.plain("  Names can be shortened: ");
+    p.syn("sv2 s");
+    p.plain(" is ");
+    p.syn("sv2 shell");
+    p.plain(", ");
+    p.syn("sv2 pol l");
+    p.plain(" is ");
+    p.syn("sv2 policy list");
+    p.nl();
+    p.plain("  A session starts in the workspace ");
+    p.syn("/Users/sandvault/YOU/PROFILE");
+    p.nl();
+    p.plain("  ");
+    p.paint(LITERAL, "NO_COLOR=1");
+    p.plain(" in the environment is the same as ");
+    p.syn("--color=never");
+    p.nl();
+    p.more(&["sv2 help examples", "sv2 help COMMAND"]);
+}
+
+fn examples(p: &mut Page) {
+    let col = 36;
+    let ex = |p: &mut Page, syn: &str, desc: &str| p.row(syn, desc, Note::None, col);
+    p.title();
+    p.heading("RUN AN AGENT");
+    ex(p, "sv2 claude", "Claude Code in the default sandbox");
+    ex(
+        p,
+        "sv2 claude --resume SESSION-TOKEN",
+        "pass --resume to Claude Code",
+    );
+    ex(p, "sv2 shell ls -la", "one command, then back");
+    ex(p, "sv2 -p=work codex", "Codex in the sandbox \"work\"");
+    p.heading("PIPE INPUT");
+    ex(
+        p,
+        "git diff | sv2 claude -p \"review\"",
+        "Claude Code reviews the diff",
+    );
+    ex(
+        p,
+        "sv2 shell < setup.sh",
+        "run a host script in the sandbox",
+    );
+    p.heading("GIVE IT MORE");
+    ex(p, "sv2 -b=lightpanda claude", "with a headless browser");
+    ex(p, "sv2 --ios claude", "with an iOS simulator");
+    ex(
+        p,
+        "sv2 deploy-key me/repo --write",
+        "let it push to one GitHub repository",
+    );
+    ex(
+        p,
+        "sv2 clipboard copy",
+        "sandbox clipboard to host clipboard",
+    );
+    p.heading("MORE SANDBOXES");
+    ex(p, "sv2 profile add work", "a second, separate sandbox");
+    ex(
+        p,
+        "sv2 policy new web",
+        "write a policy by answering questions",
+    );
+    ex(
+        p,
+        "sv2 profile set work --policy=web",
+        "give a sandbox that policy",
+    );
+}
+
+/// The usage lines of a command, shown with a usage error.
+pub fn brief(command: &str) -> &'static [&'static str] {
+    match command {
+        "run" => &["sv2 [run] [OPTIONS] AGENT [ARGS...]"],
+        "profile" => &["sv2 profile list|add|set|remove ..."],
+        "policy" => &["sv2 policy list|show|new|edit|check|rename|remove ..."],
+        "clipboard" => &["sv2 clipboard [-p=PROFILE] copy|paste [--force]"],
+        "deploy-key" => &["sv2 deploy-key [-p=PROFILE] OWNER/REPO [--write]"],
+        "gh-token" => &[
+            "sv2 gh-token [-p=PROFILE] [OPTIONS] [login|status|logout]",
+            "sv2 gh-token [--days=N] url [OWNER/REPO]",
+        ],
+        "agent" => &["sv2 agent list|describe NAME|new NAME [--from=AGENT]"],
+        "browser" => &["sv2 browser list|describe NAME|new NAME [--from=BROWSER]"],
+        "install" => &["sv2 install"],
+        "uninstall" => &["sv2 uninstall [--all-profiles]"],
+        "user" => &["sv2 user allow|deny USER"],
+        "doctor" => &["sv2 doctor"],
+        "repair" => &["sv2 repair PATH"],
+        "migrate" => &["sv2 migrate [PROFILE] [--from=PATH] [--dry-run]"],
+        _ => &[],
+    }
+}
+
+/// `sv2 help COMMAND`. Every name in `SUBCOMMANDS` has a page; `help`
+/// itself is the short one.
+fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
+    match name {
+        "run" => {
+            p.command_title("run", "run an agent in a sandbox");
+            p.heading("USAGE");
+            p.usage("sv2 [run] [OPTIONS] AGENT [ARGS...]");
+            p.heading("OPTIONS");
+            common_options(p, browsers);
+            other_options(p);
+            p.heading("AGENTS");
+            p.names(agents);
+            p.nl();
+            p.paint(
+                DIM,
+                "Options come before AGENT; everything after it goes to the agent unchanged.",
+            );
+            p.nl();
+        }
+        "profile" => {
+            p.command_title(
+                "profile",
+                "separate sandboxes, each with its own account and workspace",
+            );
+            p.heading("USAGE");
+            p.usage("sv2 profile list");
+            p.usage("sv2 profile add NAME [--policy=POLICY]");
+            p.usage("sv2 profile set NAME --policy=POLICY");
+            p.usage("sv2 profile remove NAME");
+            p.heading("EXAMPLE");
+            p.row(
+                "sv2 profile add work",
+                "",
+                Note::Dim("# then: sv2 -p=work claude"),
+                36,
+            );
+        }
+        "policy" => {
+            p.command_title("policy", "configure sandbox permissions");
+            p.heading("USAGE");
+            let col = 40;
+            let r = |p: &mut Page, syn: &str, desc: &str| p.row(syn, desc, Note::None, col);
+            r(p, "sv2 policy list [all|policies|components]", "");
+            r(
+                p,
+                "sv2 policy show NAME [--expanded]",
+                "the policy, or the profile it makes",
+            );
+            r(
+                p,
+                "sv2 policy new NAME [--from=POLICY]",
+                "answer questions, or copy a policy",
+            );
+            r(
+                p,
+                "sv2 policy new NAME --again",
+                "remake one from the current default",
+            );
+            r(
+                p,
+                "sv2 policy edit NAME",
+                "open it in $EDITOR, then check it",
+            );
+            r(p, "sv2 policy check NAME", "");
+            r(p, "sv2 policy rename OLD NEW", "");
+            r(p, "sv2 policy remove NAME", "");
+            p.heading("EXAMPLE");
+            p.row(
+                "sv2 policy new web",
+                "",
+                Note::Dim("# answer a few questions"),
+                36,
+            );
+            p.row(
+                "sv2 profile set work --policy=web",
+                "",
+                Note::Dim("# use it"),
+                36,
+            );
+        }
+        "clipboard" => {
+            p.command_title("clipboard", "move between sandbox and host clipboards");
+            p.nl();
+            p.plain("A sandbox has its own clipboard: pbcopy and pbpaste in a session use it.");
+            p.nl();
+            p.plain("It reaches the host clipboard through these commands, run on the host.");
+            p.nl();
+            p.heading("USAGE");
+            let col = 44;
+            p.row(
+                "sv2 clipboard [-p=PROFILE] copy",
+                "sandbox clipboard to host",
+                Note::None,
+                col,
+            );
+            p.row(
+                "sv2 clipboard [-p=PROFILE] paste [--force]",
+                "host clipboard to sandbox",
+                Note::None,
+                col,
+            );
+            p.nl();
+            p.plain("  ");
+            p.paint(
+                DIM,
+                "copy refuses text with escape sequences. paste refuses passwords your",
+            );
+            p.nl();
+            p.plain("  ");
+            p.paint(DIM, "password manager marked concealed, unless --force.");
+            p.nl();
+            p.heading("OPTIONS");
+            p.row(
+                "-D, --pbcopy=decline",
+                "disable pbcopy for apps that send OSC 52 to terminal",
+                Note::None,
+                COL,
+            );
+            p.row(
+                "",
+                "",
+                Note::Dim("# example: sv2 -D shell SOME-APP-THAT-SUPPORTS-OSC52"),
+                COL,
+            );
+            p.nl();
+            p.paint(WARN_BOLD, "SECURITY ALERT");
+            p.nl();
+            p.line("A program in a sandbox can set the host clipboard by printing the OSC 52");
+            // Color is closed at each line's end, so a pager or a cut line
+            // never carries it on.
+            p.plain("  escape sequence, if your terminal allows it. ");
+            p.paint(WARN, "OSC 52 cannot be blocked by sv2.");
+            p.nl();
+            p.plain("  ");
+            p.paint(
+                WARN,
+                "You must configure your terminal (e.g. iTerm2, Ghostty, Kitty, WezTerm, etc.)",
+            );
+            p.nl();
+            p.plain("  ");
+            p.paint(WARN, "to block OSC 52 clipboard writes, or to ask first.");
+            p.nl();
+            p.plain("  ");
+            p.paint(
+                DANGER,
+                "NEVER allow OSC 52 clipboard reads: the sandbox could steal your passwords.",
+            );
+            p.nl();
+        }
+        "deploy-key" => {
+            p.command_title("deploy-key", "an SSH key for one GitHub repository");
+            p.heading("USAGE");
+            p.usage("sv2 deploy-key [-p=PROFILE] OWNER/REPO [--write]");
+            p.nl();
+            p.line("Makes the key in the sandbox and prints the command that adds its public");
+            p.line("half to the repository; you run that yourself. The key can only read");
+            p.line("unless --write.");
+            p.heading("EXAMPLE");
+            p.row(
+                "sv2 deploy-key me/repo --write",
+                "",
+                Note::Dim("# let it push to me/repo"),
+                36,
+            );
+        }
+        "gh-token" => {
+            p.command_title("gh-token", "a read-only GitHub token for gh in a sandbox");
+            p.heading("USAGE");
+            p.row(
+                "sv2 gh-token [-p=PROFILE] [OPTIONS] [login|status|logout]",
+                "",
+                Note::None,
+                COL,
+            );
+            p.row(
+                "sv2 gh-token [--days=N] url [OWNER/REPO]",
+                "",
+                Note::None,
+                COL,
+            );
+            p.heading("OPTIONS");
+            p.row(
+                "--owner=NAME",
+                "the account or organization it is for",
+                Note::None,
+                COL,
+            );
+            p.row(
+                "--days=N",
+                "how long it lasts",
+                Note::Dim("(default: 90)"),
+                COL,
+            );
+            p.row(
+                "--no-browser",
+                "print GitHub's form; do not open it",
+                Note::None,
+                COL,
+            );
+            p.nl();
+            p.line("login is the default. url prints the address of GitHub's form for one");
+            p.line("repository's token and does nothing else, so an agent can run it in a");
+            p.line("session and hand you the link.");
+        }
+        "agent" | "browser" => {
+            let (what, file, other) = if name == "agent" {
+                (
+                    "the agents there are; write your own",
+                    "agent.toml",
+                    "AGENT",
+                )
+            } else {
+                (
+                    "the browsers there are; write your own",
+                    "browser.toml",
+                    "BROWSER",
+                )
+            };
+            p.command_title(name, what);
+            p.heading("USAGE");
+            let col = 38;
+            p.row(
+                &format!("sv2 {name} list"),
+                &format!("every {name}: built-in or yours"),
+                Note::None,
+                col,
+            );
+            p.row(
+                &format!("sv2 {name} describe NAME"),
+                "what it is, and its homepage",
+                Note::None,
+                col,
+            );
+            p.row(
+                &format!("sv2 {name} new NAME [--from={other}]"),
+                "a definition from a template, or a copy",
+                Note::None,
+                col,
+            );
+            p.nl();
+            p.line(&format!(
+                "Yours live in ~/.config/sandvault2/{name}s/NAME/{file}"
+            ));
+            p.line("and take precedence over the built-ins of the same name.");
+        }
+        "install" => {
+            p.command_title("install", "install sv2");
+            p.heading("USAGE");
+            p.row("sv2 install", "", Note::Sudo, 0);
+            p.nl();
+            p.line("Copies the helper to /Library/PrivilegedHelperTools, lets members of the");
+            p.line("sv2-users group call it, adds you to that group, and keeps sandbox");
+            p.line("accounts from logging in over SSH. Run it again when sv2 says the");
+            p.line("installed helper is out of date.");
+        }
+        "uninstall" => {
+            p.command_title("uninstall", "remove sv2");
+            p.heading("USAGE");
+            p.row("sv2 uninstall [--all-profiles]", "", Note::Sudo, 0);
+            p.nl();
+            p.line("Refuses while profiles exist, and names them; --all-profiles removes every");
+            p.line("profile of every user as well. Workspaces with files in them stay.");
+        }
+        "user" => {
+            p.command_title("user", "permit another user of this Mac to use sandboxes");
+            p.heading("USAGE");
+            p.row("sv2 user allow USER", "", Note::Sudo, 0);
+            p.row("sv2 user deny USER", "", Note::Sudo, 0);
+        }
+        "doctor" => {
+            p.command_title("doctor", "find problems and how to fix them");
+            p.heading("USAGE");
+            p.usage("sv2 doctor");
+            p.nl();
+            p.line("Changes nothing and needs no password. Each line is ok, note or PROBLEM,");
+            p.line("and a problem says what to run.");
+        }
+        "repair" => {
+            p.command_title("repair", "fix access to files in a workspace");
+            p.heading("USAGE");
+            p.usage("sv2 repair PATH");
+            p.nl();
+            p.line("Files moved into a workspace from elsewhere lack the permissions that");
+            p.line("files created there get. repair puts them right, and logs what it had");
+            p.line("to skip in ~/.local/state/sandvault2/logs.");
+        }
+        "migrate" => {
+            p.command_title("migrate", "move a sandvault 1 workspace into sv2");
+            p.heading("USAGE");
+            p.usage("sv2 migrate [PROFILE] [--from=PATH] [--dry-run]");
+            p.nl();
+            p.line("Moves your files into /Users/sandvault/YOU/PROFILE: renamed on the same");
+            p.line("disk, never copied. sandvault 1 is not changed. --dry-run lists what");
+            p.line("would move; --from names a workspace other than sandvault 1's default.");
+            p.heading("EXAMPLE");
+            p.row("sv2 migrate --dry-run", "", Note::Dim("# look first"), 36);
+        }
+        _ => short(p, agents, browsers),
+    }
+}
+
+/// The page for `topic`, for stdout.
+pub fn page(topic: Topic, agents: &[String], browsers: &[String], color: bool) -> String {
+    let mut p = Page::new(color);
+    match topic {
+        Topic::Short => short(&mut p, agents, browsers),
+        Topic::All => all(&mut p, agents, browsers),
+        Topic::Examples => examples(&mut p),
+        Topic::Command(name) => command(&mut p, name, agents, browsers),
+    }
+    p.text
+}
+
+/// One line of an error or a warning: the word in its color, the message,
+/// and its obelus dim.
+fn labeled(label: &str, sgr: &str, e: &Error, color: bool) -> String {
+    let mut p = Page::new(color);
+    p.paint(sgr, label);
+    p.plain(" ");
+    // A message of several lines ends its first with the obelus (the
+    // last may end with something to copy); one line ends with it.
+    let msg = e.message();
+    let (first, rest) = msg
+        .split_once('\n')
+        .map_or((msg, None), |(f, r)| (f, Some(r)));
+    p.plain(first);
+    p.plain(" ");
+    p.paint(DIM, &format!("({})", e.obelus()));
+    if let Some(rest) = rest {
+        p.nl();
+        p.plain(rest);
+    }
+    p.nl();
+    p.text
+}
+
+/// A runtime error, for stderr: `Error: MESSAGE (obelus)`.
+pub fn error_line(e: &Error, color: bool) -> String {
+    labeled("Error:", DANGER, e, color)
+}
+
+/// A problem sv2 goes on after, for stderr: `Warning: MESSAGE`.
+pub fn warning_line(e: &Error, color: bool) -> String {
+    labeled("Warning:", WARN_BOLD, e, color)
+}
+
+/// A usage error, for stderr:
+///
+/// ```text
+/// Error: MESSAGE[. Did you mean NAME?] (obelus)
+///   usage:    LINE
+///             LINE
+///   browsers: NAMES
+///   more:     sv2 help COMMAND
+/// ```
+pub fn usage_error(e: &UsageError, browsers: &[String], color: bool) -> String {
+    let mut p = Page::new(color);
+    p.paint(DANGER, "Error:");
+    p.plain(" ");
+    // The obelus ends the line, after "Did you mean".
+    p.plain(e.error.message());
+    if let Some(name) = &e.suggestion {
+        p.plain(". Did you mean ");
+        p.paint(LITERAL, name);
+        p.plain("?");
+    }
+    p.plain(" ");
+    p.paint(DIM, &format!("({})", e.error.obelus()));
+    p.nl();
+    let usage: Vec<&str> = if !e.usage.is_empty() {
+        e.usage.clone()
+    } else {
+        e.command.map(brief).unwrap_or_default().to_vec()
+    };
+    let more = e.more.then(|| match e.command {
+        Some(command) => format!("sv2 help {command}"),
+        None => "sv2 --help".to_string(),
+    });
+    let listed = e.browsers && !browsers.is_empty();
+    let mut labels = Vec::new();
+    if !usage.is_empty() {
+        labels.push("usage:");
+    }
+    if listed {
+        labels.push("browsers:");
+    }
+    if more.is_some() {
+        labels.push("more:");
+    }
+    let col = labels.iter().map(|l| width(l)).max().unwrap_or(0) + 1;
+    let label = |p: &mut Page, l: &str| {
+        p.plain("  ");
+        p.paint(DIM, l);
+        p.plain(&" ".repeat(col - width(l)));
+    };
+    for (i, line) in usage.iter().enumerate() {
+        if i == 0 {
+            label(&mut p, "usage:");
+        } else {
+            p.plain(&" ".repeat(2 + col));
+        }
+        p.syn(line);
+        p.nl();
+    }
+    if listed {
+        label(&mut p, "browsers:");
+        p.paint(LITERAL, &browsers.join(" "));
+        p.nl();
+    }
+    if let Some(more) = more {
+        label(&mut p, "more:");
+        p.syn(&more);
+        p.nl();
+    }
+    p.text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::args::{SUBCOMMANDS, TOPICS};
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn agents() -> Vec<String> {
+        strings(&[
+            "shell", "agy", "claude", "codex", "gemini", "herdr", "muse", "opencode", "pi",
+        ])
+    }
+
+    fn browsers() -> Vec<String> {
+        strings(&["chrome", "lightpanda", "moli", "moli-lite"])
+    }
+
+    fn every_page(agents: &[String], browsers: &[String], color: bool) -> Vec<(String, String)> {
+        let mut topics = vec![Topic::Short, Topic::All, Topic::Examples];
+        topics.extend(SUBCOMMANDS.iter().map(|c| Topic::Command(c)));
+        topics
+            .into_iter()
+            .map(|t| (format!("{t:?}"), page(t, agents, browsers, color)))
+            .collect()
+    }
+
+    #[test]
+    fn every_page_fits_80_columns() {
+        // Also with many agents and browsers, and long names.
+        let many: Vec<String> = (0..40).map(|i| format!("agent-number-{i}")).collect();
+        let browsers_many: Vec<String> = (0..10).map(|i| format!("browser{i}")).collect();
+        for (a, b) in [(agents(), browsers()), (many, browsers_many)] {
+            for (topic, text) in every_page(&a, &b, false) {
+                for line in text.lines() {
+                    assert!(
+                        width(line) <= WIDTH,
+                        "{topic}: {} columns: {line}",
+                        width(line)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_color_means_no_escape_and_color_changes_nothing_else() {
+        for ((topic, plain), (_, colored)) in every_page(&agents(), &browsers(), false)
+            .into_iter()
+            .zip(every_page(&agents(), &browsers(), true))
+        {
+            assert!(!plain.contains('\x1b'), "{topic}");
+            assert!(colored.contains('\x1b'), "{topic}");
+            assert_eq!(strip(&colored), plain, "{topic}");
+        }
+    }
+
+    /// The text without its escape sequences.
+    fn strip(s: &str) -> String {
+        let mut out = String::new();
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c == '\x1b' {
+                for c in it.by_ref() {
+                    if c == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_subcommand_has_a_page_and_a_brief() {
+        let short = page(Topic::Short, &agents(), &browsers(), false);
+        for c in SUBCOMMANDS {
+            let text = page(Topic::Command(c), &agents(), &browsers(), false);
+            if *c == "help" {
+                assert_eq!(text, short);
+                continue;
+            }
+            assert!(text.starts_with(&format!("sv2 {c} — ")), "{c}: {text}");
+            assert!(!brief(c).is_empty(), "{c}");
+        }
+        assert!(!TOPICS.is_empty());
+    }
+
+    #[test]
+    fn the_short_page() {
+        let text = page(Topic::Short, &agents(), &browsers(), false);
+        assert!(text.starts_with(&format!("sandvault2 (sv2) {VERSION} · ")));
+        for want in [
+            "  sv2 [OPTIONS] AGENT [ARGS...]\n",
+            "  shell  agy  claude  codex  gemini  herdr  muse  opencode  pi\n",
+            "  -p, --profile=PROFILE   which sandbox (default: default)\n",
+            "  -b, --browser=BROWSER   browser in sandbox (chrome lightpanda moli moli-lite)\n",
+            "  clipboard   move between sandbox and host clipboards\n",
+            "More:  sv2 help all · sv2 help examples · sv2 help COMMAND\n",
+        ] {
+            assert!(text.contains(want), "{want}\n{text}");
+        }
+        // The rarer options are a page away.
+        assert!(!text.contains("--native") && !text.contains("--pbcopy"));
+    }
+
+    #[test]
+    fn sudo_is_marked_on_the_commands_that_ask_for_a_password() {
+        let text = page(Topic::All, &agents(), &browsers(), false);
+        for c in ["install ", "uninstall ", "user allow"] {
+            let line = text
+                .lines()
+                .find(|l| l.trim_start().starts_with(c))
+                .unwrap();
+            assert!(line.ends_with("(sudo)"), "{line}");
+        }
+        let doctor = text
+            .lines()
+            .find(|l| l.trim_start().starts_with("doctor"))
+            .unwrap();
+        assert!(!doctor.contains("sudo"));
+    }
+
+    #[test]
+    fn a_long_list_of_browsers_is_not_written_out() {
+        let many: Vec<String> = (0..10).map(|i| format!("browser{i}")).collect();
+        let text = page(Topic::Short, &agents(), &many, false);
+        assert!(
+            text.contains("browser in sandbox (sv2 browser list)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn synopsis_pieces() {
+        let kinds = |s: &str| {
+            synopsis(s)
+                .into_iter()
+                .map(|(k, p)| format!("{k:?}:{p}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kinds("sv2 [OPTIONS] AGENT [ARGS...]"),
+            [
+                "Literal:sv2 ",
+                "Mark:[",
+                "Placeholder:OPTIONS",
+                "Mark:]",
+                "Literal: ",
+                "Placeholder:AGENT",
+                "Literal: ",
+                "Mark:[",
+                "Placeholder:ARGS",
+                "Mark:...",
+                "Mark:]",
+            ]
+        );
+        assert_eq!(
+            kinds("-p=PROFILE OWNER/REPO SESSION-TOKEN -D"),
+            [
+                "Literal:-p=",
+                "Placeholder:PROFILE",
+                "Literal: ",
+                "Placeholder:OWNER/REPO",
+                "Literal: ",
+                "Placeholder:SESSION-TOKEN",
+                "Literal: -D",
+            ]
+        );
+        assert_eq!(
+            kinds("login|status"),
+            ["Literal:login", "Mark:|", "Literal:status"]
+        );
+    }
+
+    fn error(e: UsageError) -> String {
+        usage_error(&e, &browsers(), false)
+    }
+
+    fn mistake(message: &str) -> Error {
+        crate::test_error(message)
+    }
+
+    #[test]
+    fn a_usage_error_names_the_usage_and_where_to_read_more() {
+        let e = UsageError {
+            command: Some("policy"),
+            more: true,
+            ..mistake("sv2 policy needs a subcommand").into()
+        };
+        assert_eq!(
+            error(e),
+            "Error: sv2 policy needs a subcommand (rambunctious okapi)\n  \
+             usage: sv2 policy list|show|new|edit|check|rename|remove ...\n  \
+             more:  sv2 help policy\n"
+        );
+    }
+
+    #[test]
+    fn a_usage_error_with_a_suggestion_and_no_command() {
+        let e = UsageError {
+            suggestion: Some("claude".into()),
+            more: true,
+            ..mistake("unknown command or agent 'cluade'").into()
+        };
+        assert_eq!(
+            error(e),
+            "Error: unknown command or agent 'cluade'. Did you mean claude? (rambunctious okapi)\n  \
+             more: sv2 --help\n"
+        );
+        // The obelus is dim.
+        let e = UsageError {
+            suggestion: Some("claude".into()),
+            ..mistake("unknown agent 'cluade'").into()
+        };
+        assert_eq!(
+            usage_error(&e, &[], true),
+            "\x1b[1;31mError:\x1b[0m unknown agent 'cluade'. Did you mean \x1b[32mclaude\x1b[0m? \x1b[2m(rambunctious okapi)\x1b[0m\n"
+        );
+    }
+
+    #[test]
+    fn a_usage_error_that_lists_the_browsers() {
+        let e = UsageError {
+            command: Some("run"),
+            usage: vec!["sv2 -b=BROWSER AGENT", "sv2 --browser=BROWSER AGENT"],
+            browsers: true,
+            ..mistake("-b takes its browser after '=': -b=BROWSER").into()
+        };
+        assert_eq!(
+            error(e),
+            "Error: -b takes its browser after '=': -b=BROWSER (rambunctious okapi)\n  \
+             usage:    sv2 -b=BROWSER AGENT\n            \
+             sv2 --browser=BROWSER AGENT\n  \
+             browsers: chrome lightpanda moli moli-lite\n"
+        );
+    }
+
+    #[test]
+    fn a_plain_error_is_one_line() {
+        assert_eq!(
+            error(mistake("an argument is not valid UTF-8").into()),
+            "Error: an argument is not valid UTF-8 (rambunctious okapi)\n"
+        );
+    }
+
+    #[test]
+    fn runtime_errors_and_warnings() {
+        assert_eq!(
+            error_line(&mistake("no profile named 'work'"), false),
+            "Error: no profile named 'work' (rambunctious okapi)\n"
+        );
+        assert_eq!(
+            warning_line(&mistake("uv was not installed; going on without it"), false),
+            "Warning: uv was not installed; going on without it (rambunctious okapi)\n"
+        );
+        // The obelus is dim, and only it: brackets in the message are not.
+        assert_eq!(
+            error_line(&mistake("could not read it (1, see above)."), true),
+            "\x1b[1;31mError:\x1b[0m could not read it (1, see above). \x1b[2m(rambunctious okapi)\x1b[0m\n"
+        );
+        // Several lines: the obelus ends the first, and only it is dimmed.
+        assert_eq!(
+            error_line(
+                &mistake("x has a rule that does not do what it seems to:\n    mine, line 2: (allow signal)"),
+                true
+            ),
+            "\x1b[1;31mError:\x1b[0m x has a rule that does not do what it seems to: \x1b[2m(rambunctious okapi)\x1b[0m\n    mine, line 2: (allow signal)\n"
+        );
+        // Without color, the line is what `Error::shown` gives.
+        let e = mistake("x has a rule:\n    mine, line 2: ;; sv2-accept: never-applies");
+        assert_eq!(error_line(&e, false), format!("Error: {}\n", e.shown()));
+    }
+}

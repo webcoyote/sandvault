@@ -11,9 +11,11 @@ mod agent;
 mod args;
 mod browser;
 mod clipboard;
+mod color;
 mod credentials;
 mod defs;
 mod doctor;
+mod help;
 mod home;
 mod identity;
 mod migrate;
@@ -28,47 +30,15 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use sv2_common::Error;
 use sv2_common::{
-    install_version, ALLOWED_GROUP, DEFAULT_PROFILE, EXIT_VERSION_MISMATCH, HELPER_PATH,
+    install_version, Obelus, ALLOWED_GROUP, DEFAULT_PROFILE, EXIT_VERSION_MISMATCH, HELPER_PATH,
     LAUNCH_IOS, MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES, VERSION,
 };
 
 use args::Cmd;
 
 const SUDO: &str = "/usr/bin/sudo";
-
-/// One line for each command, and no more: what a command refuses, and
-/// its lesser options, are in its own usage message and in the documents.
-const HELP: &str = "\
-sv2: run AI agents in a separate, sandboxed macOS user account
-
-Usage:
-  sv2 [run] [OPTIONS] AGENT [ARGS...]   run AGENT in a sandbox
-  sv2 profile add|set|remove|list       manage sandbox profiles
-  sv2 policy list|show|new|edit|check   what a profile's sandbox allows
-
-  sv2 deploy-key OWNER/REPO [--write]   make a GitHub deploy key in a sandbox
-  sv2 gh-token login|status|logout|url  a read-only GitHub token for a sandbox
-  sv2 clipboard copy|paste              move text between a sandbox and you
-
-  sv2 install                           install sv2 (sudo)
-  sv2 uninstall [--all-profiles]        remove sv2 (sudo)
-  sv2 user allow|deny USER              let USER use sandboxes, or not (sudo)
-  sv2 agent list|describe|new           the agents there are; write your own
-  sv2 browser list|describe|new         the same for browsers
-  sv2 doctor                            report problems and how to fix them
-  sv2 repair PATH                       fix access to files in a workspace
-  sv2 migrate [PROFILE] [--from PATH]   move a sandvault 1 workspace into sv2
-
-Options (before AGENT):
-  -p, --profile NAME                    profile to use (default: default)
-      --native                          use the agent's own install
-  -b, --browser=NAME                    start that browser in the sandbox
-      --ios                             let it run an iOS simulator
-  -D, --pbcopy=decline                  pbcopy fails, so programs use OSC 52
-
-Names can be shortened: 'sv2 s' is 'sv2 shell'.
-";
 
 /// The agent that needs no definition. It is part of sv2, so that
 /// `sv2 run shell` works whatever state the definitions are in; a
@@ -83,14 +53,6 @@ fn agent_names(sources: &agent::Sources) -> Vec<String> {
     names
 }
 
-fn help(names: &[String], browsers: &[String]) -> String {
-    format!(
-        "{HELP}Agents: {}\nBrowsers: {}\n",
-        names.join(", "),
-        browsers.join(", ")
-    )
-}
-
 /// The host user's home, from the account record and not from `HOME`,
 /// which the caller's environment sets.
 fn passwd_home() -> Option<PathBuf> {
@@ -99,9 +61,46 @@ fn passwd_home() -> Option<PathBuf> {
     dir.starts_with('/').then(|| PathBuf::from(dir))
 }
 
-fn fail(msg: &str) -> ExitCode {
-    eprintln!("sv2: {msg}");
+/// A command line sv2 does not accept: said on stderr, and exit 2.
+fn usage_error(e: &args::UsageError) -> ExitCode {
+    let browsers = if e.browsers {
+        agent::Sources::locate(agent::DefKind::Browser).names()
+    } else {
+        Vec::new()
+    };
+    let color = color::enabled(report::Stream::Err);
+    eprint!("{}", help::usage_error(e, &browsers, color));
+    ExitCode::from(2)
+}
+
+/// Say on stderr what went wrong: `Error: MESSAGE`. Lines that only
+/// inform keep the prefix `sv2:`, so `Error:` and `Warning:` find the
+/// problems.
+fn error(e: &Error) {
+    eprint!(
+        "{}",
+        help::error_line(e, color::enabled(report::Stream::Err))
+    );
+}
+
+/// An error that ends the command.
+fn fail(e: &Error) -> ExitCode {
+    error(e);
     ExitCode::FAILURE
+}
+
+/// A problem that sv2 goes on after: `Warning: MESSAGE`.
+fn warn(e: &Error) {
+    eprint!(
+        "{}",
+        help::warning_line(e, color::enabled(report::Stream::Err))
+    );
+}
+
+/// An error for the tests, where any message will do.
+#[cfg(test)]
+fn test_error(message: impl Into<String>) -> Error {
+    Error::new(message, Obelus("rambunctious okapi"))
 }
 
 fn exit_code(status: std::process::ExitStatus) -> ExitCode {
@@ -118,17 +117,29 @@ fn exit_code(status: std::process::ExitStatus) -> ExitCode {
 /// The helper that ships beside this `sv2`, used for `install` and the other
 /// admin verbs. Found from the resolved path of this executable, never from
 /// the current directory or `PATH`.
-fn bundled_helper() -> Result<PathBuf, String> {
+fn bundled_helper() -> Result<PathBuf, Error> {
     let exe = std::env::current_exe()
         .and_then(|p| p.canonicalize())
-        .map_err(|e| format!("cannot find my own executable: {e}"))?;
-    let dir = exe.parent().ok_or("my executable has no directory")?;
+        .map_err(|e| {
+            Error::new(
+                format!("cannot find my own executable: {e}"),
+                Obelus("gleeful compass"),
+            )
+        })?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| Error::new("my executable has no directory", Obelus("worried rutabaga")))?;
     let candidates = [dir.join("sv2-helper"), dir.join("../libexec/sv2-helper")];
     candidates
         .iter()
         .find(|p| p.is_file())
         .cloned()
-        .ok_or_else(|| format!("sv2-helper not found beside {}", exe.display()))
+        .ok_or_else(|| {
+            Error::new(
+                format!("sv2-helper not found beside {}", exe.display()),
+                Obelus("frazzled cuttlefish"),
+            )
+        })
 }
 
 /// install, uninstall, user allow/deny. sudo asks for a password: no
@@ -156,7 +167,10 @@ fn admin(verb: &str, extra: &[&str]) -> ExitCode {
         .status();
     match status {
         Ok(s) => exit_code(s),
-        Err(e) => fail(&format!("cannot run {SUDO}: {e}")),
+        Err(e) => fail(&Error::new(
+            format!("cannot run {SUDO}: {e}"),
+            Obelus("petulant cauldron"),
+        )),
     }
 }
 
@@ -170,23 +184,30 @@ fn call_command(verb: &str) -> Command {
     cmd
 }
 
-fn check_installed() -> Result<(), String> {
+fn check_installed() -> Result<(), Error> {
     if Path::new(HELPER_PATH).is_file() {
         Ok(())
     } else {
-        Err("sandvault2 is not installed; an admin must run: sv2 install".to_string())
+        Err(Error::new(
+            "sandvault2 is not installed; an admin must run: sv2 install",
+            Obelus("whimsical ferret"),
+        ))
     }
 }
 
 fn explain_call_failure(status: std::process::ExitStatus) {
     if status.code() == Some(i32::from(EXIT_VERSION_MISMATCH)) {
-        eprintln!(
-            "sv2: the installed helper or its files are out of date; an admin must run: sv2 install"
-        );
+        error(&Error::new(
+            "the installed helper or its files are out of date; an admin must run: sv2 install",
+            Obelus("lumbering unicycle"),
+        ));
     } else if !in_allowed_group() {
-        eprintln!(
-            "sv2: you are not in the {ALLOWED_GROUP} group; an admin must run: sv2 user allow USER"
-        );
+        error(&Error::new(
+            format!(
+                "you are not in the {ALLOWED_GROUP} group; an admin must run: sv2 user allow USER"
+            ),
+            Obelus("hopeful tortoise"),
+        ));
     }
     // Otherwise the helper has already printed what went wrong.
 }
@@ -212,7 +233,10 @@ fn call(verb: &str, extra: &[&str]) -> Result<(), ExitCode> {
             explain_call_failure(s);
             Err(exit_code(s))
         }
-        Err(e) => Err(fail(&format!("cannot run {SUDO}: {e}"))),
+        Err(e) => Err(fail(&Error::new(
+            format!("cannot run {SUDO}: {e}"),
+            Obelus("obstinate hedgehog"),
+        ))),
     }
 }
 
@@ -247,7 +271,7 @@ fn format_profile_table(profiles: &[ProfileLine]) -> String {
 
 /// Lines of `profile <name> <state> <account> <workspace> <policy>` from
 /// the helper.
-fn parse_profile_list(text: &str) -> Result<Vec<ProfileLine>, String> {
+fn parse_profile_list(text: &str) -> Result<Vec<ProfileLine>, Error> {
     text.lines()
         .map(
             |line| match line.split(' ').collect::<Vec<_>>().as_slice() {
@@ -258,7 +282,10 @@ fn parse_profile_list(text: &str) -> Result<Vec<ProfileLine>, String> {
                     workspace: (*workspace).into(),
                     policy: (*policy).into(),
                 }),
-                _ => Err(format!("unexpected line from sv2-helper: {line}")),
+                _ => Err(Error::new(
+                    format!("unexpected line from sv2-helper: {line}"),
+                    Obelus("verbose muffin"),
+                )),
             },
         )
         .collect()
@@ -270,7 +297,12 @@ fn list_profiles() -> Result<Vec<ProfileLine>, ExitCode> {
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
         .output()
-        .map_err(|e| fail(&format!("cannot run {SUDO}: {e}")))?;
+        .map_err(|e| {
+            fail(&Error::new(
+                format!("cannot run {SUDO}: {e}"),
+                Obelus("nervous croquet"),
+            ))
+        })?;
     if !out.status.success() {
         explain_call_failure(out.status);
         return Err(exit_code(out.status));
@@ -298,8 +330,9 @@ fn ensure_profile(profile: &str) -> Result<ProfileLine, ExitCode> {
     let mut profiles = list_profiles()?;
     if !profiles.iter().any(|p| p.name == profile) {
         if profile != DEFAULT_PROFILE {
-            return Err(fail(&format!(
-                "no profile named '{profile}'; create it with: sv2 profile add {profile}"
+            return Err(fail(&Error::new(
+                format!("no profile named '{profile}'; create it with: sv2 profile add {profile}"),
+                Obelus("contrite squid"),
             )));
         }
         eprintln!("sv2: creating the '{DEFAULT_PROFILE}' profile (first use)");
@@ -315,14 +348,22 @@ fn ensure_profile(profile: &str) -> Result<ProfileLine, ExitCode> {
                 explain_call_failure(s);
                 return Err(exit_code(s));
             }
-            Err(e) => return Err(fail(&format!("cannot run {SUDO}: {e}"))),
+            Err(e) => {
+                return Err(fail(&Error::new(
+                    format!("cannot run {SUDO}: {e}"),
+                    Obelus("fretful wheelbarrow"),
+                )))
+            }
         }
         // A workspace kept from an earlier 'default' profile.
         repair::after_profile_add(DEFAULT_PROFILE);
         profiles = list_profiles()?;
     }
     let Some(p) = profiles.into_iter().find(|p| p.name == profile) else {
-        return Err(fail("the helper did not list the profile it just created"));
+        return Err(fail(&Error::new(
+            "the helper did not list the profile it just created",
+            Obelus("listless cuttlefish"),
+        )));
     };
     if p.state != "active" {
         let verb = if p.state == "removing" {
@@ -330,9 +371,12 @@ fn ensure_profile(profile: &str) -> Result<ProfileLine, ExitCode> {
         } else {
             "add"
         };
-        return Err(fail(&format!(
-            "profile '{profile}' is {}; finish with: sv2 profile {verb} {profile}",
-            p.state
+        return Err(fail(&Error::new(
+            format!(
+                "profile '{profile}' is {}; finish with: sv2 profile {verb} {profile}",
+                p.state
+            ),
+            Obelus("meandering lighthouse"),
         )));
     }
     Ok(p)
@@ -396,7 +440,7 @@ fn launcher_command(p: &ProfileLine, kind: &shell::Kind, args: &[OsString]) -> C
 /// Install a Homebrew package for a browser or for --ios, as an agent's
 /// is installed: from `/`, and with nothing on standard output, which is
 /// the session's.
-fn brew_install(brew: &str, what: &str, package: &agent::Brew) -> Result<(), String> {
+fn brew_install(brew: &str, what: &str, package: &agent::Brew) -> Result<(), Error> {
     let argv = agent::brew_install_argv(brew, package);
     eprintln!(
         "sv2: {what} is not installed; installing it with Homebrew: {}",
@@ -407,11 +451,19 @@ fn brew_install(brew: &str, what: &str, package: &agent::Brew) -> Result<(), Str
         .current_dir("/")
         .stdout(Stdio::from(std::io::stderr()))
         .status()
-        .map_err(|e| format!("cannot run {}: {e}", argv[0]))?;
+        .map_err(|e| {
+            Error::new(
+                format!("cannot run {}: {e}", argv[0]),
+                Obelus("lumbering ferret"),
+            )
+        })?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("Homebrew could not install {what} ({status})"))
+        Err(Error::new(
+            format!("Homebrew could not install {what} ({status})"),
+            Obelus("quizzical turnip"),
+        ))
     }
 }
 
@@ -420,11 +472,11 @@ fn brew_install(brew: &str, what: &str, package: &agent::Brew) -> Result<(), Str
 /// is missing, as an agent's is, before any profile is made. When the
 /// definition says it is optional, a failure is said and is not the end,
 /// and under SV2_NO_BROWSER_INSTALL it is not tried.
-fn browser_ready(name: &str, brew: Option<&str>) -> Result<(browser::Browser, String), String> {
+fn browser_ready(name: &str, brew: Option<&str>) -> Result<(browser::Browser, String), Error> {
     let sources = agent::Sources::locate(agent::DefKind::Browser);
     let b = browser::load(&sources, name).map_err(|e| {
-        if e.starts_with("unknown browser") {
-            format!("{e}; the browsers are: {}", sources.names().join(", "))
+        if e.message().starts_with("unknown browser") {
+            e.context(|m| format!("{m}; the browsers are: {}", sources.names().join(", ")))
         } else {
             e
         }
@@ -441,31 +493,39 @@ fn browser_ready(name: &str, brew: Option<&str>) -> Result<(browser::Browser, St
     }
     let installed = (|| {
         let Some(package) = &host.brew else {
-            return Err(format!(
-                "the browser {name} needs {}, which is not there",
-                b.host_paths(brew).join(" or ")
+            return Err(Error::new(
+                format!(
+                    "the browser {name} needs {}, which is not there",
+                    b.host_paths(brew).join(" or ")
+                ),
+                Obelus("lanky alpaca"),
             ));
         };
         let (agent::Brew::Formula(what) | agent::Brew::Cask(what)) = package;
         let what = format!("{what} (for the browser {name})");
         let Some(brew) = brew else {
-            return Err(format!(
-                "{what} is installed with Homebrew, which is not installed (https://brew.sh)"
+            return Err(Error::new(
+                format!(
+                    "{what} is installed with Homebrew, which is not installed (https://brew.sh)"
+                ),
+                Obelus("placid cuttlefish"),
             ));
         };
         brew_install(brew, &what, package)?;
         found().ok_or_else(|| {
-            format!(
-                "Homebrew ran, but {what} is still not at {}. {}",
-                b.host_paths(Some(brew)).join(" or "),
-                sv2_common::Obelus("truant lantern")
+            Error::new(
+                format!(
+                    "Homebrew ran, but {what} is still not at {}.",
+                    b.host_paths(Some(brew)).join(" or ")
+                ),
+                Obelus("truant lantern"),
             )
         })
     })();
     match installed {
         Ok(program) => Ok((b, program)),
         Err(e) if host.optional => {
-            eprintln!("sv2: {e}; going on without it");
+            warn(&e.context(|m| format!("{m}; going on without it")));
             Ok((b, String::new()))
         }
         Err(e) => Err(e),
@@ -494,12 +554,15 @@ fn native_hint(def: &agent::Definition) -> String {
 /// Homebrew, as the host user, when it is not. Only that install is looked
 /// at: a copy the agent's own installer left in a sandbox home is a
 /// different install, used with --native and never in place of this one.
-fn ensure_installed(def: &agent::Definition, brew: Option<&str>) -> Result<(), String> {
+fn ensure_installed(def: &agent::Definition, brew: Option<&str>) -> Result<(), Error> {
     let name = &def.name;
     if def.host_binary.is_empty() {
-        return Err(format!(
-            "the definition of {name} has no install on this Mac ([install.host]){}",
-            native_hint(def)
+        return Err(Error::new(
+            format!(
+                "the definition of {name} has no install on this Mac ([install.host]){}",
+                native_hint(def)
+            ),
+            Obelus("lackadaisical bumblebee"),
         ));
     }
     let visible = def.host_paths(brew);
@@ -507,16 +570,16 @@ fn ensure_installed(def: &agent::Definition, brew: Option<&str>) -> Result<(), S
         return Ok(());
     }
     let Some(package) = &def.brew else {
-        return Err(format!(
-            "{name} is not installed, and its definition names no Homebrew package{}",
-            native_hint(def)
+        return Err(Error::new(
+            format!(
+                "{name} is not installed, and its definition names no Homebrew package{}",
+                native_hint(def)
+            ),
+            Obelus("hapless quokka"),
         ));
     };
     let Some(brew) = brew else {
-        return Err(format!(
-            "{name} is not installed and Homebrew was not found. Install Homebrew (https://brew.sh){}",
-            native_hint(def)
-        ));
+        return Err(Error::new(format!("{name} is not installed and Homebrew was not found. Install Homebrew (https://brew.sh){}", native_hint(def)), Obelus("puzzled flugelhorn")));
     };
     let argv = agent::brew_install_argv(brew, package);
     eprintln!(
@@ -530,34 +593,43 @@ fn ensure_installed(def: &agent::Definition, brew: Option<&str>) -> Result<(), S
         .current_dir("/")
         .stdout(Stdio::from(std::io::stderr()))
         .status()
-        .map_err(|e| format!("cannot run {}: {e}", argv[0]))?;
+        .map_err(|e| {
+            Error::new(
+                format!("cannot run {}: {e}", argv[0]),
+                Obelus("tousled ottoman"),
+            )
+        })?;
     if !status.success() {
-        return Err(format!(
-            "Homebrew could not install {name} ({status}). Fix that{}",
-            native_hint(def)
+        return Err(Error::new(
+            format!(
+                "Homebrew could not install {name} ({status}). Fix that{}",
+                native_hint(def)
+            ),
+            Obelus("flustered foghorn"),
         ));
     }
     let Some(installed) = visible.iter().find(|p| is_program(p)) else {
-        return Err(format!(
-            "Homebrew ran, but {name} is still not at {}. {}",
-            visible.join(" or "),
-            sv2_common::Obelus("vanishing parsnip")
+        return Err(Error::new(
+            format!(
+                "Homebrew ran, but {name} is still not at {}.",
+                visible.join(" or ")
+            ),
+            sv2_common::Obelus("vanishing parsnip"),
         ));
     };
     // Said now, when the program is new: macOS kills it without a word.
     if let Some(file) = agent::gatekeeper_would_stop(Path::new(installed)) {
-        eprintln!(
-            "sv2: macOS will stop {name} as it starts (\"Killed: 9\"): Homebrew downloaded {} and Apple has not notarized it. If you trust it, approve it yourself: xattr -d com.apple.quarantine '{}'",
-            file.display(),
-            file.display()
-        );
+        warn(&Error::new(format!("macOS will stop {name} as it starts (\"Killed: 9\"): Homebrew downloaded {} and Apple has not notarized it. If you trust it, approve it yourself: xattr -d com.apple.quarantine '{}'", file.display(), file.display()), Obelus("amiable doorknob")));
     }
     Ok(())
 }
 
 fn agent_new(sources: &agent::Sources, name: &str, from: Option<&str>) -> ExitCode {
     if name == SHELL {
-        return fail("shell is part of sv2 and has no definition");
+        return fail(&Error::new(
+            "shell is part of sv2 and has no definition",
+            Obelus("bewildered omelette"),
+        ));
     }
     let dir = match sources.create(name, from) {
         Ok(dir) => dir,
@@ -634,7 +706,7 @@ fn ios_trust_line(account: &str) -> String {
 
 /// Whether Xcode's simctl is there: the session would find out later, and
 /// less clearly.
-fn check_simctl() -> Result<(), String> {
+fn check_simctl() -> Result<(), Error> {
     let found = Command::new(shell::XCRUN)
         .args(["--find", "simctl"])
         .current_dir("/")
@@ -646,7 +718,7 @@ fn check_simctl() -> Result<(), String> {
     if found {
         Ok(())
     } else {
-        Err("--ios needs Xcode and an iOS simulator runtime; the Command Line Tools alone have no simctl. Install Xcode, then: sudo xcode-select -s /Applications/Xcode.app".to_string())
+        Err(Error::new("--ios needs Xcode and an iOS simulator runtime; the Command Line Tools alone have no simctl. Install Xcode, then: sudo xcode-select -s /Applications/Xcode.app", Obelus("nonchalant meerkat")))
     }
 }
 
@@ -684,11 +756,11 @@ fn run(
     };
     if native {
         match &def {
-            None => return fail("--native does not apply to shell: there is nothing to install"),
+            None => {
+                return fail(&Error::new("--native does not apply to shell: there is nothing to install", Obelus("rumpled lamppost")))
+            }
             Some(d) if d.guest_binary.is_empty() => {
-                return fail(&format!(
-                    "the definition of {agent} has no install of its own ([install.guest]); run it without --native"
-                ))
+                return fail(&Error::new(format!("the definition of {agent} has no install of its own ([install.guest]); run it without --native"), Obelus("pompous barnacle")))
             }
             Some(_) => {}
         }
@@ -717,7 +789,7 @@ fn run(
             {
                 let uv = agent::Brew::Formula("uv".into());
                 if let Err(e) = brew_install(brew, "uv (which installs iosef)", &uv) {
-                    eprintln!("sv2: {e}; going on without it");
+                    warn(&e.context(|m| format!("{m}; going on without it")));
                 }
             }
         }
@@ -796,7 +868,10 @@ fn run(
             eprintln!("sv2: {ios_trust}");
         }
         let err = launch(&shell::Kind::Shell, agent_args).exec();
-        return fail(&format!("cannot run {SUDO}: {err}"));
+        return fail(&Error::new(
+            format!("cannot run {SUDO}: {err}"),
+            Obelus("plucky snorkel"),
+        ));
     };
 
     let home = sv2_common::home_path(&p.account);
@@ -811,8 +886,9 @@ fn run(
         def.host_paths(brew)
     };
     if paths.is_empty() {
-        return fail(&format!(
-            "the definition of {agent} names no place for it that exists on this Mac"
+        return fail(&Error::new(
+            format!("the definition of {agent} names no place for it that exists on this Mac"),
+            Obelus("whimsical figurine"),
         ));
     }
     // What sv2 tells the agent about its session, through the definition's
@@ -850,7 +926,10 @@ fn run(
         paths: &paths,
     };
     let err = launch(&kind, &args).exec();
-    fail(&format!("cannot run {SUDO}: {err}"))
+    fail(&Error::new(
+        format!("cannot run {SUDO}: {err}"),
+        Obelus("sluggish gumdrop"),
+    ))
 }
 
 /// A token's lifetime in days, as `--days` gave it: 90 if it did not.
@@ -858,29 +937,45 @@ fn token_days(days: Option<&str>) -> Result<u32, ExitCode> {
     match days.map(str::parse::<u32>) {
         None => Ok(90),
         Some(Ok(n)) if (1..=366).contains(&n) => Ok(n),
-        Some(_) => Err(fail("--days must be a number from 1 to 366")),
+        Some(_) => Err(fail(&Error::new(
+            "--days must be a number from 1 to 366",
+            Obelus("smug hornpipe"),
+        ))),
     }
 }
 
 fn main() -> ExitCode {
     if accounts::uid() == 0 || accounts::euid() == 0 {
-        return fail("do not run sv2 as root or with sudo; it asks for sudo itself when needed");
+        return fail(&Error::new(
+            "do not run sv2 as root or with sudo; it asks for sudo itself when needed",
+            Obelus("glum hedgehog"),
+        ));
     }
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Color is settled first, so that every message, a usage error too,
+    // follows --color.
+    let argv = match args::take_color(&argv) {
+        Ok((argv, when)) => {
+            color::set(when);
+            argv
+        }
+        Err(e) => {
+            color::set(color::When::Auto);
+            return usage_error(&e);
+        }
+    };
     let sources = agent::Sources::locate(agent::DefKind::Agent);
     let names = agent_names(&sources);
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let cmd = match args::parse(&argv, &name_refs) {
         Ok(c) => c,
-        Err(e) => {
-            eprintln!("sv2: {e}");
-            return ExitCode::from(2);
-        }
+        Err(e) => return usage_error(&e),
     };
     match cmd {
-        Cmd::Help => {
+        Cmd::Help(topic) => {
             let browsers = agent::Sources::locate(agent::DefKind::Browser).names();
-            print!("{}", help(&names, &browsers));
+            let color = color::enabled(report::Stream::Out);
+            print!("{}", help::page(topic, &names, &browsers, color));
             ExitCode::SUCCESS
         }
         Cmd::Version => {
@@ -1028,7 +1123,7 @@ fn main() -> ExitCode {
                     .ok()
                     .and_then(|dir| credentials::repo_around(&dir))
                     .ok_or_else(|| {
-                        "this directory is not a checkout of a GitHub repository; name one: sv2 gh-token url OWNER/REPO".to_string()
+                        Error::new("this directory is not a checkout of a GitHub repository; name one: sv2 gh-token url OWNER/REPO", Obelus("haphazard squid"))
                     }),
             };
             match repo {
@@ -1051,7 +1146,10 @@ fn main() -> ExitCode {
                 .as_deref()
                 .is_some_and(|o| !credentials::valid_owner(o))
             {
-                return fail("--owner must be a GitHub user or organization name");
+                return fail(&Error::new(
+                    "--owner must be a GitHub user or organization name",
+                    Obelus("crestfallen ocelot"),
+                ));
             }
             let p = match ensure_profile(&profile) {
                 Ok(p) => p,
@@ -1089,7 +1187,7 @@ mod tests {
             .join(name);
         let text = std::fs::read_to_string(dir.join("agent.toml")).unwrap();
         agent::Definition::parse(name, &dir, &text, &|f| {
-            std::fs::read_to_string(dir.join(f)).map_err(|e| e.to_string())
+            std::fs::read_to_string(dir.join(f)).map_err(|e| test_error(e.to_string()))
         })
         .unwrap()
     }
@@ -1102,7 +1200,7 @@ mod tests {
             .join(name);
         let text = std::fs::read_to_string(dir.join("browser.toml")).unwrap();
         browser::Browser::parse(name, &dir, &text, &|f| {
-            std::fs::read_to_string(dir.join(f)).map_err(|e| e.to_string())
+            std::fs::read_to_string(dir.join(f)).map_err(|e| test_error(e.to_string()))
         })
         .unwrap()
     }
@@ -1239,35 +1337,30 @@ mod tests {
         assert!(!shell::IOS_TOLD.starts_with('-'));
     }
 
-    /// The help stays short: one line a command, nothing wider than a
-    /// terminal, the agents on one line.
+    /// `sv2 --help` stays short, and `sv2 help all` has a line for every
+    /// command.
     #[test]
-    fn help_is_one_line_a_command() {
+    fn the_short_help_stays_short_and_help_all_names_every_command() {
         let names: Vec<String> = ["shell", "claude", "codex"].map(String::from).to_vec();
         let browsers: Vec<String> = ["chrome", "moli"].map(String::from).to_vec();
-        let text = help(&names, &browsers);
+        let short = help::page(args::Topic::Short, &names, &browsers, false);
         assert!(
-            text.ends_with("Agents: shell, claude, codex\nBrowsers: chrome, moli\n"),
-            "{text}"
+            short.lines().count() <= 30,
+            "the short help has grown: {} lines",
+            short.lines().count()
         );
-        for line in text.lines() {
-            assert!(line.len() <= 80, "wider than 80 columns: {line}");
-        }
-        let commands: Vec<&str> = text.lines().filter(|l| l.starts_with("  sv2 ")).collect();
-        assert_eq!(commands.len(), 14, "{commands:#?}");
-        // Every command is there, once.
-        for name in args::SUBCOMMANDS.iter().filter(|n| **n != "help") {
-            let mentions = commands
-                .iter()
-                .filter(|l| l.split([' ', '[', ']']).any(|w| w == *name))
+        let all = help::page(args::Topic::All, &names, &browsers, false);
+        for name in args::SUBCOMMANDS
+            .iter()
+            .filter(|n| !["help", "run"].contains(n))
+        {
+            let lines = all
+                .lines()
+                .filter(|l| l.trim_start().split([' ', '[']).next() == Some(*name))
                 .count();
-            assert_eq!(mentions, 1, "{name}");
+            assert!(lines >= 1, "help all has no line for {name}");
         }
-        assert!(
-            text.lines().count() <= 30,
-            "the help has grown: {} lines",
-            text.lines().count()
-        );
+        assert!(all.contains("sv2 [run] [OPTIONS] AGENT [ARGS...]"));
     }
 
     #[test]

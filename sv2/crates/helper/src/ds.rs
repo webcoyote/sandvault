@@ -18,7 +18,7 @@
 use std::ffi::OsStr;
 use std::time::Duration;
 
-use sv2_common::Obelus;
+use sv2_common::{Error, Obelus};
 
 use crate::sys::{run, run_timed, Res};
 
@@ -37,13 +37,13 @@ enum WriteError {
     /// macOS did not let it: the privacy permission was refused, or the
     /// question was not answered in time. Nothing else will work either
     /// until that changes.
-    Permission(String),
+    Permission(Error),
     /// The tool failed for a reason of its own.
-    Tool(String),
+    Tool(Error),
 }
 
 impl WriteError {
-    fn into_message(self) -> String {
+    fn into_error(self) -> Error {
         match self {
             WriteError::Permission(m) | WriteError::Tool(m) => m,
         }
@@ -58,19 +58,12 @@ fn permission_refused(stderr: &str) -> bool {
 
 const PERMISSION: &str = "the app you ran sv2 from (your terminal) needs the macOS permission to \"administer your computer\"";
 
-fn refused_message() -> String {
-    format!(
-        "macOS refused to change the account: {PERMISSION}, and it has been refused. Run 'tccutil reset SystemPolicySysAdminFiles' so that macOS asks again, run this command again, and answer \"Allow\". {}",
-        Obelus("forbidden marmot")
-    )
+fn refused_message() -> Error {
+    sv2_common::Error::new(format!("macOS refused to change the account: {PERMISSION}, and it has been refused. Run 'tccutil reset SystemPolicySysAdminFiles' so that macOS asks again, run this command again, and answer \"Allow\"."), Obelus("forbidden marmot"))
 }
 
-fn unanswered_message() -> String {
-    format!(
-        "macOS did not change the account within {} seconds: {PERMISSION}, and it is probably still asking. Answer \"Allow\", then run this command again. {}",
-        WRITE_LIMIT.as_secs(),
-        Obelus("patient walrus")
-    )
+fn unanswered_message() -> Error {
+    sv2_common::Error::new(format!("macOS did not change the account within {} seconds: {PERMISSION}, and it is probably still asking. Answer \"Allow\", then run this command again.", WRITE_LIMIT.as_secs()), Obelus("patient walrus"))
 }
 
 fn command_line(program: &str, args: &[&str]) -> String {
@@ -102,16 +95,19 @@ fn try_write(program: &str, args: &[&str]) -> Result<(), WriteError> {
     if permission_refused(&stderr) || permission_refused(&String::from_utf8_lossy(&out.stdout)) {
         return Err(WriteError::Permission(refused_message()));
     }
-    Err(WriteError::Tool(format!(
-        "{} failed ({}): {}",
-        command_line(program, args),
-        out.status,
-        stderr.trim()
+    Err(WriteError::Tool(sv2_common::Error::new(
+        format!(
+            "{} failed ({}): {}",
+            command_line(program, args),
+            out.status,
+            stderr.trim()
+        ),
+        Obelus("amiable rutabaga"),
     )))
 }
 
 fn write(program: &str, args: &[&str]) -> Res<()> {
-    try_write(program, args).map_err(WriteError::into_message)
+    try_write(program, args).map_err(WriteError::into_error)
 }
 
 /// A write whose failure is expected when there is nothing to remove, so
@@ -132,7 +128,10 @@ fn read_attr(record: &str, attr: &str) -> Res<Option<String>> {
         if stderr.contains("eDSRecordNotFound") {
             return Ok(None);
         }
-        return Err(format!("dscl -read {record} {attr}: {}", stderr.trim()));
+        return Err(sv2_common::Error::new(
+            format!("dscl -read {record} {attr}: {}", stderr.trim()),
+            Obelus("worried hornpipe"),
+        ));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     Ok(Some(parse_attr(&stdout, attr).unwrap_or_default()))
@@ -188,8 +187,9 @@ fn ensure_record_with_id(record: &str, attr: &str, id: u32) -> Res<()> {
         Some(v) if v.is_empty() => {}
         Some(v) if v == id.to_string() => return Ok(()),
         Some(v) => {
-            return Err(format!(
-                "{record} exists with {attr} '{v}', expected {id}; refusing to modify it"
+            return Err(sv2_common::Error::new(
+                format!("{record} exists with {attr} '{v}', expected {id}; refusing to modify it"),
+                Obelus("whimsical abacus"),
             ))
         }
     }
@@ -268,11 +268,15 @@ pub fn purge_member(name: &str, group: &str) -> Res<()> {
         write_if_there(DSCL, &[".", "-delete", &record, "GroupMembers", &uuid])?;
     }
     if has_token(&read_attr(&record, "GroupMembership")?, name) {
-        return Err(format!("could not remove {name} from the {group} group"));
+        return Err(sv2_common::Error::new(
+            format!("could not remove {name} from the {group} group"),
+            Obelus("glum flugelhorn"),
+        ));
     }
     if !uuid.is_empty() && has_token(&read_attr(&record, "GroupMembers")?, &uuid) {
-        return Err(format!(
-            "could not remove {name} (by UUID) from the {group} group"
+        return Err(sv2_common::Error::new(
+            format!("could not remove {name} (by UUID) from the {group} group"),
+            Obelus("zealous trombone"),
         ));
     }
     Ok(())
@@ -421,12 +425,15 @@ mod tests {
     /// The messages say what to do, and carry what a report can be found by.
     #[test]
     fn permission_messages_name_the_permission_and_the_way_out() {
-        for m in [refused_message(), unanswered_message()] {
+        for e in [refused_message(), unanswered_message()] {
+            let m = e.message();
             assert!(m.contains("administer your computer"), "{m}");
             assert!(m.contains("run this command again"), "{m}");
         }
-        assert!(refused_message().contains("tccutil reset SystemPolicySysAdminFiles"));
-        assert!(unanswered_message().contains("60 seconds"));
+        assert!(refused_message()
+            .message()
+            .contains("tccutil reset SystemPolicySysAdminFiles"));
+        assert!(unanswered_message().message().contains("60 seconds"));
     }
 
     /// A tool's own failure is passed on; only the permission stops a
@@ -437,6 +444,7 @@ mod tests {
         let Err(WriteError::Tool(m)) = r else {
             panic!("{r:?}")
         };
+        let m = m.message();
         assert!(
             m.contains("no such thing") && m.contains("/bin/sh -c"),
             "{m}"
