@@ -11,6 +11,28 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
+## [1.47.0] - 2026-12-08
+
+### sv2 0.6.0 (pre-release)
+
+#### Added
+- Add layered help: `sv2 --help` shows a short page, `sv2 help all` lists every command and option, `sv2 help examples` shows examples, and `sv2 help COMMAND` or `sv2 COMMAND --help` describes one command ([#456](https://github.com/webcoyote/sandvault/pull/456))
+- Add `--color=auto|always|never`; without it, sv2 honors `NO_COLOR`, `CLICOLOR_FORCE` and `TERM=dumb`, and colors output only on a terminal ([#456](https://github.com/webcoyote/sandvault/pull/456))
+- Accept `-p=NAME` wherever `-p NAME` works, and `--flag=VALUE` for `--policy`, `--from`, `--owner` and `--days` ([#456](https://github.com/webcoyote/sandvault/pull/456))
+- Suggest "Did you mean NAME?" for a mistyped command or agent, and list the browsers when `-b` is given without a value ([#456](https://github.com/webcoyote/sandvault/pull/456))
+
+#### Changed
+- Print errors as `Error: MESSAGE` and problems sv2 continues past as `Warning: MESSAGE`; lines that only inform keep the `sv2:` prefix ([#456](https://github.com/webcoyote/sandvault/pull/456))
+- End every error and warning with an obelus, a unique two-word marker such as `(dapper mackerel)` that identifies where the message came from, to quote in bug reports ([#456](https://github.com/webcoyote/sandvault/pull/456))
+- Show usage errors with the command's usage and a pointer to `sv2 help COMMAND`, and exit with status 2; invalid values for `--days`, `--owner` and `--native` are now usage errors ([#456](https://github.com/webcoyote/sandvault/pull/456))
+
+#### Fixed
+- Make errors that only repeated the operating system's or sshd's text say what sv2 was doing when it failed ([#456](https://github.com/webcoyote/sandvault/pull/456))
+
+### Thanks to 1 contributor!
+
+- [@webcoyote](https://github.com/webcoyote)
+
 ## [1.46.0] - 2026-12-07
 
 ### sv 1.46.0
