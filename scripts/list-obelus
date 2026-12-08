@@ -8,6 +8,11 @@ Usage: scripts/list-obelus [OUTPUT]
   Rust sources of sv2/crates, leaving out tests. Run it after adding or
   changing an error, and commit the result with the change.
 
+An error is made as `Error::new(MESSAGE, Obelus("two words"))`, or a
+function is given the obelus to make it with (`bad(.., Obelus(..))`); the
+message shown is the one made there. A caller that passes an error on with
+more around it keeps its obelus, so it has no row of its own.
+
 In a message, «name» is a value filled in when it is shown, and «…» one
 given by position (often the error of the operating system).
 """
@@ -46,55 +51,6 @@ def balanced_end(text, start):
     return len(text)
 
 
-def render(fmt, strip_obelus=True):
-    """A format string as a user sees it, the obelus's own {} left out."""
-    text = fmt.replace("\\\n", " ").replace('\\"', '"').replace("\\n", " ")
-    text = text.replace("{{", "\0").replace("}}", "\1")
-    if strip_obelus:
-        text = re.sub(r"\s*\{(?:o|obelus)?\}\s*$", "", text)  # the obelus
-    text = re.sub(r"\{([A-Za-z_][\w.]*)(?::[^}]*)?\}", r"«\1»", text)
-    text = re.sub(r"\{(?::[^}]*)?\}", "«…»", text)
-    text = text.replace("\0", "{").replace("\1", "}")
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def kind(name, text, at):
-    """Error, warning or usage error, from where the obelus is used."""
-    if name == "cli/src/args.rs":
-        return "usage error"
-    before = text[max(0, at - 600):at]
-    calls = [(before.rfind(c), k) for c, k in [
-        ("warn(", "warning"), ('"Warning: ', "warning"),
-        ("fail(", "error"), ("error(", "error"), ("Err(", "error"),
-        (".ok_or", "error"), (".map_err(", "error"), (".fatal(", "error"),
-        (".obelus(", "error"),
-    ]]
-    pos, k = max(calls)
-    return k if pos >= 0 else "error"
-
-
-def enclosing_call(text, at):
-    """The name and arguments of the call whose argument the obelus is, when
-    it is passed to a function (`bad_use("policy", ..., Obelus(..))`) and
-    not written into a format!."""
-    depth, i = 0, at - 1
-    while i >= 0:
-        c = text[i]
-        if c in ")]}":
-            depth += 1
-        elif c in "([{":
-            if depth == 0:
-                if c != "(":
-                    return None
-                m = re.search(r"([A-Za-z_]\w*)!?\s*$", text[:i])
-                if not m or m.group(1) in ("format", "Some", "Err", "Ok"):
-                    return None
-                return m.group(1), text[i + 1:at]
-            depth -= 1
-        i -= 1
-    return None
-
-
 def top_level_args(args):
     """The arguments of a call, split at its own commas."""
     out, depth, cur, i = [], 0, "", 0
@@ -117,16 +73,108 @@ def top_level_args(args):
         else:
             cur += c
         i += 1
-    out.append(cur)
-    return out
+    if cur.strip():
+        out.append(cur)
+    return [a.strip() for a in out]
+
+
+def render(fmt):
+    """A format string as a user sees it."""
+    text = fmt.replace("\\\n", " ").replace('\\"', '"').replace("\\n", " ")
+    text = text.replace("{{", "\0").replace("}}", "\1")
+    text = re.sub(r"\{([A-Za-z_][\w.]*)(?::[^}]*)?\}", r"«\1»", text)
+    text = re.sub(r"\{(?::[^}]*)?\}", "«…»", text)
+    text = text.replace("\0", "{").replace("\1", "}")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def message_of(expr, text=""):
+    """The message an expression makes: a literal, a format!'s text, or the
+    format!s of a function of the file it calls (`invalid_ref(r)`)."""
+    expr = expr.strip()
+    if expr.startswith("format!("):
+        lit = LITERAL.search(expr)
+        return render(lit.group(1)) if lit else None
+    lit = LITERAL.match(expr)
+    if lit:
+        return render(lit.group(1))
+    call = re.match(r"([a-z_]\w*)\(", expr)
+    if call and text:
+        fn = re.search(rf"fn {call.group(1)}\s*\([^)]*\)[^{{]*\{{", text)
+        if fn:
+            body = text[fn.end():balanced_end(text, fn.end())]
+            found = [render(f.group(1)) for f in re.finditer(r'format!\(\s*"((?:[^"\\]|\\.)*)"', body)
+                     if " " in f.group(1)]
+            if found:
+                return " / ".join(dict.fromkeys(found))
+    return None
+
+
+def enclosing_call(text, at):
+    """(name, argument text before `at`) of the call `at` is an argument of."""
+    depth, i = 0, at - 1
+    while i >= 0:
+        c = text[i]
+        if c in ")]}":
+            depth += 1
+        elif c in "([{":
+            if depth == 0:
+                if c != "(":
+                    return None
+                m = re.search(r"([A-Za-z_]\w*)!?\s*$", text[:i])
+                return (m.group(1), text[i + 1:at]) if m else None
+            depth -= 1
+        i -= 1
+    return None
+
+
+def body_of(text, found, is_fn):
+    """The text of a closure's or function's body, from its parameters on."""
+    brace = text.find("{", found.end())
+    if is_fn or "->" in text[found.end():brace if brace >= 0 else found.end()]:
+        opener = brace
+    else:
+        cands = [i for i in (brace, text.find("(", found.end())) if i >= 0]
+        opener = min(cands) if cands else -1
+    if opener < 0:
+        return None
+    return text[found.end():balanced_end(text, opener + 1) + 1]
+
+
+def messages_made_with(body, param):
+    """The messages `Error::new(MESSAGE, param)` makes in `body`; a message
+    first put in a variable is followed to the format!s that make it."""
+    seen = []
+
+    def add(s):
+        if s and s not in seen:
+            seen.append(s)
+
+    for m in re.finditer(r"Error::new\(", body):
+        call = top_level_args(body[m.end():balanced_end(body, m.end())])
+        if len(call) != 2 or call[1] != param:
+            continue
+        shown = message_of(call[0])
+        if shown is not None:
+            add(shown)
+            continue
+        if not re.fullmatch(r"[a-z_]\w*", call[0]):
+            add("«…»")  # another program's or the system's own text
+            continue
+        var = re.escape(call[0])
+        for let in re.finditer(rf"let {var}\s*=", body):
+            end = body.find(";\n", let.end())
+            for f in re.finditer(r'format!\(\s*"((?:[^"\\]|\\.)*)"', body[let.end():end]):
+                add(render(f.group(1)))
+    return seen
 
 
 def messages_for_param(text, at, name, args):
-    """The messages a closure or function writes with the obelus given as
-    one of its parameters: `let bad = |o: Obelus| format!("... {o}")` or
-    `fn not_found(r: &Ref, obelus: Obelus)`, for the argument at `at`."""
-    position = len(top_level_args(args)) - 1  # the argument the obelus is in
-    for pattern in (rf"let {name}\s*=\s*(?:move\s*)?\|([^|]*)\|", rf"fn {name}\s*\(([^)]*)\)"):
+    """The messages a closure or function makes with the obelus given as one
+    of its parameters."""
+    position = len(top_level_args(args + "x")) - 1
+    for pattern, is_fn in ((rf"let {name}\s*=\s*(?:move\s*)?\|([^|]*)\|", False),
+                           (rf"fn {name}\s*\(([^)]*)\)", True)):
         found = None
         for m in re.finditer(pattern, text):
             found = m
@@ -134,46 +182,57 @@ def messages_for_param(text, at, name, args):
                 break
         if not found:
             continue
-        params = [p.split(":")[0].strip().lstrip("&").strip() for p in top_level_args(found.group(1))]
+        params = [p.split(":")[0].strip().lstrip("&").strip()
+                  for p in top_level_args(found.group(1))]
         if position >= len(params) or not params[position]:
             continue
-        param = params[position]
-        # The body: a function's `{...}`; a closure's first `{...}` or `(...)`.
-        rest_at = found.end()
-        brace = text.find("{", rest_at)
-        if pattern.startswith("fn") or "->" in text[rest_at:brace if brace >= 0 else rest_at]:
-            opener = brace  # a body after a return type
-        else:
-            cands = [i for i in (brace, text.find("(", rest_at)) if i >= 0]
-            opener = min(cands) if cands else -1
-        if opener < 0:
+        body = body_of(text, found, is_fn)
+        if body is None:
             continue
-        body = text[rest_at:balanced_end(text, opener + 1) + 1]
-        seen = []
-        for f in re.finditer(r"format!\(", body):
-            inner = body[f.end():balanced_end(body, f.end())]
-            lit = LITERAL.search(inner)
-            if not lit:
-                continue
-            fmt = lit.group(1).rstrip()
-            last_arg = top_level_args(inner[lit.end():])[-1].strip() if inner[lit.end():].strip() else ""
-            if fmt.endswith("{" + param + "}"):
-                shown = render(fmt[:fmt.rfind("{")], strip_obelus=False)
-            elif fmt.endswith("{}") and last_arg == param:
-                shown = render(fmt[:-2], strip_obelus=False)
-            else:
-                continue
-            if shown and shown not in seen:
-                seen.append(shown)
+        seen = messages_made_with(body, params[position])
         if seen:
-            # A literal the caller gives for another parameter, in its place.
-            given = top_level_args(args)
+            given = top_level_args(args + "x")[:-1]
             for p, a in zip(params, given):
                 lit = LITERAL.fullmatch(a.strip())
                 if p and lit:
-                    seen = [m.replace(f"«{p}»", render(lit.group(1), strip_obelus=False)) for m in seen]
+                    seen = [s.replace(f"«{p}»", render(lit.group(1))) for s in seen]
             return " / ".join(seen)
     return None
+
+
+def kind(name, text, at):
+    """Error, warning or usage error, from where the obelus is used."""
+    if name == "cli/src/args.rs":
+        return "usage error"
+    before = text[max(0, at - 600):at]
+    statement = before[max(before.rfind(";"), before.rfind("{\n")) + 1:]
+    return "warning" if re.search(r"\bwarn\(", statement) else "error"
+
+
+def tuple_message(text, at):
+    """The message of a `(MESSAGE, Obelus(..))` pair, made to be given to
+    Error::new later."""
+    depth, i = 0, at - 1
+    while i >= 0:
+        c = text[i]
+        if c in ")]}":
+            depth += 1
+        elif c in "([{":
+            if depth == 0:
+                if c != "(":
+                    return None
+                args = top_level_args(text[i + 1:at] + "x")
+                return message_of(args[0], text) if len(args) == 2 else None
+            depth -= 1
+        i -= 1
+    return None
+
+
+def is_test_item(text, at):
+    """Whether `at` is in a function marked #[cfg(test)] outside the test
+    module."""
+    fns = list(re.finditer(r"\bfn\s+\w+", text[:at]))
+    return bool(fns) and "#[cfg(test)]" in text[max(0, fns[-1].start() - 80):fns[-1].start()]
 
 
 def function(text, at):
@@ -192,38 +251,41 @@ def rows():
         text = without_tests(path.read_text())
         for m in re.finditer(re.escape(OPEN) + r'([a-z]+ [a-z]+)"\)', text):
             at = m.start()
-            if text[:at].rstrip().endswith("struct"):
+            message = None
+            # The Error::new( whose arguments hold it, found forward (a
+            # message may hold brackets of its own); else the nearest call.
+            new_at = text.rfind("Error::new(", 0, at)
+            if new_at >= 0 and balanced_end(text, new_at + len("Error::new(")) > at:
+                start = new_at + len("Error::new(")
+                call = ("new", text[start:at])
+            else:
+                call = enclosing_call(text, at)
+            if is_test_item(text, at):
                 continue
-            message = "…"
-            # The format! that holds it: the nearest one before it that
-            # closes after it (an inner one closes before).
-            call = text.rfind("format!(", 0, at)
-            while call >= 0 and balanced_end(text, call + len("format!(")) < at:
-                call = text.rfind("format!(", 0, call)
-            if call >= 0 and at - call < 1500:
-                lit = LITERAL.search(text, call)
-                if lit:
-                    message = render(lit.group(1))
-            elif (call_name := enclosing_call(text, at)) is not None:
-                name_, args = call_name
-                from_definition = messages_for_param(text, at, name_, args)
-                lits = [render(l) for l in LITERAL.findall(args) if not re.fullmatch(r"[a-z]+ [a-z]+", l)]
-                if name_ in ("bad_use", "exactly_one", "none"):
-                    command = next((l for l in lits if re.fullmatch(r"[a-z-]+", l)), "«command»")
-                    message = (f"sv2 {command}: needs a subcommand, an unknown subcommand, "
-                               "or wrong arguments")
-                elif from_definition:
-                    message = from_definition
-                elif lits:
-                    message = " ".join(lits)
-            if message == "…" and text[:at].rstrip().endswith(".obelus("):
+            if call and call[0] == "new":
+                args = top_level_args(call[1] + "x")
+                if len(args) == 2:
+                    message = message_of(args[0], text) or "«…»"
+            elif call and call[0] in ("bad_use", "exactly_one", "none"):
+                command = next((render(l) for l in LITERAL.findall(call[1])
+                                if re.fullmatch(r"[a-z-]+", l)), "«command»")
+                message = (f"sv2 {command}: needs a subcommand, an unknown subcommand, "
+                           "or wrong arguments")
+            elif call and call[0] == "obelus":
                 # report.rs styled text: the literals of the chain before it
                 chain = text[max(0, at - 800):at]
                 start = max(chain.rfind("Text::new()"), chain.rfind("Text::from("))
                 parts = [render(l) for l in LITERAL.findall(chain[max(0, start):])
                          if l.strip() != "Error:" and " " in l.strip()]
-                message = " ".join(p for p in parts if p) or "…"
-            out.append((m.group(1), kind(rel, text, at), message, rel, function(text, at)))
+                message = " ".join(parts) or None
+            elif call is None and (lits := tuple_message(text, at)):
+                message = lits
+            elif call:
+                message = messages_for_param(text, at, call[0], call[1])
+                if message is None:
+                    lits = [render(l) for l in LITERAL.findall(call[1])]
+                    message = " ".join(lits) or None
+            out.append((m.group(1), kind(rel, text, at), message or "…", rel, function(text, at)))
     return sorted(out)
 
 
@@ -238,12 +300,14 @@ def main():
         "# sv2 errors and warnings",
         "",
         "Every error and warning of sv2 and sv2-helper ends with an obelus,",
-        "two words in brackets that name the one place in the code that made it",
-        "([OBELUS.md](OBELUS.md)). This list is made by `scripts/list-obelus`;",
-        "do not edit it by hand.",
+        "two words in brackets that name the one place in the code that found",
+        "the problem ([OBELUS.md](OBELUS.md)). This list is made by",
+        "`scripts/list-obelus`; do not edit it by hand.",
         "",
         "In a message, «name» is filled in when it is shown, and «…» is a value",
-        "given by position, often the operating system's own error.",
+        "given by position, often the operating system's own error. A message",
+        "may be shown with more around it (\"…; going on without it\"); its",
+        "obelus stays the one of the place that found the problem.",
         "",
         f"{len(found)} obelus.",
         "",

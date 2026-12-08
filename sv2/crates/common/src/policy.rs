@@ -14,7 +14,9 @@
 //! condition on `--ios`, and `/bin/ps` outside the sandbox.
 
 use crate::shadow::{self, Place, Segment, Why};
-use crate::{local_port_rule, ssh_ports, Obelus, PROFILE_PARAM_IOS, SANDBOX_PROFILE_VERSION};
+use crate::{
+    local_port_rule, ssh_ports, Error, Obelus, PROFILE_PARAM_IOS, SANDBOX_PROFILE_VERSION,
+};
 
 /// Text larger than this is refused before it is parsed, as a policy file of
 /// the user's and as what `sv2` sends the helper.
@@ -235,19 +237,16 @@ pub fn builtin(reference: &str) -> Option<&'static Builtin> {
 /// Whether a profile can be given `reference`: a valid reference to a
 /// policy, not a component, which is a piece of a policy and not one alone.
 /// `sv2` and the helper both ask.
-pub fn check_settable(reference: &str) -> Result<Ref, String> {
+pub fn check_settable(reference: &str) -> Result<Ref, Error> {
     let r = Ref::parse(reference)
-        .ok_or_else(|| format!("{} {}", invalid_ref(reference), Obelus("sluggish omelette")))?;
+        .ok_or_else(|| Error::new(invalid_ref(reference), Obelus("sluggish omelette")))?;
     if r.is_component() {
-        return Err(format!(
-            "{reference} is a component, not a policy: a profile with it alone could not run anything. Give the profile a policy ({}), or include {reference} in one of your own {}",
-            BUILTINS
+        return Err(Error::new(format!("{reference} is a component, not a policy: a profile with it alone could not run anything. Give the profile a policy ({}), or include {reference} in one of your own", BUILTINS
                 .iter()
                 .filter(|b| !b.is_component())
                 .map(|b| b.reference)
                 .collect::<Vec<_>>()
-                .join(", "), Obelus("tipsy sprocket")
-        ));
+                .join(", ")), Obelus("tipsy sprocket")));
     }
     Ok(r)
 }
@@ -289,24 +288,23 @@ pub enum Filter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyError {
     pub line: u32,
-    pub message: String,
+    /// What is wrong, with the obelus of the place that found it.
+    pub error: Error,
 }
 
-impl std::fmt::Display for PolicyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.line == 0 {
-            write!(f, "{}", self.message)
-        } else {
-            write!(f, "line {}: {}", self.line, self.message)
-        }
+impl PolicyError {
+    /// The error as a user reads it: with its line, and its own obelus.
+    pub fn to_error(&self) -> Error {
+        let line = self.line;
+        self.error.clone().context(|m| match line {
+            0 => m.to_string(),
+            _ => format!("line {line}: {m}"),
+        })
     }
 }
 
-fn err<T>(line: u32, message: impl Into<String>) -> Result<T, PolicyError> {
-    Err(PolicyError {
-        line,
-        message: message.into(),
-    })
+fn err<T>(line: u32, error: Error) -> Result<T, PolicyError> {
+    Err(PolicyError { line, error })
 }
 
 // ---------------------------------------------------------------------------
@@ -345,9 +343,9 @@ fn tokenize(text: &str) -> Result<Vec<(Tok, u32)>, PolicyError> {
                         None => {
                             return err(
                                 start,
-                                format!(
-                                    "a string is not closed with \" {}",
-                                    Obelus("sassy bagpipe")
+                                Error::new(
+                                    "a string is not closed with \"",
+                                    Obelus("sassy bagpipe"),
                                 ),
                             )
                         }
@@ -355,27 +353,27 @@ fn tokenize(text: &str) -> Result<Vec<(Tok, u32)>, PolicyError> {
                         Some('\\') => {
                             return err(
                                 line,
-                                format!(
-                                    "a string may not contain a backslash {}",
-                                    Obelus("reclusive pickle")
+                                Error::new(
+                                    "a string may not contain a backslash",
+                                    Obelus("reclusive pickle"),
                                 ),
                             )
                         }
                         Some('\n') => {
                             return err(
                                 line,
-                                format!(
-                                    "a string may not go on to the next line {}",
-                                    Obelus("raucous flamingo")
+                                Error::new(
+                                    "a string may not go on to the next line",
+                                    Obelus("raucous flamingo"),
                                 ),
                             )
                         }
                         Some(c) if c.is_control() => {
                             return err(
                                 line,
-                                format!(
-                                    "a string may not contain a control character {}",
-                                    Obelus("haphazard ferret")
+                                Error::new(
+                                    "a string may not contain a control character",
+                                    Obelus("haphazard ferret"),
                                 ),
                             )
                         }
@@ -387,10 +385,10 @@ fn tokenize(text: &str) -> Result<Vec<(Tok, u32)>, PolicyError> {
             '#' => {
                 return err(
                     line,
-                    format!(
-                    "# forms, such as the pattern #\"...\" of regex, are not part of a policy {}",
-                    Obelus("mischievous flugelhorn")
-                ),
+                    Error::new(
+                        "# forms, such as the pattern #\"...\" of regex, are not part of a policy",
+                        Obelus("mischievous flugelhorn"),
+                    ),
                 )
             }
             c if c.is_ascii_alphanumeric()
@@ -412,10 +410,9 @@ fn tokenize(text: &str) -> Result<Vec<(Tok, u32)>, PolicyError> {
             c => {
                 return err(
                     line,
-                    format!(
-                        "unexpected character '{}' {}",
-                        c.escape_default(),
-                        Obelus("pensive pancake")
+                    Error::new(
+                        format!("unexpected character '{}'", c.escape_default()),
+                        Obelus("pensive pancake"),
                     ),
                 )
             }
@@ -435,11 +432,13 @@ pub fn parse(text: &str) -> Result<Vec<Item>, PolicyError> {
     if text.len() > MAX_POLICY_BYTES {
         return err(
             0,
-            format!(
-                "a policy may be at most {} KiB, and this one is {} bytes {}",
-                MAX_POLICY_BYTES / 1024,
-                text.len(),
-                Obelus("jaunty jackdaw")
+            Error::new(
+                format!(
+                    "a policy may be at most {} KiB, and this one is {} bytes",
+                    MAX_POLICY_BYTES / 1024,
+                    text.len()
+                ),
+                Obelus("jaunty jackdaw"),
             ),
         );
     }
@@ -462,9 +461,9 @@ impl Parser {
         if self.at >= self.toks.len() {
             return err(
                 eof_line,
-                format!(
-                    "the text ends inside a form: expected {what} {}",
-                    Obelus("dawdling porcupine")
+                Error::new(
+                    format!("the text ends inside a form: expected {what}"),
+                    Obelus("dawdling porcupine"),
                 ),
             );
         }
@@ -483,9 +482,9 @@ impl Parser {
             (Tok::Close, _) => Ok(()),
             (_, l) => err(
                 l,
-                format!(
-                    "{form} has more in it than it may: expected ) {}",
-                    Obelus("prim abacus")
+                Error::new(
+                    format!("{form} has more in it than it may: expected )"),
+                    Obelus("prim abacus"),
                 ),
             ),
         }
@@ -499,15 +498,15 @@ impl Parser {
             Tok::Close => {
                 return err(
                     line,
-                    format!("a ) that closes nothing {}", Obelus("forlorn macaroon")),
+                    Error::new("a ) that closes nothing", Obelus("forlorn macaroon")),
                 )
             }
             _ => {
                 return err(
                     line,
-                    format!(
-                        "expected a form that starts with ( {}",
-                        Obelus("fretful turnip")
+                    Error::new(
+                        "expected a form that starts with (",
+                        Obelus("fretful turnip"),
                     ),
                 )
             }
@@ -516,9 +515,9 @@ impl Parser {
         let Tok::Sym(head) = head else {
             return err(
                 hline,
-                format!(
-                    "a form starts with include, allow or deny {}",
-                    Obelus("raucous mandolin")
+                Error::new(
+                    "a form starts with include, allow or deny",
+                    Obelus("raucous mandolin"),
                 ),
             );
         };
@@ -528,16 +527,16 @@ impl Parser {
                 let Tok::Str(name) = t else {
                     return err(
                         l,
-                        format!(
-                            "include takes a policy or component in quotes {}",
-                            Obelus("bumbling blunderbuss")
+                        Error::new(
+                            "include takes a policy or component in quotes",
+                            Obelus("bumbling blunderbuss"),
                         ),
                     );
                 };
                 if Ref::parse(&name).is_none() {
                     return err(
                         l,
-                        format!("{} {}", invalid_ref(&name), Obelus("flustered barnacle")),
+                        Error::new(invalid_ref(&name), Obelus("flustered barnacle")),
                     );
                 }
                 self.close(line, "include")?;
@@ -547,16 +546,18 @@ impl Parser {
             "define" | "if" | "import" | "version" | "debug" | "trace" | "let" | "lambda"
             | "begin" | "set!" => err(
                 hline,
-                format!(
-                    "{head} is not part of a policy, which holds only include, allow and deny {}",
-                    Obelus("obstinate alpaca")
+                Error::new(
+                    format!(
+                        "{head} is not part of a policy, which holds only include, allow and deny"
+                    ),
+                    Obelus("obstinate alpaca"),
                 ),
             ),
             _ => err(
                 hline,
-                format!(
-                    "unknown form '{head}': a policy holds only include, allow and deny {}",
-                    Obelus("sheepish foghorn")
+                Error::new(
+                    format!("unknown form '{head}': a policy holds only include, allow and deny"),
+                    Obelus("sheepish foghorn"),
                 ),
             ),
         }
@@ -574,9 +575,9 @@ impl Parser {
                     if !filters.is_empty() {
                         return err(
                             l,
-                            format!(
-                                "the operation {op} comes after a filter {}",
-                                Obelus("sluggish basilisk")
+                            Error::new(
+                                format!("the operation {op} comes after a filter"),
+                                Obelus("sluggish basilisk"),
                             ),
                         );
                     }
@@ -587,9 +588,9 @@ impl Parser {
                 Tok::Str(_) => {
                     return err(
                         l,
-                        format!(
-                            "a string must be inside a filter, such as (subpath \"...\") {}",
-                            Obelus("frisky hourglass")
+                        Error::new(
+                            "a string must be inside a filter, such as (subpath \"...\")",
+                            Obelus("frisky hourglass"),
                         ),
                     )
                 }
@@ -598,7 +599,10 @@ impl Parser {
         if operations.is_empty() {
             return err(
                 line,
-                format!("{word} names no operation {}", Obelus("whimsical kumquat")),
+                Error::new(
+                    format!("{word} names no operation"),
+                    Obelus("whimsical kumquat"),
+                ),
             );
         }
         Ok(Item::Rule(Rule {
@@ -615,9 +619,9 @@ impl Parser {
         let Tok::Sym(name) = t else {
             return err(
                 l,
-                format!(
-                    "a filter starts with its name, such as subpath {}",
-                    Obelus("blithe saxophone")
+                Error::new(
+                    "a filter starts with its name, such as subpath",
+                    Obelus("blithe saxophone"),
                 ),
             );
         };
@@ -625,24 +629,26 @@ impl Parser {
             return match name.as_str() {
                 "with" => err(
                     l,
-                    format!(
-                        "a modifier such as (with no-sandbox) is not part of a policy {}",
-                        Obelus("twitchy weasel")
+                    Error::new(
+                        "a modifier such as (with no-sandbox) is not part of a policy",
+                        Obelus("twitchy weasel"),
                     ),
                 ),
                 "regex" => err(
                     l,
-                    format!(
-                        "regex is not part of a policy: use literal, subpath or prefix {}",
-                        Obelus("clumsy caravel")
+                    Error::new(
+                        "regex is not part of a policy: use literal, subpath or prefix",
+                        Obelus("clumsy caravel"),
                     ),
                 ),
                 _ => err(
                     l,
-                    format!(
-                        "unknown filter '{name}': a policy may use only {} {}",
-                        FILTERS.join(", "),
-                        Obelus("nonchalant pangolin")
+                    Error::new(
+                        format!(
+                            "unknown filter '{name}': a policy may use only {}",
+                            FILTERS.join(", ")
+                        ),
+                        Obelus("nonchalant pangolin"),
                     ),
                 ),
             };
@@ -658,7 +664,7 @@ impl Parser {
                 if name.is_empty() {
                     return err(
                         l,
-                        format!("{kind} needs a name {}", Obelus("twitchy wombat")),
+                        Error::new(format!("{kind} needs a name"), Obelus("twitchy wombat")),
                     );
                 }
                 Filter::Name { kind, name }
@@ -668,19 +674,21 @@ impl Parser {
                 let Tok::Sym(family) = t else {
                     return err(
                         fl,
-                        format!(
-                            "{kind} takes ip, tcp or udp first {}",
-                            Obelus("mirthful clarinet")
+                        Error::new(
+                            format!("{kind} takes ip, tcp or udp first"),
+                            Obelus("mirthful clarinet"),
                         ),
                     );
                 };
                 let Some(family) = ADDRESS_KINDS.iter().copied().find(|k| *k == family) else {
                     return err(
                         fl,
-                        format!(
-                            "{kind} takes one of {}, not '{family}' {}",
-                            ADDRESS_KINDS.join(", "),
-                            Obelus("petulant mongoose")
+                        Error::new(
+                            format!(
+                                "{kind} takes one of {}, not '{family}'",
+                                ADDRESS_KINDS.join(", ")
+                            ),
+                            Obelus("petulant mongoose"),
                         ),
                     );
                 };
@@ -710,9 +718,9 @@ impl Parser {
             (Tok::Str(s), _) => Ok(s),
             (_, l) => err(
                 l,
-                format!(
-                    "{kind} takes one string in quotes {}",
-                    Obelus("restless croquet")
+                Error::new(
+                    format!("{kind} takes one string in quotes"),
+                    Obelus("restless croquet"),
                 ),
             ),
         }
@@ -722,7 +730,7 @@ impl Parser {
 fn check_operation(op: &str, allow: bool, line: u32) -> Result<(), PolicyError> {
     if op == "default" {
         return err(
-            line, format!("the operation default is not part of a policy: every profile starts from (deny default) {}", Obelus("giddy porcupine")));
+            line, Error::new("the operation default is not part of a policy: every profile starts from (deny default)", Obelus("giddy porcupine")));
     }
     let stem = op.strip_suffix('*').unwrap_or(op);
     if stem.is_empty()
@@ -733,7 +741,10 @@ fn check_operation(op: &str, allow: bool, line: u32) -> Result<(), PolicyError> 
     {
         return err(
             line,
-            format!("'{op}' is not an operation {}", Obelus("fickle inkwell")),
+            Error::new(
+                format!("'{op}' is not an operation"),
+                Obelus("fickle inkwell"),
+            ),
         );
     }
     if allow {
@@ -741,7 +752,7 @@ fn check_operation(op: &str, allow: bool, line: u32) -> Result<(), PolicyError> 
             let wide_stem = wide.trim_end_matches('*');
             if op != *wide && op.starts_with(wide_stem) {
                 return err(
-                    line, format!("a policy may not allow {op}: it would undo the deny on {wide} that every profile ends with; allow {wide} instead {}", Obelus("listless locket")));
+                    line, Error::new(format!("a policy may not allow {op}: it would undo the deny on {wide} that every profile ends with; allow {wide} instead"), Obelus("listless locket")));
             }
         }
     }
@@ -761,25 +772,30 @@ fn check_path(path: &str, line: u32) -> Result<(), PolicyError> {
     if rest.contains('$') {
         return err(
             line,
-            format!(
-                "\"{path}\": a path may start with $HOME or $WORKSPACE, and have no other $ {}",
-                Obelus("quizzical wheelbarrow")
+            Error::new(
+                format!(
+                    "\"{path}\": a path may start with $HOME or $WORKSPACE, and have no other $"
+                ),
+                Obelus("quizzical wheelbarrow"),
             ),
         );
     }
     if rest.len() == path.len() && !path.starts_with('/') {
         return err(
             line,
-            format!(
-                "\"{path}\" is not an absolute path: start it with /, $HOME or $WORKSPACE {}",
-                Obelus("fastidious gramophone")
+            Error::new(
+                format!("\"{path}\" is not an absolute path: start it with /, $HOME or $WORKSPACE"),
+                Obelus("fastidious gramophone"),
             ),
         );
     }
     if rest.split('/').any(|c| c == "." || c == "..") {
         return err(
             line,
-            format!("\"{path}\" has a . or .. in it {}", Obelus("lofty cabbage")),
+            Error::new(
+                format!("\"{path}\" has a . or .. in it"),
+                Obelus("lofty cabbage"),
+            ),
         );
     }
     Ok(())
@@ -800,7 +816,7 @@ fn check_address(address: &str, line: u32) -> Result<(), PolicyError> {
         Ok(())
     } else {
         err(
-            line, format!("\"{address}\" is not an address: write *:PORT or localhost:PORT, with PORT a number or * {}", Obelus("indignant omelette")))
+            line, Error::new(format!("\"{address}\" is not an address: write *:PORT or localhost:PORT, with PORT a number or *"), Obelus("indignant omelette")))
     }
 }
 
@@ -875,17 +891,14 @@ pub struct ExpandError {
     pub error: PolicyError,
 }
 
-impl std::fmt::Display for ExpandError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "policy {}, {}", self.policy, self.error)
-    }
-}
-
-/// The message, as it is: it ends with the obelus of the place that found
-/// the mistake, so a caller passing it on adds none of its own.
-impl From<ExpandError> for String {
-    fn from(e: ExpandError) -> String {
-        e.to_string()
+/// The error as a user reads it: the policy, the line, and the obelus of
+/// the place that found the mistake.
+impl From<ExpandError> for Error {
+    fn from(e: ExpandError) -> Error {
+        let policy = e.policy;
+        e.error
+            .to_error()
+            .context(|m| format!("policy {policy}, {m}"))
     }
 }
 
@@ -935,10 +948,9 @@ fn accepts(text: &str, items: &[Item]) -> Result<Vec<(u32, Why)>, PolicyError> {
         if words.trim().is_empty() {
             return err(
                 line,
-                format!(
-                    "{ACCEPT_KEY} names what it accepts: {} {}",
-                    known.join(" or "),
-                    Obelus("bashful thimble")
+                Error::new(
+                    format!("{ACCEPT_KEY} names what it accepts: {}", known.join(" or ")),
+                    Obelus("bashful thimble"),
                 ),
             );
         }
@@ -949,16 +961,15 @@ fn accepts(text: &str, items: &[Item]) -> Result<Vec<(u32, Why)>, PolicyError> {
             .filter(|n| items.iter().any(|item| item_line(item) == *n));
         let Some(below) = below else {
             return err(
-                line, format!("{ACCEPT_KEY} goes on the line above a rule or an include, with nothing but comments between {}", Obelus("lofty saxophone")));
+                line, Error::new(format!("{ACCEPT_KEY} goes on the line above a rule or an include, with nothing but comments between"), Obelus("lofty saxophone")));
         };
         for word in words.split_whitespace() {
             let Some(why) = Why::from_word(word) else {
                 return err(
                     line,
-                    format!(
-                        "{ACCEPT_KEY} takes {}, not '{word}' {}",
-                        known.join(" or "),
-                        Obelus("prim quokka")
+                    Error::new(
+                        format!("{ACCEPT_KEY} takes {}, not '{word}'", known.join(" or ")),
+                        Obelus("prim quokka"),
                     ),
                 );
             };
@@ -975,7 +986,7 @@ fn accepts(text: &str, items: &[Item]) -> Result<Vec<(u32, Why)>, PolicyError> {
 /// policy or component a reference names, or None when there is none.
 pub fn expand_user_includes(
     name: &str,
-    read: &dyn Fn(&str) -> Result<Option<String>, String>,
+    read: &dyn Fn(&str) -> Result<Option<String>, Error>,
 ) -> Result<Vec<Item>, ExpandError> {
     let placed = expand_placed(name, read)?;
     Ok(placed.into_iter().map(|p| p.item).collect())
@@ -986,7 +997,7 @@ pub fn expand_user_includes(
 /// finding is about.
 pub fn expand_placed(
     name: &str,
-    read: &dyn Fn(&str) -> Result<Option<String>, String>,
+    read: &dyn Fn(&str) -> Result<Option<String>, Error>,
 ) -> Result<Vec<Placed>, ExpandError> {
     let mut stack = Vec::new();
     let placed = expand_one(name, read, &mut stack, &[])?;
@@ -997,11 +1008,7 @@ pub fn expand_placed(
             policy: name.to_string(),
             error: PolicyError {
                 line: 0,
-                message: format!(
-                    "with its includes it is {total} bytes, and the helper takes at most {} KiB {}",
-                    MAX_POLICY_BYTES / 1024,
-                    Obelus("gleeful camshaft")
-                ),
+                error: Error::new(format!("with its includes it is {total} bytes, and the helper takes at most {} KiB", MAX_POLICY_BYTES / 1024), Obelus("gleeful camshaft")),
             },
         });
     }
@@ -1010,13 +1017,13 @@ pub fn expand_placed(
 
 fn expand_one(
     name: &str,
-    read: &dyn Fn(&str) -> Result<Option<String>, String>,
+    read: &dyn Fn(&str) -> Result<Option<String>, Error>,
     stack: &mut Vec<String>,
     inherited: &[Why],
 ) -> Result<Vec<Placed>, ExpandError> {
-    let fail = |line, message: String| ExpandError {
+    let fail = |line, error: Error| ExpandError {
         policy: name.to_string(),
-        error: PolicyError { line, message },
+        error: PolicyError { line, error },
     };
     let wrap = |error| ExpandError {
         policy: name.to_string(),
@@ -1025,7 +1032,7 @@ fn expand_one(
     let text = read(name).map_err(|e| fail(0, e))?.ok_or_else(|| {
         fail(
             0,
-            format!("there is no such policy {}", Obelus("bashful scallop")),
+            Error::new("there is no such policy", Obelus("bashful scallop")),
         )
     })?;
     let items = parse(&text).map_err(wrap)?;
@@ -1049,9 +1056,9 @@ fn expand_one(
                 if builtin(&inc).is_none() {
                     return Err(fail(
                         line,
-                        format!(
-                            "includes \"{inc}\", which sv2 does not have {}",
-                            Obelus("sneezy cassowary")
+                        Error::new(
+                            format!("includes \"{inc}\", which sv2 does not have"),
+                            Obelus("sneezy cassowary"),
                         ),
                     ));
                 }
@@ -1061,19 +1068,21 @@ fn expand_one(
                 if stack.contains(&inc) {
                     return Err(fail(
                         line,
-                        format!(
-                            "includes \"{inc}\", which includes it back: {} -> {inc} {}",
-                            stack.join(" -> "),
-                            Obelus("forlorn flagon")
+                        Error::new(
+                            format!(
+                                "includes \"{inc}\", which includes it back: {} -> {inc}",
+                                stack.join(" -> ")
+                            ),
+                            Obelus("forlorn flagon"),
                         ),
                     ));
                 }
                 if stack.len() >= MAX_INCLUDE_DEPTH {
                     return Err(fail(
                         line,
-                        format!(
-                            "includes go deeper than {MAX_INCLUDE_DEPTH} policies {}",
-                            Obelus("pompous lobster")
+                        Error::new(
+                            format!("includes go deeper than {MAX_INCLUDE_DEPTH} policies"),
+                            Obelus("pompous lobster"),
                         ),
                     ));
                 }
@@ -1082,11 +1091,7 @@ fn expand_one(
                     Ok(None) => {
                         return Err(fail(
                             line,
-                            format!(
-                                "{} {}",
-                                missing_include(&inc),
-                                Obelus("gregarious cormorant")
-                            ),
+                            Error::new(missing_include(&inc), Obelus("gregarious cormorant")),
                         ))
                     }
                     Err(e) => return Err(fail(line, e)),
@@ -1152,7 +1157,7 @@ fn sbpl_safe(s: &str) -> bool {
 }
 
 /// Fill the `__NAME__` placeholders of the helper's own text.
-fn fill_placeholders(text: &str, subs: &[(&str, String)]) -> Result<String, String> {
+fn fill_placeholders(text: &str, subs: &[(&str, String)]) -> Result<String, Error> {
     let mut out = text.to_string();
     for (key, value) in subs {
         out = out.replace(key, value);
@@ -1160,10 +1165,12 @@ fn fill_placeholders(text: &str, subs: &[(&str, String)]) -> Result<String, Stri
     if let Some(at) = out.find("__") {
         let rest = &out[at..];
         let end = rest[2..].find("__").map_or(rest.len(), |e| e + 4);
-        return Err(format!(
-            "a built-in policy has an unfilled placeholder {} {}",
-            &rest[..end.min(rest.len())],
-            Obelus("lofty colander")
+        return Err(Error::new(
+            format!(
+                "a built-in policy has an unfilled placeholder {}",
+                &rest[..end.min(rest.len())]
+            ),
+            Obelus("lofty colander"),
         ));
     }
     Ok(out)
@@ -1209,19 +1216,19 @@ impl Kept {
     }
 
     /// Read a kept file back. Anything but what `text` writes is refused.
-    pub fn parse(text: &str) -> Result<Kept, String> {
+    pub fn parse(text: &str) -> Result<Kept, Error> {
         let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
         let name = first
             .strip_prefix(KEPT_HEADER)
             .filter(|n| Ref::parse(n).is_some_and(|r| !r.is_component()))
             .ok_or_else(|| {
-                format!(
-                    "the kept policy does not start with its name {}",
-                    Obelus("sneezy unicycle")
+                Error::new(
+                    "the kept policy does not start with its name",
+                    Obelus("sneezy unicycle"),
                 )
             })?;
-        let items = parse(rest)
-            .map_err(|e| format!("the kept policy: {e} {}", Obelus("crestfallen ferret")))?;
+        let items =
+            parse(rest).map_err(|e| e.to_error().context(|m| format!("the kept policy: {m}")))?;
         Ok(Kept {
             name: name.to_string(),
             items,
@@ -1297,18 +1304,18 @@ pub struct Part {
 /// The policy's items are as the helper keeps them: includes of the user's
 /// own already replaced (`expand_user_includes`). An include of anything but
 /// a built-in the helper has is an error.
-pub fn render(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<String, String> {
+pub fn render(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<String, Error> {
     let parts = parts(kept, vars, found_ssh_ports)?;
     Ok(parts.into_iter().map(|p| p.text).collect())
 }
 
 /// The parts `render` joins, each with where it is from.
-pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Part>, String> {
+pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Part>, Error> {
     let items = &kept.items;
     if Ref::parse(&kept.name).is_none_or(|r| r.is_component()) {
-        return Err(format!(
-            "cannot render a policy with an invalid name {}",
-            Obelus("mellow bagpipe")
+        return Err(Error::new(
+            "cannot render a policy with an invalid name",
+            Obelus("mellow bagpipe"),
         ));
     }
     for (key, value) in [
@@ -1318,9 +1325,9 @@ pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Pa
         ("home", &vars.home),
     ] {
         if !sbpl_safe(value) {
-            return Err(format!(
-                "unsafe value for the {key} in a sandbox profile {}",
-                Obelus("drowsy bumblebee")
+            return Err(Error::new(
+                format!("unsafe value for the {key} in a sandbox profile"),
+                Obelus("drowsy bumblebee"),
             ));
         }
     }
@@ -1344,9 +1351,9 @@ pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Pa
 
     const RULES: &str = "__SSH_PORT_RULES__";
     if LAST.matches(RULES).count() != 1 {
-        return Err(format!(
-            "the last part of a profile needs {RULES} once {}",
-            Obelus("obstinate cobbler")
+        return Err(Error::new(
+            format!("the last part of a profile needs {RULES} once"),
+            Obelus("obstinate cobbler"),
         ));
     }
     let rules: Vec<String> = ssh_ports(found_ssh_ports.iter().copied())
@@ -1372,7 +1379,7 @@ fn render_items(
     subs: &[(&str, String)],
     stack: &mut Vec<&'static str>,
     out: &mut Vec<Part>,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     for (index, item) in items.iter().enumerate() {
         let item_index = Some(top.unwrap_or(index));
         match item {
@@ -1384,22 +1391,18 @@ fn render_items(
             }),
             Item::Include { name, .. } => {
                 if !name.starts_with(BUILTIN_PREFIX) {
-                    return Err(format!(
-                        "the policy includes \"{name}\", one of the user's, which sv2 replaces with its rules before it sends a policy {}",
-                        Obelus("perplexed trombone")
-                    ));
+                    return Err(Error::new(format!("the policy includes \"{name}\", one of the user's, which sv2 replaces with its rules before it sends a policy"), Obelus("perplexed trombone")));
                 }
                 let b = builtin(name).ok_or_else(|| {
-                    format!(
-                        "the policy includes \"{name}\", which this helper does not have {}",
-                        Obelus("dawdling lozenge")
+                    Error::new(
+                        format!("the policy includes \"{name}\", which this helper does not have"),
+                        Obelus("dawdling lozenge"),
                     )
                 })?;
                 if stack.contains(&b.reference) || stack.len() >= MAX_INCLUDE_DEPTH {
-                    return Err(format!(
-                        "{} includes itself {}",
-                        b.reference,
-                        Obelus("wistful puffin")
+                    return Err(Error::new(
+                        format!("{} includes itself", b.reference),
+                        Obelus("wistful puffin"),
                     ));
                 }
                 // An empty line before what an include brings, and for a
@@ -1412,9 +1415,8 @@ fn render_items(
                 };
                 if !b.is_component() {
                     out.push(part);
-                    let inner = parse(b.text).map_err(|e| {
-                        format!("{}: {e} {}", b.reference, Obelus("doleful flugelhorn"))
-                    })?;
+                    let inner = parse(b.text)
+                        .map_err(|e| e.to_error().context(|m| format!("{}: {m}", b.reference)))?;
                     stack.push(b.reference);
                     render_items(&inner, item_index, vars, subs, stack, out)?;
                     stack.pop();
@@ -1497,7 +1499,7 @@ fn place_of(parts: &[Part], placed: &[Placed], at: Place) -> String {
 /// - A built-in rule that a rule of the policy's own overrides is a note.
 /// - An `sv2-accept` above the rule, or above the include that brings it,
 ///   accepts an error, and it is not said.
-pub fn validate(name: &str, placed: &[Placed], vars: &Vars) -> Result<Verdict, String> {
+pub fn validate(name: &str, placed: &[Placed], vars: &Vars) -> Result<Verdict, Error> {
     let kept = Kept {
         name: name.to_string(),
         items: placed.iter().map(|p| p.item.clone()).collect(),
@@ -1516,11 +1518,8 @@ pub fn validate(name: &str, placed: &[Placed], vars: &Vars) -> Result<Verdict, S
             Source::Own => "a rule of the policy",
             Source::Builtin(reference) => reference,
         };
-        format!(
-            "cannot read the rules for those that do nothing: {from}: {} {}",
-            e.message,
-            Obelus("pensive barnacle")
-        )
+        e.error
+            .context(|m| format!("cannot read the rules for those that do nothing: {from}: {m}"))
     })?;
 
     let place = |at: Place| place_of(&parts, placed, at);

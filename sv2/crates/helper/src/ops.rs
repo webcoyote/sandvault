@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use sv2_common::{
     hand_back_argv, home_path, local_ports_left_open, ssh_ports, ssh_ports_in_services,
     ssh_ports_in_sshd_config, stamped_version, valid_host_user, valid_profile, workspace_path,
-    workspace_user_dir, FileFlags, Obelus, ALLOWED_GROUP, HELPER_PATH, MODE_CALL, RESERVED_ACCOUNT,
-    SANDBOX_GROUP, SANDBOX_PROFILE_STAMP, SANDBOX_PROFILE_VERSION, SERVICES_FILE,
+    workspace_user_dir, Error, FileFlags, Obelus, ALLOWED_GROUP, HELPER_PATH, MODE_CALL,
+    RESERVED_ACCOUNT, SANDBOX_GROUP, SANDBOX_PROFILE_STAMP, SANDBOX_PROFILE_VERSION, SERVICES_FILE,
     SSHD_DROPIN_STAMP, SSHD_DROPIN_VERSION, SUDOERS_STAMP, SUDOERS_VERSION, WORKSPACE_ROOT,
 };
 
@@ -92,23 +92,24 @@ pub fn read_kept_policy(host_user: &str, profile: &str) -> Res<Kept> {
     match std::fs::metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Kept::default_policy()),
         Err(e) => {
-            return Err(format!(
-                "read {path}: {e} {}",
-                Obelus("contrite buttonhook")
+            return Err(sv2_common::Error::new(
+                format!("read {path}: {e}"),
+                Obelus("contrite buttonhook"),
             ))
         }
         // Root's own file, but no unbounded read for all that.
         Ok(m) if m.len() > (MAX_POLICY_BYTES + 128) as u64 => {
-            return Err(format!(
-                "{path} is larger than a policy may be. {}",
-                Obelus("zealous armadillo")
+            return Err(sv2_common::Error::new(
+                format!("{path} is larger than a policy may be."),
+                Obelus("zealous armadillo"),
             ))
         }
         Ok(_) => {}
     }
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("read {path}: {e} {}", Obelus("glum trombone")))?;
-    Kept::parse(&text).map_err(|e| format!("{path}: {e} {}", Obelus("nervous omelette")))
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        sv2_common::Error::new(format!("read {path}: {e}"), Obelus("glum trombone"))
+    })?;
+    Kept::parse(&text).map_err(|e| e.context(|m| format!("{path}: {m}")))
 }
 
 fn sshd_dropin_path() -> String {
@@ -127,16 +128,23 @@ fn check_stamp(path: &str, key: &str, wanted: u32, fix: &str, obelus: Obelus) ->
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("{path} is missing; {fix} {obelus}"))
+            return Err(sv2_common::Error::new(
+                format!("{path} is missing; {fix}"),
+                obelus,
+            ))
         }
-        Err(e) => return Err(format!("read {path}: {e} {obelus}")),
+        Err(e) => return Err(sv2_common::Error::new(format!("read {path}: {e}"), obelus)),
     };
     match stamped_version(&text, key) {
         Some(v) if v == wanted => Ok(()),
-        Some(v) => Err(format!(
-            "{path} is version {v} and this helper writes version {wanted}; {fix} {obelus}"
+        Some(v) => Err(sv2_common::Error::new(
+            format!("{path} is version {v} and this helper writes version {wanted}; {fix}"),
+            obelus,
         )),
-        None => Err(format!("{path} carries no version; {fix} {obelus}")),
+        None => Err(sv2_common::Error::new(
+            format!("{path} carries no version; {fix}"),
+            obelus,
+        )),
     }
 }
 
@@ -172,11 +180,7 @@ pub fn check_profile_file(host_user: &str, profile: &str) -> Res<()> {
     // A policy this helper cannot render: say so, and not "run profile add",
     // which would fail the same way.
     if let Err(e) = sandbox::render(host_user, profile, &kept, &[]) {
-        return Err(format!(
-            "the policy of profile '{profile}' ({}) does not render: {e}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY} {}",
-            kept.name,
-            Obelus("cranky griffin")
-        ));
+        return Err(e.context(|m| format!("the policy of profile '{profile}' ({}) does not render: {m}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY}", kept.name)));
     }
     let path = profile_file(host_user, profile);
     check_stamp(
@@ -186,8 +190,9 @@ pub fn check_profile_file(host_user: &str, profile: &str) -> Res<()> {
         &format!("run: sv2 profile add {profile}"),
         Obelus("sheepish trombone"),
     )?;
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("read {path}: {e} {}", Obelus("wobbly pickle")))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        sv2_common::Error::new(format!("read {path}: {e}"), Obelus("wobbly pickle"))
+    })?;
     policy_matches(profile, &text, &kept)
 }
 
@@ -195,14 +200,8 @@ pub fn check_profile_file(host_user: &str, profile: &str) -> Res<()> {
 fn policy_matches(profile: &str, rendered: &str, kept: &Kept) -> Res<()> {
     match policy::rendered_policy(rendered) {
         Some((name, print)) if name == kept.name && print == kept.fingerprint() => Ok(()),
-        Some((name, _)) => Err(format!(
-            "the sandbox file of profile '{profile}' was not rendered from the policy kept for it; run: sv2 profile set {profile} --policy {name} {}",
-            Obelus("startled pretzel")
-        )),
-        None => Err(format!(
-            "the sandbox file of profile '{profile}' does not say which policy it has; run: sv2 profile add {profile} {}",
-            Obelus("bewildered rutabaga")
-        )),
+        Some((name, _)) => Err(sv2_common::Error::new(format!("the sandbox file of profile '{profile}' was not rendered from the policy kept for it; run: sv2 profile set {profile} --policy {name}"), Obelus("startled pretzel"))),
+        None => Err(sv2_common::Error::new(format!("the sandbox file of profile '{profile}' does not say which policy it has; run: sv2 profile add {profile}"), Obelus("bewildered rutabaga"))),
     }
 }
 
@@ -212,12 +211,12 @@ pub struct SshPorts {
     pub ports: Vec<u16>,
     /// Why sshd's configuration gave none: it does not parse, or sshd did
     /// not answer. The ports are then those of the other source alone.
-    pub sshd_error: Option<String>,
+    pub sshd_error: Option<Error>,
 }
 
 /// From the text of /etc/services, if it could be read, and what `sshd -G`
 /// printed or why it printed nothing.
-fn ssh_ports_from(services: Option<&str>, sshd: Result<&str, String>) -> SshPorts {
+fn ssh_ports_from(services: Option<&str>, sshd: Result<&str, Error>) -> SshPorts {
     let mut found = services.map(ssh_ports_in_services).unwrap_or_default();
     let sshd_error = match sshd {
         Ok(printed) => {
@@ -245,10 +244,13 @@ pub fn find_ssh_ports() -> SshPorts {
         Ok(Some(out)) if out.status.success() => {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         }
-        Ok(Some(out)) => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-        Ok(None) => Err(format!(
-            "{SSHD} -G did not answer. {}",
-            Obelus("frazzled mongoose")
+        Ok(Some(out)) => Err(Error::new(
+            String::from_utf8_lossy(&out.stderr).trim(),
+            Obelus("startled spatula"),
+        )),
+        Ok(None) => Err(sv2_common::Error::new(
+            format!("{SSHD} -G did not answer."),
+            Obelus("frazzled mongoose"),
         )),
         Err(e) => Err(e),
     };
@@ -263,11 +265,7 @@ fn ports_left_open_error(profile: &str, profile_text: &str, wanted: &[u16]) -> R
         return Ok(());
     }
     let list: Vec<String> = open.iter().map(u16::to_string).collect();
-    Err(format!(
-        "this Mac's sshd listens on port {}, which the sandbox file of profile '{profile}' does not close; run: sv2 profile add {profile} {}",
-        list.join(" and on port "),
-        Obelus("contrite muffin")
-    ))
+    Err(sv2_common::Error::new(format!("this Mac's sshd listens on port {}, which the sandbox file of profile '{profile}' does not close; run: sv2 profile add {profile}", list.join(" and on port ")), Obelus("contrite muffin")))
 }
 
 /// No session that could reach this Mac's sshd: every SSH port found now
@@ -276,8 +274,9 @@ fn ports_left_open_error(profile: &str, profile_text: &str, wanted: &[u16]) -> R
 /// more ports than are found now is accepted.
 pub fn check_ssh_ports_closed(host_user: &str, profile: &str) -> Res<()> {
     let path = profile_file(host_user, profile);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("read {path}: {e} {}", Obelus("impish pangolin")))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        sv2_common::Error::new(format!("read {path}: {e}"), Obelus("impish pangolin"))
+    })?;
     ports_left_open_error(profile, &text, &find_ssh_ports().ports)
 }
 
@@ -288,9 +287,9 @@ pub fn lock(exclusive: bool) -> Res<Lock> {
 pub fn load_registry() -> Res<Registry> {
     let path = registry_path();
     let text = std::fs::read_to_string(&path).map_err(|e| {
-        format!(
-            "read {path}: {e} (is sandvault2 installed? run: sv2 install) {}",
-            Obelus("intrepid armadillo")
+        sv2_common::Error::new(
+            format!("read {path}: {e} (is sandvault2 installed? run: sv2 install)"),
+            Obelus("intrepid armadillo"),
         )
     })?;
     Registry::parse(&text)
@@ -299,18 +298,16 @@ pub fn load_registry() -> Res<Registry> {
 fn save_registry(reg: &Registry) -> Res<()> {
     let text = reg.serialize();
     // Never write a registry the next run would refuse to read.
-    Registry::parse(&text)
-        .map_err(|e| format!("internal error: {e} {}", Obelus("gleeful narwhal")))?;
+    Registry::parse(&text).map_err(|e| e.context(|m| format!("internal error: {m}")))?;
     sys::write_atomic(STATE_DIR, REGISTRY_NAME, text.as_bytes(), 0o600, |_| Ok(()))
 }
 
 /// A sandbox account must never drive the helper, whatever group it is in.
 pub fn reject_sandbox_caller(reg: &Registry, caller: &Caller) -> Res<()> {
     if reg.is_sandbox_id(caller.uid) {
-        return Err(format!(
-            "{} is a sandbox account. {}",
-            caller.name,
-            Obelus("cheeky weasel")
+        return Err(sv2_common::Error::new(
+            format!("{} is a sandbox account.", caller.name),
+            Obelus("cheeky weasel"),
         ));
     }
     Ok(())
@@ -337,26 +334,22 @@ pub fn read_policy_from_stdin(name: &str) -> Res<Kept> {
         .take(MAX_POLICY_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| {
-            format!(
-                "cannot read the policy from standard input: {e} {}",
-                Obelus("gallant clarinet")
+            sv2_common::Error::new(
+                format!("cannot read the policy from standard input: {e}"),
+                Obelus("gallant clarinet"),
             )
         })?;
     if bytes.len() > MAX_POLICY_BYTES {
-        return Err(format!(
-            "the policy is larger than {} KiB. {}",
-            MAX_POLICY_BYTES / 1024,
-            Obelus("wobbly gherkin")
+        return Err(sv2_common::Error::new(
+            format!("the policy is larger than {} KiB.", MAX_POLICY_BYTES / 1024),
+            Obelus("wobbly gherkin"),
         ));
     }
     let text = String::from_utf8(bytes).map_err(|_| {
-        format!(
-            "the policy is not valid UTF-8. {}",
-            Obelus("jovial tortoise")
-        )
+        sv2_common::Error::new("the policy is not valid UTF-8.", Obelus("jovial tortoise"))
     })?;
     let items = policy::parse(&text)
-        .map_err(|e| format!("policy {name}: {e} {}", Obelus("sheepish clarinet")))?;
+        .map_err(|e| e.to_error().context(|m| format!("policy {name}: {m}")))?;
     let kept = Kept {
         name: name.to_string(),
         items,
@@ -365,14 +358,14 @@ pub fn read_policy_from_stdin(name: &str) -> Res<Kept> {
     // change, not found when the profile is rendered.
     sandbox::render("check", "check", &kept, &[])
         .map(|_| kept)
-        .map_err(|e| format!("policy {name}: {e} {}", Obelus("bewildered cauldron")))
+        .map_err(|e| e.context(|m| format!("policy {name}: {m}")))
 }
 
 pub fn profile_add(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res<()> {
     if !valid_profile(profile) {
-        return Err(format!(
-            "invalid profile name '{profile}': use 1-16 characters from a-z and 0-9 {}",
-            Obelus("wobbly basilisk")
+        return Err(sv2_common::Error::new(
+            format!("invalid profile name '{profile}': use 1-16 characters from a-z and 0-9"),
+            Obelus("wobbly basilisk"),
         ));
     }
     let _lock = lock(true)?;
@@ -382,34 +375,24 @@ pub fn profile_add(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res
 
     match reg.find(caller.uid, profile).map(|e| e.state) {
         Some(State::Removing) => {
-            return Err(format!(
-                "removal of profile '{profile}' did not finish; run: sv2 profile remove {profile} {}",
-                Obelus("placid radish")
-            ));
+            return Err(sv2_common::Error::new(format!("removal of profile '{profile}' did not finish; run: sv2 profile remove {profile}"), Obelus("placid radish")));
         }
         // `adding`: a killed run left off somewhere below. `active`: run the
         // same idempotent steps again, which repairs anything missing.
         Some(State::Adding) | Some(State::Active) => {}
         None => {
             if reg.for_user(caller.uid).count() >= MAX_PROFILES_PER_USER {
-                return Err(format!(
-                    "limit of {MAX_PROFILES_PER_USER} profiles per user reached. {}",
-                    Obelus("drowsy basilisk")
+                return Err(sv2_common::Error::new(
+                    format!("limit of {MAX_PROFILES_PER_USER} profiles per user reached."),
+                    Obelus("drowsy basilisk"),
                 ));
             }
             if reg.account_taken_by_other(caller.uid, &caller.name, profile) {
-                return Err(format!(
-                    "the registry lists profile '{profile}' for another user named {}; an admin must remove it. {}",
-                    caller.name,
-                    Obelus("intrepid alpaca")
-                ));
+                return Err(sv2_common::Error::new(format!("the registry lists profile '{profile}' for another user named {}; an admin must remove it.", caller.name), Obelus("intrepid alpaca")));
             }
             let account = sv2_common::account_name(&caller.name, profile);
             if ds::user_exists(&account)? || ds::group_exists(&account)? {
-                return Err(format!(
-                    "an account or group named {account} exists but is not in the registry; refusing to adopt it. {}",
-                    Obelus("startled omelette")
-                ));
+                return Err(sv2_common::Error::new(format!("an account or group named {account} exists but is not in the registry; refusing to adopt it."), Obelus("startled omelette")));
             }
             let id = reg.allocate_id(sys::id_in_use)?;
             reg.entries.push(Entry {
@@ -425,9 +408,9 @@ pub fn profile_add(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res
     }
 
     let entry = reg.find(caller.uid, profile).cloned().ok_or_else(|| {
-        format!(
-            "internal error: entry vanished. {}",
-            Obelus("dithering hourglass")
+        sv2_common::Error::new(
+            "internal error: entry vanished.",
+            Obelus("dithering hourglass"),
         )
     })?;
     // The policy asked for; otherwise the one it has, so that `add` run
@@ -456,30 +439,32 @@ pub fn profile_add(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res
 /// The caller's active profile `profile`, under a lock it holds.
 fn active_entry(caller: &Caller, profile: &str, exclusive: bool) -> Res<(Lock, Entry)> {
     if !valid_profile(profile) {
-        return Err(format!(
-            "invalid profile name '{profile}' {}",
-            Obelus("pensive dumpling")
+        return Err(sv2_common::Error::new(
+            format!("invalid profile name '{profile}'"),
+            Obelus("pensive dumpling"),
         ));
     }
     let lock = lock(exclusive)?;
     let reg = load_registry()?;
     reject_sandbox_caller(&reg, caller)?;
     let entry = reg.find(caller.uid, profile).cloned().ok_or_else(|| {
-        format!(
-            "no profile named '{profile}'; run: sv2 profile add {profile} {}",
-            Obelus("verbose narwhal")
+        sv2_common::Error::new(
+            format!("no profile named '{profile}'; run: sv2 profile add {profile}"),
+            Obelus("verbose narwhal"),
         )
     })?;
     if entry.state != State::Active {
-        return Err(format!(
-            "profile '{profile}' is {}; run: sv2 profile {} {profile} {}",
-            entry.state.as_str(),
-            if entry.state == State::Adding {
-                "add"
-            } else {
-                "remove"
-            },
-            Obelus("nervous quokka")
+        return Err(sv2_common::Error::new(
+            format!(
+                "profile '{profile}' is {}; run: sv2 profile {} {profile}",
+                entry.state.as_str(),
+                if entry.state == State::Adding {
+                    "add"
+                } else {
+                    "remove"
+                }
+            ),
+            Obelus("nervous quokka"),
         ));
     }
     Ok((lock, entry))
@@ -522,13 +507,15 @@ fn build_profile(entry: &Entry, host_gid: u32, kept: &Kept) -> Res<()> {
     ensure_workspace(entry, &account, host_gid)?;
     let found = find_ssh_ports();
     if let Some(e) = &found.sshd_error {
-        eprintln!(
-            "Warning: sshd's configuration could not be read, so only port{} {} of this Mac {} closed to the sandbox. If sshd listens on another port, repair the configuration and run this command again. sshd said: {e} {}",
-            if found.ports.len() == 1 { "" } else { "s" },
-            found.ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
-            if found.ports.len() == 1 { "is" } else { "are" },
-            Obelus("testy muffin"),
-        );
+        let warning = e.clone().context(|m| {
+            format!(
+                "sshd's configuration could not be read, so only port{} {} of this Mac {} closed to the sandbox. If sshd listens on another port, repair the configuration and run this command again. sshd said: {m}",
+                if found.ports.len() == 1 { "" } else { "s" },
+                found.ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
+                if found.ports.len() == 1 { "is" } else { "are" },
+            )
+        });
+        crate::warn(&warning);
     }
     write_profile_file(entry, kept, &found.ports)
 }
@@ -539,10 +526,7 @@ fn build_profile(entry: &Entry, host_gid: u32, kept: &Kept) -> Res<()> {
 fn join_sandbox_group(account: &str) -> Res<()> {
     match ds::group_real_name(SANDBOX_GROUP)? {
         Some(real) if real == SANDBOX_GROUP_REAL_NAME => ds::add_member(account, SANDBOX_GROUP),
-        _ => Err(format!(
-            "the {SANDBOX_GROUP} group is missing or was not created by sv2; an admin must run: sv2 install {}",
-            Obelus("blustery pancake")
-        )),
+        _ => Err(sv2_common::Error::new(format!("the {SANDBOX_GROUP} group is missing or was not created by sv2; an admin must run: sv2 install"), Obelus("blustery pancake"))),
     }
 }
 
@@ -555,10 +539,12 @@ fn ensure_home(entry: &Entry, account: &str) -> Res<()> {
     if !created {
         let st = sys::fstat(&home)?;
         if st.uid != entry.id && st.uid != 0 {
-            return Err(format!(
-                "/Users/{account} exists and belongs to UID {}; refusing to use it. {}",
-                st.uid,
-                Obelus("timid mongoose")
+            return Err(sv2_common::Error::new(
+                format!(
+                    "/Users/{account} exists and belongs to UID {}; refusing to use it.",
+                    st.uid
+                ),
+                Obelus("timid mongoose"),
             ));
         }
     }
@@ -613,15 +599,17 @@ fn ensure_workspace(entry: &Entry, account: &str, host_gid: u32) -> Res<()> {
     let path = workspace_path(&entry.host_user, &entry.profile);
     let created = sys::mkdir_at(&user_dir, &entry.profile, 0o700)?;
     let ws = sys::open_dir_at(&user_dir, &entry.profile)
-        .map_err(|e| format!("{path}: {e} {}", Obelus("hasty pangolin")))?;
+        .map_err(|e| e.context(|m| format!("{path}: {m}")))?;
     if !created {
         // Left by an earlier `profile remove` because it was not empty.
         let st = sys::fstat(&ws)?;
         if st.uid != entry.host_uid && st.uid != 0 {
-            return Err(format!(
-                "{path} exists and belongs to UID {}; refusing to use it. {}",
-                st.uid,
-                Obelus("sheepish saxophone")
+            return Err(sv2_common::Error::new(
+                format!(
+                    "{path} exists and belongs to UID {}; refusing to use it.",
+                    st.uid
+                ),
+                Obelus("sheepish saxophone"),
             ));
         }
     }
@@ -649,9 +637,11 @@ fn validate_sandbox_profile(path: &str) -> Res<()> {
     let nobody = sys::passwd_by_name(LOAD_TEST_ACCOUNT)
         .filter(|pw| pw.uid != 0 && pw.gid != 0)
         .ok_or_else(|| {
-            format!(
-                "no unprivileged account named {LOAD_TEST_ACCOUNT} to test the profile as. {}",
-                Obelus("flustered dormouse")
+            sv2_common::Error::new(
+                format!(
+                    "no unprivileged account named {LOAD_TEST_ACCOUNT} to test the profile as."
+                ),
+                Obelus("flustered dormouse"),
             )
         })?;
     // Both ways a session can be started: without the simulator and with.
@@ -665,17 +655,21 @@ fn validate_sandbox_profile(path: &str) -> Res<()> {
             LOAD_TEST_LIMIT,
         )?
         .ok_or_else(|| {
-            format!(
-                "rendered sandbox profile did not load within {} seconds. {}",
-                LOAD_TEST_LIMIT.as_secs(),
-                Obelus("wary lobster")
+            sv2_common::Error::new(
+                format!(
+                    "rendered sandbox profile did not load within {} seconds.",
+                    LOAD_TEST_LIMIT.as_secs()
+                ),
+                Obelus("wary lobster"),
             )
         })?;
         if !out.status.success() {
-            return Err(format!(
-                "rendered sandbox profile does not load: {} {}",
-                String::from_utf8_lossy(&out.stderr).trim(),
-                Obelus("hopeful turnip")
+            return Err(sv2_common::Error::new(
+                format!(
+                    "rendered sandbox profile does not load: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+                Obelus("hopeful turnip"),
             ));
         }
     }
@@ -724,18 +718,18 @@ fn write_profile_file(entry: &Entry, kept: &Kept, ssh_ports: &[u16]) -> Res<()> 
 
 pub fn profile_remove(caller: &Caller, profile: &str) -> Res<()> {
     if !valid_profile(profile) {
-        return Err(format!(
-            "invalid profile name '{profile}' {}",
-            Obelus("lackadaisical basilisk")
+        return Err(sv2_common::Error::new(
+            format!("invalid profile name '{profile}'"),
+            Obelus("lackadaisical basilisk"),
         ));
     }
     let _lock = lock(true)?;
     let mut reg = load_registry()?;
     reject_sandbox_caller(&reg, caller)?;
     if reg.find(caller.uid, profile).is_none() {
-        return Err(format!(
-            "no profile named '{profile}' {}",
-            Obelus("restless dumpling")
+        return Err(sv2_common::Error::new(
+            format!("no profile named '{profile}'"),
+            Obelus("restless dumpling"),
         ));
     }
     remove_entry(&mut reg, caller.uid, profile)
@@ -746,10 +740,12 @@ fn processes_remain(uid: u32) -> Res<bool> {
     match out.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        _ => Err(format!(
-            "pgrep failed: {} {}",
-            String::from_utf8_lossy(&out.stderr).trim(),
-            Obelus("lofty lozenge")
+        _ => Err(sv2_common::Error::new(
+            format!(
+                "pgrep failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Obelus("lofty lozenge"),
         )),
     }
 }
@@ -776,11 +772,7 @@ fn kill_sandbox_processes(id: u32) -> Res<()> {
             sleep(Duration::from_millis(20));
         }
         if Instant::now() >= deadline {
-            return Err(format!(
-                "processes of UID {id} are still running after {} seconds of being killed; run the removal again. {}",
-                KILL_WAIT.as_secs(),
-                Obelus("unsinkable gosling")
-            ));
+            return Err(sv2_common::Error::new(format!("processes of UID {id} are still running after {} seconds of being killed; run the removal again.", KILL_WAIT.as_secs()), Obelus("unsinkable gosling")));
         }
     }
 }
@@ -801,7 +793,12 @@ fn run_as_sandbox(id: u32, program: &str, args: &[&str]) -> Res<()> {
         .gid(id)
         .status()
         .map(|_| ())
-        .map_err(|e| format!("cannot run {program}: {e} {}", Obelus("blithe puffin")))
+        .map_err(|e| {
+            sv2_common::Error::new(
+                format!("cannot run {program}: {e}"),
+                Obelus("blithe puffin"),
+            )
+        })
 }
 
 /// Before the account goes, have it let the host user at what it owns in the
@@ -854,10 +851,7 @@ fn remove_home(entry: &Entry, account: &str) -> Res<()> {
             return Ok(());
         }
     }
-    Err(format!(
-        "{home} could not be emptied as {account}; remove its contents and run the removal again. {}",
-        Obelus("sleepy walrus")
-    ))
+    Err(sv2_common::Error::new(format!("{home} could not be emptied as {account}; remove its contents and run the removal again."), Obelus("sleepy walrus")))
 }
 
 /// How long macOS may go on refusing the rmdir after the account is gone.
@@ -877,11 +871,7 @@ fn rmdir_home(users: &std::os::fd::OwnedFd, account: &str, home: &str) -> Res<bo
             sys::Rmdir::NotEmpty => return Ok(false),
             sys::Rmdir::Refused if Instant::now() < deadline => sleep(Duration::from_millis(100)),
             sys::Rmdir::Refused => {
-                return Err(format!(
-                    "macOS still refuses to remove {home} {} seconds after the account was deleted; run the removal again. {}",
-                    HOME_RELEASE_WAIT.as_secs(),
-                    Obelus("sassy parsnip")
-                ))
+                return Err(sv2_common::Error::new(format!("macOS still refuses to remove {home} {} seconds after the account was deleted; run the removal again.", HOME_RELEASE_WAIT.as_secs()), Obelus("sassy parsnip")))
             }
         }
     }
@@ -889,10 +879,7 @@ fn rmdir_home(users: &std::os::fd::OwnedFd, account: &str, home: &str) -> Res<bo
 
 fn remove_entry(reg: &mut Registry, host_uid: u32, profile: &str) -> Res<()> {
     let entry = reg.find(host_uid, profile).cloned().ok_or_else(|| {
-        format!(
-            "internal error: entry vanished. {}",
-            Obelus("placid bagpipe")
-        )
+        sv2_common::Error::new("internal error: entry vanished.", Obelus("placid bagpipe"))
     })?;
     let account = entry.account();
 
@@ -994,10 +981,12 @@ fn validate_sudoers(path: &str) -> Res<()> {
     if out.status.success() {
         return Ok(());
     }
-    Err(format!(
-        "generated sudoers file is not valid: {} {}",
-        String::from_utf8_lossy(&out.stderr).trim(),
-        Obelus("puzzled muffin")
+    Err(sv2_common::Error::new(
+        format!(
+            "generated sudoers file is not valid: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Obelus("puzzled muffin"),
     ))
 }
 
@@ -1042,8 +1031,9 @@ fn sshd_dropin_content() -> String {
 
 /// `sshd -G` parses a configuration and prints it. Unlike `-t` it needs no
 /// host keys, which a Mac that never had Remote Login on does not have.
-/// `config` None means sshd's own `/etc/ssh/sshd_config`.
-fn sshd_parse(config: Option<&str>) -> Res<String> {
+/// `config` None means sshd's own `/etc/ssh/sshd_config`. `obelus` is the
+/// caller's, for what sshd said when it rejects the configuration.
+fn sshd_parse(config: Option<&str>, obelus: Obelus) -> Res<String> {
     let mut args = vec!["-G"];
     if let Some(path) = config {
         args.extend(["-f", path]);
@@ -1052,16 +1042,16 @@ fn sshd_parse(config: Option<&str>) -> Res<String> {
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
-    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    Err(Error::new(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        obelus,
+    ))
 }
 
 fn validate_sshd_dropin(path: &str) -> Res<()> {
-    sshd_parse(Some(path)).map(|_| ()).map_err(|e| {
-        format!(
-            "generated sshd drop-in is not valid: {e} {}",
-            Obelus("forlorn kumquat")
-        )
-    })
+    sshd_parse(Some(path), Obelus("forlorn kumquat"))
+        .map(|_| ())
+        .map_err(|e| e.context(|m| format!("generated sshd drop-in is not valid: {m}")))
 }
 
 /// Whether a configuration printed by `sshd -G` denies the sandbox group.
@@ -1081,35 +1071,25 @@ fn denies_sandbox_group(printed: &str) -> bool {
 /// and must include the drop-in directory.
 fn check_sshd_reads_dropin(config: Option<&str>) -> Res<()> {
     let shown = config.unwrap_or("/etc/ssh/sshd_config");
-    let printed = sshd_parse(config).map_err(|e| {
-        format!(
-            "sshd rejects its configuration ({shown}), so SSH logins of sandbox accounts cannot be ruled out; fix it and run the install again: {e} {}",
-            Obelus("smug platypus")
-        )
+    let printed = sshd_parse(config, Obelus("smug platypus")).map_err(|e| {
+        e.context(|m| format!("sshd rejects its configuration ({shown}), so SSH logins of sandbox accounts cannot be ruled out; fix it and run the install again: {m}"))
     })?;
     if denies_sandbox_group(&printed) {
         return Ok(());
     }
-    Err(format!(
-        "sshd does not read {}: {shown} needs the line 'Include {SSHD_DROPIN_DIR}/*' before any other setting; add it and run the install again. {}",
-        sshd_dropin_path(),
-        Obelus("pompous umbrella")
-    ))
+    Err(sv2_common::Error::new(format!("sshd does not read {}: {shown} needs the line 'Include {SSHD_DROPIN_DIR}/*' before any other setting; add it and run the install again.", sshd_dropin_path()), Obelus("pompous umbrella")))
 }
 
 fn install_sshd_dropin() -> Res<()> {
     let dir = sys::open_dir(SSHD_DROPIN_DIR)
         .map_err(|e| {
-            format!(
-                "{e}: this sshd has no drop-in directory, so SSH logins of sandbox accounts cannot be refused. {}",
-                Obelus("rambunctious ocelot")
-            )
+            e.context(|m| format!("{m}: this sshd has no drop-in directory, so SSH logins of sandbox accounts cannot be refused."))
         })?;
     let st = sys::fstat(&dir)?;
     if st.uid != 0 || st.mode & 0o022 != 0 {
-        return Err(format!(
-            "{SSHD_DROPIN_DIR} is not a root-only directory. {}",
-            Obelus("sullen colander")
+        return Err(sv2_common::Error::new(
+            format!("{SSHD_DROPIN_DIR} is not a root-only directory."),
+            Obelus("sullen colander"),
         ));
     }
     sys::write_atomic(
@@ -1133,10 +1113,7 @@ fn ensure_sandbox_group(reg: &mut Registry) -> Res<()> {
             ds::create_group_with_id(SANDBOX_GROUP, gid, SANDBOX_GROUP_REAL_NAME)
         }
         Some(real) if real == SANDBOX_GROUP_REAL_NAME => Ok(()),
-        Some(real) => Err(format!(
-            "a group named {SANDBOX_GROUP} already exists ('{real}') and was not created by sv2; refusing to use it. {}",
-            Obelus("hesitant beanstalk")
-        )),
+        Some(real) => Err(sv2_common::Error::new(format!("a group named {SANDBOX_GROUP} already exists ('{real}') and was not created by sv2; refusing to use it."), Obelus("hesitant beanstalk"))),
     }
 }
 
@@ -1165,10 +1142,7 @@ fn reserve_workspace_name(reg: &mut Registry) -> Res<()> {
     let real_name = ds::user_attr(RESERVED_ACCOUNT, "RealName")?;
     let uid = ds::user_attr(RESERVED_ACCOUNT, "UniqueID")?;
     let existing = reserved_account_id(real_name.as_deref(), uid.as_deref()).map_err(|()| {
-        format!(
-            "an account named {RESERVED_ACCOUNT} already exists, and sandvault2 did not create it. sandvault2 keeps its workspaces in {WORKSPACE_ROOT}, which is that account's home folder. Rename or delete the account, then run the install again. {}",
-            Obelus("homesick pelican")
-        )
+        sv2_common::Error::new(format!("an account named {RESERVED_ACCOUNT} already exists, and sandvault2 did not create it. sandvault2 keeps its workspaces in {WORKSPACE_ROOT}, which is that account's home folder. Rename or delete the account, then run the install again."), Obelus("homesick pelican"))
     })?;
     let uid = match existing {
         Some(uid) => uid,
@@ -1189,10 +1163,7 @@ fn ensure_allowed_group() -> Res<()> {
     match ds::group_real_name(ALLOWED_GROUP)? {
         None => ds::create_group_auto_id(ALLOWED_GROUP, ALLOWED_GROUP_REAL_NAME),
         Some(real) if real == ALLOWED_GROUP_REAL_NAME => Ok(()),
-        Some(real) => Err(format!(
-            "a group named {ALLOWED_GROUP} already exists ('{real}') and was not created by sv2; refusing to use it. {}",
-            Obelus("bashful bobbin")
-        )),
+        Some(real) => Err(sv2_common::Error::new(format!("a group named {ALLOWED_GROUP} already exists ('{real}') and was not created by sv2; refusing to use it."), Obelus("bashful bobbin"))),
     }
 }
 
@@ -1207,32 +1178,36 @@ fn ensure_allowed_group() -> Res<()> {
 /// file is installed from, not here.
 fn install_helper_binary() -> Res<()> {
     let me = std::env::current_exe().map_err(|e| {
-        format!(
-            "cannot find my own executable: {e} {}",
-            Obelus("smug walrus")
+        sv2_common::Error::new(
+            format!("cannot find my own executable: {e}"),
+            Obelus("smug walrus"),
         )
     })?;
     if me == std::path::Path::new(HELPER_PATH) {
         return Ok(());
     }
-    let bytes = std::fs::read(&me)
-        .map_err(|e| format!("read {}: {e} {}", me.display(), Obelus("fickle ferret")))?;
+    let bytes = std::fs::read(&me).map_err(|e| {
+        sv2_common::Error::new(
+            format!("read {}: {e}", me.display()),
+            Obelus("fickle ferret"),
+        )
+    })?;
     match std::fs::create_dir(HELPER_DIR) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => {
-            return Err(format!(
-                "create {HELPER_DIR}: {e} {}",
-                Obelus("capricious anvil")
+            return Err(sv2_common::Error::new(
+                format!("create {HELPER_DIR}: {e}"),
+                Obelus("capricious anvil"),
             ))
         }
     }
     let dir = sys::open_dir(HELPER_DIR)?;
     let st = sys::fstat(&dir)?;
     if st.uid != 0 || st.mode & 0o022 != 0 {
-        return Err(format!(
-            "{HELPER_DIR} is not a root-only directory. {}",
-            Obelus("earnest parsnip")
+        return Err(sv2_common::Error::new(
+            format!("{HELPER_DIR} is not a root-only directory."),
+            Obelus("earnest parsnip"),
         ));
     }
     sys::write_atomic(HELPER_DIR, HELPER_NAME, &bytes, 0o755, |_| Ok(()))
@@ -1251,10 +1226,9 @@ pub fn install(caller: &Caller) -> Res<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(lock_path())
         .map_err(|e| {
-            format!(
-                "create {}: {e} {}",
-                lock_path(),
-                Obelus("squeamish hornpipe")
+            sv2_common::Error::new(
+                format!("create {}: {e}", lock_path()),
+                Obelus("squeamish hornpipe"),
             )
         })?;
     let _lock = lock(true)?;
@@ -1299,9 +1273,10 @@ pub fn install(caller: &Caller) -> Res<()> {
         if let Err(err) = sandbox::render(&e.host_user, &e.profile, &kept, &found.ports) {
             sys::remove_file(&profile_file(&e.host_user, &e.profile))?;
             say!(
-                "profile {} of {} has no sandbox file until its policy is set again: {err}",
+                "profile {} of {} has no sandbox file until its policy is set again: {}",
                 e.profile,
-                e.host_user
+                e.host_user,
+                err.shown()
             );
             continue;
         }
@@ -1341,7 +1316,7 @@ pub fn install(caller: &Caller) -> Res<()> {
 /// agents kept in it (logins, installed programs), and none of that comes
 /// back. So it goes only when asked for by name: by each user's own
 /// `profile remove`, or by `uninstall --all-profiles`.
-fn profiles_in_the_way(reg: &Registry) -> Option<String> {
+fn profiles_in_the_way(reg: &Registry) -> Option<Error> {
     if reg.entries.is_empty() {
         return None;
     }
@@ -1351,9 +1326,12 @@ fn profiles_in_the_way(reg: &Registry) -> Option<String> {
         .map(|e| format!("  {}: {} (account {})", e.host_user, e.profile, e.account()))
         .collect();
     lines.sort();
-    Some(format!(
-        "not uninstalled: these sandbox profiles exist, and uninstalling deletes their accounts and sandbox homes for good:\n{}\nRemove them first (each user: sv2 profile remove NAME), or remove everything with: sv2 uninstall --all-profiles",
-        lines.join("\n")
+    Some(Error::new(
+        format!(
+            "not uninstalled: these sandbox profiles exist, and uninstalling deletes their accounts and sandbox homes for good:\n{}\nRemove them first (each user: sv2 profile remove NAME), or remove everything with: sv2 uninstall --all-profiles",
+            lines.join("\n")
+        ),
+        Obelus("squeamish teacup"),
     ))
 }
 
@@ -1417,18 +1395,26 @@ pub fn uninstall(all_profiles: bool) -> Res<()> {
                 .iter()
                 .map(|e| (e.host_uid, e.profile.clone()))
                 .collect();
+            // One obelus is shown: that of the first profile that could not
+            // be removed.
             let mut failures = Vec::new();
+            let mut first: Option<Error> = None;
             for (host_uid, profile) in all {
                 if let Err(e) = remove_entry(&mut reg, host_uid, &profile) {
-                    failures.push(format!("profile {profile} of UID {host_uid}: {e}"));
+                    failures.push(format!(
+                        "profile {profile} of UID {host_uid}: {}",
+                        e.message()
+                    ));
+                    first.get_or_insert(e);
                 }
             }
-            if !failures.is_empty() {
-                return Err(format!(
-                    "not uninstalled; these profiles could not be removed:\n  {} {}",
-                    failures.join("\n  "),
-                    Obelus("listless lamppost")
-                ));
+            if let Some(first) = first {
+                return Err(first.context(|_| {
+                    format!(
+                        "not uninstalled; these profiles could not be removed:\n  {}",
+                        failures.join("\n  ")
+                    )
+                }));
             }
         }
         sys::remove_file(&sudoers_path())?;
@@ -1491,30 +1477,28 @@ pub fn uninstall(all_profiles: bool) -> Res<()> {
 
 fn check_allowable_user(user: &str) -> Res<sys::Passwd> {
     if !valid_host_user(user) {
-        return Err(format!(
-            "invalid user name '{user}' {}",
-            Obelus("raucous chandelier")
+        return Err(sv2_common::Error::new(
+            format!("invalid user name '{user}'"),
+            Obelus("raucous chandelier"),
         ));
     }
-    let pw = sys::passwd_by_name(user)
-        .ok_or_else(|| format!("no such user: {user} {}", Obelus("cheeky gumdrop")))?;
+    let pw = sys::passwd_by_name(user).ok_or_else(|| {
+        sv2_common::Error::new(format!("no such user: {user}"), Obelus("cheeky gumdrop"))
+    })?;
     if pw.uid == 0 {
-        return Err(format!(
-            "root cannot be a sandvault user. {}",
-            Obelus("unruly ocelot")
+        return Err(sv2_common::Error::new(
+            "root cannot be a sandvault user.",
+            Obelus("unruly ocelot"),
         ));
     }
     if user == RESERVED_ACCOUNT && reserved_account_is_ours()? {
-        return Err(format!(
-            "{user} is the account that keeps the name of {WORKSPACE_ROOT} taken; nobody uses it. {}",
-            Obelus("haphazard canoe")
-        ));
+        return Err(sv2_common::Error::new(format!("{user} is the account that keeps the name of {WORKSPACE_ROOT} taken; nobody uses it."), Obelus("haphazard canoe")));
     }
     let _lock = lock(false)?;
     if load_registry()?.is_sandbox_id(pw.uid) {
-        return Err(format!(
-            "{user} is a sandbox account. {}",
-            Obelus("solemn seahorse")
+        return Err(sv2_common::Error::new(
+            format!("{user} is a sandbox account."),
+            Obelus("solemn seahorse"),
         ));
     }
     Ok(pw)
@@ -1530,17 +1514,17 @@ pub fn user_allow(user: &str) -> Res<()> {
 
 pub fn user_deny(user: &str) -> Res<()> {
     if !valid_host_user(user) {
-        return Err(format!(
-            "invalid user name '{user}' {}",
-            Obelus("scatterbrained pickle")
+        return Err(sv2_common::Error::new(
+            format!("invalid user name '{user}'"),
+            Obelus("scatterbrained pickle"),
         ));
     }
     match ds::group_real_name(ALLOWED_GROUP)? {
         Some(real) if real == ALLOWED_GROUP_REAL_NAME => {}
         _ => {
-            return Err(format!(
-                "sandvault2 is not installed. {}",
-                Obelus("hopeful parsnip")
+            return Err(sv2_common::Error::new(
+                "sandvault2 is not installed.",
+                Obelus("hopeful parsnip"),
             ))
         }
     }
@@ -1553,9 +1537,14 @@ pub fn user_deny(user: &str) -> Res<()> {
 mod tests {
     use super::*;
 
-    /// A message without the obelus that ends it.
-    fn without_obelus(e: &str) -> &str {
-        e.rsplit_once(" (").expect(e).0
+    /// The obelus the tests give what sshd said.
+    fn test_obelus() -> Obelus {
+        Obelus("crestfallen squid")
+    }
+
+    /// What sshd said, as `find_ssh_ports` passes it on.
+    fn sshd_said(text: &str) -> Error {
+        Error::new(text, test_obelus())
     }
 
     /// Each generated file is pinned to its version number. When this fails,
@@ -1617,11 +1606,14 @@ mod tests {
         );
         // A configuration sshd rejects: the other source still counts, and
         // the reason is kept for whoever asked.
-        let broken = ssh_ports_from(Some("ssh 2200/tcp\n"), Err("line 3: bad".to_string()));
+        let broken = ssh_ports_from(Some("ssh 2200/tcp\n"), Err(sshd_said("line 3: bad")));
         assert_eq!(broken.ports, [22, 2200]);
-        assert_eq!(broken.sshd_error.as_deref(), Some("line 3: bad"));
+        assert_eq!(
+            broken.sshd_error.as_ref().map(Error::message),
+            Some("line 3: bad")
+        );
         // Nothing readable at all: port 22 remains.
-        assert_eq!(ssh_ports_from(None, Err("x".to_string())).ports, [22]);
+        assert_eq!(ssh_ports_from(None, Err(sshd_said("x"))).ports, [22]);
     }
 
     /// On a real Mac: whatever is found, port 22 is among it, and the files
@@ -1641,15 +1633,18 @@ mod tests {
         assert_eq!(ports_left_open_error("work", &moved, &[22]), Ok(()));
         assert_eq!(ports_left_open_error("work", &moved, &[22, 2222]), Ok(()));
         // The port was moved after the file was written.
-        let e = ports_left_open_error("work", &plain, &[22, 2222]).unwrap_err();
+        let e = ports_left_open_error("work", &plain, &[22, 2222])
+            .unwrap_err()
+            .message()
+            .to_string();
         assert!(e.contains("port 2222"), "{e}");
-        assert!(
-            without_obelus(&e).ends_with("run: sv2 profile add work"),
-            "{e}"
-        );
+        assert!(e.ends_with("run: sv2 profile add work"), "{e}");
         // A file from before the rule.
         let old = plain.replace("(deny network-outbound (remote tcp \"localhost:22\"))", "");
-        let e = ports_left_open_error("work", &old, &[22]).unwrap_err();
+        let e = ports_left_open_error("work", &old, &[22])
+            .unwrap_err()
+            .message()
+            .to_string();
         assert!(e.contains("port 22,"), "{e}");
     }
 
@@ -1682,22 +1677,22 @@ mod tests {
             )
         };
 
-        let missing = check().unwrap_err();
+        let missing = check().unwrap_err().message().to_string();
         std::fs::write(path, "# sv2-sudoers-version: 2\nrule\n").unwrap();
         let current = check();
         std::fs::write(path, "# sv2-sudoers-version: 1\nrule\n").unwrap();
-        let older = check().unwrap_err();
+        let older = check().unwrap_err().message().to_string();
         std::fs::write(path, "# sv2-sudoers-version: 3\nrule\n").unwrap();
-        let newer = check().unwrap_err();
+        let newer = check().unwrap_err().message().to_string();
         // What a version before the stamps wrote.
         std::fs::write(path, "# sandvault2 0.1.1: written by 'sv2 install'\nrule\n").unwrap();
-        let unstamped = check().unwrap_err();
+        let unstamped = check().unwrap_err().message().to_string();
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(current, Ok(()));
         assert!(missing.contains("is missing; do the fix"), "{missing}");
         assert!(
-            older.contains("is version 1") && without_obelus(&older).ends_with("do the fix"),
+            older.contains("is version 1") && older.ends_with("do the fix"),
             "{older}"
         );
         assert!(newer.contains("is version 3"), "{newer}");
@@ -1717,7 +1712,8 @@ mod tests {
              profile 501 pat default 602 removing\n",
         )
         .unwrap();
-        let text = profiles_in_the_way(&reg).unwrap();
+        let refusal = profiles_in_the_way(&reg).unwrap();
+        let text = refusal.message();
         // Every profile, whatever its state, with its owner; sorted.
         let listed: Vec<&str> = text.lines().filter(|l| l.starts_with("  ")).collect();
         assert_eq!(
@@ -1872,7 +1868,9 @@ mod tests {
         );
         let main = fx.main_config();
         assert_eq!(check_sshd_reads_dropin(Some(&main)), Ok(()));
-        let printed = sshd_parse(Some(&main)).unwrap().to_lowercase();
+        let printed = sshd_parse(Some(&main), test_obelus())
+            .unwrap()
+            .to_lowercase();
         // Global settings stay global: only the Match block changes these.
         assert!(printed.contains("usepam yes"), "{printed}");
         assert!(printed.contains("pubkeyauthentication yes"), "{printed}");
@@ -1886,18 +1884,27 @@ mod tests {
         let fx = SshdFixture::new("absent");
         fx.write("d/100-macos.conf", "UsePAM yes\n");
         let main = fx.main_config();
-        let err = check_sshd_reads_dropin(Some(&main)).unwrap_err();
+        let err = check_sshd_reads_dropin(Some(&main))
+            .unwrap_err()
+            .message()
+            .to_string();
         assert!(err.contains("does not read"), "{err}");
 
         // A main configuration without the Include line.
         fx.write(&format!("d/{SSHD_DROPIN_NAME}"), &sshd_dropin_content());
         let no_include = fx.write("no-include", "AuthorizedKeysFile .ssh/authorized_keys\n");
-        let err = check_sshd_reads_dropin(Some(&no_include)).unwrap_err();
+        let err = check_sshd_reads_dropin(Some(&no_include))
+            .unwrap_err()
+            .message()
+            .to_string();
         assert!(err.contains("does not read"), "{err}");
 
         // A configuration that does not parse at all.
         let broken = fx.write("broken", "NoSuchKeyword yes\n");
-        let err = check_sshd_reads_dropin(Some(&broken)).unwrap_err();
+        let err = check_sshd_reads_dropin(Some(&broken))
+            .unwrap_err()
+            .message()
+            .to_string();
         assert!(err.contains("rejects its configuration"), "{err}");
     }
 
@@ -1912,7 +1919,7 @@ mod tests {
             "NoSuchKeyword yes\n",
         );
         let main = fx.main_config();
-        assert!(sshd_parse(Some(&main)).is_ok());
+        assert!(sshd_parse(Some(&main), test_obelus()).is_ok());
     }
 
     /// Install takes over only an account named sv2 that it made, or the
@@ -1976,17 +1983,23 @@ mod tests {
         policy_matches("work", &rendered(&new), &new).unwrap();
 
         // Killed between the renames: new rendered file, old kept policy.
-        let err = policy_matches("work", &rendered(&new), &old).unwrap_err();
+        let err = policy_matches("work", &rendered(&new), &old)
+            .unwrap_err()
+            .message()
+            .to_string();
         assert!(
-            without_obelus(&err).ends_with("run: sv2 profile set work --policy t"),
+            err.ends_with("run: sv2 profile set work --policy t"),
             "{err}"
         );
 
         // Only the second rename on disk: old rendered file, new kept
         // policy. Refused too; the command puts the old policy back.
-        let err = policy_matches("work", &rendered(&old), &new).unwrap_err();
+        let err = policy_matches("work", &rendered(&old), &new)
+            .unwrap_err()
+            .message()
+            .to_string();
         assert!(
-            without_obelus(&err).ends_with(&format!(
+            err.ends_with(&format!(
                 "run: sv2 profile set work --policy {DEFAULT_POLICY}"
             )),
             "{err}"
@@ -1997,9 +2010,12 @@ mod tests {
             name: "t".to_string(),
             items: policy::parse("(include \"sv2/default\")").unwrap(),
         };
-        let err = policy_matches("work", &rendered(&new), &edited).unwrap_err();
+        let err = policy_matches("work", &rendered(&new), &edited)
+            .unwrap_err()
+            .message()
+            .to_string();
         assert!(
-            without_obelus(&err).ends_with("run: sv2 profile set work --policy t"),
+            err.ends_with("run: sv2 profile set work --policy t"),
             "{err}"
         );
 
@@ -2009,11 +2025,11 @@ mod tests {
             .filter(|l| !l.starts_with(policy::RENDERED_POLICY_KEY))
             .map(|l| format!("{l}\n"))
             .collect();
-        let err = policy_matches("work", &bare, &old).unwrap_err();
-        assert!(
-            without_obelus(&err).ends_with("run: sv2 profile add work"),
-            "{err}"
-        );
+        let err = policy_matches("work", &bare, &old)
+            .unwrap_err()
+            .message()
+            .to_string();
+        assert!(err.ends_with("run: sv2 profile add work"), "{err}");
     }
 
     #[test]

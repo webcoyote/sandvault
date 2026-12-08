@@ -37,6 +37,7 @@
 //! (`policy/tests.rs`) and the profile `sv` writes (below) to having no
 //! finding. See docs/PROFILE-VALIDATOR.md.
 
+use crate::Error;
 use std::fmt;
 use std::iter::Peekable;
 use std::str::Chars;
@@ -73,23 +74,23 @@ impl Sexp {
 
 /// The rest of a string, after its opening quote. A pattern keeps its
 /// backslashes, which are the pattern's own.
-fn quoted(chars: &mut Peekable<Chars>, line: &mut u32, pattern: bool) -> Result<String, String> {
+fn quoted(chars: &mut Peekable<Chars>, line: &mut u32, pattern: bool) -> Result<String, Error> {
     let start = *line;
     let mut s = String::new();
     loop {
         let Some(c) = chars.next() else {
-            return Err(format!(
-                "line {start}: a string is not closed with \" {}",
-                Obelus("lofty weasel")
+            return Err(Error::new(
+                format!("line {start}: a string is not closed with \""),
+                Obelus("lofty weasel"),
             ));
         };
         match c {
             '"' => return Ok(s),
             '\\' => {
                 let Some(next) = chars.next() else {
-                    return Err(format!(
-                        "line {start}: a string is not closed with \" {}",
-                        Obelus("wistful platypus")
+                    return Err(Error::new(
+                        format!("line {start}: a string is not closed with \""),
+                        Obelus("wistful platypus"),
                     ));
                 };
                 if pattern || !matches!(next, '"' | '\\') {
@@ -112,7 +113,7 @@ fn quoted(chars: &mut Peekable<Chars>, line: &mut u32, pattern: bool) -> Result<
 
 /// The forms of a piece of a profile, comments left out. `first_line` is
 /// the line its first line is.
-fn read(text: &str, first_line: u32) -> Result<Vec<Sexp>, String> {
+fn read(text: &str, first_line: u32) -> Result<Vec<Sexp>, Error> {
     let mut top = Vec::new();
     let mut open: Vec<(Vec<Sexp>, u32)> = Vec::new();
     let mut line = first_line;
@@ -136,9 +137,9 @@ fn read(text: &str, first_line: u32) -> Result<Vec<Sexp>, String> {
             }
             ')' => {
                 let Some((items, start)) = open.pop() else {
-                    return Err(format!(
-                        "line {line}: a ) that closes nothing {}",
-                        Obelus("peckish crankshaft")
+                    return Err(Error::new(
+                        format!("line {line}: a ) that closes nothing"),
+                        Obelus("peckish crankshaft"),
                     ));
                 };
                 Sexp::List(items, start)
@@ -166,9 +167,9 @@ fn read(text: &str, first_line: u32) -> Result<Vec<Sexp>, String> {
         }
     }
     match open.last() {
-        Some((_, start)) => Err(format!(
-            "line {start}: a ( that is not closed {}",
-            Obelus("sneezy kumquat")
+        Some((_, start)) => Err(Error::new(
+            format!("line {start}: a ( that is not closed"),
+            Obelus("sneezy kumquat"),
         )),
         None => Ok(top),
     }
@@ -284,7 +285,7 @@ fn filter(form: &Sexp) -> Filter {
     }
 }
 
-fn rule(allow: bool, items: &[Sexp], at: Place) -> Result<Rule, String> {
+fn rule(allow: bool, items: &[Sexp], at: Place) -> Result<Rule, Error> {
     let line = at.line;
     let mut operations = Vec::new();
     let mut filters = Vec::new();
@@ -297,18 +298,20 @@ fn rule(allow: bool, items: &[Sexp], at: Place) -> Result<Rule, String> {
             }
             Sexp::List(..) => filters.push(filter(item)),
             other => {
-                return Err(format!(
-                    "line {line}: {} is not where an operation or a filter may be {}",
-                    other.text(),
-                    Obelus("dapper cauldron")
+                return Err(Error::new(
+                    format!(
+                        "line {line}: {} is not where an operation or a filter may be",
+                        other.text()
+                    ),
+                    Obelus("dapper cauldron"),
                 ))
             }
         }
     }
     if operations.is_empty() {
-        return Err(format!(
-            "line {line}: a rule names no operation {}",
-            Obelus("pensive gondola")
+        return Err(Error::new(
+            format!("line {line}: a rule names no operation"),
+            Obelus("pensive gondola"),
         ));
     }
     if filters.is_empty() {
@@ -326,18 +329,17 @@ fn rule(allow: bool, items: &[Sexp], at: Place) -> Result<Rule, String> {
 }
 
 /// The rules of one top-level form, in the order the profile has them.
-fn collect(form: &Sexp, segment: usize, rules: &mut Vec<Rule>) -> Result<(), String> {
+fn collect(form: &Sexp, segment: usize, rules: &mut Vec<Rule>) -> Result<(), Error> {
     let Sexp::List(items, line) = form else {
-        return Err(format!(
-            "{} is outside every form {}",
-            form.text(),
-            Obelus("cranky porcupine")
+        return Err(Error::new(
+            format!("{} is outside every form", form.text()),
+            Obelus("cranky porcupine"),
         ));
     };
     let Some(Sexp::Atom(head)) = items.first() else {
-        return Err(format!(
-            "line {line}: a form does not start with a name {}",
-            Obelus("gallant basilisk")
+        return Err(Error::new(
+            format!("line {line}: a form does not start with a name"),
+            Obelus("gallant basilisk"),
         ));
     };
     match head.as_str() {
@@ -358,10 +360,7 @@ fn collect(form: &Sexp, segment: usize, rules: &mut Vec<Rule>) -> Result<(), Str
             }
         }
         _ => {
-            return Err(format!(
-                "line {line}: ({head} ...) is not a form this check can follow, so it cannot say which rules apply {}",
-                Obelus("restless mandolin")
-            ))
+            return Err(Error::new(format!("line {line}: ({head} ...) is not a form this check can follow, so it cannot say which rules apply"), Obelus("restless mandolin")))
         }
     }
     Ok(())
@@ -562,13 +561,8 @@ impl fmt::Display for Finding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unreadable {
     pub segment: usize,
-    pub message: String,
-}
-
-impl fmt::Display for Unreadable {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
+    /// What could not be read, with the obelus of the place that found it.
+    pub error: Error,
 }
 
 /// The later rule that wins over `rules[at]` on `operation` wherever
@@ -683,7 +677,7 @@ fn outranked(rules: &[Rule], at: usize, operation: &str, out: &mut Vec<Finding>)
 pub fn findings(segments: &[Segment]) -> Result<Vec<Finding>, Unreadable> {
     let mut rules = Vec::new();
     for (segment, s) in segments.iter().enumerate() {
-        let unreadable = |message| Unreadable { segment, message };
+        let unreadable = |error| Unreadable { segment, error };
         for form in read(s.text, s.line).map_err(unreadable)? {
             collect(&form, segment, &mut rules).map_err(unreadable)?;
         }
@@ -1080,7 +1074,7 @@ mod tests {
                 "line 1: a form does not start with a name",
             ),
         ] {
-            let e = whole(text).unwrap_err().message;
+            let e = whole(text).unwrap_err().error.message().to_string();
             assert!(e.contains(words), "{text}: {e}");
         }
         // Comments, and what is in strings, are not forms.
@@ -1201,12 +1195,11 @@ mod tests {
                 line: 1,
             },
         ];
+        let e = findings(&split).unwrap_err();
+        assert_eq!(e.segment, 1);
         assert_eq!(
-            findings(&split).unwrap_err(),
-            Unreadable {
-                segment: 1,
-                message: "line 9: a ( that is not closed (sneezy kumquat)".to_string()
-            }
+            (e.error.message(), e.error.obelus()),
+            ("line 9: a ( that is not closed", "sneezy kumquat")
         );
     }
 

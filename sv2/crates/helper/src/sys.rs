@@ -15,9 +15,9 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use sv2_common::Obelus;
+use sv2_common::{Error, Obelus};
 
-pub type Res<T> = Result<T, String>;
+pub type Res<T> = Result<T, Error>;
 
 pub fn getuid() -> u32 {
     // SAFETY: getuid has no failure mode and touches no memory.
@@ -87,11 +87,13 @@ pub fn set_umask() {
 }
 
 fn cstring(s: &str) -> Res<CString> {
-    CString::new(s).map_err(|_| format!("string contains a NUL byte {}", Obelus("doleful meerkat")))
+    CString::new(s).map_err(|_| {
+        sv2_common::Error::new("string contains a NUL byte", Obelus("doleful meerkat"))
+    })
 }
 
-fn os_err(what: &str, obelus: Obelus) -> String {
-    format!("{what}: {} {obelus}", io::Error::last_os_error())
+fn os_err(what: &str, obelus: Obelus) -> Error {
+    sv2_common::Error::new(format!("{what}: {}", io::Error::last_os_error()), obelus)
 }
 
 pub struct Passwd {
@@ -158,7 +160,12 @@ where
         .current_dir("/")
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("cannot run {program}: {e} {}", Obelus("bashful crankshaft")))
+        .map_err(|e| {
+            sv2_common::Error::new(
+                format!("cannot run {program}: {e}"),
+                Obelus("bashful crankshaft"),
+            )
+        })
 }
 
 /// Run a system tool that may not come back, for at most `limit`. `None`
@@ -198,9 +205,9 @@ where
 {
     use std::os::unix::process::CommandExt;
     if uid == 0 || gid == 0 {
-        return Err(format!(
-            "{program} must not run as root here {}",
-            Obelus("lofty rutabaga")
+        return Err(sv2_common::Error::new(
+            format!("{program} must not run as root here"),
+            Obelus("lofty rutabaga"),
         ));
     }
     let mut cmd = Command::new(program);
@@ -224,7 +231,12 @@ fn run_command_timed(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run {program}: {e} {}", Obelus("befuddled camshaft")))?;
+        .map_err(|e| {
+            sv2_common::Error::new(
+                format!("cannot run {program}: {e}"),
+                Obelus("befuddled camshaft"),
+            )
+        })?;
     let start = Instant::now();
     let mut noticed = false;
     loop {
@@ -232,9 +244,9 @@ fn run_command_timed(
             Ok(Some(_)) => break,
             Ok(None) => {}
             Err(e) => {
-                return Err(format!(
-                    "cannot wait for {program}: {e} {}",
-                    Obelus("startled buttonhook")
+                return Err(sv2_common::Error::new(
+                    format!("cannot wait for {program}: {e}"),
+                    Obelus("startled buttonhook"),
                 ))
             }
         }
@@ -251,9 +263,9 @@ fn run_command_timed(
         sleep(Duration::from_millis(20));
     }
     child.wait_with_output().map(Some).map_err(|e| {
-        format!(
-            "cannot read the output of {program}: {e} {}",
-            Obelus("fastidious alpaca")
+        sv2_common::Error::new(
+            format!("cannot read the output of {program}: {e}"),
+            Obelus("fastidious alpaca"),
         )
     })
 }
@@ -269,15 +281,17 @@ where
     if out.status.success() {
         return Ok(());
     }
-    Err(format!(
-        "{program} {} failed ({}): {} {}",
-        args.iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(" "),
-        out.status,
-        String::from_utf8_lossy(&out.stderr).trim(),
-        Obelus("frazzled hornpipe")
+    Err(sv2_common::Error::new(
+        format!(
+            "{program} {} failed ({}): {}",
+            args.iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Obelus("frazzled hornpipe"),
     ))
 }
 
@@ -316,7 +330,7 @@ pub fn open_dir(path: &str) -> Res<OwnedFd> {
         .custom_flags(DIR_FLAGS)
         .open(path)
         .map(OwnedFd::from)
-        .map_err(|e| format!("open {path}: {e} {}", Obelus("rickety muffin")))
+        .map_err(|e| sv2_common::Error::new(format!("open {path}: {e}"), Obelus("rickety muffin")))
 }
 
 /// Open `name` inside `parent` as a directory, without following a link.
@@ -342,9 +356,9 @@ pub fn mkdir_at(parent: &OwnedFd, name: &str, mode: libc::mode_t) -> Res<bool> {
     if err.kind() == io::ErrorKind::AlreadyExists {
         return Ok(false);
     }
-    Err(format!(
-        "mkdir {name}: {err} {}",
-        Obelus("rambunctious teacup")
+    Err(sv2_common::Error::new(
+        format!("mkdir {name}: {err}"),
+        Obelus("rambunctious teacup"),
     ))
 }
 
@@ -371,7 +385,10 @@ pub fn try_rmdir_at(parent: &OwnedFd, name: &str) -> Res<Rmdir> {
         Some(libc::ENOENT) => Ok(Rmdir::Removed),
         Some(libc::ENOTEMPTY) | Some(libc::EEXIST) => Ok(Rmdir::NotEmpty),
         Some(libc::EPERM) => Ok(Rmdir::Refused),
-        _ => Err(format!("rmdir {name}: {err} {}", Obelus("frisky platypus"))),
+        _ => Err(sv2_common::Error::new(
+            format!("rmdir {name}: {err}"),
+            Obelus("frisky platypus"),
+        )),
     }
 }
 
@@ -381,16 +398,16 @@ pub fn rmdir_at(parent: &OwnedFd, name: &str) -> Res<bool> {
     match try_rmdir_at(parent, name)? {
         Rmdir::Removed => Ok(true),
         Rmdir::NotEmpty => Ok(false),
-        Rmdir::Refused => Err(format!(
-            "rmdir {name}: Operation not permitted {}",
-            Obelus("flustered locket")
+        Rmdir::Refused => Err(sv2_common::Error::new(
+            format!("rmdir {name}: Operation not permitted"),
+            Obelus("flustered locket"),
         )),
     }
 }
 
 pub fn fchown(fd: &OwnedFd, uid: u32, gid: u32) -> Res<()> {
     std::os::unix::fs::fchown(fd, Some(uid), Some(gid))
-        .map_err(|e| format!("fchown: {e} {}", Obelus("raucous pangolin")))
+        .map_err(|e| sv2_common::Error::new(format!("fchown: {e}"), Obelus("raucous pangolin")))
 }
 
 pub fn fchmod(fd: &OwnedFd, mode: libc::mode_t) -> Res<()> {
@@ -406,13 +423,12 @@ pub fn fchmod(fd: &OwnedFd, mode: libc::mode_t) -> Res<()> {
 /// error: somebody other than sandvault2 made it, and it is theirs.
 pub fn ensure_root_dir_at(parent: &OwnedFd, name: &str, shown: &str) -> Res<OwnedFd> {
     mkdir_at(parent, name, 0o755)?;
-    let fd = open_dir_at(parent, name)
-        .map_err(|e| format!("{shown}: {e} {}", Obelus("worried compass")))?;
+    let fd = open_dir_at(parent, name).map_err(|e| e.context(|m| format!("{shown}: {m}")))?;
     let st = fstat(&fd)?;
     if !st.is_dir || st.uid != 0 {
-        return Err(format!(
-            "{shown} exists and is not a root-owned directory; refusing to use it {}",
-            Obelus("sprightly puffin")
+        return Err(sv2_common::Error::new(
+            format!("{shown} exists and is not a root-owned directory; refusing to use it"),
+            Obelus("sprightly puffin"),
         ));
     }
     // Ours (root-owned): set the group and mode we expect.
@@ -427,7 +443,12 @@ pub fn ensure_root_dir(path: &str) -> Res<OwnedFd> {
     let (parent, name) = path
         .rsplit_once('/')
         .filter(|(p, n)| !p.is_empty() && !n.is_empty())
-        .ok_or_else(|| format!("bad directory path {path} {}", Obelus("listless figurine")))?;
+        .ok_or_else(|| {
+            sv2_common::Error::new(
+                format!("bad directory path {path}"),
+                Obelus("listless figurine"),
+            )
+        })?;
     let parent_fd = open_dir(parent)?;
     ensure_root_dir_at(&parent_fd, name, path)
 }
@@ -468,18 +489,25 @@ pub fn write_atomic(
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(&tmp)
-            .map_err(|e| format!("create {tmp}: {e} {}", Obelus("bumbling cassowary")))?;
-        f.write_all(data)
-            .map_err(|e| format!("write {tmp}: {e} {}", Obelus("huffy nutmeg")))?;
+            .map_err(|e| {
+                sv2_common::Error::new(format!("create {tmp}: {e}"), Obelus("bumbling cassowary"))
+            })?;
+        f.write_all(data).map_err(|e| {
+            sv2_common::Error::new(format!("write {tmp}: {e}"), Obelus("huffy nutmeg"))
+        })?;
         let fd: OwnedFd = f.into();
         fchown(&fd, 0, 0)?;
         fchmod(&fd, mode)?;
-        File::from(fd)
-            .sync_all()
-            .map_err(|e| format!("fsync {tmp}: {e} {}", Obelus("frisky dumpling")))?;
+        File::from(fd).sync_all().map_err(|e| {
+            sv2_common::Error::new(format!("fsync {tmp}: {e}"), Obelus("frisky dumpling"))
+        })?;
         validate(&tmp)?;
-        std::fs::rename(&tmp, &dst)
-            .map_err(|e| format!("rename {tmp} to {dst}: {e} {}", Obelus("fretful jackdaw")))
+        std::fs::rename(&tmp, &dst).map_err(|e| {
+            sv2_common::Error::new(
+                format!("rename {tmp} to {dst}: {e}"),
+                Obelus("fretful jackdaw"),
+            )
+        })
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -492,7 +520,10 @@ pub fn remove_file(path: &str) -> Res<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("remove {path}: {e} {}", Obelus("lanky albatross"))),
+        Err(e) => Err(sv2_common::Error::new(
+            format!("remove {path}: {e}"),
+            Obelus("lanky albatross"),
+        )),
     }
 }
 
@@ -568,9 +599,9 @@ impl Lock {
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
             .map_err(|e| {
-                format!(
-                    "open {path}: {e} (is sandvault2 installed? run: sv2 install) {}",
-                    Obelus("earnest platypus")
+                sv2_common::Error::new(
+                    format!("open {path}: {e} (is sandvault2 installed? run: sv2 install)"),
+                    Obelus("earnest platypus"),
                 )
             })?;
         let op = libc::LOCK_NB
@@ -596,16 +627,16 @@ impl Lock {
             match err.raw_os_error() {
                 Some(libc::EWOULDBLOCK) => {}
                 Some(libc::EINTR) => continue,
-                _ => return Err(format!("lock {path}: {err} {}", Obelus("gallant camshaft"))),
+                _ => {
+                    return Err(sv2_common::Error::new(
+                        format!("lock {path}: {err}"),
+                        Obelus("gallant camshaft"),
+                    ))
+                }
             }
             let waited = start.elapsed();
             if waited >= wait {
-                return Err(format!(
-                    "another sv2 command{} has not finished after {} seconds; try again when it has. {}",
-                    holder(),
-                    wait.as_secs(),
-                    Obelus("loitering pelican")
-                ));
+                return Err(sv2_common::Error::new(format!("another sv2 command{} has not finished after {} seconds; try again when it has.", holder(), wait.as_secs()), Obelus("loitering pelican")));
             }
             if !noticed && waited >= LOCK_NOTICE_AFTER {
                 noticed = true;
@@ -749,9 +780,9 @@ pub fn become_user(uid: u32, gid: u32, account: &str) -> Res<()> {
     if unsafe { drop_privileges(uid, gid, Some(&name)) } {
         Ok(())
     } else {
-        Err(format!(
-            "could not drop privileges to {account} {}",
-            Obelus("harried locket")
+        Err(sv2_common::Error::new(
+            format!("could not drop privileges to {account}"),
+            Obelus("harried locket"),
         ))
     }
 }
@@ -791,9 +822,9 @@ const STOP_PASSES: u32 = 16;
 )]
 pub fn kill_all_processes_of(uid: u32, gid: u32) -> Res<()> {
     if uid == 0 || gid == 0 {
-        return Err(format!(
-            "refusing to signal UID 0 {}",
-            Obelus("rickety lobster")
+        return Err(sv2_common::Error::new(
+            "refusing to signal UID 0",
+            Obelus("rickety lobster"),
         ));
     }
     // SAFETY: the helper is single-threaded; the child calls only
@@ -839,9 +870,9 @@ pub fn kill_all_processes_of(uid: u32, gid: u32) -> Res<()> {
         // Ending by a signal is expected. Exit status 1 is not: the child
         // could not become `uid`, and signalled nothing.
         if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) != 0 {
-            return Err(format!(
-                "could not drop privileges to UID {uid} {}",
-                Obelus("capricious chinchilla")
+            return Err(sv2_common::Error::new(
+                format!("could not drop privileges to UID {uid}"),
+                Obelus("capricious chinchilla"),
             ));
         }
     }
@@ -938,6 +969,7 @@ mod tests {
                 .expect("got a lock that is held");
             assert!(start.elapsed() >= brief, "gave up early");
             assert!(start.elapsed() < Duration::from_secs(5), "waited too long");
+            let err = err.message();
             assert!(err.contains("has not finished"), "{err}");
             assert!(err.contains(&format!("(PID {me}")), "{err}");
         }
@@ -950,6 +982,7 @@ mod tests {
         let one = Lock::acquire_within(path, false, brief).unwrap();
         let two = Lock::acquire_within(path, false, brief).unwrap();
         let err = Lock::acquire_within(path, true, brief).err().unwrap();
+        let err = err.message();
         assert!(
             err.contains("another sv2 command has not finished"),
             "{err}"

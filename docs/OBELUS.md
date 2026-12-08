@@ -15,19 +15,34 @@ inform (`sv2: ...`, `sv2-helper: waiting ...`) have none.
     Error: no profile named 'work'; create it with: sv2 profile add work (tidy flamingo)
 
 The obelus is the last thing in the message, so that it is easy to find and
-copy; a period before it is fine after a sentence, but not after a command,
-path or URL the user may copy. In the code it is the last argument of the
-`format!`, filled by a final `{}`:
+copy. A message of several lines has it at the end of its first line, because
+the last may end with something to copy (`;; sv2-accept: never-applies`).
 
-    format!("cannot read {}: {e} {}", path.display(), Obelus("glum trombone"))
+**In the code the obelus is never part of the message.** An error is an
+`sv2_common::Error`, made with its message and its obelus side by side, and
+the two are joined in one place only, `Error::shown`, when it is printed:
 
-One obelus per place in the code (file and line), whatever the error that
-place passes on: "Permission denied" and "No such file" from the same line
-share it, and the operating system's text stays in the message. A message
-that wraps another error that already ends with an obelus gets its own as
-well, so it shows two: one for each place. A function that builds messages
-for several callers takes an `Obelus` parameter, so that each caller has its
-own.
+    Error::new(format!("cannot read {}: {e}", path.display()), Obelus("glum trombone"))
+
+Neither `Error` nor `Obelus` has `Display`, so the compiler refuses to write
+one into a `format!`. There is no way to make an `Error` without an obelus,
+and `fail`, `error` and `warn` (and the helper's `main` and `warn`) take an
+`Error`, so nothing reaches a user without one. Usage errors carry theirs the
+same way.
+
+**One obelus per place in the code**, whatever the error that place passes
+on: "Permission denied" and "No such file" from the same line share it, and
+the operating system's text stays in the message. A function that makes an
+error for several callers takes an `Obelus` parameter, so that each caller
+has its own.
+
+**A message shows one obelus: the innermost.** An error passed on with more
+said around it keeps the obelus of the place that found the problem:
+
+    e.context(|m| format!("{m}; going on without it"))
+
+A wrapper of the operating system's error, which has none, makes an `Error`
+of its own with its own obelus.
 
 Each obelus can have a page on the web: `docs/ERRORS.md` lists every one with
 its message and its place, made by `scripts/list-obelus`.
@@ -48,8 +63,8 @@ Examples: `snarly foo`, `woebegone elephant`, `lofty undertow`.
 "Obelus" is both singular and plural (one obelus, many obelus), so a single
  grep for `obelus` finds every mention.
 
-Tests check this (`sv2/crates/common`): `every_obelus_is_unique_and_two_lowercase_words`,
-`every_obelus_ends_its_message`, and `every_error_and_warning_has_an_obelus`,
-which reads the source for the places that make an error or a warning and
-lists any without one. They read text, not types, so they are a net and not a
-proof: write new messages the way the ones around them are written.
+Tests in `sv2/crates/common` check the rest (`obelus_check.rs` and
+`every_obelus_is_unique_and_two_lowercase_words`): every obelus is unique and
+two lowercase words; no function returns its errors as a `String`; nothing
+prints "Error:" or "Warning:" outside the renderers (cli `help.rs`, the
+helper's `main.rs`); and no obelus is written into a `format!`.

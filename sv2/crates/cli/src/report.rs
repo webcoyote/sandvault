@@ -26,6 +26,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use sv2_common::Error;
 use sv2_common::Obelus;
 
 /// Where the logs go, below the home directory.
@@ -121,10 +122,17 @@ impl Text {
         self.add(Look::Path, s)
     }
 
-    /// The obelus of an error, at the end of it: never on a line of its
-    /// own.
+    /// The obelus of an error, at the end of it after a space: never on a
+    /// line of its own.
     pub fn obelus(self, o: Obelus) -> Text {
-        self.add(Look::Obelus, o.to_string())
+        self.plain(" ").add(Look::Obelus, format!("({})", o.0))
+    }
+
+    /// An error, in red, and its obelus.
+    pub fn failure(self, e: &Error) -> Text {
+        self.add(Look::Bad, e.message())
+            .plain(" ")
+            .add(Look::Obelus, format!("({})", e.obelus()))
     }
 
     pub fn push(&mut self, look: Look, s: impl Into<String>) {
@@ -479,13 +487,12 @@ impl Report {
 
     /// A report with a new log, named for what runs (`migrate-PROFILE`,
     /// `repair-PROFILE`) and when.
-    pub fn open(home: &Path, what: &str, out: Stream) -> Result<Report, String> {
+    pub fn open(home: &Path, what: &str, out: Stream) -> Result<Report, Error> {
         let dir = home.join(LOGS);
         std::fs::create_dir_all(&dir).map_err(|e| {
-            format!(
-                "cannot create {}: {e} {}",
-                dir.display(),
-                Obelus("bashful pretzel")
+            Error::new(
+                format!("cannot create {}: {e}", dir.display()),
+                Obelus("bashful pretzel"),
             )
         })?;
         let stamp = now();
@@ -515,10 +522,9 @@ impl Report {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
                 Err(e) => {
-                    return Err(format!(
-                        "cannot create {}: {e} {}",
-                        path.display(),
-                        Obelus("raucous kumquat")
+                    return Err(Error::new(
+                        format!("cannot create {}: {e}", path.display()),
+                        Obelus("raucous kumquat"),
                     ))
                 }
             }
@@ -530,16 +536,13 @@ impl Report {
     pub fn open_or_terminal(home: Option<&Path>, what: &str, out: Stream) -> Report {
         let opened = match home {
             Some(home) => Report::open(home, what, out),
-            None => Err(format!(
-                "cannot find your home directory for the log {}",
-                Obelus("jovial chinchilla")
+            None => Err(Error::new(
+                "cannot find your home directory for the log",
+                Obelus("jovial chinchilla"),
             )),
         };
         opened.unwrap_or_else(|e| {
-            crate::warn(&format!(
-                "{e}; only an overview is shown {}",
-                Obelus("intrepid anvil")
-            ));
+            crate::warn(&e.context(|m| format!("{m}; only an overview is shown")));
             Report::terminal(out)
         })
     }
@@ -785,9 +788,9 @@ impl Report {
         ExitCode::FAILURE
     }
 
-    /// `fatal` for an error as text, in red.
-    pub fn fail(&mut self, msg: &str) -> ExitCode {
-        self.fatal(Text::new().add(Look::Bad, msg), None)
+    /// `fatal` for an error, in red, and its obelus.
+    pub fn fail(&mut self, e: &Error) -> ExitCode {
+        self.fatal(Text::new().failure(e), None)
     }
 
     /// A line of progress on the terminal; see `Progress::show`.

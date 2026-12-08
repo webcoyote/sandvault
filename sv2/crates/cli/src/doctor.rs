@@ -25,6 +25,7 @@
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
+use sv2_common::Error;
 use sv2_common::{
     local_ports_left_open, sandbox_profile_file, ssh_ports, ssh_ports_in_services,
     ssh_ports_in_sshd_config, Obelus, ALLOWED_GROUP, EXIT_VERSION_MISMATCH, HELPER_PATH,
@@ -225,7 +226,7 @@ fn check_ssh_ports(
     profiles: &[&ProfileLine],
     ports: &[u16],
     sshd_error: Option<&str>,
-    sandbox_file: &dyn Fn(&ProfileLine) -> Result<String, String>,
+    sandbox_file: &dyn Fn(&ProfileLine) -> Result<String, Error>,
     report: &mut Report,
 ) {
     if let Some(e) = sshd_error {
@@ -242,8 +243,9 @@ fn check_ssh_ports(
     for p in profiles {
         match sandbox_file(p) {
             Err(e) => report.problem(format!(
-                "the sandbox file of profile '{0}' cannot be read ({e}); run: sv2 profile add {0}",
-                p.name
+                "the sandbox file of profile '{0}' cannot be read ({1}); run: sv2 profile add {0}",
+                p.name,
+                e.shown()
             )),
             Ok(text) => {
                 let open = local_ports_left_open(&text, ports);
@@ -315,7 +317,7 @@ pub fn check_agents(sources: &Sources, brew: Option<&str>, report: &mut Report) 
         let def = match sources.load(name) {
             Ok(def) => def,
             Err(e) => {
-                report.problem(format!("agent '{name}' cannot be used: {e}"));
+                report.problem(format!("agent '{name}' cannot be used: {}", e.shown()));
                 continue;
             }
         };
@@ -353,7 +355,7 @@ pub fn check_browsers(sources: &Sources, report: &mut Report) {
     for name in sources.names() {
         match crate::browser::load(sources, &name) {
             Ok(b) => report.ok(format!("browser '{name}' ({})", b.dir.display())),
-            Err(e) => report.problem(format!("browser '{name}' cannot be used: {e}")),
+            Err(e) => report.problem(format!("browser '{name}' cannot be used: {}", e.shown())),
         }
     }
 }
@@ -406,7 +408,7 @@ fn examine(sources: &Sources, report: &mut Report) {
                     Some(profiles)
                 }
                 Err(e) => {
-                    report.problem(e);
+                    report.problem(e.shown());
                     None
                 }
             }
@@ -463,14 +465,14 @@ fn examine(sources: &Sources, report: &mut Report) {
             sshd_error.as_deref(),
             &|p| {
                 let user = host_user_of(p).ok_or_else(|| {
-                    format!(
-                        "its account has an unexpected name {}",
-                        Obelus("petulant cassowary")
+                    Error::new(
+                        "its account has an unexpected name",
+                        Obelus("petulant cassowary"),
                     )
                 })?;
                 let path = sandbox_profile_file(user, &p.name);
                 std::fs::read_to_string(&path)
-                    .map_err(|e| format!("{path}: {e} {}", Obelus("nonchalant sprocket")))
+                    .map_err(|e| Error::new(format!("{path}: {e}"), Obelus("nonchalant sprocket")))
             },
             report,
         );
@@ -500,7 +502,7 @@ fn examine(sources: &Sources, report: &mut Report) {
 fn check_home(
     target: home::Target,
     profiles: &[&ProfileLine],
-    state: &dyn Fn(&ProfileLine) -> Result<home::State, String>,
+    state: &dyn Fn(&ProfileLine) -> Result<home::State, Error>,
     report: &mut Report,
 ) {
     let dir = target.shown();
@@ -523,7 +525,7 @@ fn check_home(
                 return;
             }
             Err(e) => {
-                report.problem(format!("{dir} cannot be copied into {place}s: {e}"));
+                report.problem(format!("{dir} cannot be copied into {place}s: {}", e.shown()));
                 return;
             }
             Ok(home::State::Current) => match target {
@@ -547,7 +549,7 @@ mod tests {
     #[test]
     fn the_users_configuration_is_reported_for_each_profile() {
         let (a, b) = (profile("default", "active"), profile("work", "active"));
-        let lines = |state: &dyn Fn(&ProfileLine) -> Result<home::State, String>| {
+        let lines = |state: &dyn Fn(&ProfileLine) -> Result<home::State, Error>| {
             let mut r = Report::default();
             check_home(home::Target::Home, &[&a, &b], state, &mut r);
             (r.problems(), r.text())
@@ -574,7 +576,7 @@ mod tests {
         );
         let (problems, text) = lines(&|_| Ok(home::State::Empty));
         assert_eq!((problems, text.lines().count()), (0, 1), "{text}");
-        let (problems, text) = lines(&|_| Err("a link in it leads nowhere".into()));
+        let (problems, text) = lines(&|_| Err(crate::test_error("a link in it leads nowhere")));
         assert_eq!((problems, text.lines().count()), (1, 1), "{text}");
         assert!(
             text.contains("cannot be copied") && text.contains("leads nowhere"),
@@ -585,7 +587,7 @@ mod tests {
     #[test]
     fn the_users_root_directory_is_reported_for_each_workspace() {
         let (a, b) = (profile("default", "active"), profile("work", "active"));
-        let lines = |state: &dyn Fn(&ProfileLine) -> Result<home::State, String>| {
+        let lines = |state: &dyn Fn(&ProfileLine) -> Result<home::State, Error>| {
             let mut r = Report::default();
             check_home(home::Target::Workspace, &[&a, &b], state, &mut r);
             (r.problems(), r.text())
@@ -622,7 +624,7 @@ mod tests {
         };
         let lines = |ports: &[u16],
                      error: Option<&str>,
-                     file: &dyn Fn(&ProfileLine) -> Result<String, String>| {
+                     file: &dyn Fn(&ProfileLine) -> Result<String, Error>| {
             let mut r = Report::default();
             check_ssh_ports(&[&a, &b], ports, error, file, &mut r);
             (r.problems(), r.text())
@@ -651,7 +653,7 @@ mod tests {
         // A sandbox file from before the rule, and one that is not there.
         let (problems, text) = lines(&[22], None, &|p| {
             if p.name == "work" {
-                Err("no such file".into())
+                Err(crate::test_error("no such file"))
             } else {
                 Ok("(allow network*)\n".into())
             }

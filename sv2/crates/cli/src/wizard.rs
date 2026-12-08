@@ -15,6 +15,7 @@
 use std::path::Path;
 
 use sv2_common::policy::{self, builtin, fingerprint, DEFAULT_POLICY};
+use sv2_common::Error;
 use sv2_common::Obelus;
 
 /// The yes-or-no questions, by the key `sv2/default` marks them with: a
@@ -116,7 +117,7 @@ fn folder_rule(path: &str, write: bool) -> String {
 
 /// A folder as the user typed it: `~` is their home, and the rest must make
 /// a rule the format accepts (an absolute path, no quote or backslash).
-pub fn folder(typed: &str, home: Option<&Path>) -> Result<String, String> {
+pub fn folder(typed: &str, home: Option<&Path>) -> Result<String, Error> {
     let typed = typed.trim();
     let path = match (typed.strip_prefix('~'), home) {
         (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
@@ -130,25 +131,25 @@ pub fn folder(typed: &str, home: Option<&Path>) -> Result<String, String> {
         path
     };
     if !path.starts_with('/') {
-        return Err(format!(
-            "{typed}: write a folder as a path from / or ~ {}",
-            Obelus("impish chinchilla")
+        return Err(Error::new(
+            format!("{typed}: write a folder as a path from / or ~"),
+            Obelus("impish chinchilla"),
         ));
     }
     if path.contains('$') {
-        return Err(format!(
-            "{typed}: a folder of yours has no $ in it {}",
-            Obelus("sleepy porcupine")
+        return Err(Error::new(
+            format!("{typed}: a folder of yours has no $ in it"),
+            Obelus("sleepy porcupine"),
         ));
     }
     policy::parse(&folder_rule(&path, true))
         .map(|_| path)
-        .map_err(|e| format!("{typed}: {} {}", e.message, Obelus("lumbering doorknob")))
+        .map_err(|e| e.error.context(|m| format!("{typed}: {m}")))
 }
 
 /// The policy file for `name` from `default_text` (sv2/default's) and the
 /// answers. Errors only when `default_text` lacks its markers.
-pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<String, String> {
+pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<String, Error> {
     let mut body = String::new();
     let mut slots = 0;
     // sv2/default's own opening comment is about itself: skipped.
@@ -179,9 +180,9 @@ pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<Strin
             .unwrap_or_default();
         match key {
             Some(key) if !ASKED.iter().any(|(k, _, _)| *k == key) => {
-                return Err(format!(
-                    "{DEFAULT_POLICY} asks {key}, which this sv2 does not know {}",
-                    Obelus("stoic figurine")
+                return Err(Error::new(
+                    format!("{DEFAULT_POLICY} asks {key}, which this sv2 does not know"),
+                    Obelus("stoic figurine"),
                 ))
             }
             Some(key) if !answers.get(key) => {
@@ -191,9 +192,9 @@ pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<Strin
         }
     }
     if slots != 1 {
-        return Err(format!(
-            "{DEFAULT_POLICY} has {slots} places for folders, not one {}",
-            Obelus("dithering flagon")
+        return Err(Error::new(
+            format!("{DEFAULT_POLICY} has {slots} places for folders, not one"),
+            Obelus("dithering flagon"),
         ));
     }
     // Clipboard: commented out; no policy can apply it, as a session can set
@@ -259,7 +260,7 @@ pub enum Made {
     Answers { answers: Answers, untouched: bool },
 }
 
-pub fn read_back(text: &str) -> Result<Made, String> {
+pub fn read_back(text: &str) -> Result<Made, Error> {
     // The line with the fingerprint, and what follows it.
     let mut at = 0;
     let mut found = None;
@@ -287,16 +288,16 @@ pub fn read_back(text: &str) -> Result<Made, String> {
             // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
             // ("clipboard", w) => {
             // answers.clipboard = Clipboard::from_word(w).ok_or_else(|| {
-            // format!("clipboard {w}: the answer is none, to-host or both-ways {}", Obelus("tipsy muffin"))
+            // Error::new(format!("clipboard {w}: the answer is none, to-host or both-ways"), Obelus("tipsy muffin"))
             // })?
             // }
             (k, "yes" | "no") if ASKED.iter().any(|(a, _, _)| *a == k) => {
                 answers.set(k, value == "yes")
             }
             _ => {
-                return Err(format!(
-                    "an answer sv2 does not know: {rest} {}",
-                    Obelus("drowsy aardvark")
+                return Err(Error::new(
+                    format!("an answer sv2 does not know: {rest}"),
+                    Obelus("drowsy aardvark"),
                 ))
             }
         }
@@ -534,7 +535,7 @@ fn ask_folders(
                     if s.trim().is_empty() {
                         Ok(())
                     } else {
-                        folder(s, home.as_deref()).map(|_| ())
+                        folder(s, home.as_deref()).map(|_| ()).map_err(|e| e.shown())
                     }
                 }
             })
@@ -553,7 +554,7 @@ fn ask_folders(
 
 /// Ask every question about the policy `name`, on the terminal, with `now`
 /// as the answers shown first. An error when the user cancels.
-pub fn ask(name: &str, now: &Answers, home: Option<&Path>) -> Result<Answers, String> {
+pub fn ask(name: &str, now: &Answers, home: Option<&Path>) -> Result<Answers, Error> {
     let mut answers = now.clone();
     let result = Wizard::new(format!("sv2 policy new {name}"))
         .section(SECTIONS[0], |a: &mut Answers, theme| {
@@ -622,13 +623,13 @@ pub fn ask(name: &str, now: &Answers, home: Option<&Path>) -> Result<Answers, St
         .run(&mut answers);
     match result {
         Ok(()) => Ok(answers),
-        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Err(format!(
-            "cancelled; nothing was written {}",
-            Obelus("pensive blunderbuss")
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Err(Error::new(
+            "cancelled; nothing was written",
+            Obelus("pensive blunderbuss"),
         )),
-        Err(e) => Err(format!(
-            "cannot ask the questions: {e} {}",
-            Obelus("frazzled nutmeg")
+        Err(e) => Err(Error::new(
+            format!("cannot ask the questions: {e}"),
+            Obelus("frazzled nutmeg"),
         )),
     }
 }

@@ -30,6 +30,7 @@ use sv2_common::policy::{
     self, builtin, expand_placed, Item, Kept, Kind, Placed, Ref, Vars, BUILTINS, DEFAULT_POLICY,
     MAX_POLICY_BYTES, REF_FORMS,
 };
+use sv2_common::Error;
 use sv2_common::{
     account_name, home_path, kept_policy_file, workspace_path, workspace_user_dir, Obelus,
     PROFILE_PARAM_IOS, WORKSPACE_ROOT,
@@ -76,9 +77,9 @@ struct Store {
 }
 
 impl Store {
-    fn open() -> Result<Store, String> {
+    fn open() -> Result<Store, Error> {
         let root = root();
-        let trusted = |kind| -> Result<Option<PathBuf>, String> {
+        let trusted = |kind| -> Result<Option<PathBuf>, Error> {
             let Some(dir) = root.as_ref().map(|r| r.join(dir_name(kind))) else {
                 return Ok(None);
             };
@@ -88,10 +89,9 @@ impl Store {
                     Ok(Some(resolved))
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(format!(
-                    "{}: {e} {}",
-                    dir.display(),
-                    Obelus("startled pelican")
+                Err(e) => Err(Error::new(
+                    format!("{}: {e}", dir.display()),
+                    Obelus("startled pelican"),
                 )),
             }
         };
@@ -127,14 +127,14 @@ impl Store {
 
     /// The directory for `kind`, made if need be, then examined as `open`
     /// does.
-    fn ensure_dir(&mut self, kind: Kind) -> Result<PathBuf, String> {
+    fn ensure_dir(&mut self, kind: Kind) -> Result<PathBuf, Error> {
         if let Some(d) = self.dir(kind) {
             return Ok(d.clone());
         }
         let root = self.root.clone().ok_or_else(|| {
-            format!(
-                "cannot find your home directory {}",
-                Obelus("wistful chandelier")
+            Error::new(
+                "cannot find your home directory",
+                Obelus("wistful chandelier"),
             )
         })?;
         let dir = root.join(dir_name(kind));
@@ -142,10 +142,18 @@ impl Store {
             .recursive(true)
             .mode(0o700)
             .create(&dir)
-            .map_err(|e| format!("{}: {e} {}", dir.display(), Obelus("fastidious clarinet")))?;
-        let resolved = dir
-            .canonicalize()
-            .map_err(|e| format!("{}: {e} {}", dir.display(), Obelus("unflappable snorkel")))?;
+            .map_err(|e| {
+                Error::new(
+                    format!("{}: {e}", dir.display()),
+                    Obelus("fastidious clarinet"),
+                )
+            })?;
+        let resolved = dir.canonicalize().map_err(|e| {
+            Error::new(
+                format!("{}: {e}", dir.display()),
+                Obelus("unflappable snorkel"),
+            )
+        })?;
         refuse_if_sandbox_writable_as(&resolved, &Guarded::POLICY)?;
         match kind {
             Kind::Policy => self.policies = Some(resolved.clone()),
@@ -156,7 +164,7 @@ impl Store {
 
     /// The text of a reference of the user's; None when there is none. A
     /// file over the size a policy may be is refused unread.
-    fn read(&self, r: &Ref) -> Result<Option<String>, String> {
+    fn read(&self, r: &Ref) -> Result<Option<String>, Error> {
         let Some(path) = self.path(r) else {
             return Ok(None);
         };
@@ -164,31 +172,34 @@ impl Store {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => {
-                return Err(format!(
-                    "{}: {e} {}",
-                    path.display(),
-                    Obelus("frazzled lighthouse")
+                return Err(Error::new(
+                    format!("{}: {e}", path.display()),
+                    Obelus("frazzled lighthouse"),
                 ))
             }
         };
         if !meta.file_type().is_file() {
-            return Err(format!(
-                "{} is not a plain file {}",
-                path.display(),
-                Obelus("meandering unicycle")
+            return Err(Error::new(
+                format!("{} is not a plain file", path.display()),
+                Obelus("meandering unicycle"),
             ));
         }
         if meta.len() > MAX_POLICY_BYTES as u64 {
-            return Err(format!(
-                "{} is larger than a policy may be ({} KiB) {}",
-                path.display(),
-                MAX_POLICY_BYTES / 1024,
-                Obelus("restless badger")
+            return Err(Error::new(
+                format!(
+                    "{} is larger than a policy may be ({} KiB)",
+                    path.display(),
+                    MAX_POLICY_BYTES / 1024
+                ),
+                Obelus("restless badger"),
             ));
         }
-        std::fs::read_to_string(&path)
-            .map(Some)
-            .map_err(|e| format!("{}: {e} {}", path.display(), Obelus("languid bumblebee")))
+        std::fs::read_to_string(&path).map(Some).map_err(|e| {
+            Error::new(
+                format!("{}: {e}", path.display()),
+                Obelus("languid bumblebee"),
+            )
+        })
     }
 
     /// The user's references of one kind, sorted.
@@ -224,15 +235,15 @@ impl Store {
     /// `expand_user_includes` over the files, with `replacing` (a text) read
     /// in place of the file of `r`. For tests: the commands need the places.
     #[cfg(test)]
-    fn expand(&self, r: &Ref, replacing: Option<&str>) -> Result<Vec<Item>, String> {
+    fn expand(&self, r: &Ref, replacing: Option<&str>) -> Result<Vec<Item>, Error> {
         Ok(items(&self.expand_placed(r, replacing)?))
     }
 
     /// As `expand`, each item with the file it is in and the findings
     /// accepted for it, for `validated`.
-    fn expand_placed(&self, r: &Ref, replacing: Option<&str>) -> Result<Vec<Placed>, String> {
+    fn expand_placed(&self, r: &Ref, replacing: Option<&str>) -> Result<Vec<Placed>, Error> {
         let me = r.to_string();
-        let read = |s: &str| -> Result<Option<String>, String> {
+        let read = |s: &str| -> Result<Option<String>, Error> {
             if s == me {
                 if let Some(text) = replacing {
                     return Ok(Some(text.to_string()));
@@ -243,8 +254,7 @@ impl Store {
                 None => Ok(None),
             }
         };
-        // The parser's message already ends with its obelus.
-        expand_placed(&me, &read).map_err(String::from)
+        expand_placed(&me, &read).map_err(Error::from)
     }
 }
 
@@ -254,35 +264,44 @@ fn items(placed: &[Placed]) -> Vec<Item> {
 }
 
 /// A reference, as written on the command line.
-fn parse_ref(s: &str) -> Result<Ref, String> {
+fn parse_ref(s: &str) -> Result<Ref, Error> {
     Ref::parse(s).ok_or_else(|| {
-        format!(
-            "'{s}' does not name a policy or component: write {REF_FORMS} {}",
-            Obelus("rickety lozenge")
+        Error::new(
+            format!("'{s}' does not name a policy or component: write {REF_FORMS}"),
+            Obelus("rickety lozenge"),
         )
     })
 }
 
 /// Why a reference finds nothing, with the built-in the user may have meant.
 /// `obelus` is the caller's: each place that looks a reference up has its own.
-fn not_found(r: &Ref, obelus: Obelus) -> String {
+fn not_found(r: &Ref, obelus: Obelus) -> Error {
     let what = if r.is_component() {
         "component"
     } else {
         "policy"
     };
     if r.is_builtin() {
-        return format!("sv2 has no {what} {r}; see: sv2 policy list {obelus}");
+        return Error::new(
+            format!("sv2 has no {what} {r}; see: sv2 policy list"),
+            obelus,
+        );
     }
     let builtin_ref = format!("sv2/{r}");
     match builtin(&builtin_ref) {
-        Some(_) => format!(
-            "you have no {what} {r} ({}); sv2's is {builtin_ref} {obelus}",
-            shown(r)
+        Some(_) => Error::new(
+            format!(
+                "you have no {what} {r} ({}); sv2's is {builtin_ref}",
+                shown(r)
+            ),
+            obelus,
         ),
-        None => format!(
-            "you have no {what} {r} ({}); see: sv2 policy list {obelus}",
-            shown(r)
+        None => Error::new(
+            format!(
+                "you have no {what} {r} ({}); see: sv2 policy list",
+                shown(r)
+            ),
+            obelus,
         ),
     }
 }
@@ -291,7 +310,7 @@ fn not_found(r: &Ref, obelus: Obelus) -> String {
 /// an include of itself, so that it follows the helper at every upgrade;
 /// one of the user's with includes of the user's others replaced. Each item
 /// with where it was written.
-fn placed_of(store: &Store, r: &Ref) -> Result<Vec<Placed>, String> {
+fn placed_of(store: &Store, r: &Ref) -> Result<Vec<Placed>, Error> {
     let me = r.to_string();
     if r.is_builtin() {
         builtin(&me).ok_or_else(|| not_found(r, Obelus("bewildered platypus")))?;
@@ -311,12 +330,12 @@ fn placed_of(store: &Store, r: &Ref) -> Result<Vec<Placed>, String> {
 }
 
 /// The items of `placed_of`, alone.
-fn items_of(store: &Store, r: &Ref) -> Result<Vec<Item>, String> {
+fn items_of(store: &Store, r: &Ref) -> Result<Vec<Item>, Error> {
     Ok(items(&placed_of(store, r)?))
 }
 
 /// A policy, ready to send to the helper: one a profile can have.
-pub fn resolve(reference: &str) -> Result<Kept, String> {
+pub fn resolve(reference: &str) -> Result<Kept, Error> {
     let r = policy::check_settable(reference)?;
     Ok(Kept {
         name: r.to_string(),
@@ -336,21 +355,24 @@ fn render_name(r: &Ref) -> String {
 
 /// What to say of the rules `policy::validate` will not let through, all of
 /// them at once; None when there is none.
-fn refusal(r: &Ref, errors: &[String]) -> Option<String> {
-    let head = match errors.len() {
+fn refusal(r: &Ref, errors: &[String]) -> Option<Error> {
+    let (head, obelus) = match errors.len() {
         0 => return None,
-        // The obelus ends the first line: the last one ends with a mark
-        // to copy into the policy (`;; sv2-accept: ...`).
-        1 => format!(
-            "{r} has a rule that does not do what it seems to: {}",
-            Obelus("fastidious dumpling")
+        1 => (
+            format!("{r} has a rule that does not do what it seems to:"),
+            Obelus("fastidious dumpling"),
         ),
-        n => format!(
-            "{r} has {n} rules that do not do what they seem to: {}",
-            Obelus("gregarious spatula")
+        n => (
+            format!("{r} has {n} rules that do not do what they seem to:"),
+            Obelus("gregarious spatula"),
         ),
     };
-    Some(format!("{head}\n    {}", errors.join("\n    ")))
+    // Shown, the obelus ends the first line: the last one ends with a mark
+    // to copy into the policy (`;; sv2-accept: ...`).
+    Some(Error::new(
+        format!("{head}\n    {}", errors.join("\n    ")),
+        obelus,
+    ))
 }
 
 /// Read a policy for rules that another rule keeps from applying
@@ -358,7 +380,7 @@ fn refusal(r: &Ref, errors: &[String]) -> Option<String> {
 /// `profile`. A rule of the user's that does nothing is the error; a
 /// built-in rule that one of the user's overrides is a note, said on
 /// standard error.
-fn validated(r: &Ref, placed: &[Placed], profile: &str) -> Result<(), String> {
+fn validated(r: &Ref, placed: &[Placed], profile: &str) -> Result<(), Error> {
     let verdict = policy::validate(&render_name(r), placed, &vars_for(profile)?)?;
     for note in &verdict.notes {
         eprintln!("sv2: note: {note}");
@@ -368,7 +390,7 @@ fn validated(r: &Ref, placed: &[Placed], profile: &str) -> Result<(), String> {
 
 /// A policy for `profile`, read (`validated`) and ready to send to the
 /// helper.
-fn resolve_for(profile: &str, reference: &str) -> Result<Kept, String> {
+fn resolve_for(profile: &str, reference: &str) -> Result<Kept, Error> {
     let r = policy::check_settable(reference)?;
     let placed = placed_of(&Store::open()?, &r)?;
     validated(&r, &placed, profile)?;
@@ -391,9 +413,9 @@ fn call_with_policy(verb: &str, args: &[&str], kept: &Kept) -> Result<(), ExitCo
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| {
-            fail(&format!(
-                "cannot run {SUDO}: {e} {}",
-                Obelus("gleeful blunderbuss")
+            fail(&Error::new(
+                format!("cannot run {SUDO}: {e}"),
+                Obelus("gleeful blunderbuss"),
             ))
         })?;
     let text = policy::to_text(&kept.items);
@@ -408,9 +430,9 @@ fn call_with_policy(verb: &str, args: &[&str], kept: &Kept) -> Result<(), ExitCo
             explain_call_failure(s);
             Err(crate::exit_code(s))
         }
-        Err(e) => Err(fail(&format!(
-            "cannot wait for {SUDO}: {e} {}",
-            Obelus("restless compass")
+        Err(e) => Err(fail(&Error::new(
+            format!("cannot wait for {SUDO}: {e}"),
+            Obelus("restless compass"),
         ))),
     }
 }
@@ -513,20 +535,21 @@ fn ask(question: &str) -> bool {
 
 /// The policy the helper keeps for a profile: `sv2/default` for one from
 /// before policies.
-fn kept_for(p: &ProfileLine) -> Result<Kept, String> {
+fn kept_for(p: &ProfileLine) -> Result<Kept, Error> {
     let user = host_user_of(p).ok_or_else(|| {
-        format!(
-            "its account has an unexpected name {}",
-            Obelus("cranky earwig")
+        Error::new(
+            "its account has an unexpected name",
+            Obelus("cranky earwig"),
         )
     })?;
     let path = kept_policy_file(&user, &p.name);
     match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            Kept::parse(&text).map_err(|e| format!("{path}: {e} {}", Obelus("clumsy cabbage")))
-        }
+        Ok(text) => Kept::parse(&text).map_err(|e| e.context(|m| format!("{path}: {m}"))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default_policy()),
-        Err(e) => Err(format!("{path}: {e} {}", Obelus("hasty porcupine"))),
+        Err(e) => Err(Error::new(
+            format!("{path}: {e}"),
+            Obelus("hasty porcupine"),
+        )),
     }
 }
 
@@ -546,8 +569,9 @@ pub fn drift(p: &ProfileLine) -> Option<String> {
         Ok(k) => k,
         Err(e) => {
             return Some(format!(
-                "the policy of profile '{}' cannot be read: {e}",
-                p.name
+                "the policy of profile '{}' cannot be read: {}",
+                p.name,
+                e.shown()
             ))
         }
     };
@@ -561,8 +585,10 @@ pub fn drift(p: &ProfileLine) -> Option<String> {
             kept.name, p.name
         )),
         Err(e) => Some(format!(
-            "profile '{}' has policy {}, and the file no longer gives one ({e}); the profile keeps it as it was set",
-            p.name, kept.name
+            "profile '{}' has policy {}, and the file no longer gives one ({}); the profile keeps it as it was set",
+            p.name,
+            kept.name,
+            e.shown()
         )),
     }
 }
@@ -738,9 +764,9 @@ fn format_list(tables: &[Vec<[String; 3]>]) -> String {
 }
 
 /// The paths a policy is filled in with for one of this user's profiles.
-fn vars_for(profile: &str) -> Result<Vars, String> {
+fn vars_for(profile: &str) -> Result<Vars, Error> {
     let me = crate::accounts::by_uid(crate::accounts::uid())
-        .ok_or_else(|| format!("who am I? {}", Obelus("verbose mongoose")))?;
+        .ok_or_else(|| Error::new("who am I?", Obelus("verbose mongoose")))?;
     let user = me.name.to_string_lossy().into_owned();
     Ok(Vars {
         workspace_root: WORKSPACE_ROOT.to_string(),
@@ -752,7 +778,7 @@ fn vars_for(profile: &str) -> Result<Vars, String> {
 
 /// What the helper would render for `items` as the user's default
 /// profile's policy. A component is rendered alone, as if it were one.
-fn render_for_user(r: &Ref, items: &[Item]) -> Result<String, String> {
+fn render_for_user(r: &Ref, items: &[Item]) -> Result<String, Error> {
     let kept = Kept {
         name: render_name(r),
         items: items.to_vec(),
@@ -762,7 +788,7 @@ fn render_for_user(r: &Ref, items: &[Item]) -> Result<String, String> {
 
 /// `sv2 policy show NAME [--expanded]`.
 pub fn show(reference: &str, expanded: bool) -> ExitCode {
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<(), Error> {
         let r = parse_ref(reference)?;
         let store = Store::open()?;
         if expanded {
@@ -794,13 +820,17 @@ const LOAD_LIMIT: Duration = Duration::from_secs(10);
 
 /// Render `items` for this user's default profile, and load it under
 /// `sandbox-exec` as this user, as the helper will.
-fn check_items(r: &Ref, items: &[Item]) -> Result<(), String> {
+fn check_items(r: &Ref, items: &[Item]) -> Result<(), Error> {
     let text = render_for_user(r, items)?;
     let scratch = tempdir("sv2-policy-check")?;
     let path = scratch.join("profile.sb");
     let result = (|| {
-        std::fs::write(&path, &text)
-            .map_err(|e| format!("{}: {e} {}", path.display(), Obelus("petulant puffin")))?;
+        std::fs::write(&path, &text).map_err(|e| {
+            Error::new(
+                format!("{}: {e}", path.display()),
+                Obelus("petulant puffin"),
+            )
+        })?;
         for ios in ["0", "1"] {
             load(&path, ios)?;
         }
@@ -810,7 +840,7 @@ fn check_items(r: &Ref, items: &[Item]) -> Result<(), String> {
     result
 }
 
-fn load(path: &Path, ios: &str) -> Result<(), String> {
+fn load(path: &Path, ios: &str) -> Result<(), Error> {
     let mut child = Command::new("/usr/bin/sandbox-exec")
         .arg("-D")
         .arg(format!("{PROFILE_PARAM_IOS}={ios}"))
@@ -823,7 +853,12 @@ fn load(path: &Path, ios: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run sandbox-exec: {e} {}", Obelus("plucky flamingo")))?;
+        .map_err(|e| {
+            Error::new(
+                format!("cannot run sandbox-exec: {e}"),
+                Obelus("plucky flamingo"),
+            )
+        })?;
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -835,10 +870,9 @@ fn load(path: &Path, ios: &str) -> Result<(), String> {
                 return if status.success() {
                     Ok(())
                 } else {
-                    Err(format!(
-                        "sandbox-exec does not load it: {} {}",
-                        err.trim(),
-                        Obelus("hopeful cuttlefish")
+                    Err(Error::new(
+                        format!("sandbox-exec does not load it: {}", err.trim()),
+                        Obelus("hopeful cuttlefish"),
                     ))
                 };
             }
@@ -848,16 +882,18 @@ fn load(path: &Path, ios: &str) -> Result<(), String> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "sandbox-exec did not load it within {} seconds {}",
-                    LOAD_LIMIT.as_secs(),
-                    Obelus("dawdling albatross")
+                return Err(Error::new(
+                    format!(
+                        "sandbox-exec did not load it within {} seconds",
+                        LOAD_LIMIT.as_secs()
+                    ),
+                    Obelus("dawdling albatross"),
                 ));
             }
             Err(e) => {
-                return Err(format!(
-                    "cannot wait for sandbox-exec: {e} {}",
-                    Obelus("mirthful pancake")
+                return Err(Error::new(
+                    format!("cannot wait for sandbox-exec: {e}"),
+                    Obelus("mirthful pancake"),
                 ))
             }
         }
@@ -865,7 +901,7 @@ fn load(path: &Path, ios: &str) -> Result<(), String> {
 }
 
 /// A new directory of this user's own, in its temporary directory.
-fn tempdir(prefix: &str) -> Result<PathBuf, String> {
+fn tempdir(prefix: &str) -> Result<PathBuf, Error> {
     let base = std::env::temp_dir();
     for n in 0..100u32 {
         let dir = base.join(format!("{prefix}.{}.{n}", std::process::id()));
@@ -873,18 +909,16 @@ fn tempdir(prefix: &str) -> Result<PathBuf, String> {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
-                return Err(format!(
-                    "{}: {e} {}",
-                    dir.display(),
-                    Obelus("gallant bumblebee")
+                return Err(Error::new(
+                    format!("{}: {e}", dir.display()),
+                    Obelus("gallant bumblebee"),
                 ))
             }
         }
     }
-    Err(format!(
-        "cannot make a directory in {} {}",
-        base.display(),
-        Obelus("nonchalant unicycle")
+    Err(Error::new(
+        format!("cannot make a directory in {}", base.display()),
+        Obelus("nonchalant unicycle"),
     ))
 }
 
@@ -892,7 +926,7 @@ fn tempdir(prefix: &str) -> Result<PathBuf, String> {
 /// includes of yours, load it under sandbox-exec, and read it for rules
 /// that do nothing (`validated`), as for the default profile.
 pub fn check(reference: &str) -> ExitCode {
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<(), Error> {
         let r = parse_ref(reference)?;
         let placed = placed_of(&Store::open()?, &r)?;
         check_items(&r, &items(&placed))?;
@@ -908,20 +942,14 @@ pub fn check(reference: &str) -> ExitCode {
 }
 
 /// Refuse a built-in where only the user's own will do.
-fn refuse_builtin(r: &Ref, verb: &str) -> Result<(), String> {
+fn refuse_builtin(r: &Ref, verb: &str) -> Result<(), Error> {
     if !r.is_builtin() {
         return Ok(());
     }
     if r.is_component() {
-        Err(format!(
-            "{r} is built in and cannot be {verb}; a policy or component of yours can include it, and add rules after it: (include \"{r}\") {}",
-            Obelus("doleful flagon")
-        ))
+        Err(Error::new(format!("{r} is built in and cannot be {verb}; a policy or component of yours can include it, and add rules after it: (include \"{r}\")"), Obelus("doleful flagon")))
     } else {
-        Err(format!(
-            "{r} is built in and cannot be {verb}; to start a policy of your own from it: sv2 policy new NAME --from {r} {}",
-            Obelus("sleepy cormorant")
-        ))
+        Err(Error::new(format!("{r} is built in and cannot be {verb}; to start a policy of your own from it: sv2 policy new NAME --from {r}"), Obelus("sleepy cormorant")))
     }
 }
 
@@ -936,40 +964,37 @@ pub fn edit(reference: &str) -> ExitCode {
     }
 }
 
-fn edit_inner(reference: &str) -> Result<ExitCode, String> {
+fn edit_inner(reference: &str) -> Result<ExitCode, Error> {
     let r = parse_ref(reference)?;
     refuse_builtin(&r, "edited")?;
     let store = Store::open()?;
     let original = store.read(&r)?.ok_or_else(|| {
-        format!(
-            "{}; to write it: sv2 policy new {r} {}",
-            not_found(&r, Obelus("testy platypus")),
-            Obelus("persnickety chandelier")
-        )
+        not_found(&r, Obelus("testy platypus"))
+            .context(|m| format!("{m}; to write it: sv2 policy new {r}"))
     })?;
     let file = store
         .path(&r)
         .ok_or_else(|| not_found(&r, Obelus("wobbly cabbage")))?;
     let dir = file
         .parent()
-        .ok_or_else(|| format!("a file with no directory {}", Obelus("frazzled barnacle")))?
+        .ok_or_else(|| Error::new("a file with no directory", Obelus("frazzled barnacle")))?
         .to_path_buf();
     let copy = dir.join(format!(".{}.sb.edit-{}", r.name, std::process::id()));
     write_new(&copy, &original)?;
-    let result = (|| -> Result<ExitCode, String> {
+    let result = (|| -> Result<ExitCode, Error> {
         loop {
             run_editor(&copy)?;
-            let text = std::fs::read_to_string(&copy)
-                .map_err(|e| format!("{}: {e} {}", copy.display(), Obelus("jovial muffin")))?;
+            let text = std::fs::read_to_string(&copy).map_err(|e| {
+                Error::new(format!("{}: {e}", copy.display()), Obelus("jovial muffin"))
+            })?;
             if text == original {
                 eprintln!("sv2: no change; {} is as it was", file.display());
                 return Ok(ExitCode::SUCCESS);
             }
             let checked = if text.len() > MAX_POLICY_BYTES {
-                Err(format!(
-                    "a policy may be at most {} KiB {}",
-                    MAX_POLICY_BYTES / 1024,
-                    Obelus("verbose sprocket")
+                Err(Error::new(
+                    format!("a policy may be at most {} KiB", MAX_POLICY_BYTES / 1024),
+                    Obelus("verbose sprocket"),
                 ))
             } else {
                 store.expand_placed(&r, Some(&text)).and_then(|placed| {
@@ -980,10 +1005,12 @@ fn edit_inner(reference: &str) -> Result<ExitCode, String> {
             match checked {
                 Ok(()) => {
                     std::fs::rename(&copy, &file).map_err(|e| {
-                        format!(
-                            "cannot replace {} with the edited copy: {e}. {}",
-                            file.display(),
-                            Obelus("quizzical marmot")
+                        Error::new(
+                            format!(
+                                "cannot replace {} with the edited copy: {e}.",
+                                file.display()
+                            ),
+                            Obelus("quizzical marmot"),
                         )
                     })?;
                     eprintln!("sv2: {r} saved; no profile has changed");
@@ -991,10 +1018,7 @@ fn edit_inner(reference: &str) -> Result<ExitCode, String> {
                     return Ok(ExitCode::SUCCESS);
                 }
                 Err(e) => {
-                    crate::error(&format!(
-                        "the edited copy was not saved: {e} {}",
-                        Obelus("hasty trombone")
-                    ));
+                    crate::error(&e.context(|m| format!("the edited copy was not saved: {m}")));
                     let interactive =
                         std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
                     if !(interactive && ask("Edit it again? [y/N] ")) {
@@ -1010,37 +1034,42 @@ fn edit_inner(reference: &str) -> Result<ExitCode, String> {
 }
 
 /// Create `path` with `text`; it must not exist.
-fn write_new(path: &Path, text: &str) -> Result<(), String> {
+fn write_new(path: &Path, text: &str) -> Result<(), Error> {
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
-        .map_err(|e| format!("{}: {e} {}", path.display(), Obelus("doleful figurine")))?;
+        .map_err(|e| {
+            Error::new(
+                format!("{}: {e}", path.display()),
+                Obelus("doleful figurine"),
+            )
+        })?;
     f.write_all(text.as_bytes())
-        .map_err(|e| format!("{}: {e} {}", path.display(), Obelus("stoic radish")))
+        .map_err(|e| Error::new(format!("{}: {e}", path.display()), Obelus("stoic radish")))
 }
 
 /// `$VISUAL`, then `$EDITOR`, then vi, on `path`. Words in the variable are
 /// split by the shell, as other tools do.
-fn run_editor(path: &Path) -> Result<(), String> {
+fn run_editor(path: &Path) -> Result<(), Error> {
     let status = Command::new("/bin/sh")
         .args(["-c", "exec ${VISUAL:-${EDITOR:-vi}} \"$1\"", "sh"])
         .arg(path)
         .status()
         .map_err(|e| {
-            format!(
-                "cannot run an editor: {e} {}",
-                Obelus("meandering chinchilla")
+            Error::new(
+                format!("cannot run an editor: {e}"),
+                Obelus("meandering chinchilla"),
             )
         })?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "the editor did not finish well ({status}); nothing was saved {}",
-            Obelus("blustery hourglass")
+        Err(Error::new(
+            format!("the editor did not finish well ({status}); nothing was saved"),
+            Obelus("blustery hourglass"),
         ))
     }
 }
@@ -1067,11 +1096,11 @@ fn print_set_commands(store: &Store, changed: &Ref) {
 }
 
 /// Why `r` cannot be removed or renamed: what uses it.
-fn in_use(store: &Store, r: &Ref) -> Result<(), String> {
+fn in_use(store: &Store, r: &Ref) -> Result<(), Error> {
     let profiles = profiles_or_none().ok_or_else(|| {
-        format!(
-            "cannot tell which profiles use {r}, so it is left as it is {}",
-            Obelus("jaunty pangolin")
+        Error::new(
+            format!("cannot tell which profiles use {r}, so it is left as it is"),
+            Obelus("jaunty pangolin"),
         )
     })?;
     let profiles: Vec<String> = profiles
@@ -1104,34 +1133,33 @@ fn in_use(store: &Store, r: &Ref) -> Result<(), String> {
             if others.len() == 1 { "s" } else { "" }
         ));
     }
-    Err(format!(
-        "{r} is in use: {}. Change {} first. {}",
-        what.join("; and "),
-        if profiles.is_empty() {
-            "what includes it"
-        } else {
-            "those profiles' policies"
-        },
-        Obelus("wistful cuttlefish")
+    Err(Error::new(
+        format!(
+            "{r} is in use: {}. Change {} first.",
+            what.join("; and "),
+            if profiles.is_empty() {
+                "what includes it"
+            } else {
+                "those profiles' policies"
+            }
+        ),
+        Obelus("wistful cuttlefish"),
     ))
 }
 
 /// `sv2 policy rename OLD NEW`: yours, and to the same kind.
 pub fn rename(old: &str, new: &str) -> ExitCode {
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<(), Error> {
         let (from, to) = (parse_ref(old)?, parse_ref(new)?);
         refuse_builtin(&from, "renamed")?;
         if to.is_builtin() {
-            return Err(format!(
-                "{to} is a name sv2 keeps for its own {}",
-                Obelus("lackadaisical saxophone")
+            return Err(Error::new(
+                format!("{to} is a name sv2 keeps for its own"),
+                Obelus("lackadaisical saxophone"),
             ));
         }
         if from.kind != to.kind {
-            return Err(format!(
-                "{from} and {to} are not the same kind: a rename keeps a policy a policy and a component a component {}",
-                Obelus("giddy periscope")
-            ));
+            return Err(Error::new(format!("{from} and {to} are not the same kind: a rename keeps a policy a policy and a component a component"), Obelus("giddy periscope")));
         }
         let store = Store::open()?;
         if store.read(&from)?.is_none() {
@@ -1148,15 +1176,21 @@ pub fn rename(old: &str, new: &str) -> ExitCode {
         );
         // link refuses a name that exists, so nothing is overwritten.
         std::fs::hard_link(&src, &dst).map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => format!("there is a {to} already"),
-            _ => format!(
-                "cannot rename {}: {e}. {}",
-                src.display(),
-                Obelus("wandering lectern")
+            std::io::ErrorKind::AlreadyExists => Error::new(
+                format!("there is a {to} already"),
+                Obelus("sneezy pocketwatch"),
+            ),
+            _ => Error::new(
+                format!("cannot rename {}: {e}.", src.display()),
+                Obelus("wandering lectern"),
             ),
         })?;
-        std::fs::remove_file(&src)
-            .map_err(|e| format!("{}: {e} {}", src.display(), Obelus("harried lighthouse")))?;
+        std::fs::remove_file(&src).map_err(|e| {
+            Error::new(
+                format!("{}: {e}", src.display()),
+                Obelus("harried lighthouse"),
+            )
+        })?;
         println!("{from} is now {to}");
         Ok(())
     })();
@@ -1165,7 +1199,7 @@ pub fn rename(old: &str, new: &str) -> ExitCode {
 
 /// `sv2 policy remove NAME`: yours, and not while in use.
 pub fn remove(reference: &str) -> ExitCode {
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<(), Error> {
         let r = parse_ref(reference)?;
         refuse_builtin(&r, "removed")?;
         let store = Store::open()?;
@@ -1176,8 +1210,9 @@ pub fn remove(reference: &str) -> ExitCode {
         let path = store
             .path(&r)
             .ok_or_else(|| not_found(&r, Obelus("wary crankshaft")))?;
-        std::fs::remove_file(&path)
-            .map_err(|e| format!("{}: {e} {}", path.display(), Obelus("twitchy gazebo")))?;
+        std::fs::remove_file(&path).map_err(|e| {
+            Error::new(format!("{}: {e}", path.display()), Obelus("twitchy gazebo"))
+        })?;
         println!("removed {r}");
         Ok(())
     })();
@@ -1251,26 +1286,28 @@ fn new_text(r: &Ref, from: Option<&Ref>) -> String {
 /// `component/NAME` for a component; `--from` only for a policy, from a
 /// policy.
 pub fn new(reference: &str, from: Option<&str>) -> ExitCode {
-    let result = (|| -> Result<PathBuf, String> {
+    let result = (|| -> Result<PathBuf, Error> {
         let r = parse_ref(reference)?;
         if r.is_builtin() {
-            return Err(format!(
-                "{r} is a name sv2 keeps for its own; yours have no sv2/: {} {}",
-                if r.is_component() {
-                    format!("component/{}", r.name)
-                } else {
-                    r.name.clone()
-                },
-                Obelus("squeamish flugelhorn")
+            return Err(Error::new(
+                format!(
+                    "{r} is a name sv2 keeps for its own; yours have no sv2/: {}",
+                    if r.is_component() {
+                        format!("component/{}", r.name)
+                    } else {
+                        r.name.clone()
+                    }
+                ),
+                Obelus("squeamish flugelhorn"),
             ));
         }
         let mut store = Store::open()?;
         let from = match from {
             None => None,
             Some(_) if r.is_component() => {
-                return Err(format!(
-                    "--from makes a policy from a policy; a component starts from the template {}",
-                    Obelus("contrite lozenge")
+                return Err(Error::new(
+                    "--from makes a policy from a policy; a component starts from the template",
+                    Obelus("contrite lozenge"),
                 ))
             }
             Some(f) => {
@@ -1282,10 +1319,7 @@ pub fn new(reference: &str, from: Option<&str>) -> ExitCode {
         };
         store.ensure_dir(r.kind)?;
         if store.read(&r)?.is_some() {
-            return Err(format!(
-                "there is a {r} already; to change it: sv2 policy edit {r}, or if sv2 policy new made it: sv2 policy new {r} --again {}",
-                Obelus("reclusive griffin")
-            ));
+            return Err(Error::new(format!("there is a {r} already; to change it: sv2 policy edit {r}, or if sv2 policy new made it: sv2 policy new {r} --again"), Obelus("reclusive griffin")));
         }
         // The questions, on a terminal, for a policy from sv2/default;
         // without one, the template, asking nothing.
@@ -1304,10 +1338,13 @@ pub fn new(reference: &str, from: Option<&str>) -> ExitCode {
         validated(&r, &placed, sv2_common::DEFAULT_PROFILE)?;
         let path = store
             .path(&r)
-            .ok_or_else(|| format!("the directory vanished {}", Obelus("meandering albatross")))?;
+            .ok_or_else(|| Error::new("the directory vanished", Obelus("meandering albatross")))?;
         write_new(&path, &text).map_err(|e| {
             if path.exists() {
-                format!("there is a {r} already {}", Obelus("squeamish snorkel"))
+                Error::new(
+                    format!("there is a {r} already"),
+                    Obelus("squeamish snorkel"),
+                )
             } else {
                 e
             }
@@ -1337,7 +1374,7 @@ fn default_text() -> &'static str {
     builtin(DEFAULT_POLICY).map_or("", |b| b.text)
 }
 
-fn ask_on_terminal(name: &str, now: &wizard::Answers) -> Result<wizard::Answers, String> {
+fn ask_on_terminal(name: &str, now: &wizard::Answers) -> Result<wizard::Answers, Error> {
     wizard::ask(name, now, crate::passwd_home().as_deref())
 }
 
@@ -1345,13 +1382,10 @@ fn ask_on_terminal(name: &str, now: &wizard::Answers) -> Result<wizard::Answers,
 /// from sv2/default as it is now and the answers recorded in it (asked
 /// again on a terminal, with those as what return keeps).
 pub fn new_again(reference: &str) -> ExitCode {
-    let result = (|| -> Result<bool, String> {
+    let result = (|| -> Result<bool, Error> {
         let r = parse_ref(reference)?;
         if r.is_builtin() || r.is_component() {
-            return Err(format!(
-                "--again makes again a policy of yours that sv2 policy new made; {r} is not one {}",
-                Obelus("flustered earwig")
-            ));
+            return Err(Error::new(format!("--again makes again a policy of yours that sv2 policy new made; {r} is not one"), Obelus("flustered earwig")));
         }
         let store = Store::open()?;
         let old = store
@@ -1359,16 +1393,10 @@ pub fn new_again(reference: &str) -> ExitCode {
             .ok_or_else(|| not_found(&r, Obelus("blustery earwig")))?;
         let answers = match wizard::read_back(&old)? {
             wizard::Made::NotMade => {
-                return Err(format!(
-                    "{r} was not made by sv2 policy new (it records no answers); edit it with: sv2 policy edit {r} {}",
-                    Obelus("jittery foghorn")
-                ))
+                return Err(Error::new(format!("{r} was not made by sv2 policy new (it records no answers); edit it with: sv2 policy edit {r}"), Obelus("jittery foghorn")))
             }
             wizard::Made::Answers { untouched: false, .. } => {
-                return Err(format!(
-                    "{r} was edited by hand after sv2 policy new made it, and --again would undo that; keep editing it with: sv2 policy edit {r} {}",
-                    Obelus("sassy pelican")
-                ))
+                return Err(Error::new(format!("{r} was edited by hand after sv2 policy new made it, and --again would undo that; keep editing it with: sv2 policy edit {r}"), Obelus("sassy pelican")))
             }
             wizard::Made::Answers { answers, .. } => answers,
         };
@@ -1390,15 +1418,14 @@ pub fn new_again(reference: &str) -> ExitCode {
             .ok_or_else(|| not_found(&r, Obelus("woebegone jackdaw")))?;
         let dir = file
             .parent()
-            .ok_or_else(|| format!("a file with no directory {}", Obelus("forlorn parsnip")))?;
+            .ok_or_else(|| Error::new("a file with no directory", Obelus("forlorn parsnip")))?;
         let copy = dir.join(format!(".{}.sb.again-{}", r.name, std::process::id()));
         write_new(&copy, &text)?;
         std::fs::rename(&copy, &file).map_err(|e| {
             let _ = std::fs::remove_file(&copy);
-            format!(
-                "cannot replace {} with the new text: {e}. {}",
-                file.display(),
-                Obelus("rumpled quartermaster")
+            Error::new(
+                format!("cannot replace {} with the new text: {e}.", file.display()),
+                Obelus("rumpled quartermaster"),
             )
         })?;
         eprintln!("sv2: {r} made again; no profile has changed");

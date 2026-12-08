@@ -39,53 +39,62 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use sv2_common::{
-    install_version, install_version_differences, valid_host_user, Obelus, EXIT_VERSION_MISMATCH,
-    MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES,
+    install_version, install_version_differences, valid_host_user, Error, Obelus,
+    EXIT_VERSION_MISMATCH, MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES,
 };
 
 use ops::Caller;
 use sys::Res;
 
-const USAGE: &str = "sv2-helper is run by sv2; see: sv2 --help";
+/// `obelus` is the caller's: each place that finds the arguments wrong has its own.
+fn usage(obelus: Obelus) -> Error {
+    Error::new("sv2-helper is run by sv2; see: sv2 --help", obelus)
+}
 
 /// Identify the caller from `SUDO_UID`. Under sudo the real UID is 0, so
 /// this is the only identity there is; sudo sets it and the caller cannot
 /// override it.
 fn caller_from_sudo() -> Res<Caller> {
     let raw = std::env::var("SUDO_UID").map_err(|_| {
-        format!(
-            "SUDO_UID is not set; run through sudo {}",
-            Obelus("mischievous thimble")
+        sv2_common::Error::new(
+            "SUDO_UID is not set; run through sudo",
+            Obelus("mischievous thimble"),
         )
     })?;
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "SUDO_UID is not a number {}",
-            Obelus("rumpled griffin")
+        return Err(sv2_common::Error::new(
+            "SUDO_UID is not a number",
+            Obelus("rumpled griffin"),
         ));
     }
-    let uid: u32 = raw
-        .parse()
-        .map_err(|_| format!("SUDO_UID is out of range {}", Obelus("intrepid bellows")))?;
+    let uid: u32 = raw.parse().map_err(|_| {
+        sv2_common::Error::new("SUDO_UID is out of range", Obelus("intrepid bellows"))
+    })?;
     if uid == 0 {
-        return Err(format!(
-            "run sv2 as yourself, not as root {}",
-            Obelus("capricious cabbage")
+        return Err(sv2_common::Error::new(
+            "run sv2 as yourself, not as root",
+            Obelus("capricious cabbage"),
         ));
     }
-    let pw = sys::passwd_by_uid(uid)
-        .ok_or_else(|| format!("no account has UID {uid} {}", Obelus("pensive chinchilla")))?;
+    let pw = sys::passwd_by_uid(uid).ok_or_else(|| {
+        sv2_common::Error::new(
+            format!("no account has UID {uid}"),
+            Obelus("pensive chinchilla"),
+        )
+    })?;
     if pw.uid != uid {
-        return Err(format!(
-            "account lookup returned a different UID {}",
-            Obelus("cheeky periscope")
+        return Err(sv2_common::Error::new(
+            "account lookup returned a different UID",
+            Obelus("cheeky periscope"),
         ));
     }
     if !valid_host_user(&pw.name) {
-        return Err(format!(
-            "user name '{}' has characters or a length sandvault2 does not support {}",
-            pw.name,
-            Obelus("jovial thimble")
+        return Err(sv2_common::Error::new(
+            format!(
+                "user name '{}' has characters or a length sandvault2 does not support",
+                pw.name
+            ),
+            Obelus("jovial thimble"),
         ));
     }
     Ok(Caller {
@@ -97,68 +106,88 @@ fn caller_from_sudo() -> Res<Caller> {
 
 fn one_arg<'a>(args: &'a [OsString], what: &str) -> Res<&'a str> {
     match args {
-        [a] => a
-            .to_str()
-            .ok_or_else(|| format!("{what} is not valid UTF-8 {}", Obelus("sluggish radish"))),
-        _ => Err(format!(
-            "expected exactly one argument: {what} {}",
-            Obelus("lanky earwig")
+        [a] => a.to_str().ok_or_else(|| {
+            sv2_common::Error::new(
+                format!("{what} is not valid UTF-8"),
+                Obelus("sluggish radish"),
+            )
+        }),
+        _ => Err(sv2_common::Error::new(
+            format!("expected exactly one argument: {what}"),
+            Obelus("lanky earwig"),
         )),
     }
 }
 
 fn utf8<'a>(arg: &'a OsString, what: &str) -> Res<&'a str> {
-    arg.to_str()
-        .ok_or_else(|| format!("{what} is not valid UTF-8 {}", Obelus("smug buttonhook")))
+    arg.to_str().ok_or_else(|| {
+        sv2_common::Error::new(
+            format!("{what} is not valid UTF-8"),
+            Obelus("smug buttonhook"),
+        )
+    })
 }
 
 fn no_args(args: &[OsString]) -> Res<()> {
     if args.is_empty() {
         Ok(())
     } else {
-        Err(format!(
-            "unexpected arguments {}",
-            Obelus("indignant pickle")
+        Err(sv2_common::Error::new(
+            "unexpected arguments",
+            Obelus("indignant pickle"),
         ))
     }
 }
 
-fn run() -> Result<ExitCode, String> {
+fn run() -> Res<ExitCode> {
     if sys::getuid() != 0 {
-        return Err(USAGE.to_string());
+        return Err(usage(Obelus("nonchalant radish")));
     }
     sys::set_umask();
     sys::reset_signals();
     sys::ignore_terminal_stops();
-    std::env::set_current_dir("/")
-        .map_err(|e| format!("chdir /: {e} {}", Obelus("crestfallen capybara")))?;
+    std::env::set_current_dir("/").map_err(|e| {
+        sv2_common::Error::new(format!("chdir /: {e}"), Obelus("crestfallen capybara"))
+    })?;
 
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let mode = args.first().and_then(|a| a.to_str()).ok_or(USAGE)?;
+    let mode = args
+        .first()
+        .and_then(|a| a.to_str())
+        .ok_or_else(|| usage(Obelus("unflappable gumdrop")))?;
 
     if mode == launch::STAGE2 {
         launch::stage2(&args[1..])?;
         return Ok(ExitCode::FAILURE);
     }
     if mode != MODE_CALL && mode != MODE_ADMIN {
-        return Err(USAGE.to_string());
+        return Err(usage(Obelus("glum seahorse")));
     }
 
-    let version = args.get(1).and_then(|a| a.to_str()).ok_or(USAGE)?;
+    let version = args
+        .get(1)
+        .and_then(|a| a.to_str())
+        .ok_or_else(|| usage(Obelus("wary pickle")))?;
     // The application version is not compared: a new sv2 whose helper and
     // installed files are unchanged needs no reinstall.
     let mine = install_version();
     if version != mine {
         // sv2 adds what to run (`explain_call_failure`): this line is what
         // differs, so an upgrade says which part is out of date.
-        eprintln!(
-            "Error: the installed helper does not match this sv2: {} {}",
-            install_version_differences(&mine, version),
-            Obelus("sluggish puffin")
+        let e = Error::new(
+            format!(
+                "the installed helper does not match this sv2: {}",
+                install_version_differences(&mine, version)
+            ),
+            Obelus("sluggish puffin"),
         );
+        eprintln!("Error: {}", e.shown());
         return Ok(ExitCode::from(EXIT_VERSION_MISMATCH));
     }
-    let verb = args.get(2).and_then(|a| a.to_str()).ok_or(USAGE)?;
+    let verb = args
+        .get(2)
+        .and_then(|a| a.to_str())
+        .ok_or_else(|| usage(Obelus("languid saxophone")))?;
     let rest = &args[3..];
 
     let caller = caller_from_sudo()?;
@@ -178,9 +207,9 @@ fn run() -> Result<ExitCode, String> {
                 ops::profile_add(&caller, name, Some(&kept))?
             }
             _ => {
-                return Err(format!(
-                    "expected NAME [POLICY] {}",
-                    Obelus("solemn bagpipe")
+                return Err(sv2_common::Error::new(
+                    "expected NAME [POLICY]",
+                    Obelus("solemn bagpipe"),
                 ))
             }
         },
@@ -190,7 +219,12 @@ fn run() -> Result<ExitCode, String> {
                 let kept = ops::read_policy_from_stdin(policy)?;
                 ops::profile_set(&caller, name, &kept)?
             }
-            _ => return Err(format!("expected NAME POLICY {}", Obelus("timid pangolin"))),
+            _ => {
+                return Err(sv2_common::Error::new(
+                    "expected NAME POLICY",
+                    Obelus("timid pangolin"),
+                ))
+            }
         },
         (MODE_CALL, "profile-stop") => ops::profile_stop(&caller, one_arg(rest, "NAME")?)?,
         (MODE_CALL, "profile-remove") => ops::profile_remove(&caller, one_arg(rest, "NAME")?)?,
@@ -211,9 +245,9 @@ fn run() -> Result<ExitCode, String> {
                 [] => false,
                 [word] if word.to_str() == Some(UNINSTALL_ALL_PROFILES) => true,
                 _ => {
-                    return Err(format!(
-                        "unexpected arguments {}",
-                        Obelus("jittery metronome")
+                    return Err(sv2_common::Error::new(
+                        "unexpected arguments",
+                        Obelus("jittery metronome"),
                     ))
                 }
             };
@@ -222,13 +256,20 @@ fn run() -> Result<ExitCode, String> {
         (MODE_ADMIN, "user-allow") => ops::user_allow(one_arg(rest, "USER")?)?,
         (MODE_ADMIN, "user-deny") => ops::user_deny(one_arg(rest, "USER")?)?,
         _ => {
-            return Err(format!(
-                "unknown verb '{verb}' for mode '{mode}' {}",
-                Obelus("doleful abacus")
+            return Err(sv2_common::Error::new(
+                format!("unknown verb '{verb}' for mode '{mode}'"),
+                Obelus("doleful abacus"),
             ))
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// A problem the helper goes on after, on standard error: the one place
+/// besides `main` that prints the word, with the error's obelus. No color:
+/// sudo passes neither `--color` nor `NO_COLOR` on.
+pub fn warn(e: &sv2_common::Error) {
+    eprintln!("Warning: {}", e.shown());
 }
 
 fn main() -> ExitCode {
@@ -241,7 +282,7 @@ fn main() -> ExitCode {
             // As sv2 says an error; lines that only inform keep
             // "sv2-helper:". No color: sudo does not pass NO_COLOR or
             // --color on, so the helper cannot know what was asked for.
-            eprintln!("Error: {e}");
+            eprintln!("Error: {}", e.shown());
             ExitCode::FAILURE
         }
     }

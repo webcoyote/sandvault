@@ -1,14 +1,16 @@
 # sv2 errors and warnings
 
 Every error and warning of sv2 and sv2-helper ends with an obelus,
-two words in brackets that name the one place in the code that made it
-([OBELUS.md](OBELUS.md)). This list is made by `scripts/list-obelus`;
-do not edit it by hand.
+two words in brackets that name the one place in the code that found
+the problem ([OBELUS.md](OBELUS.md)). This list is made by
+`scripts/list-obelus`; do not edit it by hand.
 
 In a message, «name» is filled in when it is shown, and «…» is a value
-given by position, often the operating system's own error.
+given by position, often the operating system's own error. A message
+may be shown with more around it ("…; going on without it"); its
+obelus stays the one of the place that found the problem.
 
-594 obelus.
+592 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -26,7 +28,6 @@ given by position, often the operating system's own error.
 | befuddled cobbler | error | «path» is not a root-owned, protected directory | `cli/src/repair.rs` `open_workspace` |
 | befuddled narwhal | error | cannot find your home directory | `cli/src/agent.rs` `create` |
 | befuddled thimble | error | cannot stat it: «e» | `cli/src/repair.rs` `take_ownership` |
-| bewildered cauldron | error | policy «name»: «e» | `helper/src/ops.rs` `read_policy_from_stdin` |
 | bewildered croquet | error | /usr/bin/find did not end cleanly: «e» | `cli/src/migrate.rs` `foreign_directories` |
 | bewildered earwig | error | the sandbox's clipboard holds U+«…» on line «line», a character a terminal acts on or that changes how text reads; your clipboard was not changed. To see it in the sandbox: pbpaste \| cat -v | `cli/src/clipboard.rs` `check_copied` |
 | bewildered lighthouse | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
@@ -62,11 +63,9 @@ given by position, often the operating system's own error.
 | cheeky periscope | error | account lookup returned a different UID | `helper/src/main.rs` `caller_from_sudo` |
 | cheeky pickle | error | that is a classic token, whose 'repo' scope grants write access to every repository you can reach; make a fine-grained one | `cli/src/credentials.rs` `check_token` |
 | cheeky weasel | error | «…» is a sandbox account. | `helper/src/ops.rs` `reject_sandbox_caller` |
-| chipper caravel | warning | could not check the kept files in the workspace: «e» | `cli/src/repair.rs` `automatic` |
 | chipper hourglass | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | chipper inkwell | usage error | --color takes its mode after '=': --color=WHEN | `cli/src/args.rs` `take_color` |
 | clumsy bumblebee | error | the workspace was not opened | `cli/src/migrate.rs` `migrate` |
-| clumsy cabbage | error | «path»: «e» | `cli/src/policies.rs` `kept_for` |
 | clumsy caravel | error | regex is not part of a policy: use literal, subpath or prefix | `common/src/policy.rs` `filter` |
 | clumsy dumpling | error | «…» is a symbolic link; give the directory itself. | `cli/src/migrate.rs` `open_source` |
 | clumsy foghorn | error | cannot stat it: «e» | `cli/src/repair.rs` `take_group` |
@@ -81,13 +80,11 @@ given by position, often the operating system's own error.
 | counterfeit sixpence | error | the sandbox did not answer with one ed25519 public key. | `cli/src/credentials.rs` `public_key` |
 | cranky bandicoot | error | unknown «noun» '«name»' | `cli/src/agent.rs` `open` |
 | cranky earwig | error | its account has an unexpected name | `cli/src/policies.rs` `kept_for` |
-| cranky griffin | error | the policy of profile '«profile»' («…») does not render: «e»; run: sv2 profile set «profile» --policy «DEFAULT_POLICY» | `helper/src/ops.rs` `check_profile_file` |
 | cranky porcupine | error | «…» is outside every form | `common/src/shadow.rs` `collect` |
 | cranky turnip | error | system_prompt config key '«key»' must be lower case words joined by '.', '_' or '-' | `cli/src/agent.rs` `parse` |
 | cranky unicycle | error | registry line «lineno»: bad host uid | `helper/src/registry.rs` `parse` |
 | crestfallen albatross | error | «…» is your home directory or holds it; give the sandvault 1 workspace. | `cli/src/migrate.rs` `source_path` |
 | crestfallen capybara | error | chdir /: «e» | `helper/src/main.rs` `run` |
-| crestfallen ferret | error | the kept policy: «e» | `common/src/policy.rs` `parse` |
 | crestfallen hourglass | error | «path» is missing; «fix» / read «path»: «e» / «path» is version «v» and this helper writes version «wanted»; «fix» / «path» carries no version; «fix» | `helper/src/ops.rs` `check_installed_files` |
 | crestfallen ocelot | error | --owner must be a GitHub user or organization name | `cli/src/main.rs` `main` |
 | crestfallen scallop | usage error | «what» is not valid UTF-8 | `cli/src/args.rs` `utf8` |
@@ -109,14 +106,15 @@ given by position, often the operating system's own error.
 | doleful ferret | usage error | unexpected '«r»' | `cli/src/args.rs` `parse_gh_token` |
 | doleful figurine | error | «…»: «e» | `cli/src/policies.rs` `write_new` |
 | doleful flagon | error | «r» is built in and cannot be «verb»; a policy or component of yours can include it, and add rules after it: (include "«r»") | `cli/src/policies.rs` `refuse_builtin` |
-| doleful flugelhorn | error | «…»: «e» | `common/src/policy.rs` `render_items` |
 | doleful meerkat | error | string contains a NUL byte | `helper/src/sys.rs` `cstring` |
 | doleful radish | error | «…»: «e» | `cli/src/repair.rs` `repair_in` |
 | drowsy aardvark | error | an answer sv2 does not know: «rest» | `cli/src/wizard.rs` `read_back` |
 | drowsy basilisk | error | limit of «MAX_PROFILES_PER_USER» profiles per user reached. | `helper/src/ops.rs` `profile_add` |
+| drowsy bobbin | error | «…» | `cli/src/repair.rs` `list` |
 | drowsy bumblebee | error | unsafe value for the «key» in a sandbox profile | `common/src/policy.rs` `parts` |
 | drowsy buttonhook | usage error | sv2 user: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | drowsy hornpipe | error | cannot render a sandbox profile for an invalid name | `helper/src/sandbox.rs` `render` |
+| earnest basilisk | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | earnest parsnip | error | «HELPER_DIR» is not a root-only directory. | `helper/src/ops.rs` `install_helper_binary` |
 | earnest platypus | error | open «path»: «e» (is sandvault2 installed? run: sv2 install) | `helper/src/sys.rs` `acquire_within` |
 | earnest pocketwatch | usage error | sv2 profile: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
@@ -131,17 +129,16 @@ given by position, often the operating system's own error.
 | fickle capybara | error | registry line «lineno»: bad next-id | `helper/src/registry.rs` `parse` |
 | fickle ferret | error | read «…»: «e» | `helper/src/ops.rs` `install_helper_binary` |
 | fickle inkwell | error | '«op»' is not an operation | `common/src/policy.rs` `check_operation` |
-| flustered barnacle | error | «…» | `common/src/policy.rs` `form` |
+| flustered barnacle | error | "«s»" does not name a policy or component: write «REF_FORMS», NAME being 1-32 characters from a-z, 0-9 and - | `common/src/policy.rs` `form` |
 | flustered dormouse | error | no unprivileged account named «LOAD_TEST_ACCOUNT» to test the profile as. | `helper/src/ops.rs` `validate_sandbox_profile` |
 | flustered earwig | error | --again makes again a policy of yours that sv2 policy new made; «r» is not one | `cli/src/policies.rs` `new_again` |
 | flustered flagon | error | «what»: «…» | `helper/src/sys.rs` `open_dir_at` |
 | flustered foghorn | error | Homebrew could not install «name» («status»). Fix that«…» | `cli/src/main.rs` `ensure_installed` |
 | flustered locket | error | rmdir «name»: Operation not permitted | `helper/src/sys.rs` `rmdir_at` |
-| flustered sprocket | warning | «e»; going on without it | `cli/src/main.rs` `run` |
 | forbidden marmot | error | macOS refused to change the account: «PERMISSION», and it has been refused. Run 'tccutil reset SystemPolicySysAdminFiles' so that macOS asks again, run this command again, and answer "Allow". | `helper/src/ds.rs` `refused_message` |
 | forlorn abacus | usage error | --from needs a path | `cli/src/args.rs` `parse_migrate` |
 | forlorn flagon | error | includes "«inc»", which includes it back: «…» -> «inc» | `common/src/policy.rs` `expand_one` |
-| forlorn kumquat | error | generated sshd drop-in is not valid: «e» | `helper/src/ops.rs` `validate_sshd_dropin` |
+| forlorn kumquat | error | «…» | `helper/src/ops.rs` `validate_sshd_dropin` |
 | forlorn lighthouse | error | cannot run sudo: «e» | `cli/src/credentials.rs` `gh_token` |
 | forlorn macaroon | error | a ) that closes nothing | `common/src/policy.rs` `form` |
 | forlorn parsnip | error | a file with no directory | `cli/src/policies.rs` `new_again` |
@@ -153,6 +150,7 @@ given by position, often the operating system's own error.
 | frazzled mongoose | error | «SSHD» -G did not answer. | `helper/src/ops.rs` `find_ssh_ports` |
 | frazzled nutmeg | error | cannot ask the questions: «e» | `cli/src/wizard.rs` `ask` |
 | frazzled ottoman | usage error | --owner must be a GitHub user or organization name | `cli/src/args.rs` `parse_gh_token` |
+| fretful barnacle | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | fretful foghorn | error | cannot change its group: «…» | `cli/src/repair.rs` `take_group` |
 | fretful jackdaw | error | rename «tmp» to «dst»: «e» | `helper/src/sys.rs` `write_atomic` |
 | fretful turnip | error | expected a form that starts with ( | `common/src/policy.rs` `form` |
@@ -183,14 +181,14 @@ given by position, often the operating system's own error.
 | gleeful blunderbuss | error | cannot run «SUDO»: «e» | `cli/src/policies.rs` `call_with_policy` |
 | gleeful camshaft | error | with its includes it is «total» bytes, and the helper takes at most «…» KiB | `common/src/policy.rs` `expand_placed` |
 | gleeful compass | error | cannot find my own executable: «e» | `cli/src/main.rs` `bundled_helper` |
-| gleeful narwhal | error | internal error: «e» | `helper/src/ops.rs` `save_registry` |
 | glum albatross | error | /usr/bin/osascript did not end cleanly: «e» | `cli/src/clipboard.rs` `copy` |
 | glum flugelhorn | error | could not remove «name» from the «group» group | `helper/src/ds.rs` `purge_member` |
 | glum hedgehog | error | do not run sv2 as root or with sudo; it asks for sudo itself when needed | `cli/src/main.rs` `main` |
 | glum narwhal | error | your clipboard has no text; nothing was pasted | `cli/src/clipboard.rs` `paste` |
+| glum seahorse | error | sv2-helper is run by sv2; see: sv2 --help | `helper/src/main.rs` `run` |
 | glum trombone | error | read «path»: «e» | `helper/src/ops.rs` `read_kept_policy` |
 | gregarious bandicoot | usage error | sv2 doctor: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
-| gregarious cormorant | error | «…» | `common/src/policy.rs` `expand_one` |
+| gregarious cormorant | error | includes "«inc»", and you have no «what» of that name; sv2's is "«builtin_ref»" / includes "«inc»", and you have no «what» of that name | `common/src/policy.rs` `expand_one` |
 | gregarious spatula | error | «r» has «n» rules that do not do what they seem to: | `cli/src/policies.rs` `refusal` |
 | gregarious ukulele | error | cannot clear its set-ID bits: «…» | `cli/src/repair.rs` `take_ownership` |
 | grumpy bandicoot | error | «…» is neither a file nor a directory | `cli/src/home.rs` `walk` |
@@ -213,10 +211,9 @@ given by position, often the operating system's own error.
 | harried locket | error | could not drop privileges to «account» | `helper/src/sys.rs` `become_user` |
 | harried pretzel | error | cannot write «…»: «e» | `cli/src/migrate.rs` `migrate` |
 | harried rutabaga | error | cannot find your home directory | `cli/src/credentials.rs` `key_copy_path` |
+| hasty croquet | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | hasty gumdrop | error | no account for UID «uid» | `cli/src/repair.rs` `current_user` |
-| hasty pangolin | error | «path»: «e» | `helper/src/ops.rs` `ensure_workspace` |
 | hasty porcupine | error | «path»: «e» | `cli/src/policies.rs` `kept_for` |
-| hasty trombone | error | the edited copy was not saved: «e» | `cli/src/policies.rs` `edit_inner` |
 | hesitant beanstalk | error | a group named «SANDBOX_GROUP» already exists ('«real»') and was not created by sv2; refusing to use it. | `helper/src/ops.rs` `ensure_sandbox_group` |
 | hesitant clarinet | error | «…» is already in sv2's workspaces; give the sandvault 1 workspace. | `cli/src/migrate.rs` `source_path` |
 | hesitant dumpling | error | that is not a fine-grained GitHub token (they begin with github_pat_) | `cli/src/credentials.rs` `check_token` |
@@ -245,9 +242,9 @@ given by position, often the operating system's own error.
 | indignant pickle | error | unexpected arguments | `helper/src/main.rs` `no_args` |
 | indignant weasel | error | '«s»' in «what»: the host's install is outside the sandbox home, so the path starts with {brew}/ or / | `cli/src/agent.rs` `parse` |
 | intrepid alpaca | error | the registry lists profile '«profile»' for another user named «…»; an admin must remove it. | `helper/src/ops.rs` `profile_add` |
-| intrepid anvil | warning | «e»; only an overview is shown | `cli/src/report.rs` `open_or_terminal` |
 | intrepid armadillo | error | read «path»: «e» (is sandvault2 installed? run: sv2 install) | `helper/src/ops.rs` `load_registry` |
 | intrepid bellows | error | SUDO_UID is out of range | `helper/src/main.rs` `caller_from_sudo` |
+| intrepid griffin | error | usage: launch NAME [ios] -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
 | intrepid radish | error | cannot run /usr/bin/osascript: «e» | `cli/src/clipboard.rs` `copy` |
 | intrepid saxophone | error | invalid profile name '«profile»' | `helper/src/launch.rs` `stage1` |
 | jaunty gondola | usage error | '«word»' is short for '«one»', which must be written in full | `cli/src/args.rs` `resolve` |
@@ -263,6 +260,7 @@ given by position, often the operating system's own error.
 | jittery periscope | error | «what» must list between 1 and 8 paths | `cli/src/agent.rs` `parse` |
 | jovial chinchilla | error | cannot find your home directory for the log | `cli/src/report.rs` `open_or_terminal` |
 | jovial muffin | error | «…»: «e» | `cli/src/policies.rs` `edit_inner` |
+| jovial porcupine | error | cannot examine «…»: «e» | `cli/src/agent.rs` `sandbox_can_write` |
 | jovial thimble | error | user name '«…»' has characters or a length sandvault2 does not support | `helper/src/main.rs` `caller_from_sudo` |
 | jovial tortoise | error | the policy is not valid UTF-8. | `helper/src/ops.rs` `read_policy_from_stdin` |
 | lackadaisical basilisk | error | invalid profile name '«profile»' | `helper/src/ops.rs` `profile_remove` |
@@ -274,6 +272,7 @@ given by position, often the operating system's own error.
 | languid bumblebee | error | «…»: «e» | `cli/src/policies.rs` `read` |
 | languid figurine | error | install.host.binary must list between 1 and 8 paths | `cli/src/browser.rs` `parse` |
 | languid quokka | error | that is an OAuth or app token, not a fine-grained personal access token | `cli/src/credentials.rs` `check_token` |
+| languid saxophone | error | sv2-helper is run by sv2; see: sv2 --help | `helper/src/main.rs` `run` |
 | lanky albatross | error | remove «path»: «e» | `helper/src/sys.rs` `remove_file` |
 | lanky alpaca | error | the browser «name» needs «…», which is not there | `cli/src/main.rs` `browser_ready` |
 | lanky earwig | error | expected exactly one argument: «what» | `helper/src/main.rs` `one_arg` |
@@ -284,7 +283,6 @@ given by position, often the operating system's own error.
 | listless cuttlefish | error | the helper did not list the profile it just created | `cli/src/main.rs` `ensure_profile` |
 | listless figurine | error | bad directory path «path» | `helper/src/sys.rs` `ensure_root_dir` |
 | listless gherkin | warning | cannot write «…»: «e» | `cli/src/home.rs` `sync_from` |
-| listless lamppost | error | not uninstalled; these profiles could not be removed: «…» | `helper/src/ops.rs` `uninstall` |
 | listless locket | error | a policy may not allow «op»: it would undo the deny on «wide» that every profile ends with; allow «wide» instead | `common/src/policy.rs` `check_operation` |
 | lofty abacus | usage error | unknown color mode '«mode»': use «…» | `cli/src/args.rs` `take_color` |
 | lofty cabbage | error | "«path»" has a . or .. in it | `common/src/policy.rs` `check_path` |
@@ -295,13 +293,11 @@ given by position, often the operating system's own error.
 | lofty saxophone | error | «ACCEPT_KEY» goes on the line above a rule or an include, with nothing but comments between | `common/src/policy.rs` `accepts` |
 | lofty weasel | error | line «start»: a string is not closed with " | `common/src/shadow.rs` `quoted` |
 | loitering pelican | error | another sv2 command«…» has not finished after «…» seconds; try again when it has. | `helper/src/sys.rs` `acquire_within` |
-| lumbering doorknob | error | «typed»: «…» | `cli/src/wizard.rs` `folder` |
 | lumbering ferret | error | cannot run «…»: «e» | `cli/src/main.rs` `brew_install` |
 | lumbering lobster | usage error | sv2 install: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | lumbering turnip | error | «…» has an entry whose name is not UTF-8 | `cli/src/home.rs` `walk` |
 | lumbering unicycle | error | the installed helper or its files are out of date; an admin must run: sv2 install | `cli/src/main.rs` `explain_call_failure` |
 | meandering albatross | error | the directory vanished | `cli/src/policies.rs` `new` |
-| meandering capybara | error | cannot list the source: «e» | `cli/src/migrate.rs` `plan` |
 | meandering chinchilla | error | cannot run an editor: «e» | `cli/src/policies.rs` `run_editor` |
 | meandering lamppost | error | profile '«profile»' is «…»; finish with: sv2 profile «…» «profile» | `cli/src/migrate.rs` `migrate` |
 | meandering lighthouse | error | profile '«profile»' is «…»; finish with: sv2 profile «verb» «profile» | `cli/src/main.rs` `ensure_profile` |
@@ -317,7 +313,6 @@ given by position, often the operating system's own error.
 | mirthful pancake | error | cannot wait for sandbox-exec: «e» | `cli/src/policies.rs` `load` |
 | mirthful seahorse | error | «path»: «e» | `cli/src/repair.rs` `open_workspace` |
 | mischievous flugelhorn | error | # forms, such as the pattern #"..." of regex, are not part of a policy | `common/src/policy.rs` `tokenize` |
-| mischievous hedgehog | warning | «e»; going on without it | `cli/src/main.rs` `browser_ready` |
 | mischievous thimble | error | SUDO_UID is not set; run through sudo | `helper/src/main.rs` `caller_from_sudo` |
 | misplaced caravan | error | «…» does not look like a sandvault 1 workspace: it has neither _sandvault nor SANDVAULT-README.md, and everything in it would move. | `cli/src/migrate.rs` `migrate` |
 | mournful cobbler | usage error | sv2 profile: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
@@ -330,7 +325,6 @@ given by position, often the operating system's own error.
 | nervous gramophone | error | «…» is the workspace of a sandvault 1 profile named 'default', which is not sandvault 1's default workspace (/Users/Shared/sv-«user»); say which sv2 profile it goes to: sv2 migrate PROFILE --from «…» | `cli/src/migrate.rs` `migrate` |
 | nervous griffin | error | '«s»' in «what»: the program's own installer puts it in the sandbox home, so the path starts with ~/ | `cli/src/agent.rs` `parse` |
 | nervous hedgehog | error | reading it stopped after «…» entries: «e» | `cli/src/repair.rs` `read_names` |
-| nervous omelette | error | «path»: «e» | `helper/src/ops.rs` `read_kept_policy` |
 | nervous quokka | error | profile '«profile»' is «…»; run: sv2 profile «…» «profile» | `helper/src/ops.rs` `active_entry` |
 | nervous spatula | error | fchmod: «…» | `helper/src/sys.rs` `fchmod` |
 | nervous wombat | error | '«flag»' is both bypass_flag and the system_prompt flag | `cli/src/agent.rs` `parse` |
@@ -338,6 +332,7 @@ given by position, often the operating system's own error.
 | nonchalant hedgehog | error | «…» is not inside one of your workspaces («WORKSPACE_ROOT»/«host_user»/PROFILE) | `cli/src/repair.rs` `resolve` |
 | nonchalant meerkat | error | --ios needs Xcode and an iOS simulator runtime; the Command Line Tools alone have no simctl. Install Xcode, then: sudo xcode-select -s /Applications/Xcode.app | `cli/src/main.rs` `check_simctl` |
 | nonchalant pangolin | error | unknown filter '«name»': a policy may use only «…» | `common/src/policy.rs` `filter` |
+| nonchalant radish | error | sv2-helper is run by sv2; see: sv2 --help | `helper/src/main.rs` `run` |
 | nonchalant sprocket | error | «path»: «e» | `cli/src/doctor.rs` `examine` |
 | nonchalant unicycle | error | cannot make a directory in «…» | `cli/src/policies.rs` `tempdir` |
 | obstinate alpaca | error | «head» is not part of a policy, which holds only include, allow and deny | `common/src/policy.rs` `form` |
@@ -351,18 +346,21 @@ given by position, often the operating system's own error.
 | patient walrus | error | macOS did not change the account within «…» seconds: «PERMISSION», and it is probably still asking. Answer "Allow", then run this command again. | `helper/src/ds.rs` `unanswered_message` |
 | peckish basilisk | usage error | unknown option '«a»' | `cli/src/args.rs` `parse_run` |
 | peckish crankshaft | error | line «line»: a ) that closes nothing | `common/src/shadow.rs` `read` |
-| pensive barnacle | error | cannot read the rules for those that do nothing: «from»: «…» | `common/src/policy.rs` `validate` |
+| peckish flagon | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
+| pensive bagpipe | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | pensive blunderbuss | error | cancelled; nothing was written | `cli/src/wizard.rs` `ask` |
 | pensive chinchilla | error | no account has UID «uid» | `helper/src/main.rs` `caller_from_sudo` |
+| pensive crankshaft | error | usage: launch NAME [ios] -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
 | pensive dumpling | error | invalid profile name '«profile»' | `helper/src/ops.rs` `active_entry` |
 | pensive gondola | error | line «line»: a rule names no operation | `common/src/shadow.rs` `rule` |
 | pensive pancake | error | unexpected character '«…»' | `common/src/policy.rs` `tokenize` |
 | pensive walrus | error | «path» is missing; «fix» / read «path»: «e» / «path» is version «v» and this helper writes version «wanted»; «fix» / «path» carries no version; «fix» | `helper/src/ops.rs` `check_installed_files` |
 | perplexed caravel | usage error | --from= needs a path | `cli/src/args.rs` `parse_migrate` |
+| perplexed cormorant | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | perplexed kettle | usage error | «a» needs a profile name | `cli/src/args.rs` `parse_run` |
+| perplexed meerkat | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | perplexed trombone | error | the policy includes "«name»", one of the user's, which sv2 replaces with its rules before it sends a policy | `common/src/policy.rs` `render_items` |
 | persnickety alpaca | error | chdir /: «e» | `helper/src/launch.rs` `stage2` |
-| persnickety chandelier | error | «…»; to write it: sv2 policy new «r» | `cli/src/policies.rs` `edit_inner` |
 | persnickety cobbler | usage error | '«word»' is ambiguous: it could be «…» | `cli/src/args.rs` `resolve` |
 | persnickety croquet | error | cannot read an ACL: «…» | `cli/src/repair.rs` `bytes` |
 | petulant bellows | error | «…»: «e» | `cli/src/repair.rs` `repair_in` |
@@ -374,6 +372,7 @@ given by position, often the operating system's own error.
 | placid bumblebee | error | «…»: «e» | `cli/src/agent.rs` `open` |
 | placid cuttlefish | error | «what» is installed with Homebrew, which is not installed (https://brew.sh) | `cli/src/main.rs` `browser_ready` |
 | placid jackdaw | usage error | «a» takes its mode after '=': «a»=decline | `cli/src/args.rs` `parse_run` |
+| placid kettle | error | '«s»' is not a repository; write it as OWNER/REPO | `cli/src/credentials.rs` `parse` |
 | placid radish | error | removal of profile '«profile»' did not finish; run: sv2 profile remove «profile» | `helper/src/ops.rs` `profile_add` |
 | plucky flamingo | error | cannot run sandbox-exec: «e» | `cli/src/policies.rs` `load` |
 | plucky kettle | error | «…» is a symbolic link | `cli/src/repair.rs` `repair_in` |
@@ -395,6 +394,7 @@ given by position, often the operating system's own error.
 | puzzled flugelhorn | error | «name» is not installed and Homebrew was not found. Install Homebrew (https://brew.sh)«…» | `cli/src/main.rs` `ensure_installed` |
 | puzzled muffin | error | generated sudoers file is not valid: «…» | `helper/src/ops.rs` `validate_sudoers` |
 | puzzled omelette | error | system_prompt needs one of flag or config | `cli/src/agent.rs` `parse` |
+| puzzled parsnip | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | puzzled seahorse | error | cannot parse it: «…» | `cli/src/browser.rs` `parse` |
 | quizzical aardvark | error | cannot run /usr/bin/pgrep: «e» | `cli/src/migrate.rs` `has_processes` |
 | quizzical dirigible | error | «WORKSPACE_ROOT»: «e» (is sandvault2 installed?) | `cli/src/migrate.rs` `migrate` |
@@ -404,7 +404,6 @@ given by position, often the operating system's own error.
 | quizzical wheelbarrow | error | "«path»": a path may start with $HOME or $WORKSPACE, and have no other $ | `common/src/policy.rs` `check_path` |
 | rambunctious basilisk | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | rambunctious dormouse | error | registry: missing header '«HEADER»' | `helper/src/registry.rs` `parse` |
-| rambunctious ocelot | error | «e»: this sshd has no drop-in directory, so SSH logins of sandbox accounts cannot be refused. | `helper/src/ops.rs` `install_sshd_dropin` |
 | rambunctious teacup | error | mkdir «name»: «err» | `helper/src/sys.rs` `mkdir_at` |
 | rambunctious walrus | usage error | «flag»= needs a value | `cli/src/args.rs` `split_equals` |
 | raucous chandelier | error | invalid user name '«user»' | `helper/src/ops.rs` `check_allowable_user` |
@@ -455,7 +454,6 @@ given by position, often the operating system's own error.
 | scatterbrained dirigible | error | «noun» definition «…»: «file»: «e» | `cli/src/agent.rs` `open` |
 | scatterbrained pickle | error | invalid user name '«user»' | `helper/src/ops.rs` `user_deny` |
 | scatterbrained pocketwatch | error | «…»: «e» | `cli/src/agent.rs` `refuse_if_sandbox_writable_as` |
-| sheepish clarinet | error | policy «name»: «e» | `helper/src/ops.rs` `read_policy_from_stdin` |
 | sheepish foghorn | error | unknown form '«head»': a policy holds only include, allow and deny | `common/src/policy.rs` `form` |
 | sheepish saxophone | error | «path» exists and belongs to UID «…»; refusing to use it. | `helper/src/ops.rs` `ensure_workspace` |
 | sheepish trombone | error | «path» is missing; «fix» / read «path»: «e» / «path» is version «v» and this helper writes version «wanted»; «fix» / «path» carries no version; «fix» | `helper/src/ops.rs` `check_profile_file` |
@@ -470,18 +468,19 @@ given by position, often the operating system's own error.
 | sluggish basilisk | error | the operation «op» comes after a filter | `common/src/policy.rs` `rule` |
 | sluggish chinchilla | error | the path must not contain '..' | `cli/src/migrate.rs` `source_path` |
 | sluggish gumdrop | error | cannot run «SUDO»: «err» | `cli/src/main.rs` `run` |
-| sluggish omelette | error | «…» | `common/src/policy.rs` `check_settable` |
-| sluggish puffin | error | Error: the installed helper does not match this sv2: «…» | `helper/src/main.rs` `run` |
+| sluggish omelette | error | "«s»" does not name a policy or component: write «REF_FORMS», NAME being 1-32 characters from a-z, 0-9 and - | `common/src/policy.rs` `check_settable` |
+| sluggish puffin | error | the installed helper does not match this sv2: «…» | `helper/src/main.rs` `run` |
 | sluggish radish | error | «what» is not valid UTF-8 | `helper/src/main.rs` `one_arg` |
 | smug abacus | error | registry line «lineno»: bad state | `helper/src/registry.rs` `parse` |
 | smug buttonhook | error | «what» is not valid UTF-8 | `helper/src/main.rs` `utf8` |
 | smug hornpipe | error | --days must be a number from 1 to 366 | `cli/src/main.rs` `token_days` |
 | smug metronome | usage error | sv2 deploy-key: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_deploy_key` |
-| smug platypus | error | sshd rejects its configuration («shown»), so SSH logins of sandbox accounts cannot be ruled out; fix it and run the install again: «e» | `helper/src/ops.rs` `check_sshd_reads_dropin` |
+| smug platypus | error | «…» | `helper/src/ops.rs` `check_sshd_reads_dropin` |
 | smug walrus | error | cannot find my own executable: «e» | `helper/src/ops.rs` `install_helper_binary` |
 | smug wheelbarrow | error | cannot read an ACL: «…» | `cli/src/repair.rs` `text` |
 | sneezy cassowary | error | includes "«inc»", which sv2 does not have | `common/src/policy.rs` `expand_one` |
 | sneezy kumquat | error | line «start»: a ( that is not closed | `common/src/shadow.rs` `read` |
+| sneezy pocketwatch | error | there is a «to» already | `cli/src/policies.rs` `rename` |
 | sneezy unicycle | error | the kept policy does not start with its name | `common/src/policy.rs` `parse` |
 | solemn bagpipe | error | expected NAME [POLICY] | `helper/src/main.rs` `run` |
 | solemn barnacle | error | «key» '«name»' must be the name of a .sh file in the definition's directory | `cli/src/agent.rs` `parse` |
@@ -501,6 +500,7 @@ given by position, often the operating system's own error.
 | squeamish inkwell | error | unsupported user name '«user»' | `cli/src/migrate.rs` `migrate` |
 | squeamish marionette | error | gh in the sandbox did not accept the token (see above) | `cli/src/credentials.rs` `gh_token` |
 | squeamish snorkel | error | there is a «r» already | `cli/src/policies.rs` `new` |
+| squeamish teacup | error | not uninstalled: these sandbox profiles exist, and uninstalling deletes their accounts and sandbox homes for good: «…» Remove them first (each user: sv2 profile remove NAME), or remove everything with: sv2 uninstall --all-profiles | `helper/src/ops.rs` `profiles_in_the_way` |
 | squinting abacus | error | the sandbox could not compare it with its «…» («status»). | `cli/src/home.rs` `prune_from` |
 | startled aardvark | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | startled buttonhook | error | cannot wait for «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
@@ -510,6 +510,7 @@ given by position, often the operating system's own error.
 | startled omelette | error | an account or group named «account» exists but is not in the registry; refusing to adopt it. | `helper/src/ops.rs` `profile_add` |
 | startled pelican | error | «…»: «e» | `cli/src/policies.rs` `open` |
 | startled pretzel | error | the sandbox file of profile '«profile»' was not rendered from the policy kept for it; run: sv2 profile set «profile» --policy «name» | `helper/src/ops.rs` `policy_matches` |
+| startled spatula | error | «…» | `helper/src/ops.rs` `find_ssh_ports` |
 | startled tortoise | error | the path must not contain '..' | `cli/src/repair.rs` `resolve` |
 | stoic cauldron | error | waitpid: «…» | `helper/src/sys.rs` `kill_all_processes_of` |
 | stoic figurine | error | «DEFAULT_POLICY» asks «key», which this sv2 does not know | `cli/src/wizard.rs` `render` |
@@ -525,8 +526,7 @@ given by position, often the operating system's own error.
 | testy alpaca | error | «WORKSPACE_ROOT»: «e» (is sandvault2 installed?) | `cli/src/repair.rs` `open_workspace` |
 | testy kettle | error | '«p»' is not a plain Homebrew package name | `cli/src/agent.rs` `parse` |
 | testy macaroon | usage error | sv2 repair: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
-| testy muffin | warning | Warning: sshd's configuration could not be read, so only port«…» «…» of this Mac «…» closed to the sandbox. If sshd listens on another port, repair the configuration and run this command again. sshd said: «e»  s , is are | `helper/src/ops.rs` `build_profile` |
-| testy platypus | error | «…»; to write it: sv2 policy new «r» | `cli/src/policies.rs` `edit_inner` |
+| testy platypus | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `edit_inner` |
 | testy umbrella | error | no token was entered | `cli/src/credentials.rs` `check_token` |
 | timid bellows | error | «…»: «e» | `cli/src/migrate.rs` `open_source` |
 | timid locket | usage error | unknown pbcopy mode '«mode»': the only one is decline | `cli/src/args.rs` `parse_run` |
@@ -535,7 +535,6 @@ given by position, often the operating system's own error.
 | timid umbrella | error | cannot find the current directory | `cli/src/migrate.rs` `source_path` |
 | tipsy bandicoot | error | «…»: «e» | `cli/src/home.rs` `walk` |
 | tipsy doorknob | usage error | «b» and «wanted» are two browsers: use one | `cli/src/args.rs` `parse_run` |
-| tipsy inkwell | error | «e»; the browsers are: «…» | `cli/src/main.rs` `browser_ready` |
 | tipsy muffin | error | clipboard «w»: the answer is none, to-host or both-ways | `cli/src/wizard.rs` `read_back` |
 | tipsy sprocket | error | «reference» is a component, not a policy: a profile with it alone could not run anything. Give the profile a policy («…»), or include «reference» in one of your own | `common/src/policy.rs` `check_settable` |
 | tousled compass | error | no profile named '«profile»'; run: sv2 profile add «profile» | `helper/src/launch.rs` `stage1` |
@@ -550,6 +549,7 @@ given by position, often the operating system's own error.
 | twitchy weasel | error | a modifier such as (with no-sandbox) is not part of a policy | `common/src/policy.rs` `filter` |
 | twitchy wombat | error | «kind» needs a name | `common/src/policy.rs` `filter` |
 | unclaimed haversack | error | «…» does not belong to you (UID «…»). If it is your sandvault 1 workspace, run 'sv --fix-permissions' first. | `cli/src/migrate.rs` `open_source` |
+| unflappable gumdrop | error | sv2-helper is run by sv2; see: sv2 --help | `helper/src/main.rs` `run` |
 | unflappable mandolin | error | user/ was not looked at: «e» | `cli/src/migrate.rs` `from_v1` |
 | unflappable ocelot | error | '«name»' cannot be the name of a «…»: use a-z, 0-9 and '-', starting with a letter or digit | `cli/src/agent.rs` `create` |
 | unflappable snorkel | error | «…»: «e» | `cli/src/policies.rs` `ensure_dir` |
@@ -573,6 +573,7 @@ given by position, often the operating system's own error.
 | wary aardvark | usage error | --days must be a number from 1 to 366 | `cli/src/args.rs` `parse_gh_token` |
 | wary crankshaft | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `remove` |
 | wary lobster | error | rendered sandbox profile did not load within «…» seconds. | `helper/src/ops.rs` `validate_sandbox_profile` |
+| wary pickle | error | sv2-helper is run by sv2; see: sv2 --help | `helper/src/main.rs` `run` |
 | whimsical abacus | error | «record» exists with «attr» '«v»', expected «id»; refusing to modify it | `helper/src/ds.rs` `ensure_record_with_id` |
 | whimsical anvil | error | the system rejected an ACL: «…» | `cli/src/repair.rs` `from_text` |
 | whimsical clarinet | error | cannot run «TAR»: «e» | `cli/src/home.rs` `send` |
@@ -581,7 +582,6 @@ given by position, often the operating system's own error.
 | whimsical gondola | error | «…» is not inside one of your workspaces («WORKSPACE_ROOT»/«host_user»/PROFILE) | `cli/src/repair.rs` `resolve` |
 | whimsical kumquat | error | «word» names no operation | `common/src/policy.rs` `rule` |
 | whimsical periscope | error | the sandbox could not make the key (see above) | `cli/src/credentials.rs` `deploy_key` |
-| whimsical sprocket | warning | «…» was not copied into the «place»: «e» | `cli/src/home.rs` `sync` |
 | wistful abacus | error | could not read your clipboard («…», see above). | `cli/src/clipboard.rs` `paste` |
 | wistful chandelier | error | cannot find your home directory | `cli/src/policies.rs` `ensure_dir` |
 | wistful cuttlefish | error | «r» is in use: «…». Change «…» first. | `cli/src/policies.rs` `in_use` |
@@ -591,6 +591,7 @@ given by position, often the operating system's own error.
 | wistful platypus | error | line «start»: a string is not closed with " | `common/src/shadow.rs` `quoted` |
 | wistful puffin | error | «…» includes itself | `common/src/policy.rs` `render_items` |
 | wistful quokka | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
+| wobbly bandicoot | error | «…» | `cli/src/repair.rs` `list` |
 | wobbly basilisk | error | invalid profile name '«profile»': use 1-16 characters from a-z and 0-9 | `helper/src/ops.rs` `profile_add` |
 | wobbly cabbage | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `edit_inner` |
 | wobbly gherkin | error | the policy is larger than «…» KiB. | `helper/src/ops.rs` `read_policy_from_stdin` |
@@ -599,7 +600,6 @@ given by position, often the operating system's own error.
 | woebegone jackdaw | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `new_again` |
 | woebegone macaroon | error | your clipboard holds a password (marked concealed by a password manager); not pasted. To paste it anyway: sv2 clipboard paste --force | `cli/src/clipboard.rs` `paste` |
 | woebegone nutmeg | usage error | sv2 migrate: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_migrate` |
-| worried compass | error | «shown»: «e» | `helper/src/sys.rs` `ensure_root_dir_at` |
 | worried hornpipe | error | dscl -read «record» «attr»: «…» | `helper/src/ds.rs` `read_attr` |
 | worried rutabaga | error | my executable has no directory | `cli/src/main.rs` `bundled_helper` |
 | worried umbrella | error | «path» is not a root-owned, protected directory | `cli/src/repair.rs` `open_workspace` |

@@ -10,7 +10,7 @@
 //! `color.rs`, and nothing depends on it.
 
 use crate::args::{Topic, UsageError};
-use sv2_common::VERSION;
+use sv2_common::{Error, VERSION};
 
 /// The widest a page may be.
 pub const WIDTH: usize = 80;
@@ -832,43 +832,21 @@ pub fn page(topic: Topic, agents: &[String], browsers: &[String], color: bool) -
     p.text
 }
 
-/// The obelus at the end of `msg` (docs/OBELUS.md), as the index where it
-/// starts: two lowercase words in brackets, after a space, last. Every
-/// error and warning ends with one, so the last such pair is it.
-pub fn obelus_at(msg: &str) -> Option<usize> {
-    let open = msg.rfind(" (")? + 1;
-    let inner = msg[open..].strip_prefix('(')?.strip_suffix(')')?;
-    let words: Vec<&str> = inner.split(' ').collect();
-    let lower = |w: &&str| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase());
-    (words.len() == 2 && words.iter().all(lower)).then_some(open)
-}
-
-/// `msg` without the obelus at its end, and the obelus.
-pub fn split_obelus(msg: &str) -> (&str, Option<&str>) {
-    match obelus_at(msg) {
-        Some(at) => (msg[..at].trim_end(), Some(&msg[at..])),
-        None => (msg, None),
-    }
-}
-
 /// One line of an error or a warning: the word in its color, the message,
-/// and its obelus, if it has one, dim.
-fn labeled(label: &str, sgr: &str, msg: &str, color: bool) -> String {
+/// and its obelus dim.
+fn labeled(label: &str, sgr: &str, e: &Error, color: bool) -> String {
     let mut p = Page::new(color);
     p.paint(sgr, label);
     p.plain(" ");
     // A message of several lines ends its first with the obelus (the
     // last may end with something to copy); one line ends with it.
+    let msg = e.message();
     let (first, rest) = msg
         .split_once('\n')
         .map_or((msg, None), |(f, r)| (f, Some(r)));
-    match obelus_at(first) {
-        Some(at) => {
-            p.plain(&first[..at]);
-            p.paint(DIM, &first[at..]);
-        }
-        None => p.plain(first),
-    }
+    p.plain(first);
+    p.plain(" ");
+    p.paint(DIM, &format!("({})", e.obelus()));
     if let Some(rest) = rest {
         p.nl();
         p.plain(rest);
@@ -878,19 +856,19 @@ fn labeled(label: &str, sgr: &str, msg: &str, color: bool) -> String {
 }
 
 /// A runtime error, for stderr: `Error: MESSAGE (obelus)`.
-pub fn error_line(msg: &str, color: bool) -> String {
-    labeled("Error:", DANGER, msg, color)
+pub fn error_line(e: &Error, color: bool) -> String {
+    labeled("Error:", DANGER, e, color)
 }
 
 /// A problem sv2 goes on after, for stderr: `Warning: MESSAGE`.
-pub fn warning_line(msg: &str, color: bool) -> String {
-    labeled("Warning:", WARN_BOLD, msg, color)
+pub fn warning_line(e: &Error, color: bool) -> String {
+    labeled("Warning:", WARN_BOLD, e, color)
 }
 
 /// A usage error, for stderr:
 ///
 /// ```text
-/// Error: MESSAGE[. Did you mean NAME?]
+/// Error: MESSAGE[. Did you mean NAME?] (obelus)
 ///   usage:    LINE
 ///             LINE
 ///   browsers: NAMES
@@ -901,17 +879,14 @@ pub fn usage_error(e: &UsageError, browsers: &[String], color: bool) -> String {
     p.paint(DANGER, "Error:");
     p.plain(" ");
     // The obelus ends the line, after "Did you mean".
-    let (text, obelus) = split_obelus(&e.message);
-    p.plain(text);
+    p.plain(e.error.message());
     if let Some(name) = &e.suggestion {
         p.plain(". Did you mean ");
         p.paint(LITERAL, name);
         p.plain("?");
     }
-    if let Some(obelus) = obelus {
-        p.plain(" ");
-        p.paint(DIM, obelus);
-    }
+    p.plain(" ");
+    p.paint(DIM, &format!("({})", e.error.obelus()));
     p.nl();
     let usage: Vec<&str> = if !e.usage.is_empty() {
         e.usage.clone()
@@ -1143,17 +1118,20 @@ mod tests {
         usage_error(&e, &browsers(), false)
     }
 
+    fn mistake(message: &str) -> Error {
+        crate::test_error(message)
+    }
+
     #[test]
     fn a_usage_error_names_the_usage_and_where_to_read_more() {
         let e = UsageError {
-            message: "sv2 policy needs a subcommand".into(),
             command: Some("policy"),
             more: true,
-            ..UsageError::default()
+            ..mistake("sv2 policy needs a subcommand").into()
         };
         assert_eq!(
             error(e),
-            "Error: sv2 policy needs a subcommand\n  \
+            "Error: sv2 policy needs a subcommand (rambunctious okapi)\n  \
              usage: sv2 policy list|show|new|edit|check|rename|remove ...\n  \
              more:  sv2 help policy\n"
         );
@@ -1162,30 +1140,37 @@ mod tests {
     #[test]
     fn a_usage_error_with_a_suggestion_and_no_command() {
         let e = UsageError {
-            message: "unknown command or agent 'cluade' (dapper mackerel)".into(),
             suggestion: Some("claude".into()),
             more: true,
-            ..UsageError::default()
+            ..mistake("unknown command or agent 'cluade'").into()
         };
         assert_eq!(
             error(e),
-            "Error: unknown command or agent 'cluade'. Did you mean claude? (dapper mackerel)\n  \
+            "Error: unknown command or agent 'cluade'. Did you mean claude? (rambunctious okapi)\n  \
              more: sv2 --help\n"
+        );
+        // The obelus is dim.
+        let e = UsageError {
+            suggestion: Some("claude".into()),
+            ..mistake("unknown agent 'cluade'").into()
+        };
+        assert_eq!(
+            usage_error(&e, &[], true),
+            "\x1b[1;31mError:\x1b[0m unknown agent 'cluade'. Did you mean \x1b[32mclaude\x1b[0m? \x1b[2m(rambunctious okapi)\x1b[0m\n"
         );
     }
 
     #[test]
     fn a_usage_error_that_lists_the_browsers() {
         let e = UsageError {
-            message: "-b takes its browser after '=': -b=BROWSER".into(),
             command: Some("run"),
             usage: vec!["sv2 -b=BROWSER AGENT", "sv2 --browser=BROWSER AGENT"],
             browsers: true,
-            ..UsageError::default()
+            ..mistake("-b takes its browser after '=': -b=BROWSER").into()
         };
         assert_eq!(
             error(e),
-            "Error: -b takes its browser after '=': -b=BROWSER\n  \
+            "Error: -b takes its browser after '=': -b=BROWSER (rambunctious okapi)\n  \
              usage:    sv2 -b=BROWSER AGENT\n            \
              sv2 --browser=BROWSER AGENT\n  \
              browsers: chrome lightpanda moli moli-lite\n"
@@ -1195,54 +1180,36 @@ mod tests {
     #[test]
     fn a_plain_error_is_one_line() {
         assert_eq!(
-            error("an argument is not valid UTF-8".into()),
-            "Error: an argument is not valid UTF-8\n"
+            error(mistake("an argument is not valid UTF-8").into()),
+            "Error: an argument is not valid UTF-8 (rambunctious okapi)\n"
         );
     }
 
     #[test]
     fn runtime_errors_and_warnings() {
         assert_eq!(
-            error_line("no profile named 'work'", false),
-            "Error: no profile named 'work'\n"
+            error_line(&mistake("no profile named 'work'"), false),
+            "Error: no profile named 'work' (rambunctious okapi)\n"
         );
         assert_eq!(
-            warning_line("uv was not installed; going on without it", false),
-            "Warning: uv was not installed; going on without it\n"
+            warning_line(&mistake("uv was not installed; going on without it"), false),
+            "Warning: uv was not installed; going on without it (rambunctious okapi)\n"
         );
-        // The obelus is dim, and only a true one: two lowercase words.
+        // The obelus is dim, and only it: brackets in the message are not.
         assert_eq!(
-            error_line("could not read it (1, see above). (wistful abacus)", true),
-            "\x1b[1;31mError:\x1b[0m could not read it (1, see above). \x1b[2m(wistful abacus)\x1b[0m\n"
+            error_line(&mistake("could not read it (1, see above)."), true),
+            "\x1b[1;31mError:\x1b[0m could not read it (1, see above). \x1b[2m(rambunctious okapi)\x1b[0m\n"
         );
-        for not_one in [
-            "the key (see above). (Two Words)",
-            "ran (1, see above)",
-            "ends (Two Words)",
-            "ends (three small words)",
-            "(a b)",
-            "ends (see above) here",
-        ] {
-            assert_eq!(obelus_at(not_one), None, "{not_one}");
-        }
-        assert_eq!(obelus_at("x. (dapper mackerel)"), Some(3));
-        // After a command, with no period.
-        assert_eq!(
-            split_obelus("create it with: sv2 profile add work (tidy flamingo)"),
-            (
-                "create it with: sv2 profile add work",
-                Some("(tidy flamingo)")
-            )
-        );
-        assert_eq!(split_obelus("no obelus"), ("no obelus", None));
         // Several lines: the obelus ends the first, and only it is dimmed.
         assert_eq!(
-            error_line("x has a rule that does not do what it seems to: (dapper mackerel)\n    mine, line 2: (allow signal)", true),
-            "\x1b[1;31mError:\x1b[0m x has a rule that does not do what it seems to: \x1b[2m(dapper mackerel)\x1b[0m\n    mine, line 2: (allow signal)\n"
+            error_line(
+                &mistake("x has a rule that does not do what it seems to:\n    mine, line 2: (allow signal)"),
+                true
+            ),
+            "\x1b[1;31mError:\x1b[0m x has a rule that does not do what it seems to: \x1b[2m(rambunctious okapi)\x1b[0m\n    mine, line 2: (allow signal)\n"
         );
-        assert_eq!(
-            obelus_at("on your clipboard (1, see above). (gilded teaspoon)"),
-            Some(34)
-        );
+        // Without color, the line is what `Error::shown` gives.
+        let e = mistake("x has a rule:\n    mine, line 2: ;; sv2-accept: never-applies");
+        assert_eq!(error_line(&e, false), format!("Error: {}\n", e.shown()));
     }
 }

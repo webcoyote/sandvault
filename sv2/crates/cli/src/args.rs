@@ -37,7 +37,7 @@
 
 use std::ffi::OsString;
 
-use sv2_common::{valid_profile, Obelus, DEFAULT_PROFILE};
+use sv2_common::{valid_profile, Error, Obelus, DEFAULT_PROFILE};
 
 use crate::agent::{valid_agent_name, DefKind};
 use crate::clipboard::Verb as ClipboardVerb;
@@ -82,9 +82,10 @@ pub const TOPICS: &[&str] = &["all", "examples"];
 
 /// A command line `sv2` does not accept. help.rs prints it: the message,
 /// then the usage of `command` (or `usage`), and where to read more.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct UsageError {
-    pub message: String,
+    /// What is wrong, and the obelus of the place that found it.
+    pub error: Error,
     /// A name close to the one written: "Did you mean NAME?".
     pub suggestion: Option<String>,
     /// The command whose usage is shown, and whose help page `more` names.
@@ -100,38 +101,34 @@ pub struct UsageError {
 
 impl UsageError {
     /// A mistake in using `command`: its usage follows the message.
-    fn of(command: &'static str, message: impl Into<String>) -> UsageError {
+    fn of(command: &'static str, error: Error) -> UsageError {
         UsageError {
-            message: message.into(),
             command: Some(command),
             more: true,
-            ..UsageError::default()
+            ..error.into()
         }
     }
 
     /// A name that is no command or agent, with the nearest of `names`.
-    fn unknown(message: String, word: &str, names: &[&str]) -> UsageError {
+    fn unknown(error: Error, word: &str, names: &[&str]) -> UsageError {
         UsageError {
-            message,
             suggestion: suggest(word, names).map(str::to_owned),
             more: true,
-            ..UsageError::default()
+            ..error.into()
         }
     }
 }
 
-impl From<String> for UsageError {
-    fn from(message: String) -> UsageError {
+impl From<Error> for UsageError {
+    fn from(error: Error) -> UsageError {
         UsageError {
-            message,
-            ..UsageError::default()
+            error,
+            suggestion: None,
+            command: None,
+            usage: Vec::new(),
+            browsers: false,
+            more: false,
         }
-    }
-}
-
-impl From<&str> for UsageError {
-    fn from(message: &str) -> UsageError {
-        message.to_string().into()
     }
 }
 
@@ -147,15 +144,20 @@ fn bad_use(
 ) -> UsageError {
     let first = words.first().map(|w| w.to_string_lossy().into_owned());
     let message = match (first, verbs.is_empty()) {
-        (None, false) => format!("sv2 {command} needs a subcommand {obelus}"),
-        (None, true) => format!("sv2 {command} needs arguments {obelus}"),
+        (None, false) => Error::new(format!("sv2 {command} needs a subcommand"), obelus),
+        (None, true) => Error::new(format!("sv2 {command} needs arguments"), obelus),
         (Some(w), false) => match resolve(&w, verbs) {
-            Ok(Some(verb)) => format!("wrong arguments for sv2 {command} {verb} {obelus}"),
-            Ok(None) => format!("unknown subcommand '{w}' for sv2 {command} {obelus}"),
+            Ok(Some(verb)) => {
+                Error::new(format!("wrong arguments for sv2 {command} {verb}"), obelus)
+            }
+            Ok(None) => Error::new(
+                format!("unknown subcommand '{w}' for sv2 {command}"),
+                obelus,
+            ),
             // Ambiguous, or not to be shortened: resolve's own message.
             Err(e) => e,
         },
-        (Some(_), true) => format!("wrong arguments for sv2 {command} {obelus}"),
+        (Some(_), true) => Error::new(format!("wrong arguments for sv2 {command}"), obelus),
     };
     UsageError::of(command, message)
 }
@@ -305,11 +307,11 @@ pub enum DefVerb {
     },
 }
 
-fn utf8(arg: &OsString, what: &str) -> Result<String, String> {
+fn utf8(arg: &OsString, what: &str) -> Result<String, Error> {
     arg.to_str().map(str::to_owned).ok_or_else(|| {
-        format!(
-            "{what} is not valid UTF-8 {}",
-            Obelus("crestfallen scallop")
+        Error::new(
+            format!("{what} is not valid UTF-8"),
+            Obelus("crestfallen scallop"),
         )
     })
 }
@@ -357,7 +359,10 @@ fn split_equals<'a>(
                 if value.is_empty() {
                     return Err(UsageError::of(
                         command,
-                        format!("{flag}= needs a value {}", Obelus("rambunctious walrus")),
+                        Error::new(
+                            format!("{flag}= needs a value"),
+                            Obelus("rambunctious walrus"),
+                        ),
                     ));
                 }
                 out.extend([flag, value]);
@@ -388,7 +393,7 @@ const WRITTEN_IN_FULL: &[&str] = &["uninstall", "remove"];
 ///   another command.
 /// - A name in `WRITTEN_IN_FULL` still counts towards that, but is refused
 ///   when it is the only match.
-fn resolve<'a>(word: &str, names: &[&'a str]) -> Result<Option<&'a str>, String> {
+fn resolve<'a>(word: &str, names: &[&'a str]) -> Result<Option<&'a str>, Error> {
     if let Some(exact) = names.iter().find(|n| **n == word) {
         return Ok(Some(exact));
     }
@@ -403,22 +408,21 @@ fn resolve<'a>(word: &str, names: &[&'a str]) -> Result<Option<&'a str>, String>
     }
     match matches.as_slice() {
         [] => Ok(None),
-        [one] if WRITTEN_IN_FULL.contains(one) => Err(format!(
-            "'{word}' is short for '{one}', which must be written in full {}",
-            Obelus("jaunty gondola")
+        [one] if WRITTEN_IN_FULL.contains(one) => Err(Error::new(
+            format!("'{word}' is short for '{one}', which must be written in full"),
+            Obelus("jaunty gondola"),
         )),
         [one] => Ok(Some(one)),
-        many => Err(format!(
-            "'{word}' is ambiguous: it could be {} {}",
-            many.join(", "),
-            Obelus("persnickety cobbler")
+        many => Err(Error::new(
+            format!("'{word}' is ambiguous: it could be {}", many.join(", ")),
+            Obelus("persnickety cobbler"),
         )),
     }
 }
 
 /// `[OPTIONS] NAME [ARGS...]`, for both `sv2 run` and the shorthand.
 fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
-    let run = |message: String| UsageError::of("run", message);
+    let run = |error: Error| UsageError::of("run", error);
     let mut profile = DEFAULT_PROFILE.to_string();
     let mut native = false;
     let mut browser = None;
@@ -435,9 +439,9 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         } else if a == "--profile" || a == "-p" {
             i += 1;
             let value = args.get(i).ok_or_else(|| {
-                run(format!(
-                    "{a} needs a profile name {}",
-                    Obelus("perplexed kettle")
+                run(Error::new(
+                    format!("{a} needs a profile name"),
+                    Obelus("perplexed kettle"),
                 ))
             })?;
             profile = utf8(value, "profile name")?;
@@ -455,9 +459,9 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                 usage: vec!["sv2 -b=BROWSER AGENT", "sv2 --browser=BROWSER AGENT"],
                 browsers: true,
                 more: false,
-                ..run(format!(
-                    "{a} takes its browser after '=': {a}=BROWSER {}",
-                    Obelus("haphazard seahorse")
+                ..run(Error::new(
+                    format!("{a} takes its browser after '=': {a}=BROWSER"),
+                    Obelus("haphazard seahorse"),
                 ))
             });
         } else if let Some(wanted) = a
@@ -466,16 +470,16 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         {
             let wanted = wanted.to_string();
             if !valid_agent_name(&wanted) {
-                return Err(format!(
-                    "'{wanted}' is not a browser's name {}",
-                    Obelus("twitchy seahorse")
+                return Err(Error::new(
+                    format!("'{wanted}' is not a browser's name"),
+                    Obelus("twitchy seahorse"),
                 )
                 .into());
             }
             if let Some(b) = browser.as_ref().filter(|b| **b != wanted) {
-                return Err(format!(
-                    "{b} and {wanted} are two browsers: use one {}",
-                    Obelus("tipsy doorknob")
+                return Err(Error::new(
+                    format!("{b} and {wanted} are two browsers: use one"),
+                    Obelus("tipsy doorknob"),
                 )
                 .into());
             }
@@ -485,35 +489,35 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         } else if a == "--pbcopy=decline" || a == "-D" {
             pbcopy_decline = true;
         } else if a == "--pbcopy" {
-            return Err(run(format!(
-                "{a} takes its mode after '=': {a}=decline {}",
-                Obelus("placid jackdaw")
+            return Err(run(Error::new(
+                format!("{a} takes its mode after '=': {a}=decline"),
+                Obelus("placid jackdaw"),
             )));
         } else if let Some(mode) = a.strip_prefix("--pbcopy=") {
-            return Err(run(format!(
-                "unknown pbcopy mode '{mode}': the only one is decline {}",
-                Obelus("timid locket")
+            return Err(run(Error::new(
+                format!("unknown pbcopy mode '{mode}': the only one is decline"),
+                Obelus("timid locket"),
             )));
         } else {
-            return Err(run(format!(
-                "unknown option '{a}' {}",
-                Obelus("peckish basilisk")
+            return Err(run(Error::new(
+                format!("unknown option '{a}'"),
+                Obelus("peckish basilisk"),
             )));
         }
         i += 1;
     }
     if !valid_profile(&profile) {
-        return Err(format!(
-            "invalid profile name '{profile}': use 1-16 characters from a-z and 0-9 {}",
-            Obelus("capricious lozenge")
+        return Err(Error::new(
+            format!("invalid profile name '{profile}': use 1-16 characters from a-z and 0-9"),
+            Obelus("capricious lozenge"),
         )
         .into());
     }
     let agent = utf8(
         args.get(i).ok_or_else(|| {
-            run(format!(
-                "missing agent name; try: sv2 run shell {}",
-                Obelus("obstinate macaroon")
+            run(Error::new(
+                "missing agent name; try: sv2 run shell",
+                Obelus("obstinate macaroon"),
             ))
         })?,
         "agent name",
@@ -522,7 +526,10 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         Some(name) if valid_agent_name(name) => name.to_string(),
         _ => {
             return Err(UsageError::unknown(
-                format!("unknown agent '{agent}' {}", Obelus("jittery marionette")),
+                Error::new(
+                    format!("unknown agent '{agent}'"),
+                    Obelus("jittery marionette"),
+                ),
                 &agent,
                 agents,
             ))
@@ -530,9 +537,9 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
     };
     // `shell` is part of sv2: there is nothing to install.
     if native && agent == "shell" {
-        return Err(run(format!(
-            "--native does not apply to shell: there is nothing to install {}",
-            Obelus("jaunty mandolin")
+        return Err(run(Error::new(
+            "--native does not apply to shell: there is nothing to install",
+            Obelus("jaunty mandolin"),
         )));
     }
     Ok(Cmd::Run {
@@ -562,7 +569,10 @@ fn take_profile(
             let value = it.next().ok_or_else(|| {
                 UsageError::of(
                     command,
-                    format!("{a} needs a profile name {}", Obelus("blustery dormouse")),
+                    Error::new(
+                        format!("{a} needs a profile name"),
+                        Obelus("blustery dormouse"),
+                    ),
                 )
             })?;
             profile = utf8(value, "profile name")?;
@@ -576,9 +586,9 @@ fn take_profile(
         }
     }
     if !valid_profile(&profile) {
-        return Err(format!(
-            "invalid profile name '{profile}': use 1-16 characters from a-z and 0-9 {}",
-            Obelus("pompous crankshaft")
+        return Err(Error::new(
+            format!("invalid profile name '{profile}': use 1-16 characters from a-z and 0-9"),
+            Obelus("pompous crankshaft"),
         )
         .into());
     }
@@ -598,7 +608,7 @@ fn parse_migrate(rest: &[OsString]) -> Result<Cmd, UsageError> {
                 if path.is_empty() {
                     return Err(UsageError::of(
                         "migrate",
-                        format!("--from= needs a path {}", Obelus("perplexed caravel")),
+                        Error::new("--from= needs a path", Obelus("perplexed caravel")),
                     ));
                 }
                 from = Some(OsString::from(path));
@@ -607,7 +617,7 @@ fn parse_migrate(rest: &[OsString]) -> Result<Cmd, UsageError> {
                 let path = it.next().ok_or_else(|| {
                     UsageError::of(
                         "migrate",
-                        format!("--from needs a path {}", Obelus("forlorn abacus")),
+                        Error::new("--from needs a path", Obelus("forlorn abacus")),
                     )
                 })?;
                 from = Some(path.clone());
@@ -615,7 +625,7 @@ fn parse_migrate(rest: &[OsString]) -> Result<Cmd, UsageError> {
             Some(a) if a.starts_with('-') => {
                 return Err(UsageError::of(
                     "migrate",
-                    format!("unknown option '{a}' {}", Obelus("dapper okapi")),
+                    Error::new(format!("unknown option '{a}'"), Obelus("dapper okapi")),
                 ))
             }
             _ if profile.is_some() => {
@@ -625,9 +635,9 @@ fn parse_migrate(rest: &[OsString]) -> Result<Cmd, UsageError> {
         }
     }
     if let Some(p) = profile.as_deref().filter(|p| !valid_profile(p)) {
-        return Err(format!(
-            "invalid profile name '{p}': use 1-16 characters from a-z and 0-9 {}",
-            Obelus("pompous caravel")
+        return Err(Error::new(
+            format!("invalid profile name '{p}': use 1-16 characters from a-z and 0-9"),
+            Obelus("pompous caravel"),
         )
         .into());
     }
@@ -649,7 +659,7 @@ fn parse_deploy_key(rest: &[OsString]) -> Result<Cmd, UsageError> {
             w if w.starts_with('-') => {
                 return Err(UsageError::of(
                     "deploy-key",
-                    format!("unknown option '{w}' {}", Obelus("hapless earwig")),
+                    Error::new(format!("unknown option '{w}'"), Obelus("hapless earwig")),
                 ))
             }
             _ if repo.is_some() => {
@@ -663,9 +673,9 @@ fn parse_deploy_key(rest: &[OsString]) -> Result<Cmd, UsageError> {
         repo: repo.ok_or_else(|| {
             UsageError::of(
                 "deploy-key",
-                format!(
-                    "which repository? Name it as OWNER/REPO {}",
-                    Obelus("clumsy kumquat")
+                Error::new(
+                    "which repository? Name it as OWNER/REPO",
+                    Obelus("clumsy kumquat"),
                 ),
             )
         })?,
@@ -694,7 +704,7 @@ fn parse_clipboard(rest: &[OsString]) -> Result<Cmd, UsageError> {
 }
 
 fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
-    let wrong = |message: String| UsageError::of("gh-token", message);
+    let wrong = |error: Error| UsageError::of("gh-token", error);
     let (profile, words) = take_profile("gh-token", rest)?;
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let words: Vec<String> = split_equals("gh-token", &words, &["--owner", "--days"])?
@@ -707,9 +717,9 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
     while let Some(w) = it.next() {
         let mut value = |name: &str| {
             it.next().ok_or_else(|| {
-                wrong(format!(
-                    "{name} needs a value {}",
-                    Obelus("hapless gherkin")
+                wrong(Error::new(
+                    format!("{name} needs a value"),
+                    Obelus("hapless gherkin"),
                 ))
             })
         };
@@ -727,15 +737,15 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
             "url" if verb.is_none() && !url => url = true,
             r if url && repo.is_none() && !r.starts_with('-') => repo = Some(w),
             r if r.starts_with('-') => {
-                return Err(wrong(format!(
-                    "unknown option '{r}' {}",
-                    Obelus("sprightly seahorse")
+                return Err(wrong(Error::new(
+                    format!("unknown option '{r}'"),
+                    Obelus("sprightly seahorse"),
                 )))
             }
             r => {
-                return Err(wrong(format!(
-                    "unexpected '{r}' {}",
-                    Obelus("doleful ferret")
+                return Err(wrong(Error::new(
+                    format!("unexpected '{r}'"),
+                    Obelus("doleful ferret"),
                 )))
             }
         }
@@ -744,18 +754,18 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
         .as_deref()
         .is_some_and(|d| !d.parse::<u32>().is_ok_and(|n| (1..=366).contains(&n)))
     {
-        return Err(wrong(format!(
-            "--days must be a number from 1 to 366 {}",
-            Obelus("wary aardvark")
+        return Err(wrong(Error::new(
+            "--days must be a number from 1 to 366",
+            Obelus("wary aardvark"),
         )));
     }
     if owner
         .as_deref()
         .is_some_and(|o| !crate::credentials::valid_owner(o))
     {
-        return Err(wrong(format!(
-            "--owner must be a GitHub user or organization name {}",
-            Obelus("frazzled ottoman")
+        return Err(wrong(Error::new(
+            "--owner must be a GitHub user or organization name",
+            Obelus("frazzled ottoman"),
         )));
     }
     if url {
@@ -763,7 +773,7 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
         // anything, and the owner is the repository's.
         if owner.is_some() || !open_browser {
             return Err(wrong(
-                format!("url takes no --owner or --no-browser: it only prints, and the owner is the repository's {}", Obelus("reclusive jackdaw")),
+                Error::new("url takes no --owner or --no-browser: it only prints, and the owner is the repository's", Obelus("reclusive jackdaw")),
             ));
         }
         return Ok(Cmd::GhTokenUrl { repo, days });
@@ -780,19 +790,18 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
 /// `sv2 help [TOPIC]`: a topic is shortened as a command is, and an
 /// agent's name is the page of `run`.
 fn parse_help(rest: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
-    let wrong = |message: String| UsageError {
+    let wrong = |error: Error| UsageError {
         usage: vec!["sv2 help [all|examples|COMMAND]"],
         more: true,
-        ..message.into()
+        ..error.into()
     };
     let word = match rest {
         [] => return Ok(Cmd::Help(Topic::Short)),
         [one] => utf8(one, "help topic")?,
         [_, extra, ..] => {
-            return Err(wrong(format!(
-                "unexpected '{}' after the topic {}",
-                extra.to_string_lossy(),
-                Obelus("prim mandolin")
+            return Err(wrong(Error::new(
+                format!("unexpected '{}' after the topic", extra.to_string_lossy()),
+                Obelus("prim mandolin"),
             )))
         }
     };
@@ -810,9 +819,9 @@ fn parse_help(rest: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         None => {
             return Err(UsageError {
                 suggestion: suggest(&word, &names).map(str::to_owned),
-                ..wrong(format!(
-                    "no help for '{word}' {}",
-                    Obelus("wistful flamingo")
+                ..wrong(Error::new(
+                    format!("no help for '{word}'"),
+                    Obelus("wistful flamingo"),
                 ))
             })
         }
@@ -825,9 +834,9 @@ fn parse_help(rest: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
 /// `--browser=NAME`. Later ones win. Options of `run` that take a value
 /// after a space are stepped over with it.
 pub fn take_color(args: &[OsString]) -> Result<(Vec<OsString>, When), UsageError> {
-    let wrong = |message: String| UsageError {
+    let wrong = |error: Error| UsageError {
         usage: vec!["sv2 --color=auto|always|never ..."],
-        ..message.into()
+        ..error.into()
     };
     let mut kept = Vec::with_capacity(args.len());
     let mut when = When::Auto;
@@ -843,17 +852,19 @@ pub fn take_color(args: &[OsString]) -> Result<(Vec<OsString>, When), UsageError
             break;
         }
         if a == "--color" {
-            return Err(wrong(format!(
-                "--color takes its mode after '=': --color=WHEN {}",
-                Obelus("chipper inkwell")
+            return Err(wrong(Error::new(
+                "--color takes its mode after '=': --color=WHEN",
+                Obelus("chipper inkwell"),
             )));
         }
         if let Some(mode) = a.strip_prefix("--color=") {
             when = When::from_word(mode).ok_or_else(|| {
-                wrong(format!(
-                    "unknown color mode '{mode}': use {} {}",
-                    When::WORDS.join(", "),
-                    Obelus("lofty abacus")
+                wrong(Error::new(
+                    format!(
+                        "unknown color mode '{mode}': use {}",
+                        When::WORDS.join(", ")
+                    ),
+                    Obelus("lofty abacus"),
                 ))
             })?;
             continue;
@@ -889,9 +900,9 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
     names.extend(agents);
     let Some(name) = resolve(&first, &names)? else {
         return Err(UsageError::unknown(
-            format!(
-                "unknown command or agent '{first}' {}",
-                Obelus("mirthful colander")
+            Error::new(
+                format!("unknown command or agent '{first}'"),
+                Obelus("mirthful colander"),
             ),
             &first,
             &names,
@@ -949,10 +960,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         "profile" => {
             let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
             let words = words.ok_or_else(|| {
-                format!(
-                    "an argument is not valid UTF-8 {}",
-                    Obelus("wistful nutmeg")
-                )
+                Error::new("an argument is not valid UTF-8", Obelus("wistful nutmeg"))
             })?;
             let after = split_equals("profile", words.get(1..).unwrap_or(&[]), &["--policy"])?;
             match (verb(PROFILE_VERBS)?, &after[..]) {
@@ -995,10 +1003,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         "policy" => {
             let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
             let words = words.ok_or_else(|| {
-                format!(
-                    "an argument is not valid UTF-8 {}",
-                    Obelus("mournful gazebo")
-                )
+                Error::new("an argument is not valid UTF-8", Obelus("mournful gazebo"))
             })?;
             let after = split_equals("policy", words.get(1..).unwrap_or(&[]), &["--from"])?;
             let name = |n: &str| n.to_string();
@@ -1061,7 +1066,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             };
             let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
             let words = words.ok_or_else(|| {
-                format!("an argument is not valid UTF-8 {}", Obelus("sassy gondola"))
+                Error::new("an argument is not valid UTF-8", Obelus("sassy gondola"))
             })?;
             let after = split_equals(command, words.get(1..).unwrap_or(&[]), &["--from"])?;
             let verb = match (verb(DEF_VERBS)?, &after[..]) {
@@ -1098,14 +1103,14 @@ mod tests {
     };
 
     /// The message of a usage error without its obelus, which every one
-    /// ends with (checked in `every_usage_error_ends_with_an_obelus`).
-    fn text(message: &str) -> String {
-        crate::help::split_obelus(message).0.to_string()
+    /// has beside it (checked in `every_usage_error_ends_with_an_obelus`).
+    fn text(e: &UsageError) -> String {
+        e.error.message().to_string()
     }
 
     /// The command, or the message of the usage error.
     fn p(v: &[&str]) -> Result<Cmd, String> {
-        parse(&os(v), &["shell"]).map_err(|e| text(&e.message))
+        parse(&os(v), &["shell"]).map_err(|e| text(&e))
     }
 
     fn run_agent(agent: &str) -> Cmd {
@@ -1703,7 +1708,7 @@ mod tests {
     #[test]
     fn native_is_an_option_before_the_agent() {
         // shell has nothing to install, so another agent.
-        let p = |v: &[&str]| parse(&os(v), &["shell", "claude"]).map_err(|e| text(&e.message));
+        let p = |v: &[&str]| parse(&os(v), &["shell", "claude"]).map_err(|e| text(&e));
         let native = |profile: &str| Cmd::Run {
             profile: profile.into(),
             native: true,
@@ -1824,10 +1829,10 @@ mod tests {
         assert_eq!(err, "'u' is ambiguous: it could be uninstall, user");
         // Among agents, and between an agent and a subcommand.
         let agents = &["shell", "shout", "pi", "sh"][..];
-        let err = text(&parse(&os(&["s"]), agents).unwrap_err().message);
+        let err = text(&parse(&os(&["s"]), agents).unwrap_err());
         assert_eq!(err, "'s' is ambiguous: it could be shell, shout, sh");
         assert_eq!(parse(&os(&["run", "sho"]), agents), Ok(run_agent("shout")));
-        let err = text(&parse(&os(&["p", "list"]), agents).unwrap_err().message);
+        let err = text(&parse(&os(&["p", "list"]), agents).unwrap_err());
         assert_eq!(err, "'p' is ambiguous: it could be profile, policy, pi");
         // After `run` or an option only an agent can follow.
         assert_eq!(parse(&os(&["run", "p"]), agents), Ok(run_agent("pi")));
@@ -1883,7 +1888,7 @@ mod tests {
             Ok(Cmd::PolicyRemove("mine".into()))
         );
         // An agent cannot make a prefix of `uninstall` mean something else...
-        let err = text(&parse(&os(&["un"]), &["unzip"]).unwrap_err().message);
+        let err = text(&parse(&os(&["un"]), &["unzip"]).unwrap_err());
         assert_eq!(err, "'un' is ambiguous: it could be uninstall, unzip");
         // ...and an agent named `remove` is spelled out too: the list of
         // such words is one list, whatever the word names.
@@ -1917,7 +1922,7 @@ mod tests {
         }
         // A topic that is none, two topics, an ambiguous one.
         let e = parse(&os(&["help", "zzz"]), &["shell"]).unwrap_err();
-        assert_eq!(text(&e.message), "no help for 'zzz'");
+        assert_eq!(text(&e), "no help for 'zzz'");
         assert!(e.more && !e.usage.is_empty());
         assert!(p(&["help", "all", "x"]).is_err());
         assert!(p(&["help", "a"]).is_err(), "all or agent");
@@ -1969,7 +1974,7 @@ mod tests {
     }
 
     fn color(v: &[&str]) -> Result<(Vec<OsString>, When), String> {
-        take_color(&os(v)).map_err(|e| text(&e.message))
+        take_color(&os(v)).map_err(|e| text(&e))
     }
 
     #[test]
@@ -2011,30 +2016,30 @@ mod tests {
     fn a_mistake_says_what_is_wrong_and_shows_the_usage() {
         let e = |v: &[&str]| parse(&os(v), &["shell", "claude"]).unwrap_err();
         let wrong = e(&["policy"]);
-        assert_eq!(text(&wrong.message), "sv2 policy needs a subcommand");
+        assert_eq!(text(&wrong), "sv2 policy needs a subcommand");
         assert_eq!((wrong.command, wrong.more), (Some("policy"), true));
         assert_eq!(
-            text(&e(&["policy", "shw", "x"]).message),
+            text(&e(&["policy", "shw", "x"])),
             "unknown subcommand 'shw' for sv2 policy"
         );
         assert_eq!(
-            text(&e(&["pol", "sh"]).message),
+            text(&e(&["pol", "sh"])),
             "wrong arguments for sv2 policy show"
         );
         assert_eq!(
-            text(&e(&["install", "x"]).message),
+            text(&e(&["install", "x"])),
             "wrong arguments for sv2 install"
         );
-        assert_eq!(text(&e(&["repair"]).message), "sv2 repair needs arguments");
+        assert_eq!(text(&e(&["repair"])), "sv2 repair needs arguments");
         assert_eq!(e(&["repair"]).command, Some("repair"));
         // An unknown name, with the nearest one there is.
         let unknown = e(&["cluade"]);
-        assert_eq!(text(&unknown.message), "unknown command or agent 'cluade'");
+        assert_eq!(text(&unknown), "unknown command or agent 'cluade'");
         assert_eq!(unknown.suggestion.as_deref(), Some("claude"));
         assert_eq!((unknown.command, unknown.more), (None, true));
         assert_eq!(e(&["xyzzy"]).suggestion, None);
         let agent = e(&["run", "shelx"]);
-        assert_eq!(text(&agent.message), "unknown agent 'shelx'");
+        assert_eq!(text(&agent), "unknown agent 'shelx'");
         assert_eq!(agent.suggestion.as_deref(), Some("shell"));
         // -b without '=' names both spellings and the browsers.
         let b = e(&["-b", "chrome", "shell"]);
@@ -2139,7 +2144,7 @@ mod tests {
         for days in ["0", "367", "x", "-1"] {
             let wrong = e(&["gh-token", "--days", days]);
             assert_eq!(
-                text(&wrong.message),
+                text(&wrong),
                 "--days must be a number from 1 to 366",
                 "{days}"
             );
@@ -2148,12 +2153,12 @@ mod tests {
         assert!(p(&["gh-token", "--days=366"]).is_ok());
         assert!(p(&["gh-token", "--days=1", "url"]).is_ok());
         assert_eq!(
-            text(&e(&["gh-token", "--owner=not an owner"]).message),
+            text(&e(&["gh-token", "--owner=not an owner"])),
             "--owner must be a GitHub user or organization name"
         );
         let native = e(&["--native", "shell"]);
         assert_eq!(
-            text(&native.message),
+            text(&native),
             "--native does not apply to shell: there is nothing to install"
         );
         assert_eq!(native.command, Some("run"));
@@ -2219,13 +2224,13 @@ mod tests {
         let mut seen = Vec::new();
         for v in bad {
             let e = parse(&os(v), &["shell", "claude"]).unwrap_err();
-            let (_, obelus) = crate::help::split_obelus(&e.message);
-            let obelus = obelus.unwrap_or_else(|| panic!("{v:?}: no obelus: {}", e.message));
+            let obelus = e.error.obelus();
+            assert!(!obelus.is_empty(), "{v:?}: no obelus: {}", text(&e));
             seen.push((obelus.to_string(), *v));
         }
         for v in [&["--color"][..], &["--color=sometimes"]] {
             let e = take_color(&os(v)).unwrap_err();
-            assert!(crate::help::split_obelus(&e.message).1.is_some(), "{v:?}");
+            assert!(!e.error.obelus().is_empty(), "{v:?}");
         }
         // Distinct mistakes may share a place, but these cover many places.
         seen.sort();

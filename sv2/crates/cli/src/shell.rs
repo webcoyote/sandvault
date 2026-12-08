@@ -1179,7 +1179,7 @@ exec "$@"
             .join(name);
         let text = std::fs::read_to_string(dir.join("browser.toml")).unwrap();
         Browser::parse(name, &dir, &text, &|f| {
-            std::fs::read_to_string(dir.join(f)).map_err(|e| e.to_string())
+            std::fs::read_to_string(dir.join(f)).map_err(|e| crate::test_error(e.to_string()))
         })
         .unwrap()
     }

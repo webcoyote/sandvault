@@ -450,9 +450,15 @@ error says what is wrong and shows the usage (`help.rs`).
 - **Decided (2026-12-07):** every error and warning ends with its own
   obelus, usage errors included, one for each place in the code
   (`docs/OBELUS.md`), so that each can have a page on the web.
-  `docs/ERRORS.md` lists them all, made by `scripts/list-obelus`. Tests in
-  `sv2-common` (`obelus_check.rs`) read the source for places that make an
-  error or a warning without one.
+  `docs/ERRORS.md` lists them all, made by `scripts/list-obelus`.
+- **Decided (2026-12-08):** the obelus is never part of a message. Errors
+  are `sv2_common::Error`, with the message and the obelus side by side,
+  joined only when shown (`Error::shown`); neither has `Display`. A message
+  passed on with more around it (`Error::context`) keeps the innermost
+  obelus, the place that found the problem, so a message shows exactly
+  one. Tests in `sv2-common` (`obelus_check.rs`) check that no error is a
+  `String`, that only the renderers print "Error:" or "Warning:", and that
+  no obelus is written into a `format!`.
 - Every option is written with `=` in the help (`-p=PROFILE`,
   `-b=BROWSER`); `-p=NAME` is accepted wherever `-p NAME` is.
 - Color (`color.rs`), for stdout and stderr each: `--color=always|never`

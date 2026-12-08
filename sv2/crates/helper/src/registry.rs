@@ -33,7 +33,7 @@
 //! `MAX_ID`) were ever used up, allocation would fail; it does not start
 //! again from the bottom.
 
-use sv2_common::{account_name, valid_host_user, valid_profile, Obelus};
+use sv2_common::{account_name, valid_host_user, valid_profile, Error, Obelus};
 
 pub const HEADER: &str = "sv2-registry 1";
 
@@ -116,20 +116,21 @@ fn parse_u32(s: &str) -> Option<u32> {
 impl Registry {
     /// Strict: anything unexpected is an error, never skipped. A registry
     /// that does not parse stops the helper rather than being guessed at.
-    pub fn parse(text: &str) -> Result<Registry, String> {
+    pub fn parse(text: &str) -> Result<Registry, Error> {
         let mut lines = text.lines();
         if lines.next() != Some(HEADER) {
-            return Err(format!(
-                "registry: missing header '{HEADER}' {}",
-                Obelus("rambunctious dormouse")
+            return Err(sv2_common::Error::new(
+                format!("registry: missing header '{HEADER}'"),
+                Obelus("rambunctious dormouse"),
             ));
         }
         let mut next_id: Option<u32> = None;
         let mut reg = Registry::default();
         for (n, line) in lines.enumerate() {
             let lineno = n + 2;
-            let bad =
-                |what: &str, obelus: Obelus| format!("registry line {lineno}: {what} {obelus}");
+            let bad = |what: &str, obelus: Obelus| {
+                sv2_common::Error::new(format!("registry line {lineno}: {what}"), obelus)
+            };
             let fields: Vec<&str> = line.split(' ').collect();
             match fields.as_slice() {
                 ["next-id", v] => {
@@ -189,14 +190,13 @@ impl Registry {
                 _ => return Err(bad("unrecognized record", Obelus("twitchy pickle"))),
             }
         }
-        reg.next_id = next_id
-            .ok_or_else(|| format!("registry: missing next-id {}", Obelus("listless cormorant")))?;
+        reg.next_id = next_id.ok_or_else(|| {
+            sv2_common::Error::new("registry: missing next-id", Obelus("listless cormorant"))
+        })?;
         if let Some(e) = reg.entries.iter().find(|e| e.id >= reg.next_id) {
-            return Err(format!(
-                "registry: id {} is not below next-id {} {}",
-                e.id,
-                reg.next_id,
-                Obelus("stoic pickle")
+            return Err(sv2_common::Error::new(
+                format!("registry: id {} is not below next-id {}", e.id, reg.next_id),
+                Obelus("stoic pickle"),
             ));
         }
         Ok(reg)
@@ -257,7 +257,7 @@ impl Registry {
     /// Pick the next ID that is free as both a UID and a GID, and advance
     /// `next_id` past it. `in_use` asks the system; the caller holds the
     /// registry lock.
-    pub fn allocate_id(&mut self, in_use: impl Fn(u32) -> bool) -> Result<u32, String> {
+    pub fn allocate_id(&mut self, in_use: impl Fn(u32) -> bool) -> Result<u32, Error> {
         let mut id = self.next_id.max(MIN_ID);
         while id <= MAX_ID {
             if !in_use(id) && !self.is_sandbox_id(id) {
@@ -266,11 +266,11 @@ impl Registry {
             }
             id += 1;
         }
-        Err(format!(
+        Err(sv2_common::Error::new(
             "No previously unused user ID is available. Reusing an ID could grant \
              the sandbox access to orphaned files. Search the Internet for \
-             \"macOS UID reuse and orphaned files\" for solutions. {}",
-            Obelus("dapper mackerel")
+             \"macOS UID reuse and orphaned files\" for solutions.",
+            Obelus("dapper mackerel"),
         ))
     }
 }
@@ -428,7 +428,7 @@ mod tests {
             entries: vec![],
         };
         assert_eq!(reg.allocate_id(|_| false).unwrap(), MAX_ID);
-        let err = reg.allocate_id(|_| false).unwrap_err();
+        let err = reg.allocate_id(|_| false).unwrap_err().shown();
         // The obelus is not repeated here: it names one place in the code.
         // It ends with its obelus, shown in brackets.
         assert!(

@@ -4,6 +4,7 @@
 
 use crate::agent::{DefKind, Origin, Sources};
 use crate::browser;
+use sv2_common::Error;
 
 /// What `shell` is, which has no definition.
 const SHELL_DESCRIPTION: &str = "a login shell in the sandbox";
@@ -63,7 +64,7 @@ fn header(name: &str, origin: Origin, dir: &std::path::Path) -> String {
 }
 
 /// What the agent `name` is: where its definition is, and its summary.
-pub fn describe_agent(sources: &Sources, name: &str) -> Result<String, String> {
+pub fn describe_agent(sources: &Sources, name: &str) -> Result<String, Error> {
     if name == "shell" {
         return Ok(format!(
             "shell (built-in, part of sv2)\n\n{SHELL_SUMMARY}\n"
@@ -78,7 +79,7 @@ pub fn describe_agent(sources: &Sources, name: &str) -> Result<String, String> {
 }
 
 /// What the browser `name` is: where its definition is, and its summary.
-pub fn describe_browser(sources: &Sources, name: &str) -> Result<String, String> {
+pub fn describe_browser(sources: &Sources, name: &str) -> Result<String, Error> {
     let b = browser::load(sources, name)?;
     Ok(format!(
         "{}\n{}\n",
@@ -107,8 +108,10 @@ mod tests {
                 let Ok(text) = std::fs::read_to_string(dir.join(file)) else {
                     continue;
                 };
-                let read =
-                    |f: &str| std::fs::read_to_string(dir.join(f)).map_err(|e| e.to_string());
+                let read = |f: &str| {
+                    std::fs::read_to_string(dir.join(f))
+                        .map_err(|e| crate::test_error(e.to_string()))
+                };
                 let (description, summary) = if sub == "agents" {
                     let d = Definition::parse(&name, &dir, &text, &read).unwrap();
                     (d.description, d.summary)
