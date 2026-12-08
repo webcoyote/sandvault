@@ -296,7 +296,7 @@ app does not mark them, so `paste` cannot tell one of its passwords from
 other text: check what you copied last before you run it.
 
 Some programs copy through `pbcopy` and fall back to OSC 52 (below) only
-when `pbcopy` fails. `sv2 -C` (`--clipboard=copy`) makes `pbcopy` in the
+when `pbcopy` fails. `sv2 -D` (`--pbcopy=decline`) makes `pbcopy` in the
 session fail, for those programs. `sv2 herdr` does this always, so herdr's
 mouse selections reach your clipboard.
 
