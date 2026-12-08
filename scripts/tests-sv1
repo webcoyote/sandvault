@@ -410,33 +410,33 @@ run_tests() {
     }
     queue_test test_help_lists_clipboard
 
-    test_help_lists_clipboard_copy() {
+    test_help_lists_pbcopy_decline() {
         local output
         output=$(set -e; sv_cmd --help 2>&1)
-        if [[ "$output" == *"-C, --clipboard=copy"* ]]; then
-            pass "--help lists --clipboard=copy"
+        if [[ "$output" == *"-D, --pbcopy=decline"* ]]; then
+            pass "--help lists --pbcopy=decline"
         else
-            fail "--help lists --clipboard=copy" "-C, --clipboard=copy" "$output"
+            fail "--help lists --pbcopy=decline" "-D, --pbcopy=decline" "$output"
         fi
     }
-    queue_test test_help_lists_clipboard_copy
+    queue_test test_help_lists_pbcopy_decline
 
-    # copy is the only --clipboard mode; anything else is a usage error.
-    test_clipboard_option_rejects_other_modes() {
+    # decline is the only --pbcopy mode; anything else is a usage error.
+    test_pbcopy_option_rejects_other_modes() {
         local arg output st
-        for arg in --clipboard --clipboard=paste --clipboard-copy; do
+        for arg in --pbcopy --pbcopy=copy --pbcopy-decline --clipboard=copy -C; do
             set +e
             output=$(set -e; sv_cmd "$arg" shell 2>&1)
             st=$?
             set -e
-            if [[ "$st" -ne 0 && "$output" == *"clipboard"* ]]; then
+            if [[ "$st" -ne 0 && "$output" == *"${arg%%=*}"* ]]; then
                 pass "sv rejects $arg"
             else
                 fail "sv rejects $arg" "non-zero exit naming the option" "$st | $output"
             fi
         done
     }
-    queue_test test_clipboard_option_rejects_other_modes
+    queue_test test_pbcopy_option_rejects_other_modes
 
     # An unknown action is a usage error, before sv looks for an install.
     test_clipboard_rejects_unknown_action() {
@@ -1805,7 +1805,7 @@ STUB
     }
     queue_test test_herdr_wrapper_sets_pbcopy_decline
 
-    # With SV_PBCOPY_DECLINE (sv -C, herdr), pbcopy reads its input, writes
+    # With SV_PBCOPY_DECLINE (sv -D, herdr), pbcopy reads its input, writes
     # nothing and exits 1 without a word. 1 MiB is more than a pipe holds:
     # under pipefail, a writer killed by SIGPIPE would show as 141.
     test_pbcopy_fails_with_pbcopy_decline() {

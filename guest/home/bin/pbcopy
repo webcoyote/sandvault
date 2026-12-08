@@ -52,7 +52,7 @@ dir="$HOME/.local/state/sandvault/clipboard"
 file="$dir/$board"
 case "$name" in
     pbcopy)
-        # SV_PBCOPY_DECLINE: set by sv -C and by herdr's wrapper. pbcopy
+        # SV_PBCOPY_DECLINE: set by sv -D and by herdr's wrapper. pbcopy
         # then fails, so a program that falls back to OSC 52 when pbcopy
         # fails (herdr does) writes the copy to the terminal, which puts it
         # on the host user's clipboard (#445). Silent: herdr draws on this

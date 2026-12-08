@@ -65,7 +65,7 @@ Options (before AGENT):
       --native                          use the agent's own install
   -b, --browser=NAME                    start that browser in the sandbox
       --ios                             let it run an iOS simulator
-  -C, --clipboard=copy                  pbcopy fails, so programs use OSC 52
+  -D, --pbcopy=decline                  pbcopy fails, so programs use OSC 52
 
 Names can be shortened: 'sv2 s' is 'sv2 shell'.
 ";
@@ -656,7 +656,7 @@ struct RunOptions {
     native: bool,
     browser: Option<String>,
     ios: bool,
-    clipboard_copy: bool,
+    pbcopy_decline: bool,
 }
 
 fn run(
@@ -670,7 +670,7 @@ fn run(
         native,
         browser,
         ios,
-        clipboard_copy,
+        pbcopy_decline,
     } = options;
     // Read the definition first: a name that cannot be run should not
     // create a profile on the way to saying so.
@@ -736,10 +736,10 @@ fn run(
     let dir = shell::initial_dir(cwd.as_deref(), &p.workspace);
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
-    // --clipboard=copy: the stand-in pbcopy fails, so a program that falls
+    // --pbcopy=decline: the stand-in pbcopy fails, so a program that falls
     // back to OSC 52 when pbcopy fails (herdr) copies through the terminal
     // to the user's clipboard (#445). herdr's wrapper sets it too.
-    if clipboard_copy {
+    if pbcopy_decline {
         env.push("SV2_PBCOPY_DECLINE=1".into());
     }
     // For tests: a browser's install script then does not run.
@@ -931,7 +931,7 @@ fn main() -> ExitCode {
             native,
             browser,
             ios,
-            clipboard_copy,
+            pbcopy_decline,
             agent,
             args,
         } => run(
@@ -941,7 +941,7 @@ fn main() -> ExitCode {
                 native,
                 browser,
                 ios,
-                clipboard_copy,
+                pbcopy_decline,
             },
             &agent,
             &args,

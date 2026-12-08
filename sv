@@ -1170,7 +1170,7 @@ USE_IOS_SIMULATOR=false
 USE_IOS_SIMULATOR_GUI=false
 FIX_PERMISSIONS=false
 NATIVE_INSTALL=false
-CLIPBOARD_COPY=false
+PBCOPY_DECLINE=false
 MODE=shell
 COMMAND_ARGS=()
 INITIAL_DIR=""
@@ -1199,7 +1199,7 @@ show_help() {
     echo "  -I, --ios-gui        Also show the Simulator.app window (implies --ios)"
     echo "  -c, --clone URL|PATH (removed — use sv-clone instead)"
     echo "  -N, --native-install Use native installers instead of Homebrew for AI tools"
-    echo "  -C, --clipboard=copy Make pbcopy fail, so programs copy to your clipboard via OSC 52"
+    echo "  -D, --pbcopy=decline Make pbcopy fail, so programs copy to your clipboard via OSC 52"
     echo "  --fix-permissions    Fix umask and file permissions [standalone or with build]"
     echo "  --version            Show version information"
     echo ""
@@ -1314,15 +1314,15 @@ while [[ $# -gt 0 ]]; do
             NATIVE_INSTALL=true
             shift
             ;;
-        -C|--clipboard=copy)
-            CLIPBOARD_COPY=true
+        -D|--pbcopy=decline)
+            PBCOPY_DECLINE=true
             shift
             ;;
-        --clipboard)
-            abort "--clipboard takes its mode after '=': --clipboard=copy"
+        --pbcopy)
+            abort "--pbcopy takes its mode after '=': --pbcopy=decline"
             ;;
-        --clipboard=*)
-            abort "unknown clipboard mode '${1#--clipboard=}': the only one is copy"
+        --pbcopy=*)
+            abort "unknown pbcopy mode '${1#--pbcopy=}': the only one is decline"
             ;;
         -c|--clone)
             abort "--clone has been removed from sv. Use sv-clone instead:\n  sv-clone <URL|PATH> [-- sv-args ...]"
@@ -2590,11 +2590,11 @@ if [[ "$NATIVE_INSTALL" == "true" ]]; then
     EXTRA_ENV+=("SV_NATIVE_INSTALL=true")
 fi
 
-# --clipboard=copy: pbcopy in the session (guest/home/bin/pbcopy) fails, so
+# --pbcopy=decline: pbcopy in the session (guest/home/bin/pbcopy) fails, so
 # programs that fall back to OSC 52 when pbcopy fails (herdr) copy through
 # the terminal to the user's clipboard (#445). herdr's wrapper sets it too.
 # A nested session keeps the outer session's choice.
-if [[ "$CLIPBOARD_COPY" == "true" \
+if [[ "$PBCOPY_DECLINE" == "true" \
     || ( "$NESTED" == "true" && -n "${SV_PBCOPY_DECLINE:-}" ) ]]; then
     EXTRA_ENV+=("SV_PBCOPY_DECLINE=1")
 fi
