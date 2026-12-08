@@ -38,9 +38,10 @@
 //! account owns and has no ACL on (moved in from the sandbox home, or the
 //! ACL removed). The host user may neither open it nor take it over. When
 //! the walk meets such entries, the sandbox account is asked to hand them
-//! back (`hand_back`: a command run in a session of the profile), and the
-//! walk runs once more. The helper does the same before it deletes the
-//! account in `profile remove`.
+//! back (`hand_back`: a command run in a session of the profile), and those
+//! entries, and what is below them, are walked once more: the walk does not
+//! go into an entry it skips, so nothing else needs it. The helper hands
+//! back too, before it deletes the account in `profile remove`.
 //!
 //! The same walk runs by itself after `sv2 profile add` (both steps, so a
 //! kept workspace works with the new account) and after `sv2 profile remove`
@@ -59,7 +60,9 @@ use sv2_common::Error;
 use sv2_common::{account_name, valid_host_user, valid_profile, Obelus, WORKSPACE_ROOT};
 
 use crate::accounts;
-use crate::report::{escaped, grouped, walking, Item, Look, Mark, Progress, Report, Stream, Text};
+use crate::report::{
+    count, escaped, grouped, walking, Item, Look, Mark, Progress, Report, Stream, Text,
+};
 
 /// Directories nested deeper than this below PATH are reported, not entered:
 /// each level holds a descriptor open.
@@ -368,9 +371,18 @@ pub struct Stats {
     pub unchanged: u64,
     /// Path and reason for everything that was not repaired.
     pub skipped: Vec<(PathBuf, Skip)>,
-    /// How many of the skipped belong to the sandbox account and refused the
-    /// host user. Only that account can open them again; see `hand_back`.
-    pub held_by_sandbox: u64,
+    /// The skipped that belong to the sandbox account and refused the host
+    /// user. Only that account can open them; see `hand_back`. The walk
+    /// did not go into them.
+    pub held: Vec<Held>,
+}
+
+/// An entry the sandbox account holds, as the walk met it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub path: PathBuf,
+    /// How deep below what was repaired it is, for `MAX_DEPTH`.
+    depth: usize,
 }
 
 /// Told how many entries the walk has looked at so far, after each one.
@@ -383,8 +395,9 @@ pub(crate) enum Pass {
     First(u64),
     /// The sandbox account hands back what it holds; this can take as long
     /// as a walk, and says nothing while it runs.
-    HandBack,
-    /// The walk once more, after the hand-back.
+    /// And how many entries it holds.
+    HandBack(usize),
+    /// The walk of what it held, after the hand-back.
     Again(u64),
 }
 
@@ -610,10 +623,14 @@ impl Walk<'_> {
         self.stats.skipped.push((path.to_path_buf(), why));
     }
 
-    /// Skip an entry of `owner` that the host user was refused.
-    fn skip_refused(&mut self, path: &Path, owner: u32, why: impl Into<String>) {
+    /// Skip an entry of `owner`, `depth` deep, that the host user was
+    /// refused.
+    fn skip_refused(&mut self, path: &Path, owner: u32, depth: usize, why: impl Into<String>) {
         if Some(owner) == self.sandbox_uid {
-            self.stats.held_by_sandbox += 1;
+            self.stats.held.push(Held {
+                path: path.to_path_buf(),
+                depth,
+            });
         }
         self.skip(path, why);
     }
@@ -636,7 +653,9 @@ impl Walk<'_> {
         };
         let fd = match open_at(dir, name, is_dir) {
             Ok(fd) => fd,
-            Err(e) => return self.skip_refused(path, st.st_uid, format!("cannot open it: {e}")),
+            Err(e) => {
+                return self.skip_refused(path, st.st_uid, depth, format!("cannot open it: {e}"))
+            }
         };
         // From here on, only the descriptor: the name may already be
         // something else.
@@ -666,7 +685,7 @@ impl Walk<'_> {
         let mut changed = false;
         if owner != self.host_uid {
             if let Err(why) = self.take_ownership(fd.as_raw_fd(), &st) {
-                return self.skip_refused(path, owner, why.shown());
+                return self.skip_refused(path, owner, depth, why.shown());
             }
             changed = true;
         }
@@ -852,81 +871,136 @@ pub fn repair_in(
     what: What,
     progress: OnEntry<'_>,
 ) -> Result<Stats, Error> {
-    let Owners {
-        host: host_uid,
-        sandbox: sandbox_uid,
-        adopt: adopt_uid,
-    } = owners;
-    let models = match what {
-        What::Everything => Some(Models::from_root(root.as_raw_fd(), root_path)?),
-        What::OwnershipOnly => None,
-    };
-    let dev = fstat(root.as_raw_fd())
-        .map_err(|e| {
-            Error::new(
-                format!("{}: {e}", root_path.display()),
-                Obelus("reclusive dormouse"),
-            )
-        })?
-        .st_dev;
-    let mut walk = Walk {
-        host_uid,
-        host_gid: accounts::by_uid(host_uid).map(|a| a.gid),
-        sandbox_uid,
-        adopt_uid,
-        dev,
-        models,
-        stats: Stats::default(),
-        progress,
-        seen: 0,
-    };
-
-    let Some((last, parents)) = rel.split_last() else {
-        walk.children(root.as_raw_fd(), root_path, 0);
-        return Ok(walk.stats);
-    };
-    // Down to the parent of the target, one component at a time. A link
-    // anywhere on the way is an error, not something to follow.
-    let mut path = root_path.to_path_buf();
-    let mut held: Option<OwnedFd> = None;
-    for comp in parents {
-        path.push(comp);
-        let dir = held.as_ref().map_or(root.as_raw_fd(), |fd| fd.as_raw_fd());
-        let name = cstr(comp)?;
-        // Not followed either way; the look is only to say why. On macOS the
-        // open reports a link as "not a directory".
-        let next = open_at(dir, &name, true).map_err(|e| match lstat_at(dir, &name) {
-            Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFLNK => Error::new(
-                format!("{} is a symbolic link", path.display()),
-                Obelus("plucky kettle"),
-            ),
-            _ => Error::new(
-                format!("{}: {e}", path.display()),
-                Obelus("petulant bellows"),
-            ),
-        })?;
-        held = Some(next);
-    }
-    path.push(last);
-    let dir = held.as_ref().map_or(root.as_raw_fd(), |fd| fd.as_raw_fd());
-    let name = cstr(last)?;
-    match lstat_at(dir, &name) {
-        Err(e) => {
-            return Err(Error::new(
-                format!("{}: {e}", path.display()),
-                Obelus("doleful radish"),
-            ))
-        }
-        Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFLNK => {
-            return Err(Error::new(
-                format!("{} is a symbolic link", path.display()),
-                Obelus("rumpled unicycle"),
-            ));
-        }
-        Ok(_) => {}
-    }
-    walk.entry(dir, &name, &path, 0);
+    let mut walk = Walk::new(root, root_path, owners, what, progress)?;
+    walk.target(root, root_path, rel, 0)?;
     Ok(walk.stats)
+}
+
+/// Repair, again, each entry in `held` and what is below it: what the first
+/// walk skipped, once the sandbox account has handed it back. One that
+/// cannot be reached now (gone, or a link in its place) is skipped.
+fn repair_held(
+    root: &OwnedFd,
+    root_path: &Path,
+    held: &[Held],
+    owners: Owners,
+    what: What,
+    progress: OnEntry<'_>,
+) -> Result<Stats, Error> {
+    let mut walk = Walk::new(root, root_path, owners, what, progress)?;
+    for h in held {
+        // Below `root_path` always, as the walk made it; were it not, it
+        // must still be counted.
+        let rel: Vec<OsString> = h
+            .path
+            .strip_prefix(root_path)
+            .map(|r| r.iter().map(OsStr::to_os_string).collect())
+            .unwrap_or_default();
+        if rel.is_empty() {
+            walk.skip(&h.path, "it is not below the workspace");
+            continue;
+        }
+        if let Err(e) = walk.target(root, root_path, &rel, h.depth) {
+            walk.skip(&h.path, e.shown());
+        }
+    }
+    Ok(walk.stats)
+}
+
+impl<'a> Walk<'a> {
+    fn new(
+        root: &OwnedFd,
+        root_path: &Path,
+        owners: Owners,
+        what: What,
+        progress: OnEntry<'a>,
+    ) -> Result<Walk<'a>, Error> {
+        let Owners {
+            host: host_uid,
+            sandbox: sandbox_uid,
+            adopt: adopt_uid,
+        } = owners;
+        let models = match what {
+            What::Everything => Some(Models::from_root(root.as_raw_fd(), root_path)?),
+            What::OwnershipOnly => None,
+        };
+        let dev = fstat(root.as_raw_fd())
+            .map_err(|e| {
+                Error::new(
+                    format!("{}: {e}", root_path.display()),
+                    Obelus("reclusive dormouse"),
+                )
+            })?
+            .st_dev;
+        Ok(Walk {
+            host_uid,
+            host_gid: accounts::by_uid(host_uid).map(|a| a.gid),
+            sandbox_uid,
+            adopt_uid,
+            dev,
+            models,
+            stats: Stats::default(),
+            progress,
+            seen: 0,
+        })
+    }
+
+    /// Repair `rel` below `root` (everything in it when `rel` is empty);
+    /// `rel` is `depth` deep below what is repaired.
+    fn target(
+        &mut self,
+        root: &OwnedFd,
+        root_path: &Path,
+        rel: &[OsString],
+        depth: usize,
+    ) -> Result<(), Error> {
+        let Some((last, parents)) = rel.split_last() else {
+            self.children(root.as_raw_fd(), root_path, depth);
+            return Ok(());
+        };
+        // Down to the parent of the target, one component at a time. A link
+        // anywhere on the way is an error, not something to follow.
+        let mut path = root_path.to_path_buf();
+        let mut held: Option<OwnedFd> = None;
+        for comp in parents {
+            path.push(comp);
+            let dir = held.as_ref().map_or(root.as_raw_fd(), |fd| fd.as_raw_fd());
+            let name = cstr(comp)?;
+            // Not followed either way; the look is only to say why. On macOS the
+            // open reports a link as "not a directory".
+            let next = open_at(dir, &name, true).map_err(|e| match lstat_at(dir, &name) {
+                Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFLNK => Error::new(
+                    format!("{} is a symbolic link", path.display()),
+                    Obelus("plucky kettle"),
+                ),
+                _ => Error::new(
+                    format!("{}: {e}", path.display()),
+                    Obelus("petulant bellows"),
+                ),
+            })?;
+            held = Some(next);
+        }
+        path.push(last);
+        let dir = held.as_ref().map_or(root.as_raw_fd(), |fd| fd.as_raw_fd());
+        let name = cstr(last)?;
+        match lstat_at(dir, &name) {
+            Err(e) => {
+                return Err(Error::new(
+                    format!("{}: {e}", path.display()),
+                    Obelus("doleful radish"),
+                ))
+            }
+            Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFLNK => {
+                return Err(Error::new(
+                    format!("{} is a symbolic link", path.display()),
+                    Obelus("rumpled unicycle"),
+                ));
+            }
+            Ok(_) => {}
+        }
+        self.entry(dir, &name, &path, depth);
+        Ok(())
+    }
 }
 
 /// Open `<WORKSPACE_ROOT>/<user>/<profile>`. The two directories above the
@@ -1071,18 +1145,35 @@ pub(crate) fn repair_with_hand_back(
     let first = repair_in(root, root_path, rel, owners, what, &mut |n| {
         progress(Pass::First(n))
     })?;
-    let Some(uid) = sandbox_uid.filter(|_| first.held_by_sandbox > 0) else {
+    let Some(uid) = sandbox_uid.filter(|_| !first.held.is_empty()) else {
         return Ok(first);
     };
-    progress(Pass::HandBack);
+    progress(Pass::HandBack(first.held.len()));
     hand_back(host_user, profile, uid);
-    let mut second = repair_in(root, root_path, rel, owners, what, &mut |n| {
+    let second = repair_held(root, root_path, &first.held, owners, what, &mut |n| {
         progress(Pass::Again(n))
     })?;
-    // What the first walk repaired, the second found correct.
-    second.unchanged = second.unchanged.saturating_sub(first.repaired);
-    second.repaired += first.repaired;
-    Ok(second)
+    Ok(merge(first, second))
+}
+
+/// The stats of a repair whose held entries (`first.held`) were walked once
+/// more (`second`). The first walk went into none of them, so nothing is
+/// counted twice: each held entry, skipped in `first`, is counted as
+/// `second` found it.
+fn merge(mut first: Stats, second: Stats) -> Stats {
+    let held: std::collections::HashSet<&Path> =
+        first.held.iter().map(|h| h.path.as_path()).collect();
+    let mut skipped: Vec<(PathBuf, Skip)> = std::mem::take(&mut first.skipped)
+        .into_iter()
+        .filter(|(p, _)| !held.contains(p.as_path()))
+        .collect();
+    skipped.extend(second.skipped);
+    Stats {
+        repaired: first.repaired + second.repaired,
+        unchanged: first.unchanged + second.unchanged,
+        skipped,
+        held: second.held,
+    }
 }
 
 /// `sv2 repair PATH`. Returns whether everything under PATH is now right.
@@ -1153,10 +1244,15 @@ pub fn run(arg: &OsStr) -> Result<bool, Error> {
 pub(crate) fn show_pass(progress: &mut Progress, what: &str, pass: Pass, since: Instant) {
     match pass {
         Pass::First(n) => progress.show(|| walking(what, n, since)),
-        Pass::HandBack => progress.now(&format!("{what}  the sandbox hands back what it holds")),
+        Pass::HandBack(n) => progress.now(&format!(
+            "{what}  asking the sandbox to unlock {}",
+            count(n, "entry it holds", "entries it holds")
+        )),
         // Without a rate: the time since `since` includes the first walk.
-        Pass::Again(1) => progress.now(&format!("{what} again  1 file")),
-        Pass::Again(n) => progress.show(|| format!("{what} again  {} files", grouped(n))),
+        Pass::Again(1) => progress.now(&format!("{what}  what the sandbox unlocked  1 file")),
+        Pass::Again(n) => {
+            progress.show(|| format!("{what}  what the sandbox unlocked  {} files", grouped(n)))
+        }
     }
 }
 
@@ -1899,6 +1995,107 @@ mod tests {
 
     /// The pass after `profile remove`: ACLs are not its business, so it
     /// neither writes them nor needs the workspace directory to have one.
+    /// Mode bits of `path`, as the test sets them.
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn only_what_the_sandbox_held_is_walked_again() {
+        let s = Scratch::new("held");
+        std::fs::create_dir_all(s.root.join("open/sub")).unwrap();
+        std::fs::write(s.root.join("open/f"), "x").unwrap();
+        // Moved in, so without the inherited ACL; then closed, as the
+        // sandbox account holds what it has closed to the host user (here
+        // the account is this user, which the kernel refuses all the same).
+        std::fs::create_dir_all(s.dir.join("locked/inner")).unwrap();
+        std::fs::write(s.dir.join("locked/inner/g"), "x").unwrap();
+        std::fs::rename(s.dir.join("locked"), s.root.join("open/locked")).unwrap();
+        std::fs::write(s.dir.join("closed"), "x").unwrap();
+        std::fs::rename(s.dir.join("closed"), s.root.join("closed")).unwrap();
+        chmod(&s.root.join("open/locked"), 0o000);
+        chmod(&s.root.join("closed"), 0o000);
+
+        let owners = Owners {
+            sandbox: Some(s.uid),
+            ..s.owners()
+        };
+        let fd = open_dir_path(s.root.to_str().unwrap()).unwrap();
+        let first = repair_in(&fd, &s.root, &[], owners, What::Everything, &mut |_| {}).unwrap();
+        let mut held: Vec<(PathBuf, usize)> = first
+            .held
+            .iter()
+            .map(|h| (h.path.clone(), h.depth))
+            .collect();
+        held.sort();
+        assert_eq!(
+            held,
+            [(s.root.join("closed"), 0), (s.root.join("open/locked"), 1)]
+        );
+        assert_eq!(
+            (first.repaired + first.unchanged, first.skipped.len()),
+            (3, 2),
+            "open, open/sub, open/f; the two held: {first:?}"
+        );
+
+        // The hand-back, as the sandbox account does it.
+        chmod(&s.root.join("open/locked"), 0o755);
+        chmod(&s.root.join("closed"), 0o644);
+        let mut seen = 0;
+        let second = repair_held(
+            &fd,
+            &s.root,
+            &first.held,
+            owners,
+            What::Everything,
+            &mut |n| seen = n,
+        )
+        .unwrap();
+        assert_eq!(seen, 4, "locked, inner, g and closed; nothing else");
+        let stats = merge(first, second);
+        assert!(stats.skipped.is_empty(), "{stats:?}");
+        assert!(stats.held.is_empty(), "{stats:?}");
+        assert_eq!(stats.repaired + stats.unchanged, 7, "{stats:?}");
+        assert_eq!(
+            acl_of(&s.root.join("open/locked/inner/g")),
+            acl_of(&s.root.join("open/f"))
+        );
+        assert_eq!(
+            acl_of(&s.root.join("open/locked/inner")),
+            acl_of(&s.root.join("open/sub"))
+        );
+    }
+
+    #[test]
+    fn a_held_entry_gone_by_the_second_walk_is_still_counted() {
+        let s = Scratch::new("gone");
+        // Moved in: one made here would inherit an ACL that opens it.
+        std::fs::write(s.dir.join("closed"), "x").unwrap();
+        std::fs::rename(s.dir.join("closed"), s.root.join("closed")).unwrap();
+        chmod(&s.root.join("closed"), 0o000);
+        let owners = Owners {
+            sandbox: Some(s.uid),
+            ..s.owners()
+        };
+        let fd = open_dir_path(s.root.to_str().unwrap()).unwrap();
+        let first = repair_in(&fd, &s.root, &[], owners, What::Everything, &mut |_| {}).unwrap();
+        assert_eq!(first.held.len(), 1);
+        std::fs::remove_file(s.root.join("closed")).unwrap();
+        let second = repair_held(
+            &fd,
+            &s.root,
+            &first.held,
+            owners,
+            What::Everything,
+            &mut |_| {},
+        )
+        .unwrap();
+        let stats = merge(first, second);
+        assert_eq!(stats.skipped.len(), 1, "{stats:?}");
+        assert_eq!(stats.skipped[0].0, s.root.join("closed"));
+    }
+
     #[test]
     fn ownership_only_leaves_acls_alone() {
         let s = Scratch::new("owner");

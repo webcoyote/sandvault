@@ -1007,7 +1007,11 @@ Decisions this milestone made:
     - `sv2 repair`, and the automatic pass after `profile add`: when the
       walk skips entries of the sandbox account that refused the host user,
       `sv2` runs the command through `launch` (as the sandbox user, under
-      the profile) and walks once more. Nothing is launched when there is
+      the profile) and walks once more what it skipped, and what is below
+      it: the first walk does not go into an entry it skips, so the rest
+      needs no second look. Nothing is launched when there is
+      no such entry.
+    - `profile remove`: the helper runs the command as the sandbox UID
       after the account's processes are killed and before the account is
       deleted (helper version 7). `sv2`'s ownership pass afterwards takes
       the entries over. After the account is gone nobody but root could.
