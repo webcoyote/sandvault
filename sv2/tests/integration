@@ -722,7 +722,7 @@ $LOGGED"
     # The one it cannot read is reported by the repair, which fails the run:
     # by its reason on the terminal, by its path in the log.
     check "migrate: a hard-linked file the sandbox cannot read fails the run and is named" "1 yes yes" \
-        "$rc $([[ "$OUT" == *"1 file has a second hard link"*locked-linked* ]] && echo yes || echo "$OUT") $([[ "$LOGGED" == *'skipped locked-linked: it has more than one hard link'* && "$LOGGED" != *'skipped hard-linked:'*'more than one'* ]] && echo yes || echo "$LOGGED")"
+        "$rc $([[ "$OUT" == *"1 file has a second hard link"*locked-linked* ]] && echo yes || echo "$OUT") $([[ "$LOGGED" == *'skipped locked-linked: multiple hard links'* && "$LOGGED" != *'skipped hard-linked:'*'more than one'* ]] && echo yes || echo "$LOGGED")"
     check "migrate: the entries moved, sandvault 1's own stayed, the existing name was not replaced" \
         "yes yes yes yes changed" \
         "$([[ -d "$WS/repo" && ! -e "$V1/repo" ]] && printf 'yes ')$([[ -f "$WS/notes dir/ünï file" ]] && printf 'yes ')$([[ -d "$V1/_sandvault" && -d "$V1/user" && -d "$V1/_tests" && -f "$V1/SANDVAULT-README.md" ]] && printf 'yes ')$([[ -d "$V1/tmp.AbCdE12345" && ! -e "$WS/tmp.AbCdE12345" ]] && printf 'yes ')$(/bin/cat "$WS/host-file" 2>&1)"

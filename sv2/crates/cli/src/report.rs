@@ -455,6 +455,8 @@ struct Log {
     file: BufWriter<File>,
     /// As the user is shown it: `~/...`.
     shown: String,
+    /// Where it is, for a link to it.
+    path: std::path::PathBuf,
     /// The first error writing it; later ones are not looked at.
     error: Option<std::io::Error>,
 }
@@ -522,6 +524,7 @@ impl Report {
                     report.log = Some(Log {
                         file: BufWriter::new(f),
                         shown: tilde(&path, home),
+                        path: path.clone(),
                         error: None,
                     });
                     return Ok(report);
@@ -846,16 +849,44 @@ impl Drop for Report {
                 log.error = Some(e);
             }
         }
-        let mut line = Text::new().dim("Log:").plain(" ").path(log.shown.as_str());
-        if let Some(e) = &log.error {
-            line = line.add(Look::Warn, format!(" (not all of it was written: {e})"));
+        let color = self.out_style.color;
+        // On a terminal (where color is), the path is a link to the file:
+        // a click opens it where the terminal knows links (OSC 8), and
+        // elsewhere the escapes show nothing.
+        let mut path = Text::new().path(log.shown.as_str()).render(color);
+        if color {
+            path = hyperlink(&file_url(&log.path), &path);
         }
-        let text = line.render(self.out_style.color);
+        let mut text = Text::new().dim("Log:").plain(" ").render(color) + &path;
+        if let Some(e) = &log.error {
+            text += &Text::new()
+                .add(Look::Warn, format!(" (not all of it was written: {e})"))
+                .render(color);
+        }
         match self.out {
             Stream::Out => println!("\n{text}"),
             Stream::Err => eprintln!("\n{text}"),
         }
     }
+}
+
+/// `text`, as a link to `url` (OSC 8).
+fn hyperlink(url: &str, text: &str) -> String {
+    format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
+}
+
+/// A `file://` URL for `path`, with every byte but the safe ones
+/// percent-encoded: no escape, space or control can end the link early.
+fn file_url(path: &Path) -> String {
+    let mut url = String::from("file://");
+    for &b in std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()) {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            url.push(char::from(b));
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
 }
 
 /// How long a step took: `0.1s`, `42s`, `1m48s`.
@@ -1007,6 +1038,24 @@ mod tests {
         assert_eq!(some_of(&names(2)), "n0, n1");
         assert_eq!(some_of(&names(3)), "n0, n1, n2");
         assert_eq!(some_of(&names(5)), "n0, n1, n2, and 2 more");
+    }
+
+    #[test]
+    fn the_log_is_a_link_that_nothing_in_its_name_can_end() {
+        assert_eq!(
+            file_url(Path::new(
+                "/Users/pat/.local/state/sandvault2/logs/repair-a_b-1.log"
+            )),
+            "file:///Users/pat/.local/state/sandvault2/logs/repair-a_b-1.log"
+        );
+        assert_eq!(
+            file_url(Path::new("/a b/\x1b]8;;x\x07/é")),
+            "file:///a%20b/%1B%5D8%3B%3Bx%07/%C3%A9"
+        );
+        assert_eq!(
+            hyperlink("file:///l", "~/l"),
+            "\x1b]8;;file:///l\x1b\\~/l\x1b]8;;\x1b\\"
+        );
     }
 
     #[test]

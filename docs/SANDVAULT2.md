@@ -754,6 +754,20 @@ for the user; this is why the steps are what they are.
   old file and still of whoever owned it (until 2026-11-29 these were only
   left out of the summary, unrepaired). What the
   sandbox cannot read stays, and is reported.
+- *Hard-linked files that need nothing (2026-12-08).* A workspace of the
+  author's had 60,303 files with a second name, every one of them reported:
+  cargo's `target/` and pnpm's `node_modules/`, 34,122 of them the sandbox
+  account's own (built in a session) with both accounts in the ACL. Such a
+  file is still never changed, but when the host user and the sandbox
+  account can both read it as it is, it is counted and logged, not
+  reported (`both_can_read` in `crates/cli/src/repair.rs`): changing
+  nothing, it grants nothing. Read from the open file's owner, mode and
+  ACL, and erring toward reporting: any deny entry, or a right that might
+  come only through a group other than everyone, counts as none. Lost with
+  it: the report of a planted link to a file of the host's that everyone
+  can read already (the log still has it), and a hint for a file the
+  sandbox can read but not write. `migrate` repairs these too once its
+  clones leave them one name.
 - *`user/`.* The default workspace's `user/` is copied into
   `~/.config/sandvault2/home`. sandvault 1's sandbox could write it, and the
   overlay goes to every profile with links followed, so only regular files

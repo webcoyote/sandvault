@@ -659,7 +659,10 @@ there get, and so do files an agent moves in from its own home.
 and repaired. When it has to skip some, it lists the reasons, each with how
 many, where most of them are, an example and what to do, and lists every
 one in a log that it names:
-`~/.local/state/sandvault2/logs/repair-PROFILE-DATE-TIME.log`.
+`~/.local/state/sandvault2/logs/repair-PROFILE-DATE-TIME.log`. A file with
+a second hard link is never changed (its other name may be outside the
+workspace); one that you and the sandbox can both read already is only
+counted and logged, as builds and package managers make many of them.
 
 **An error message ends in two odd words in brackets**, such as
 `(loitering pelican)`. They identify the place in the code that raised the

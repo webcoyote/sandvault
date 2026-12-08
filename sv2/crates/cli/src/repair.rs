@@ -17,8 +17,10 @@
 //! - Only regular files and directories are touched. Links are left alone,
 //!   and a FIFO cannot block the walk (`O_NONBLOCK`, then the type is checked
 //!   again on the descriptor).
-//! - A file with more than one hard link is skipped: its other name may be
-//!   outside the workspace.
+//! - A file with more than one hard link is never changed: its other name
+//!   may be outside the workspace. One that the host user and the sandbox
+//!   account can both read as it is (`both_can_read`) is only logged; the
+//!   rest are reported.
 //! - An entry that belongs to some other account is skipped. Entries owned by
 //!   the host user, by this profile's sandbox account, or by an account that
 //!   no longer exists (a removed sandbox) are repaired.
@@ -83,10 +85,10 @@ pub enum Skip {
 impl std::fmt::Display for Skip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Skip::HardLinked => f.write_str(
-                "it has more than one hard link, so it may also exist outside the workspace",
-            ),
-            Skip::OtherAccount(uid) => write!(f, "it belongs to another account (UID {uid})"),
+            Skip::HardLinked => {
+                f.write_str("multiple hard links; may also exist outside the workspace")
+            }
+            Skip::OtherAccount(uid) => write!(f, "owned by another account (UID {uid})"),
             Skip::Other(why) => f.write_str(why),
         }
     }
@@ -371,6 +373,11 @@ pub struct Stats {
     pub unchanged: u64,
     /// Path and reason for everything that was not repaired.
     pub skipped: Vec<(PathBuf, Skip)>,
+    /// Files with more than one hard link, left as they are, that the host
+    /// user and the sandbox account can both read already: logged, not
+    /// reported. `migrate` repairs each again once its clone leaves it one
+    /// name.
+    pub shared: Vec<PathBuf>,
     /// The skipped that belong to the sandbox account and refused the host
     /// user. Only that account can open them; see `hand_back`. The walk
     /// did not go into them.
@@ -597,21 +604,59 @@ unsafe fn read_names(d: *mut libc::DIR) -> Result<Vec<CString>, Error> {
 fn clear_set_id(fd: RawFd) -> Result<(), Error> {
     const SET_ID: libc::mode_t = libc::S_ISUID | libc::S_ISGID;
     let st = fstat(fd)
-        .map_err(|e| Error::new(format!("cannot stat it: {e}"), Obelus("solemn macaroon")))?;
+        .map_err(|e| Error::new(format!("cannot stat: {e}"), Obelus("solemn macaroon")))?;
     if st.st_mode & SET_ID == 0 {
         return Ok(());
     }
     // SAFETY: `fd` is an open descriptor.
     if unsafe { libc::fchmod(fd, st.st_mode & 0o7777 & !SET_ID) } != 0 {
         return Err(Error::new(
-            format!(
-                "cannot clear its set-ID bits: {}",
-                io::Error::last_os_error()
-            ),
+            format!("cannot clear set-ID bits: {}", io::Error::last_os_error()),
             Obelus("bumbling ukulele"),
         ));
     }
     Ok(())
+}
+
+/// Whether the host user and the sandbox account can both read the file
+/// whose `stat` is `st` and whose ACL is `acl` (in `acl_to_text` form;
+/// empty when it has none), as it is. Errs toward "no", which reports the
+/// file: any deny entry, no sandbox account, or rights that may come only
+/// through a group other than everyone count as none.
+fn both_can_read(st: &libc::stat, acl: &str, host: u32, sandbox: Option<u32>) -> bool {
+    let Some(sandbox) = sandbox else {
+        return false;
+    };
+    // `kind:UUID:name:id:verdict[,flags]:rights`; the first line is a header.
+    let mut readers: Vec<(&str, &str, &str)> = Vec::new();
+    for line in acl.lines().filter(|l| !l.starts_with('!')) {
+        let f: Vec<&str> = line.split(':').collect();
+        let [kind, _uuid, name, id, verdict, rights] = f.as_slice() else {
+            return false;
+        };
+        match verdict.split(',').next() {
+            Some("allow") => {}
+            _ => return false,
+        }
+        if rights.split(',').any(|r| r == "read") {
+            readers.push((kind, name, id));
+        }
+    }
+    let can_read = |uid: u32| {
+        let by_acl = readers.iter().any(|(kind, name, id)| {
+            (*kind == "user" && *id == uid.to_string().as_str())
+                || (*kind == "group" && *name == "everyone")
+        });
+        // The owner has the owner's bits; anyone else the group's or the
+        // other's, as their groups decide: both, to be sure.
+        let by_mode = if st.st_uid == uid {
+            st.st_mode & 0o400 != 0
+        } else {
+            st.st_mode & 0o044 == 0o044
+        };
+        by_acl || by_mode
+    };
+    can_read(host) && can_read(sandbox)
 }
 
 impl Walk<'_> {
@@ -649,12 +694,12 @@ impl Walk<'_> {
             libc::S_IFLNK => return,
             libc::S_IFDIR => true,
             libc::S_IFREG => false,
-            _ => return self.skip(path, "not a regular file or a directory"),
+            _ => return self.skip(path, "not a regular file or directory"),
         };
         let fd = match open_at(dir, name, is_dir) {
             Ok(fd) => fd,
             Err(e) => {
-                return self.skip_refused(path, st.st_uid, depth, format!("cannot open it: {e}"))
+                return self.skip_refused(path, st.st_uid, depth, format!("cannot open: {e}"))
             }
         };
         // From here on, only the descriptor: the name may already be
@@ -665,12 +710,24 @@ impl Walk<'_> {
         };
         let kind = st.st_mode & libc::S_IFMT;
         if kind != (if is_dir { libc::S_IFDIR } else { libc::S_IFREG }) {
-            return self.skip(path, "it changed while being examined");
+            return self.skip(path, "changed while being examined");
         }
         if st.st_dev != self.dev {
-            return self.skip(path, "it is on another volume");
+            return self.skip(path, "on another volume");
         }
         if !is_dir && st.st_nlink > 1 {
+            // Never changed; only looked at, through the descriptor.
+            let acl = match Acl::of_fd(fd.as_raw_fd()) {
+                Ok(Some(acl)) => acl.text().ok(),
+                Ok(None) => Some(String::new()),
+                Err(_) => None,
+            };
+            let readable =
+                acl.is_some_and(|acl| both_can_read(&st, &acl, self.host_uid, self.sandbox_uid));
+            if readable {
+                self.stats.shared.push(path.to_path_buf());
+                return;
+            }
             return self.skip_as(path, Skip::HardLinked);
         }
         let owner = st.st_uid;
@@ -715,7 +772,7 @@ impl Walk<'_> {
                     Err(e) => return self.skip(path, e.shown()),
                 },
                 Ok(None) => Vec::new(),
-                Err(e) => return self.skip(path, format!("cannot read its ACL: {e}")),
+                Err(e) => return self.skip(path, format!("cannot read ACL: {e}")),
             };
             let (acl, wanted) = if is_dir {
                 (&models.dir_acl, &models.dir_bytes)
@@ -724,7 +781,7 @@ impl Walk<'_> {
             };
             if current != *wanted {
                 if let Err(e) = acl.set_on(fd.as_raw_fd()) {
-                    return self.skip(path, format!("cannot change its ACL: {e}"));
+                    return self.skip(path, format!("cannot change ACL: {e}"));
                 }
                 changed = true;
             }
@@ -737,10 +794,7 @@ impl Walk<'_> {
 
         if is_dir {
             if depth >= MAX_DEPTH {
-                return self.skip(
-                    path,
-                    "its contents are nested too deeply; run sv2 repair on it directly",
-                );
+                return self.skip(path, "nested too deeply; run sv2 repair on it directly");
             }
             self.children(fd.as_raw_fd(), path, depth + 1);
         }
@@ -765,10 +819,7 @@ impl Walk<'_> {
                 Ok(())
             } else {
                 Err(Error::new(
-                    format!(
-                        "cannot clear its set-ID bits: {}",
-                        io::Error::last_os_error()
-                    ),
+                    format!("cannot clear set-ID bits: {}", io::Error::last_os_error()),
                     o,
                 ))
             }
@@ -777,29 +828,23 @@ impl Walk<'_> {
         // SAFETY: `fd` is an open descriptor; a GID of -1 leaves the group.
         if unsafe { libc::fchown(fd, self.host_uid, libc::gid_t::MAX) } != 0 {
             return Err(Error::new(
-                format!(
-                    "cannot take ownership of it: {}",
-                    io::Error::last_os_error()
-                ),
+                format!("cannot take ownership: {}", io::Error::last_os_error()),
                 Obelus("reclusive lamppost"),
             ));
         }
         clear_set_id(
             fstat(fd)
                 .map_err(|e| {
-                    Error::new(
-                        format!("cannot stat it: {e}"),
-                        Obelus("restless lighthouse"),
-                    )
+                    Error::new(format!("cannot stat: {e}"), Obelus("restless lighthouse"))
                 })?
                 .st_mode,
             Obelus("gregarious ukulele"),
         )?;
         let now = fstat(fd)
-            .map_err(|e| Error::new(format!("cannot stat it: {e}"), Obelus("befuddled thimble")))?;
+            .map_err(|e| Error::new(format!("cannot stat: {e}"), Obelus("befuddled thimble")))?;
         if now.st_uid != self.host_uid || now.st_mode & SET_ID != 0 {
             return Err(Error::new(
-                "it did not end up as an ordinary file of yours",
+                "not an ordinary file of yours afterwards",
                 Obelus("forlorn thimble"),
             ));
         }
@@ -812,13 +857,13 @@ impl Walk<'_> {
     /// nobody else can set it again.
     fn take_group(&self, fd: RawFd, gid: u32) -> Result<(), Error> {
         let st = fstat(fd)
-            .map_err(|e| Error::new(format!("cannot stat it: {e}"), Obelus("clumsy foghorn")))?;
+            .map_err(|e| Error::new(format!("cannot stat: {e}"), Obelus("clumsy foghorn")))?;
         if st.st_mode & libc::S_ISGID != 0 && st.st_mode & libc::S_IFMT != libc::S_IFDIR {
             // SAFETY: `fd` is an open descriptor.
             if unsafe { libc::fchmod(fd, st.st_mode & 0o7777 & !libc::S_ISGID) } != 0 {
                 return Err(Error::new(
                     format!(
-                        "cannot clear its set-group-ID bit: {}",
+                        "cannot clear set-group-ID bit: {}",
                         io::Error::last_os_error()
                     ),
                     Obelus("bewildered mandolin"),
@@ -828,7 +873,7 @@ impl Walk<'_> {
         // SAFETY: `fd` is an open descriptor; a UID of -1 leaves the owner.
         if unsafe { libc::fchown(fd, libc::uid_t::MAX, gid) } != 0 {
             return Err(Error::new(
-                format!("cannot change its group: {}", io::Error::last_os_error()),
+                format!("cannot change group: {}", io::Error::last_os_error()),
                 Obelus("fretful foghorn"),
             ));
         }
@@ -897,7 +942,7 @@ fn repair_held(
             .map(|r| r.iter().map(OsStr::to_os_string).collect())
             .unwrap_or_default();
         if rel.is_empty() {
-            walk.skip(&h.path, "it is not below the workspace");
+            walk.skip(&h.path, "not below the workspace");
             continue;
         }
         if let Err(e) = walk.target(root, root_path, &rel, h.depth) {
@@ -1168,9 +1213,12 @@ fn merge(mut first: Stats, second: Stats) -> Stats {
         .filter(|(p, _)| !held.contains(p.as_path()))
         .collect();
     skipped.extend(second.skipped);
+    let mut shared = first.shared;
+    shared.extend(second.shared);
     Stats {
         repaired: first.repaired + second.repaired,
         unchanged: first.unchanged + second.unchanged,
+        shared,
         skipped,
         held: second.held,
     }
@@ -1216,7 +1264,7 @@ pub fn run(arg: &OsStr) -> Result<bool, Error> {
     )?;
     drop(progress);
     // A log only for a run with something in it to read.
-    let mut report = if stats.skipped.is_empty() {
+    let mut report = if stats.skipped.is_empty() && stats.shared.is_empty() {
         Report::terminal(Stream::Out)
     } else {
         let home = crate::passwd_home();
@@ -1260,7 +1308,8 @@ pub(crate) fn show_pass(progress: &mut Progress, what: &str, pass: Pass, since: 
 /// became of them; `also`, below it, is what else came of it.
 pub(crate) fn step(report: &mut Report, stats: &Stats, label: &str, also: &[Text]) {
     let skipped = stats.skipped.len();
-    let checked = stats.repaired + stats.unchanged + skipped as u64;
+    let shared = stats.shared.len() as u64;
+    let checked = stats.repaired + stats.unchanged + shared + skipped as u64;
     let checked = Text::new().bold(grouped(checked)).plain(if checked == 1 {
         " entry checked"
     } else {
@@ -1271,10 +1320,26 @@ pub(crate) fn step(report: &mut Report, stats: &Stats, label: &str, also: &[Text
         grouped(stats.repaired),
         grouped(stats.unchanged)
     );
-    if skipped == 0 {
-        report.step(Mark::Done, label, checked.plain(": ").plain(counts), also);
+    // Nothing to do about them, so in the background.
+    let shared = if shared > 0 {
+        format!(
+            ", {} hard-linked {} left alone (you and the sandbox can read {})",
+            grouped(shared),
+            if shared == 1 { "file" } else { "files" },
+            if shared == 1 { "it" } else { "them" },
+        )
     } else {
-        let mut details = vec![Text::new().dim(counts)];
+        String::new()
+    };
+    if skipped == 0 {
+        report.step(
+            Mark::Done,
+            label,
+            checked.plain(": ").plain(counts).dim(shared),
+            also,
+        );
+    } else {
+        let mut details = vec![Text::new().dim(counts + &shared)];
         details.extend_from_slice(also);
         report.step(
             Mark::Warn,
@@ -1353,6 +1418,12 @@ fn remake(name: &str) -> String {
 /// item of what to do, with how many, where most of them are, and one of
 /// them from there; and one of the rest, when they need something else.
 pub(crate) fn attention_for_skipped(report: &mut Report, stats: &Stats, root: &Path, user: &str) {
+    for path in &stats.shared {
+        report.log(&format!(
+            "left alone {}: multiple hard links; readable by you and the sandbox",
+            below(path, root)
+        ));
+    }
     for (path, why) in &stats.skipped {
         report.log(&format!("skipped {}: {why}", below(path, root)));
     }
@@ -1840,6 +1911,41 @@ mod tests {
     /// The attack: a second name, inside the workspace, for a file of the
     /// host's that lives outside it.
     #[test]
+    fn hard_linked_files_left_alone_are_counted_and_logged() {
+        let root = Path::new("/ws");
+        let mut stats = Stats {
+            repaired: 1,
+            unchanged: 2,
+            ..Stats::default()
+        };
+        stats.shared.push(root.join("app/target/a.rmeta"));
+        stats.shared.push(root.join("app/target/b.rmeta"));
+        let home = std::env::temp_dir().join(format!("sv2-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let mut report = Report::open(&home, "repair-t", Stream::Out).unwrap();
+        let log = crate::report::path_of(&report, &home).unwrap();
+        step(&mut report, &stats, "Repair", &[]);
+        attention_for_skipped(&mut report, &stats, root, "pat");
+        report.items("Needs your attention", true);
+        drop(report);
+        let text = std::fs::read_to_string(&log).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        // The log is wrapped as the terminal is, when stdout is one.
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains(
+                "5 entries checked: 1 repaired, 2 already right, 2 hard-linked files left alone (you and the sandbox can read them)"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("left alone app/target/b.rmeta: multiple hard links; readable by you and the sandbox"),
+            "{text}"
+        );
+        assert!(!text.contains("Needs your attention"), "{text}");
+    }
+
+    #[test]
     fn skipped_entries_are_summed_up_by_reason_and_place() {
         let root = Path::new("/ws");
         let mut stats = Stats::default();
@@ -1876,7 +1982,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         // Every one in the log, below the workspace.
         assert!(
-            text.contains("skipped app/node_modules/.pnpm/f0.js: it has more than one hard link"),
+            text.contains("skipped app/node_modules/.pnpm/f0.js: multiple hard links"),
             "{text}"
         );
         // The commonest first, with where they are, one of them, and what
@@ -1970,6 +2076,103 @@ mod tests {
             stats.skipped
         );
         assert_eq!(acl_of(&victim), "");
+    }
+
+    #[test]
+    fn a_hard_linked_file_both_can_read_is_logged_not_reported_and_never_changed() {
+        let s = Scratch::new("shared");
+        let fd = open_dir_path(s.root.to_str().unwrap()).unwrap();
+        // A sandbox account that is not this user: what it may read comes
+        // from the mode and the ACL alone.
+        let owners = Owners {
+            sandbox: Some(4_242_424),
+            ..s.owners()
+        };
+        for (mode, shared) in [(0o644, true), (0o600, false)] {
+            let victim = s.dir.join(format!("victim-{mode:o}"));
+            std::fs::write(&victim, "x").unwrap();
+            chmod(&victim, mode);
+            let alias = s.root.join(format!("alias-{mode:o}"));
+            std::fs::hard_link(&victim, &alias).unwrap();
+            let stats = repair_in(
+                &fd,
+                &s.root,
+                &os(&[alias.file_name().unwrap().to_str().unwrap()]),
+                owners,
+                What::Everything,
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!((stats.repaired, stats.unchanged), (0, 0), "{mode:o}");
+            if shared {
+                assert_eq!(stats.shared, std::slice::from_ref(&alias), "{mode:o}");
+                assert!(stats.skipped.is_empty(), "{mode:o}: {stats:?}");
+            } else {
+                assert!(stats.shared.is_empty(), "{mode:o}");
+                assert_eq!(stats.skipped, [(alias.clone(), Skip::HardLinked)]);
+            }
+            // Either way, nothing about it changed.
+            assert_eq!(acl_of(&victim), "", "{mode:o}");
+            let m = std::fs::metadata(&victim).unwrap();
+            assert_eq!(m.mode() & 0o7777, mode, "{mode:o}");
+        }
+    }
+
+    #[test]
+    fn who_can_read_a_file_as_it_is() {
+        const HOST: u32 = 501;
+        const SANDBOX: u32 = 1304;
+        let stat = |uid: u32, mode: libc::mode_t| {
+            // SAFETY: stat is plain integers, for which all zeroes is valid.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            st.st_uid = uid;
+            st.st_mode = libc::S_IFREG | mode;
+            st
+        };
+        let host = "user:AAAA:pat:501:allow:read,readattr,writesecurity,chown";
+        let both = "!#acl 1\n\
+            user:AAAA:pat:501:allow,inherited:read,write,delete\n\
+            user:BBBB:sv2-pat-default:1304:allow,inherited:read,write,delete\n";
+        let yes = |st: &libc::stat, acl: &str| both_can_read(st, acl, HOST, Some(SANDBOX));
+        // Built in the session: the sandbox's, with the inherited ACL.
+        assert!(yes(&stat(SANDBOX, 0o600), both));
+        // pnpm's, from the host: no ACL, readable by everyone.
+        assert!(yes(&stat(HOST, 0o755), ""));
+        assert!(yes(&stat(HOST, 0o644), ""));
+        // Closed to everyone else.
+        assert!(!yes(&stat(HOST, 0o600), ""));
+        // The sandbox's, and nothing for the host user...
+        assert!(!yes(
+            &stat(SANDBOX, 0o600),
+            "user:BBBB:sv2-pat-default:1304:allow:read"
+        ));
+        // ...until the hand-back's entry.
+        assert!(yes(
+            &stat(SANDBOX, 0o600),
+            &format!("user:BBBB:sv2-pat-default:1304:allow:read\n{host}")
+        ));
+        // An entry for an account that no longer exists has no name or id.
+        assert!(yes(
+            &stat(1199, 0o644),
+            &format!("!#acl 1\n{host}\nuser:EEEE:::allow,inherited:read,write\n")
+        ));
+        // Readable by other but not group: the sandbox's groups decide.
+        assert!(!yes(&stat(HOST, 0o604), ""));
+        // Everyone, by the ACL.
+        assert!(yes(&stat(HOST, 0o600), "group:CCCC:everyone:12:allow:read"));
+        // Any deny entry, a line that does not parse, or no sandbox
+        // account: reported.
+        assert!(!yes(
+            &stat(HOST, 0o644),
+            "user:BBBB:sv2-pat-default:1304:deny:write"
+        ));
+        assert!(!yes(&stat(HOST, 0o644), "user:BBBB:odd"));
+        assert!(!both_can_read(&stat(HOST, 0o644), "", HOST, None));
+        // A right that only starts like "read" is not it.
+        assert!(!yes(
+            &stat(HOST, 0o600),
+            "group:CCCC:everyone:12:allow:readattr"
+        ));
     }
 
     /// A FIFO would block an ordinary open until someone writes to it.
