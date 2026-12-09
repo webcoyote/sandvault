@@ -1172,6 +1172,7 @@ BROWSER_KIND=lightpanda
 USE_IOS_SIMULATOR=false
 USE_IOS_SIMULATOR_GUI=false
 FIX_PERMISSIONS=false
+UNINSTALL_ALL=false
 NATIVE_INSTALL=false
 PBCOPY_DECLINE=false
 MODE=shell
@@ -1313,6 +1314,10 @@ while [[ $# -gt 0 ]]; do
             FIX_PERMISSIONS=true
             shift
             ;;
+        --all)
+            UNINSTALL_ALL=true
+            shift
+            ;;
         -N|--native-install)
             NATIVE_INSTALL=true
             shift
@@ -1347,6 +1352,13 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 set -- "${NEW_ARGS[@]:-}"
+
+if [[ "$UNINSTALL_ALL" == "true" ]]; then
+    case "${1:-}" in
+        u|uninstall) ;;
+        *) abort "--all goes only with uninstall: sv uninstall --all (bashful kumquat)" ;;
+    esac
+fi
 
 # Parse fixed arguments
 case "${1:-}" in
@@ -1407,7 +1419,7 @@ case "${1:-}" in
         if [[ "$NO_BUILD" == "true" ]]; then
             abort "--no-build set: refusing to uninstall"
         fi
-        if [[ "${2:-}" == "--all" ]]; then
+        if [[ "$UNINSTALL_ALL" == "true" ]]; then
             uninstall_all
         else
             uninstall

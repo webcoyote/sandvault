@@ -26,6 +26,9 @@ Releases before 1.44.0 are sv only.
 #### Changed
 - `SV_PROFILE` is now always set in a session, to `default` for the default profile, as in sv2, so a program can rely on it. `default` now names the default profile everywhere (`sv --profile default` is plain `sv`). If you had a profile actually named `default`, sv warns that it can no longer be opened; `sv uninstall --all` removes it.
 
+#### Fixed
+- `sv uninstall --all` now works; it used to stop with "Unknown option: --all". `--all` with any other command is now an error.
+
 ## [1.47.0] - 2026-12-08
 
 ### sv2 0.6.0 (pre-release)
