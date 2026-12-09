@@ -11,23 +11,35 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
-## [Unreleased]
+## [1.48.0] - 2026-12-09
 
-### sv2 (pre-release)
-
-#### Changed
-- Use sv's names for the environment, so a script checks one name in either sandbox: a session has `SV_HOST_USER`, `SV_PROFILE`, `SV_WORKSPACE` and now `SV_SESSION_ID` (a UUID for each session), in place of `SV2_HOST_USER`, `SV2_PROFILE` and `SV2_WORKSPACE`. sv2's own variables are renamed the same way: `SV_NO_SYNC`, `SV_NO_BROWSER_INSTALL`, `SV_POLICY_ROOT`, `SV_PBCOPY_DECLINE`. The old names are no longer read. An agent definition may not set an `SV_` variable.
-
-### sv
+### sv 1.48.0
 
 #### Added
-- Set `SV_WORKSPACE` in a session, the same as `SHARED_WORKSPACE`, so a script reads the workspace the same way in sv and sv2.
+- Set `SV_WORKSPACE` in a session, the same as `SHARED_WORKSPACE`, so a script reads the workspace the same way in sv and sv2 ([#460](https://github.com/webcoyote/sandvault/pull/460))
 
 #### Changed
-- `SV_PROFILE` is now always set in a session, to `default` for the default profile, as in sv2, so a program can rely on it. `default` now names the default profile everywhere (`sv --profile default` is plain `sv`). If you had a profile actually named `default`, sv warns that it can no longer be opened; `sv uninstall --all` removes it.
+- Always set `SV_PROFILE` in a session, to `default` for the default profile, as in sv2, so a program can rely on it. `default` now names the default profile everywhere (`sv --profile default` is plain `sv`). If you had a profile actually named `default`, sv warns that it can no longer be opened; `sv uninstall --all` removes it ([#460](https://github.com/webcoyote/sandvault/pull/460))
 
 #### Fixed
-- `sv uninstall --all` now works; it used to stop with "Unknown option: --all". `--all` with any other command is now an error.
+- Make `sv uninstall --all` work; it used to stop with "Unknown option: --all". `--all` with any other command is now an error ([#463](https://github.com/webcoyote/sandvault/pull/463))
+
+### sv2 0.7.0 (pre-release)
+
+#### Changed
+- Use sv's names for the environment, so a script checks one name in either sandbox: a session has `SV_HOST_USER`, `SV_PROFILE`, `SV_WORKSPACE` and now `SV_SESSION_ID` (a UUID for each session), in place of `SV2_HOST_USER`, `SV2_PROFILE` and `SV2_WORKSPACE`. sv2's own variables are renamed the same way: `SV_NO_SYNC`, `SV_NO_BROWSER_INSTALL`, `SV_POLICY_ROOT`, `SV_PBCOPY_DECLINE`. The old names are no longer read. An agent definition may not set an `SV_` variable ([#460](https://github.com/webcoyote/sandvault/pull/460))
+- Start each `sv2 doctor` line with a mark (✓ fine, · a note, ✗ a problem; `+`, `-`, `x` without UTF-8), colored as `--color`, `NO_COLOR` and the terminal decide, with a blank line after each note and problem ([#459](https://github.com/webcoyote/sandvault/pull/459))
+- Make `sv2 doctor` name what it refuses and what is at stake when an agent definition or the policy directory is somewhere a sandbox could write ([#459](https://github.com/webcoyote/sandvault/pull/459))
+- Walk again only the entries the sandbox unlocked, not the whole workspace, in `sv2 repair`, `sv2 migrate` and the repair after `sv2 profile add`; the progress line says what is happening ([#459](https://github.com/webcoyote/sandvault/pull/459))
+- Count and log hard-linked files that you and the sandbox can both already read instead of listing them under "Needs your attention" in `sv2 repair`; they are still never changed ([#459](https://github.com/webcoyote/sandvault/pull/459))
+- Write the `sv2 repair` log whenever there is something to list, show its path as a clickable link on terminals that support it, and shorten the reasons in the `repair` and `migrate` logs ([#459](https://github.com/webcoyote/sandvault/pull/459))
+
+#### Fixed
+- Stop a long path in `sv2 migrate` and `sv2 repair` output from leaving the word before it alone on a line ([#459](https://github.com/webcoyote/sandvault/pull/459))
+
+### Thanks to 1 contributor!
+
+- [@webcoyote](https://github.com/webcoyote)
 
 ## [1.47.0] - 2026-12-08
 
@@ -375,12 +387,6 @@ Releases before 1.44.0 are sv only.
 - [@jesserobbins](https://github.com/jesserobbins)
 - [@MikeMcQuaid](https://github.com/MikeMcQuaid)
 - [@webcoyote](https://github.com/webcoyote)
-
-## [Unreleased]
-
-### Added
-
-- Extra SSH public keys can now reach the sandvault user: drop one key per file into `~/.config/codeofhonor/sandvault/authorized_keys.d/` and run `sv build`. The sandvault user's `authorized_keys` is regenerated from that directory on every run, so deleting a file revokes the key. Files that are not public keys are ignored with a warning, and a private key left there stops the build instead of being copied into the sandbox.
 
 ## [1.28.0] - 2026-08-19
 
