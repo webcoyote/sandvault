@@ -209,8 +209,8 @@ For example, to let a sandbox read a directory of yours:
 - **A profile cannot have a component.** `profile set` refuses one: by
   itself it could not even start a program.
 - **Some denies no policy can undo**: this Mac's SSH ports, the keychains
-  in `/Library/Keychains`, raw disks, and four services that mount disks or
-  drive the Finder. For that reason an allow may not name an operation
+  in `/Library/Keychains`, raw disks and packet-capture devices (`/dev/bpf*`),
+  and four services that mount disks or drive the Finder. For that reason an allow may not name an operation
   narrower than those (`file-read-data`: write `file-read*`).
 - **A rule that does nothing is refused.** Some rules parse and load and do
   not do what they seem to: a deny written before the include that allows

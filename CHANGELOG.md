@@ -16,7 +16,7 @@ Releases before 1.44.0 are sv only.
 ### sv2 (pre-release)
 
 #### Changed
-- Use sv's names for the environment, so a script checks one name in either sandbox: a session has `SV_HOST_USER`, `SV_PROFILE`, `SV_WORKSPACE` and now `SV_SESSION_ID` (a UUID for each session), in place of `SV2_HOST_USER`, `SV2_PROFILE` and `SV2_WORKSPACE`. sv2's own variables are renamed the same way: `SV_NO_SYNC`, `SV_NO_BROWSER_INSTALL`, `SV_MOLI_NO_LAYOUT`, `SV_POLICY_ROOT`, `SV_PBCOPY_DECLINE`. The old names are no longer read. An agent definition may not set an `SV_` variable.
+- Use sv's names for the environment, so a script checks one name in either sandbox: a session has `SV_HOST_USER`, `SV_PROFILE`, `SV_WORKSPACE` and now `SV_SESSION_ID` (a UUID for each session), in place of `SV2_HOST_USER`, `SV2_PROFILE` and `SV2_WORKSPACE`. sv2's own variables are renamed the same way: `SV_NO_SYNC`, `SV_NO_BROWSER_INSTALL`, `SV_POLICY_ROOT`, `SV_PBCOPY_DECLINE`. The old names are no longer read. An agent definition may not set an `SV_` variable.
 
 ### sv
 
