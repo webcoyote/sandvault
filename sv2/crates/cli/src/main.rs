@@ -471,7 +471,7 @@ fn brew_install(brew: &str, what: &str, package: &agent::Brew) -> Result<(), Err
 /// nothing, when it has none). That install is made with Homebrew when it
 /// is missing, as an agent's is, before any profile is made. When the
 /// definition says it is optional, a failure is said and is not the end,
-/// and under SV2_NO_BROWSER_INSTALL it is not tried.
+/// and under SV_NO_BROWSER_INSTALL it is not tried.
 fn browser_ready(name: &str, brew: Option<&str>) -> Result<(browser::Browser, String), Error> {
     let sources = agent::Sources::locate(agent::DefKind::Browser);
     let b = browser::load(&sources, name).map_err(|e| {
@@ -488,7 +488,7 @@ fn browser_ready(name: &str, brew: Option<&str>) -> Result<(browser::Browser, St
     if let Some(program) = found() {
         return Ok((b, program));
     }
-    if host.optional && std::env::var_os("SV2_NO_BROWSER_INSTALL").is_some() {
+    if host.optional && std::env::var_os("SV_NO_BROWSER_INSTALL").is_some() {
         return Ok((b, String::new()));
     }
     let installed = (|| {
@@ -785,7 +785,7 @@ fn run(
         }
         if let Some(brew) = agent::brew_prefix() {
             if !is_program(&format!("{brew}/bin/uv"))
-                && std::env::var_os("SV2_NO_IOSEF_INSTALL").is_none()
+                && std::env::var_os("SV_NO_IOSEF_INSTALL").is_none()
             {
                 let uv = agent::Brew::Formula("uv".into());
                 if let Err(e) = brew_install(brew, "uv (which installs iosef)", &uv) {
@@ -812,18 +812,18 @@ fn run(
     // back to OSC 52 when pbcopy fails (herdr) copies through the terminal
     // to the user's clipboard (#445). herdr's wrapper sets it too.
     if pbcopy_decline {
-        env.push("SV2_PBCOPY_DECLINE=1".into());
+        env.push("SV_PBCOPY_DECLINE=1".into());
     }
     // For tests: a browser's install script then does not run.
-    if browser.is_some() && std::env::var_os("SV2_NO_BROWSER_INSTALL").is_some() {
-        env.push("SV2_NO_BROWSER_INSTALL=1".into());
+    if browser.is_some() && std::env::var_os("SV_NO_BROWSER_INSTALL").is_some() {
+        env.push("SV_NO_BROWSER_INSTALL=1".into());
     }
     let browser_words: Vec<OsString> = browser
         .as_ref()
         .map(|(b, program)| b.launch_words(program))
         .unwrap_or_default();
-    if ios && std::env::var_os("SV2_NO_IOSEF_INSTALL").is_some() {
-        env.push("SV2_NO_IOSEF_INSTALL=1".into());
+    if ios && std::env::var_os("SV_NO_IOSEF_INSTALL").is_some() {
+        env.push("SV_NO_IOSEF_INSTALL=1".into());
     }
     // What the definition sets for its agent, beside the terminal's.
     if let Some(def) = &def {

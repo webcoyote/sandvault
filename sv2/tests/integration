@@ -149,7 +149,7 @@ check "launcher: an empty ~/.zshrc is written, and no ~/.zprofile" "zshrc no-zpr
 # runs, once, and the order is put back after it.
 sb /bin/sh -c 'cat > ~/.zprofile' <<'ZPROFILE'
 export PATH=/usr/bin:/bin
-export SV2_TEST_ZPROFILE="ran$SV2_TEST_ZPROFILE"
+export SV_TEST_ZPROFILE="ran$SV_TEST_ZPROFILE"
 ZPROFILE
 SB_PATH="$(set -e; sb /bin/sh -c 'printf %s "$PATH"')"
 check "launcher: with a .zprofile that resets PATH, a command's PATH still leads with the account's bin directories" \
@@ -167,7 +167,7 @@ for BREW in /opt/homebrew /usr/local; do
     break
 done
 check "launcher: the .zprofile runs once, and what it exports reaches the command and the shell" "ran ran" \
-    "$(set -e; sb /bin/sh -c 'printf "%s " "$SV2_TEST_ZPROFILE"'; echo 'printf %s "$SV2_TEST_ZPROFILE"' | "$SV2" --profile "$P" shell)"
+    "$(set -e; sb /bin/sh -c 'printf "%s " "$SV_TEST_ZPROFILE"'; echo 'printf %s "$SV_TEST_ZPROFILE"' | "$SV2" --profile "$P" shell)"
 sb /bin/rm -f "/Users/$ACCOUNT/.zprofile"
 
 # git: the host user's identity was written into the new home, quoted as
@@ -179,7 +179,7 @@ sb /bin/sh -c 'printf "[user]\n\tname = sandbox-own\n" > ~/.gitconfig'
 check "git identity: an existing ~/.gitconfig is not changed" "sandbox-own|" \
     "$(set -e; sb /bin/sh -c 'git config --global user.name; git config --global user.email' 2>&1 | /usr/bin/tr '\n' '|')"
 check "git identity: not left in the session's environment" "" \
-    "$(set -e; sb /usr/bin/env | /usr/bin/grep '^SV2_SEED' || true)"
+    "$(set -e; sb /usr/bin/env | /usr/bin/grep '^SV_SEED' || true)"
 # git: a repository whose files are the host user's (moved in, as by
 # sv2 migrate) works in a session; only this workspace is marked safe.
 /bin/mkdir "$SCRATCH/host-repo"
@@ -200,7 +200,7 @@ check "git: nothing is written to ~/.gitconfig for it" "" \
 # scratch directory: the suite does not put anything in ~/.config/sandvault2,
 # which every profile of this user would be given.
 /bin/mkdir -p "$SCRATCH/home/.config/sv2-test"
-echo 'export SV2_TEST_HOME=from-host' > "$SCRATCH/home/.zshenv"
+echo 'export SV_TEST_HOME=from-host' > "$SCRATCH/home/.zshenv"
 echo deep > "$SCRATCH/home/.config/sv2-test/conf"
 /bin/chmod 755 "$SCRATCH/home"
 /bin/chmod 600 "$SCRATCH/home/.config/sv2-test/conf"
@@ -214,10 +214,10 @@ check "home copy: the files are in the sandbox home, the account's, with their m
     "deep|$ACCOUNT 600|$ACCOUNT 644|mine" \
     "$(set -e; sb /bin/sh -c 'cat ~/.config/sv2-test/conf; stat -f "%Su %Lp" ~/.config/sv2-test/conf ~/.zshenv; cat ~/sv2-test-kept' 2>&1 | /usr/bin/tr '\n' '|' | /usr/bin/sed 's/|$//')"
 check "home copy: a copied startup file takes effect in the next session" "from-host" \
-    "$(set -e; sb /bin/sh -c 'echo "$SV2_TEST_HOME"')"
+    "$(set -e; sb /bin/sh -c 'echo "$SV_TEST_HOME"')"
 check "home copy: the home keeps its owner and mode" "$SB_UID 700" "$($STAT -f '%u %Lp' "/Users/$ACCOUNT")"
 sb /bin/rm -f "/Users/$ACCOUNT/.zshenv"
-# The same for ~/.config/sandvault2/root: unpacked into SV2_WORKSPACE, which
+# The same for ~/.config/sandvault2/root: unpacked into SV_WORKSPACE, which
 # the helper sets, and nowhere else.
 WS_MODE="$($STAT -f '%u %Lp' "$WS")"
 /bin/mkdir -p "$SCRATCH/root/.sv2-test"
@@ -287,8 +287,17 @@ check "stdin: piped commands run" "piped-42" "$(echo 'echo piped-$((6*7))' | "$S
 check "stdin: reaches the command" "HELLO" "$(set -e; echo hello | sb /usr/bin/tr a-z A-Z)"
 
 check "environment: host variables do not leak" "" \
-    "$(set -e; SV2_TEST_LEAK=leaked SSH_AUTH_SOCK=/tmp/x sb /usr/bin/env | /usr/bin/grep -E '^(SV2_TEST_LEAK|SSH_AUTH_SOCK|SUDO_)' || true)"
+    "$(set -e; SV_TEST_LEAK=leaked SSH_AUTH_SOCK=/tmp/x sb /usr/bin/env | /usr/bin/grep -E '^(SV_TEST_LEAK|SSH_AUTH_SOCK|SUDO_)' || true)"
 check "environment: TERM is forwarded" "sv2-test-term" "$(set -e; TERM=sv2-test-term sb /bin/sh -c 'echo "$TERM"')"
+check "environment: sv's names" "$HOST_USER|$P|$WS" \
+    "$(set -e; sb /bin/sh -c 'echo "$SV_HOST_USER|$SV_PROFILE|$SV_WORKSPACE"')"
+check "environment: no SV2_ names" "" "$(set -e; sb /usr/bin/env | /usr/bin/grep '^SV2_' || true)"
+# A UUID, and a new one for each session.
+SID1="$(set -e; sb /bin/sh -c 'echo "$SV_SESSION_ID"')"
+SID2="$(set -e; sb /bin/sh -c 'echo "$SV_SESSION_ID"')"
+check "environment: SV_SESSION_ID is a UUID" "yes" \
+    "$( [[ "$SID1" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$ ]] && echo yes || echo "$SID1")"
+check "environment: SV_SESSION_ID differs per session" "yes" "$( [[ "$SID1" != "$SID2" ]] && echo yes || echo "$SID2")"
 
 ###############################################################################
 # terminal
@@ -465,8 +474,8 @@ sb /bin/sh -c '
     chmod +a "everyone allow list,search,add_file,delete_child" .
     chmod -N .
     chown "$(id -u)" .
-    rmdir "$SV2_WORKSPACE"
-    mv "$SV2_WORKSPACE" "$SV2_WORKSPACE.moved"
+    rmdir "$SV_WORKSPACE"
+    mv "$SV_WORKSPACE" "$SV_WORKSPACE.moved"
 ' >/dev/null 2>&1 || true
 check "workspace: sandbox cannot change the directory's mode, owner or ACL" "$WS_BEFORE" "$(set -e; security_of "$WS" 2>&1)"
 if [[ ! -e "$WS.moved" ]]; then
@@ -796,9 +805,9 @@ section "policies"
 # The suite's own policies/ and components/: not the configuration of
 # whoever runs it. sv2 refuses one a sandbox could write; this is in the
 # host's scratch.
-export SV2_POLICY_ROOT="$SCRATCH/policy-root"
-POLICIES="$SV2_POLICY_ROOT/policies"
-COMPONENTS="$SV2_POLICY_ROOT/components"
+export SV_POLICY_ROOT="$SCRATCH/policy-root"
+POLICIES="$SV_POLICY_ROOT/policies"
+COMPONENTS="$SV_POLICY_ROOT/components"
 /bin/mkdir -p "$POLICIES" "$COMPONENTS"
 POLICY_DIR_IN_WS="$WS/sv2-policy-test"
 # write_there: what a session gets when it writes in that directory.
@@ -806,7 +815,7 @@ POLICY_DIR_IN_WS="$WS/sv2-policy-test"
 # shell's own (a redirection's error comes before any 2> after it, so it is
 # silenced around the whole command), and sv2's warning, while the policy
 # file differs, that it has changed.
-write_there() { sb /bin/sh -c '{ echo x > "$SV2_WORKSPACE/sv2-policy-test/f"; } 2>/dev/null && echo wrote || echo refused' 2>/dev/null; }
+write_there() { sb /bin/sh -c '{ echo x > "$SV_WORKSPACE/sv2-policy-test/f"; } 2>/dev/null && echo wrote || echo refused' 2>/dev/null; }
 sb /bin/mkdir -p "$POLICY_DIR_IN_WS"
 # One rule, on and off, in a real session: a deny on writing one directory
 # of the workspace, after everything default allows.
@@ -822,7 +831,7 @@ check "policy: profile list shows it" "svtest" \
     "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $3}')"
 check "policy: with the rule, the session is refused" "refused" "$(set -e; write_there)"
 check "policy: the rest of default is still there" "wrote" \
-    "$(set -e; sb /bin/sh -c 'echo x > "$SV2_WORKSPACE/sv2-policy-other" && echo wrote || echo refused')"
+    "$(set -e; sb /bin/sh -c 'echo x > "$SV_WORKSPACE/sv2-policy-other" && echo wrote || echo refused')"
 check "policy: the kept copy is root's and read-only" "0 444" "$($STAT -f '%u %Lp' "${SB%.sb}.policy")"
 check "policy: the rendered file says which policy" "svtest" \
     "$(/usr/bin/sed -n 's/^;; sv2-policy: \([^ ]*\) .*/\1/p' "$SB")"
@@ -926,7 +935,7 @@ check "policy new --again: refuses a file the questions did not make" "yes" \
     "$([[ "$OUT" == *"not made by sv2 policy new"* ]] && echo yes || echo "$OUT")"
 "$SV2" policy remove svwiz >/dev/null 2>&1
 sb /bin/rm -rf "$POLICY_DIR_IN_WS" "$WS/sv2-policy-other"
-unset SV2_POLICY_ROOT
+unset SV_POLICY_ROOT
 
 ###############################################################################
 # agents
@@ -1090,10 +1099,10 @@ fi
 # Moli is installed in the sandbox home by its definition's install
 # script, with curl: that install is part of what is tested, so it is
 # allowed for this session.
-unset SV2_NO_BROWSER_INSTALL
+unset SV_NO_BROWSER_INSTALL
 browser_session moli Moli-Version
 browser_session moli-lite Moli-Version
-export SV2_NO_BROWSER_INSTALL=1
+export SV_NO_BROWSER_INSTALL=1
 if [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
     browser_session chrome Chrome
 else
@@ -1163,7 +1172,7 @@ check "deploy-key: later sessions point git at the key-choosing ssh" \
 check "deploy-key: ~/.gitconfig and ~/.ssh/config are left alone" "$USER_CONFIG_BEFORE" "$(set -e; user_config)"
 # What that ssh would run, for the repository and for one whose name only
 # begins the same way.
-chosen() { sb /bin/sh -c 'SV2_DEPLOY_KEY_DRY_RUN=1 "$GIT_SSH_COMMAND" git@github.com "$1" 2>/dev/null | grep -c "sv2-deploy-keys/sv2-test-owner--sv2-test-repo$"' sh "$1" || true; }
+chosen() { sb /bin/sh -c 'SV_DEPLOY_KEY_DRY_RUN=1 "$GIT_SSH_COMMAND" git@github.com "$1" 2>/dev/null | grep -c "sv2-deploy-keys/sv2-test-owner--sv2-test-repo$"' sh "$1" || true; }
 check "deploy-key: the key is offered for its repository" "1" "$(set -e; chosen "git-upload-pack 'sv2-test-owner/sv2-test-repo.git'")"
 check "deploy-key: and not for a repository whose name begins the same" "0" \
     "$(set -e; chosen "git-upload-pack 'sv2-test-owner/sv2-test-repo-docs.git'")"
@@ -1382,7 +1391,7 @@ OUT="$("$SV2" clipboard --profile "$P" copy 2>&1)" && RC=0 || RC=$?
 check "clipboard copy: refuses an escape sequence" "1 yes" \
     "$RC $([[ "$OUT" == *"U+001B on line 1"* ]] && echo yes || echo "$OUT")"
 check "clipboard copy: a refusal leaves the host clipboard alone" "clean" "$(set -e; host_clip_clean)"
-# Both ways, through a pasteboard of the test's own (SV2_TEST_PASTEBOARD),
+# Both ways, through a pasteboard of the test's own (SV_TEST_PASTEBOARD),
 # never the user's clipboard. Only where a pasteboard can be reached: a
 # runner with nobody logged in has none.
 CLIP_JS="$TESTS_DIR/../crates/cli/src/clipboard.js"
@@ -1390,17 +1399,17 @@ CLIP_BOARD="sv2-test-$P"
 host_board() { /usr/bin/osascript -l JavaScript -e "$(/bin/cat "$CLIP_JS")" "$1" "$CLIP_BOARD"; }
 if printf 'probe' | host_board write 2>/dev/null; then
     printf '%s' "from the sandbox $CLIP_MARK" | sb pbcopy
-    OUT="$(SV2_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" copy 2>&1)" && RC=0 || RC=$?
+    OUT="$(SV_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" copy 2>&1)" && RC=0 || RC=$?
     check "clipboard copy: succeeds" "0" "$RC"
     check "clipboard copy: the host pasteboard has the sandbox's text" "from the sandbox $CLIP_MARK" "$(set -e; host_board read)"
     check "clipboard copy: says what it copied" "yes" \
         "$([[ "$OUT" == *"first line: from the sandbox sv2-clip-"* ]] && echo yes || echo "$OUT")"
     printf '%s\n' "from the host $CLIP_MARK" | host_board write
-    OUT="$(SV2_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" paste 2>&1)" && RC=0 || RC=$?
+    OUT="$(SV_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" paste 2>&1)" && RC=0 || RC=$?
     check "clipboard paste: succeeds" "0" "$RC"
     check "clipboard paste: the sandbox pastes the host's text" "from the host $CLIP_MARK" "$(set -e; sb pbpaste)"
     printf '' | host_board write
-    OUT="$(SV2_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" paste 2>&1)" && RC=0 || RC=$?
+    OUT="$(SV_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" paste 2>&1)" && RC=0 || RC=$?
     check "clipboard paste: refuses a pasteboard with no text" "1 from the host $CLIP_MARK" "$RC $(set -e; sb pbpaste)"
 else
     echo -e "${ORANGE}     no pasteboard can be reached here: clipboard copy and paste checks NOT RUN${NC}"

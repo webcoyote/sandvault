@@ -81,4 +81,4 @@ If `sv-clone` is not on PATH, the installed sandvault is out of date — tell th
 
 ### Profiles
 
-If `SV_PROFILE` is set in the environment, use `--profile $SV_PROFILE` with both `sv-clone` and in the handoff path. The workspace becomes `/Users/Shared/sv-$USER-$SV_PROFILE/` instead of `/Users/Shared/sv-$USER/`.
+If `SV_PROFILE` is set in the environment, use `--profile $SV_PROFILE` with both `sv-clone` and in the handoff path. `default` is the default profile, whose workspace is `/Users/Shared/sv-$USER/`; any other profile's is `/Users/Shared/sv-$USER-$SV_PROFILE/`.

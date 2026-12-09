@@ -21,8 +21,8 @@ if [[ -n "${SV_IOS_SIMULATOR_UDID:-}" ]]; then
 fi
 # herdr copies a selection, and the OSC 52 of programs in its panes, by
 # running pbcopy, and writes OSC 52 to the outer terminal itself only when
-# pbcopy fails. With SV2_PBCOPY_DECLINE the stand-in pbcopy fails, so herdr's
+# pbcopy fails. With SV_PBCOPY_DECLINE the stand-in pbcopy fails, so herdr's
 # copies reach the host user's clipboard (#445). The server and its panes
 # inherit it.
-export SV2_PBCOPY_DECLINE=1
+export SV_PBCOPY_DECLINE=1
 exec "$@"

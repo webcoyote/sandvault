@@ -494,6 +494,25 @@ run_tests() {
     }
     queue_test test_profile_default_names_unchanged
 
+    # A session's SV_PROFILE is "default" for the default profile, and a
+    # script may pass it back: it must name sandvault-$USER, not
+    # sandvault-$USER-default.
+    test_profile_named_default_is_the_default() {
+        local name="profile 'default' is the default profile" got want
+        got=$(set -e; /bin/bash -c 'set -Eeuo pipefail; USER=pat; unset SV_HOST_USER
+            for p in "" default work; do
+                SV_PROFILE="$p"; source "$1/helpers/sv-identity.sh"
+                printf "%s|%s|%s;" "$SV_PROFILE" "$SV_SUFFIX" "$SV_ASKED_DEFAULT"
+            done' _ "$SCRIPT_DIR/..")
+        want="||false;||true;work|-work|false;"
+        if [[ "$got" == "$want" ]]; then
+            pass "$name"
+        else
+            fail "$name" "$want" "$got"
+        fi
+    }
+    queue_test test_profile_named_default_is_the_default
+
     test_profiles_list_includes_default() {
         local output
         output=$("$SV_BASE" profiles list 2>&1)

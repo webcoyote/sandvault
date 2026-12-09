@@ -83,7 +83,7 @@ OSC 52 of programs in its panes, by running `pbcopy` in its client, and
 writes OSC 52 to the outer terminal itself only when `pbcopy` fails. The
 stand-in succeeds, so nothing copied in herdr reached the host clipboard.
 
-With `SV2_PBCOPY_DECLINE` set, the stand-in `pbcopy` reads its input, writes
+With `SV_PBCOPY_DECLINE` set, the stand-in `pbcopy` reads its input, writes
 nothing and exits 1, without a message (herdr draws on the same terminal).
 A program that falls back to OSC 52 then copies through the terminal
 (below); one that does not just fails. `sv2 -D` (`--pbcopy=decline`) sets

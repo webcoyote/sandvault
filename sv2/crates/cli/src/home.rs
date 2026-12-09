@@ -36,7 +36,7 @@
 //!   workspace.
 //!
 //! A copy that fails is reported and does not stop the session. With
-//! `SV2_NO_SYNC` set to anything in sv2's environment nothing is
+//! `SV_NO_SYNC` set to anything in sv2's environment nothing is
 //! copied, to the home or the workspace, and nothing is deleted from the
 //! workspace: the tests run sessions that must not be given the
 //! configuration of whoever runs them.
@@ -50,7 +50,7 @@ use sv2_common::Obelus;
 
 const TAR: &str = "/usr/bin/tar";
 /// Set, to anything but nothing: copy nothing.
-const DISABLE: &str = "SV2_NO_SYNC";
+const DISABLE: &str = "SV_NO_SYNC";
 /// Under the user's home: the directory copied into sandbox homes.
 pub(crate) const SOURCE: &str = ".config/sandvault2/home";
 
@@ -560,7 +560,7 @@ mod tests {
             )
         }
         /// The real launcher as the current user, with the stand-in for
-        /// the workspace as its SV2_WORKSPACE.
+        /// the workspace as its SV_WORKSPACE.
         fn prune(&self) -> Result<bool, Error> {
             prune_from(&self.host(), "work", &|| {
                 let v = crate::shell::argv(
@@ -574,7 +574,7 @@ mod tests {
                     .env_clear()
                     .env("HOME", self.sandbox())
                     .env("TMPDIR", &self.root)
-                    .env("SV2_WORKSPACE", self.workspace());
+                    .env("SV_WORKSPACE", self.workspace());
                 Some(cmd)
             })
         }

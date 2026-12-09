@@ -251,7 +251,7 @@ pub enum Cmd {
         browser: Option<String>,
         /// Give the session an iOS simulator, run on the host.
         ios: bool,
-        /// Make pbcopy in the session fail (SV2_PBCOPY_DECLINE), so programs
+        /// Make pbcopy in the session fail (SV_PBCOPY_DECLINE), so programs
         /// that fall back to OSC 52 copy to the host clipboard (#445).
         pbcopy_decline: bool,
         agent: String,

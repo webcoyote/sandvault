@@ -37,13 +37,13 @@ pub const FORWARDED: &[&str] = &[
 pub const LAUNCHER: &str = include_str!("../../../guest/launch.sh");
 
 /// The sandbox's own pbcopy and pbpaste. Every session is given its text, in
-/// `SV2_CLIPBOARD_SHIM`, and the launcher writes it onto `PATH`; see both
+/// `SV_CLIPBOARD_SHIM`, and the launcher writes it onto `PATH`; see both
 /// files.
 pub const CLIPBOARD_SHIM: &str = include_str!("../../../guest/pbcopy.sh");
 
-/// `SV2_CLIPBOARD_SHIM=...`, for `/usr/bin/env`.
+/// `SV_CLIPBOARD_SHIM=...`, for `/usr/bin/env`.
 fn shim_env() -> OsString {
-    OsString::from(format!("SV2_CLIPBOARD_SHIM={CLIPBOARD_SHIM}"))
+    OsString::from(format!("SV_CLIPBOARD_SHIM={CLIPBOARD_SHIM}"))
 }
 
 /// What the launcher is asked to do. See the launcher for each.
@@ -275,7 +275,7 @@ mod tests {
             os(&[
                 "/usr/bin/env",
                 "TERM=xterm",
-                &format!("SV2_CLIPBOARD_SHIM={CLIPBOARD_SHIM}"),
+                &format!("SV_CLIPBOARD_SHIM={CLIPBOARD_SHIM}"),
                 "/bin/bash",
                 "-c",
                 LAUNCHER,
@@ -481,7 +481,7 @@ mod tests {
         let s = Scratch::new("zprofile");
         std::fs::write(
             s.home.join(".zprofile"),
-            "export PATH=/usr/bin:/bin\nexport SV2_TEST_MARK=\"mine$SV2_TEST_MARK\"\n",
+            "export PATH=/usr/bin:/bin\nexport SV_TEST_MARK=\"mine$SV_TEST_MARK\"\n",
         )
         .unwrap();
         let home = s.home.to_str().unwrap();
@@ -489,7 +489,7 @@ mod tests {
         let out = s.stdout(&[
             "/bin/sh",
             "-c",
-            "printf '%s %s' \"$SV2_TEST_MARK\" \"$PATH\"",
+            "printf '%s %s' \"$SV_TEST_MARK\" \"$PATH\"",
         ]);
         assert!(out.starts_with(&format!("mine {lead}")), "{out}");
 
@@ -504,7 +504,7 @@ mod tests {
             .stdin
             .take()
             .unwrap()
-            .write_all(b"printf '%s %s' \"$SV2_TEST_MARK\" \"$PATH\"\n")
+            .write_all(b"printf '%s %s' \"$SV_TEST_MARK\" \"$PATH\"\n")
             .unwrap();
         let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
         assert!(out.starts_with(&format!("mine {lead}")), "{out}");
@@ -525,7 +525,7 @@ mod tests {
         let s = Scratch::new("gitconfig");
         let gitconfig = s.home.join(".gitconfig");
         let run = |text: &str, kind: &Kind| {
-            let env = [OsString::from(format!("SV2_SEED_GITCONFIG={text}"))];
+            let env = [OsString::from(format!("SV_SEED_GITCONFIG={text}"))];
             let v = argv(&env, s.dir.as_os_str(), kind, &os(&["/usr/bin/env"]));
             let out = s.command(&v).stdin(Stdio::null()).output().unwrap();
             String::from_utf8(out.stdout).unwrap()
@@ -539,7 +539,7 @@ mod tests {
         assert!(!gitconfig.exists());
 
         let env = run("[user]\n\tname = \"first\"\n", &Kind::Shell);
-        assert!(!env.contains("SV2_SEED"), "{env}");
+        assert!(!env.contains("SV_SEED"), "{env}");
         assert_eq!(
             std::fs::read_to_string(&gitconfig).unwrap(),
             "[user]\n\tname = \"first\"\n"
@@ -558,7 +558,7 @@ mod tests {
         assert!(!gitconfig.exists());
     }
 
-    /// `unpack workspace` unpacks into SV2_WORKSPACE, `unpack home` into
+    /// `unpack workspace` unpacks into SV_WORKSPACE, `unpack home` into
     /// the home, and anything else is refused.
     #[test]
     fn unpack_goes_where_it_is_told() {
@@ -581,7 +581,7 @@ mod tests {
             let v = argv(&[], s.dir.as_os_str(), kind, &[]);
             let mut child = s
                 .command(&v)
-                .env("SV2_WORKSPACE", &ws)
+                .env("SV_WORKSPACE", &ws)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
@@ -612,7 +612,7 @@ mod tests {
         assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     }
 
-    /// `prune` deletes from SV2_WORKSPACE what is the same as in the
+    /// `prune` deletes from SV_WORKSPACE what is the same as in the
     /// archive, and the archive's directories that are then empty. What
     /// differs, what is only in the workspace, and what a link leads to
     /// stays.
@@ -687,7 +687,7 @@ mod tests {
             let v = argv(&[], s.dir.as_os_str(), &Kind::Prune, &[]);
             let mut cmd = s.command(&v);
             if let Some(ws) = workspace {
-                cmd.env("SV2_WORKSPACE", ws);
+                cmd.env("SV_WORKSPACE", ws);
             }
             let mut child = cmd
                 .env("TMPDIR", &tmp)
@@ -762,7 +762,7 @@ mod tests {
         let v = argv(&[], s.dir.as_os_str(), &Kind::Prune, &[]);
         let mut child = s
             .command(&v)
-            .env("SV2_WORKSPACE", &ws)
+            .env("SV_WORKSPACE", &ws)
             .env("TMPDIR", &tmp)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -791,7 +791,7 @@ mod tests {
         let s = Scratch::new("gitconfig-unread");
         std::fs::write(s.home.join(".gitconfig"), "mine\n").unwrap();
         let big = format!("[user]\n\tname = {}\n", "x".repeat(256 * 1024));
-        let env = [OsString::from(format!("SV2_SEED_GITCONFIG={big}"))];
+        let env = [OsString::from(format!("SV_SEED_GITCONFIG={big}"))];
         let v = argv(
             &env,
             s.dir.as_os_str(),
@@ -820,7 +820,7 @@ mod tests {
         );
         let out = s
             .command(&v)
-            .env("SV2_WORKSPACE", "/Users/sandvault/pat/work")
+            .env("SV_WORKSPACE", "/Users/sandvault/pat/work")
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -848,7 +848,7 @@ mod tests {
         );
         let out = s
             .command(&v)
-            .env("SV2_WORKSPACE", "/ws")
+            .env("SV_WORKSPACE", "/ws")
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -907,7 +907,7 @@ mod tests {
         }
     }
 
-    /// With SV2_PBCOPY_DECLINE (sv2 -C, herdr's wrapper), pbcopy reads its
+    /// With SV_PBCOPY_DECLINE (sv2 -C, herdr's wrapper), pbcopy reads its
     /// input, writes nothing and fails without a word, so a program that
     /// falls back to OSC 52 when pbcopy fails (herdr) does (#445).
     #[test]
@@ -927,14 +927,14 @@ mod tests {
             s.command(&v).stdin(Stdio::null()).output().unwrap()
         };
         for board in ["", "-pboard find"] {
-            let out = disabled(&["SV2_PBCOPY_DECLINE=1"], board);
+            let out = disabled(&["SV_PBCOPY_DECLINE=1"], board);
             assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n", "{board}");
             assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{board}");
         }
         assert_eq!(s.stdout(&["pbpaste"]), "before\n");
         assert_eq!(s.stdout(&["pbpaste", "-pboard", "find"]), "");
         // Empty is unset.
-        let out = disabled(&["SV2_PBCOPY_DECLINE="], "");
+        let out = disabled(&["SV_PBCOPY_DECLINE="], "");
         assert_eq!(String::from_utf8_lossy(&out.stdout), "0\n");
         assert_eq!(s.stdout(&["pbpaste"]).len(), 1048576);
     }
@@ -1277,9 +1277,9 @@ exec "$@"
             "the browser's directory is still there"
         );
 
-        // SV2_NO_BROWSER_INSTALL: the install script does not run.
+        // SV_NO_BROWSER_INSTALL: the install script does not run.
         std::fs::remove_file(&record).unwrap();
-        let out = browser_session(&s, &b, "", &[("SV2_NO_BROWSER_INSTALL", "1")]);
+        let out = browser_session(&s, &b, "", &[("SV_NO_BROWSER_INSTALL", "1")]);
         assert_eq!(text(&out.stdout), "http://127.0.0.1:4242");
         let lines = std::fs::read_to_string(&record).unwrap();
         assert!(lines.starts_with("start  "), "{lines}");
@@ -1392,7 +1392,7 @@ exec "$@"
         use std::os::unix::fs::PermissionsExt;
         let s = Scratch::new("moli");
         let moli = builtin_browser("moli");
-        let no_install = [("SV2_NO_BROWSER_INSTALL", "1")];
+        let no_install = [("SV_NO_BROWSER_INSTALL", "1")];
 
         // None in the home, and none to be installed: no session.
         let out = browser_session(&s, &moli, "", &no_install);
@@ -1564,7 +1564,7 @@ watchOS 30.1 (30.1 - 23S36) - com.apple.CoreSimulator.SimRuntime.watchOS-30-1";
         );
         let out = s
             .command(&v)
-            .env("SV2_NO_IOSEF_INSTALL", "1")
+            .env("SV_NO_IOSEF_INSTALL", "1")
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -1639,7 +1639,7 @@ watchOS 30.1 (30.1 - 23S36) - com.apple.CoreSimulator.SimRuntime.watchOS-30-1";
                 &os(&["/bin/echo", "the session ran"]),
             );
             s.command(&v)
-                .env("SV2_NO_IOSEF_INSTALL", "1")
+                .env("SV_NO_IOSEF_INSTALL", "1")
                 .stdin(Stdio::null())
                 .output()
                 .unwrap()

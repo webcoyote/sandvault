@@ -4,22 +4,22 @@
 //
 // It also reports what it is and what it can reach, when asked to through
 // its environment (simctl passes on variables named SIMCTL_CHILD_...):
-//   SV2_PROBE_REPORT   the file to write the report to
-//   SV2_PROBE_HOME     a home directory to try to list
-//   SV2_PROBE_VICTIM   a directory to try to list and to write a file in
+//   SV_PROBE_REPORT   the file to write the report to
+//   SV_PROBE_HOME     a home directory to try to list
+//   SV_PROBE_VICTIM   a directory to try to list and to write a file in
 // The suite then reads the report, and looks for the file itself.
 #import <UIKit/UIKit.h>
 #include <unistd.h>
 
 static void report(void) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
-    NSString *out = env[@"SV2_PROBE_REPORT"];
+    NSString *out = env[@"SV_PROBE_REPORT"];
     if (out == nil) {
         return;
     }
     NSFileManager *files = NSFileManager.defaultManager;
-    NSString *home = env[@"SV2_PROBE_HOME"] ?: @"/nonexistent";
-    NSString *victim = env[@"SV2_PROBE_VICTIM"] ?: @"/nonexistent";
+    NSString *home = env[@"SV_PROBE_HOME"] ?: @"/nonexistent";
+    NSString *victim = env[@"SV_PROBE_VICTIM"] ?: @"/nonexistent";
     NSString *marker = [victim stringByAppendingPathComponent:@"written-by-the-probe"];
     BOOL wrote = [@"probe\n" writeToFile:marker atomically:NO encoding:NSUTF8StringEncoding error:nil];
     NSString *text = [NSString

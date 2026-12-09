@@ -58,7 +58,7 @@ const SCRIPT: &str = include_str!("clipboard.js");
 /// For tests: the name of a pasteboard to use in place of the user's
 /// clipboard, which a test must not change. It only redirects what the host
 /// user's own sv2 does with the host user's own pasteboards.
-pub const PASTEBOARD_VAR: &str = "SV2_TEST_PASTEBOARD";
+pub const PASTEBOARD_VAR: &str = "SV_TEST_PASTEBOARD";
 
 /// The most `copy` takes. A clipboard is for a command or a snippet; more
 /// than this is a file, which the user can read from the workspace.

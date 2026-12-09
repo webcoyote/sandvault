@@ -32,8 +32,8 @@ BIN_DIR="${1:?usage: $SUITE DIR}"
 # small parent that stays with the terminal, waits, and on Ctrl-C (or TERM,
 # or a hangup) ends everything in the new session; the EXIT trap below then
 # removes the throwaway profile. A CI runner has no terminal here either.
-if [[ -z "${SV2_INTEGRATION_DETACHED:-}" ]]; then
-    SV2_INTEGRATION_DETACHED=1 exec /usr/bin/perl -e '
+if [[ -z "${SV_INTEGRATION_DETACHED:-}" ]]; then
+    SV_INTEGRATION_DETACHED=1 exec /usr/bin/perl -e '
         use POSIX qw(setsid);
         my $pid = fork();
         die "sv2 tests: fork: $!\n" unless defined $pid;
@@ -57,9 +57,9 @@ fi
 # The sessions here are not given the configuration of whoever runs the
 # suite (~/.config/sandvault2/home and .../root): a .gitconfig or a .zshrc of theirs
 # would decide what the checks see.
-export SV2_NO_SYNC=1
+export SV_NO_SYNC=1
 # Nor a browser downloaded into it: -b=chrome is tested with Google Chrome.
-export SV2_NO_BROWSER_INSTALL=1
+export SV_NO_BROWSER_INSTALL=1
 # Absolute: some checks run sv2 from another directory.
 BIN_DIR="$(cd "$BIN_DIR" && pwd)"
 SV2="$BIN_DIR/sv2"
@@ -174,7 +174,7 @@ export GIT_CONFIG_GLOBAL="$SCRATCH/gitconfig"
 # The watcher: when no check has finished for STALL_SECONDS, say where the
 # run is, and again at every further STALL_SECONDS. A step that hangs is the
 # one after the check it names. It stops when this shell is gone.
-STALL_SECONDS="${SV2_TESTS_STALL_SECONDS:-30}"
+STALL_SECONDS="${SV_TESTS_STALL_SECONDS:-30}"
 [[ "$STALL_SECONDS" =~ ^[1-9][0-9]*$ ]] || STALL_SECONDS=30
 (
     seen=""; since=0

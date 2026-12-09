@@ -476,5 +476,5 @@ sv2 policy remove REF                   yours only; refuses while in use
   third.
 - **The user's policies and components directories are refused** when a
   sandbox could change them, as the agents' is: a sandbox that could write
-  one would choose its own rules. `SV2_POLICY_ROOT` names another directory
+  one would choose its own rules. `SV_POLICY_ROOT` names another directory
   that holds `policies/` and `components/`, for the integration suite.

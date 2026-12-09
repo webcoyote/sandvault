@@ -185,11 +185,13 @@ pub fn parse_stage2_args(args: &[OsString]) -> Res<Stage2Args<'_>> {
     })
 }
 
-/// The whole environment of a session. Nothing is inherited.
+/// The whole environment of a session. Nothing is inherited. The names are
+/// the ones sv gives its sessions, so a script reads one name under either.
 pub fn session_env(
     account: &str,
     host_user: &str,
     profile: &str,
+    session_id: &str,
     tmpdir: Option<&str>,
 ) -> Vec<(&'static str, String)> {
     let mut env = vec![
@@ -198,9 +200,10 @@ pub fn session_env(
         ("LOGNAME", account.to_string()),
         ("SHELL", "/bin/zsh".to_string()),
         ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".to_string()),
-        ("SV2_HOST_USER", host_user.to_string()),
-        ("SV2_PROFILE", profile.to_string()),
-        ("SV2_WORKSPACE", workspace_path(host_user, profile)),
+        ("SV_HOST_USER", host_user.to_string()),
+        ("SV_PROFILE", profile.to_string()),
+        ("SV_WORKSPACE", workspace_path(host_user, profile)),
+        ("SV_SESSION_ID", session_id.to_string()),
     ];
     if let Some(t) = tmpdir {
         env.push(("TMPDIR", t.to_string()));
@@ -246,7 +249,8 @@ pub fn stage2(args: &[OsString]) -> Res<()> {
         .arg(&sb)
         .args(a.argv)
         .env_clear();
-    for (k, v) in session_env(&account, a.host_user, a.profile, tmpdir.as_deref()) {
+    let id = sys::session_id();
+    for (k, v) in session_env(&account, a.host_user, a.profile, &id, tmpdir.as_deref()) {
         cmd.env(k, v);
     }
     // The session suspends its own programs as it likes.
@@ -352,15 +356,40 @@ mod tests {
 
     #[test]
     fn session_environment_is_fixed() {
-        let env = session_env("sv2-pat-work", "pat", "work", Some("/var/folders/x/T/"));
+        let env = session_env(
+            "sv2-pat-work",
+            "pat",
+            "work",
+            "ID",
+            Some("/var/folders/x/T/"),
+        );
         let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("HOME"), Some("/Users/sv2-pat-work"));
         assert_eq!(get("USER"), Some("sv2-pat-work"));
         assert_eq!(get("PATH"), Some("/usr/bin:/bin:/usr/sbin:/sbin"));
-        assert_eq!(get("SV2_WORKSPACE"), Some("/Users/sandvault/pat/work"));
+        assert_eq!(get("SV_HOST_USER"), Some("pat"));
+        assert_eq!(get("SV_PROFILE"), Some("work"));
+        assert_eq!(get("SV_WORKSPACE"), Some("/Users/sandvault/pat/work"));
+        assert_eq!(get("SV_SESSION_ID"), Some("ID"));
         assert_eq!(get("TMPDIR"), Some("/var/folders/x/T/"));
-        assert!(session_env("a", "b", "c", None)
+        assert!(env.iter().all(|(n, _)| !n.starts_with("SV2_")));
+        assert!(session_env("a", "b", "c", "ID", None)
             .iter()
             .all(|(n, _)| *n != "TMPDIR"));
+    }
+
+    #[test]
+    fn session_ids_are_uuids_and_differ() {
+        let (a, b) = (sys::session_id(), sys::session_id());
+        assert_ne!(a, b);
+        let groups: Vec<usize> = a.split('-').map(str::len).collect();
+        assert_eq!(groups, [8, 4, 4, 4, 12], "{a}");
+        assert!(
+            a.chars()
+                .all(|c| c == '-' || c.is_ascii_digit() || c.is_ascii_uppercase()),
+            "{a}"
+        );
+        assert_eq!(&a[14..15], "4", "{a}");
+        assert!("89AB".contains(&a[19..20]), "{a}");
     }
 }

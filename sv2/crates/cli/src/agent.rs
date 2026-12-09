@@ -320,7 +320,8 @@ pub(crate) fn valid_package(s: &str) -> bool {
 }
 
 /// What the helper sets for every session, and what sv2 forwards from the
-/// terminal. A definition does not get to change these.
+/// terminal. A definition does not get to change these, nor any SV_ name:
+/// those are sandvault's.
 const RESERVED_ENV: [&str; 7] = [
     "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "TERMINFO",
 ];
@@ -332,7 +333,7 @@ fn valid_env_name(s: &str) -> bool {
         && b.iter()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
         && !RESERVED_ENV.contains(&s)
-        && !s.starts_with("SV2_")
+        && !s.starts_with("SV_")
         && !crate::shell::FORWARDED.contains(&s)
 }
 
@@ -1645,8 +1646,8 @@ no_inject = ["update"]
                 with("no_inject", "env = { TERM = \"x\" }\nno_inject"),
             ),
             (
-                "an SV2_ variable in env",
-                with("no_inject", "env = { SV2_PROFILE = \"x\" }\nno_inject"),
+                "an SV_ variable in env",
+                with("no_inject", "env = { SV_PROFILE = \"x\" }\nno_inject"),
             ),
             (
                 "a lower-case variable",
@@ -2155,12 +2156,12 @@ no_inject = ["update"]
         let out = run(None);
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout), "a b --session\n");
-        // herdr, its server and its panes get SV2_PBCOPY_DECLINE, so its
+        // herdr, its server and its panes get SV_PBCOPY_DECLINE, so its
         // copies reach the host clipboard through OSC 52 (#445).
         let out = std::process::Command::new("/bin/bash")
             .args(["-c", &text, "sv2-wrapper-herdr", "/usr/bin/printenv"])
-            .arg("SV2_PBCOPY_DECLINE")
-            .env_remove("SV2_PBCOPY_DECLINE")
+            .arg("SV_PBCOPY_DECLINE")
+            .env_remove("SV_PBCOPY_DECLINE")
             .env_remove("SV_BROWSER_ENDPOINT")
             .env_remove("SV_IOS_SIMULATOR_UDID")
             .output()

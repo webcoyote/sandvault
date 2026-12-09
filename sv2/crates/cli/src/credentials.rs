@@ -874,7 +874,7 @@ mod tests {
             .args(args)
             .env_clear()
             .env("HOME", &home)
-            .env("SV2_DEPLOY_KEY_DRY_RUN", "1")
+            .env("SV_DEPLOY_KEY_DRY_RUN", "1")
             .output()
             .unwrap();
         std::fs::remove_dir_all(&home).unwrap();

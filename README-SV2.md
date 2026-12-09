@@ -284,7 +284,22 @@ They are copied the same way, and under the same rules, as
 whenever the directory has changed, links followed, files of the same name
 replaced, nothing deleted. The sandbox account does the copying, so the
 copies belong to it, and every sandbox of yours gets what is in it.
-`SV2_NO_SYNC` turns off both copies.
+`SV_NO_SYNC` turns off both copies.
+
+### What a session's environment says
+
+Every session has these, under the same names `sv` uses, so a script reads
+one name in either:
+
+| Variable | Value |
+|---|---|
+| `SV_SESSION_ID` | A new UUID for each session. Set means "in a sandbox". |
+| `SV_HOST_USER` | Your user name on the Mac. |
+| `SV_PROFILE` | The profile's name, `default` for the default profile. |
+| `SV_WORKSPACE` | The profile's workspace, `/Users/sandvault/$USER/PROFILE`. |
+
+`sv` sets the same four, and keeps `SHARED_WORKSPACE` beside
+`SV_WORKSPACE`.
 
 ## The clipboard
 
