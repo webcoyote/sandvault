@@ -1,0 +1,22 @@
++++
+title = "Security model"
+description = "A summary of what an sv2 sandbox can and cannot do, with a link to the full security model."
+weight = 100
++++
+
+The full security model, with what a sandbox can reach, what it doesn't protect against and how sv2 is designed, is on the [Security](@/security.md) page. In short, under the default policy:
+
+| A sandbox can | A sandbox can't |
+|---|---|
+| Write in its workspace, its own home and its temporary directories | Write anywhere else |
+| Use the network, except this Mac's SSH port | Read your home directory, your keychains or `/Volumes` |
+| Connect to other ports on this Mac | Log in over SSH, or type into your terminal |
+| Use a clipboard of its own | Use yours, except through OSC 52 if your terminal allows it |
+
+Know the limits before you rely on it:
+
+- **The network is open.** An agent that's talked into it can send anything it can read to anywhere.
+- **It isn't a virtual machine.** The sandbox shares the kernel with you.
+- **`--ios` and Chrome widen access.** See [what it doesn't protect against](@/security.md#what-it-doesn-t-protect-against).
+
+[Policies](@/docs/sv2/policies.md) can change what a profile's sandbox may read, write and reach, within limits no policy can undo.

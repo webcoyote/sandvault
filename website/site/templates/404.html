@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+
+{% block title %}Not found | {{ config.title }}{% endblock title %}
+
+{% block content %}
+<div class="page-shell">
+  <article class="prose page-article notfound">
+    <p class="docs-kicker mono">404</p>
+    <h1>Outside the sandbox.</h1>
+    <p>There's no page at this address. It may have moved when the docs were reorganized.</p>
+    <p>Try searching: press <kbd>/</kbd> or <kbd>⌘K</kbd>, or use the Search box at the top of the page. Or start from one of these:</p>
+    <ul>
+      <li><a href="/">Home</a></li>
+      <li><a href="/docs/sv2/">sv2 docs</a></li>
+      <li><a href="/docs/sv/">sv docs</a></li>
+    </ul>
+  </article>
+</div>
+{% endblock content %}

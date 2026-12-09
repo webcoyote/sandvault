@@ -1,0 +1,12 @@
+{%- if toc | length > 0 -%}
+<p class="docs-toc__title">On this page</p>
+<ul>
+  {%- for h in toc %}
+  <li><a href="{{ h.permalink | safe }}">{{ h.title }}</a>
+    {%- if h.children | length > 0 %}
+    <ul>{% for c in h.children %}<li><a href="{{ c.permalink | safe }}">{{ c.title }}</a></li>{% endfor %}</ul>
+    {%- endif %}
+  </li>
+  {%- endfor %}
+</ul>
+{%- endif -%}

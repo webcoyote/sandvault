@@ -1,0 +1,37 @@
+base_url = "https://sandvault.codeofhonor.com"
+title = "SandVault"
+description = "Run AI coding agents in a separate, sandboxed macOS user account."
+default_language = "en"
+compile_sass = true
+minify_html = true
+generate_feeds = false
+build_search_index = true
+
+# Docs are full of shell snippets; don't run them through
+# Tera, so a literal `{{` or `{%` in a code block can't break the build.
+skip_content_templating = ["**/*.md"]
+
+[search]
+include_title = true
+include_description = true
+include_path = false
+include_content = true
+
+[markdown]
+smart_punctuation = false
+
+[markdown.highlighting]
+light_theme = "github-light"
+dark_theme = "github-dark"
+style = "class"
+
+[extra]
+author = "Patrick Wyatt"
+repo = "https://github.com/webcoyote/sandvault"
+license = "Apache-2.0"
+
+# Top navigation
+nav = [
+  { name = "Docs", url = "/docs/sv2/" },
+  { name = "Security", url = "/security/" },
+]

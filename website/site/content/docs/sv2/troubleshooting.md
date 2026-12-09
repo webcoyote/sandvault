@@ -1,0 +1,71 @@
++++
+title = "Troubleshooting"
+description = "Diagnose sv2 problems with sv2 doctor, fix workspace permissions with sv2 repair, and handle common errors."
+weight = 120
++++
+
+## Start with sv2 doctor
+
+```bash
+sv2 doctor
+```
+
+`sv2 doctor` checks your install and every profile. It changes nothing and doesn't need your password. Each line starts with `✓` (fine), `·` (worth knowing) or `✗` (a problem), and every problem comes with the command that fixes it. Where those marks can't show, it uses `+`, `-` and `x`.
+
+It also shows which profiles have an up-to-date copy of `~/.config/sandvault2/home`, and whether a profile's policy file has changed since the policy was set.
+
+## Reading sv2's messages
+
+A line from `sv2` that starts with `Error:` is why a command stopped. One that starts with `Warning:` is a problem it went on after. Other lines start with `sv2:` and only inform.
+
+## sv2 asks you to run sv2 install again
+
+Some upgrades change the helper or a file it installed. When that happens, `sv2` won't start a session until you run `sv2 install` again, and it tells you what's out of date. Run it; it asks for your password. See [Upgrade](@/docs/sv2/install.md#upgrade).
+
+## macOS asks whether your terminal may administer your computer
+
+When `sv2` removes a profile, macOS may ask whether your terminal may administer your computer. Choose **Allow**.
+
+If nobody answers within a minute, `sv2` gives up and says so; run the command again. If you chose **Don't Allow** once, macOS won't ask again until you reset the answer:
+
+```bash
+tccutil reset SystemPolicySysAdminFiles
+```
+
+## You or the sandbox can't open files in the workspace
+
+Files you move into a workspace from somewhere else don't get the permissions that files created there get. The same goes for files an agent moves in from its own home. Fix them with:
+
+```bash
+sv2 repair PATH
+```
+
+It prints how many entries it checked and repaired. If it has to skip some, it groups them by reason and, for each reason, says how many there are, where most of them are, gives an example and says what to do. Every skipped entry is listed in a log file, which it names: `~/.local/state/sandvault2/logs/repair-PROFILE-DATE-TIME.log`.
+
+A file with a second hard link is never changed, because its other name may be outside the workspace. A file that you and the sandbox can both read already is only counted and logged; builds and package managers make many of them.
+
+## A policy change has no effect
+
+A policy takes effect when you set it with `sv2 profile set`, not when you save its file, and only for sessions you start afterwards. See [Policies](@/docs/sv2/policies.md#when-a-policy-applies).
+
+## git can't reach a repository after sv2 deploy-key
+
+The usual causes:
+
+- A session was already running when you made your first key. Start a new session.
+- The repository's address starts with `https://`. Use `git@github.com:OWNER/REPO.git` instead.
+- You didn't run the `gh repo deploy-key add ...` command that `sv2 deploy-key` printed.
+
+To see what's happening, run these inside the sandbox:
+
+```bash
+echo "$GIT_SSH_COMMAND"                  # should name .../sv2-deploy-keys/ssh
+ls ~/.ssh/sv2-deploy-keys                # the key for owner--repo, in lower case
+GIT_TRACE=1 git ls-remote git@github.com:OWNER/REPO.git
+```
+
+See also [Git and GitHub](@/docs/sv2/git-and-github.md).
+
+## An error message ends in two odd words
+
+An error message may end in two odd words in brackets, such as `(loitering pelican)`. They identify the place in the code that raised the error. Include them when you report a bug on [GitHub](https://github.com/webcoyote/sandvault/issues).

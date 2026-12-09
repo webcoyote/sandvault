@@ -6,6 +6,13 @@ Before finalizing work ensure it conforms to docs/review-guidelines.md
 
 Before adding or changing an error message read docs/OBELUS.md
 
+## Website
+
+The product site (https://sandvault.codeofhonor.com) lives in `website/`;
+read `website/AGENTS.md` before editing it. When a change alters a flag,
+behavior, or anything the READMEs document, update the matching page under
+`website/site/content/docs/` in the same change.
+
 <!-- BACKLOG.MD GUIDELINES START -->
 <!-- backlog.md-instructions-version: 1.57.4 -->
 <CRITICAL_INSTRUCTION>

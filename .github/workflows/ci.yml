@@ -17,11 +17,60 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Site-only changes skip the macOS suites (.github/workflows/website.yml
+  # builds the site). This is decided here, not with an on.paths filter: a
+  # workflow that never starts leaves its required status checks pending
+  # forever and blocks the pull request, while a job skipped by its `if`
+  # reports success. website/scripts/check lints the site's own scripts.
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Diff against base
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+              pull_request) base="$PR_BASE" ;;
+              push) base="$PUSH_BEFORE" ;;
+              *) base="" ;;
+          esac
+          # Scheduled and manual runs test everything, and so does a push
+          # whose base is unknown (a new branch, or history force-pushed away).
+          code=true
+          if [[ -n "$base" ]] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+              code=false
+              files="$(git diff --name-only "$base" HEAD)"
+              [[ -n "$files" ]] || code=true
+              while IFS= read -r f; do
+                  case "$f" in
+                      website/*) ;;
+                      *) code=true ;;
+                  esac
+              done <<< "$files"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Code changed: $code"
+
   # Two macOS jobs, one per product, run in parallel on their own VMs.
   # GitHub's free plan allows 5 concurrent macOS jobs per account, and
   # macOS runners are scarce, so the sv1 shell and Swift suites share one.
   test-sv2:
     name: SandVault2 Tests
+    needs: changes
+    # Only an explicit "false" skips: if change detection itself fails, test.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -69,6 +118,9 @@ jobs:
 
   test-sv1:
     name: SandVault Tests
+    needs: changes
+    # Only an explicit "false" skips: if change detection itself fails, test.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: macos-latest
     steps:
       - name: Checkout

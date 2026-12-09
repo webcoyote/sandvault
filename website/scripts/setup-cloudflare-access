@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Create (or update) a Cloudflare Access application + policy that locks down
+# *.sandvault.pages.dev so the raw Pages hostnames aren't publicly reachable.
+#
+# Idempotent: safe to re-run. Reads config from the environment (via .envrc).
+#
+# Required env:
+#   CLOUDFLARE_API_TOKEN    - token with Access: Apps and Policies:Edit
+#   CLOUDFLARE_ACCOUNT_ID
+#   ACCESS_ALLOWED_EMAIL    - email allowed to bypass the Access challenge
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+
+: "${CLOUDFLARE_API_TOKEN:?must be set}"
+: "${CLOUDFLARE_ACCOUNT_ID:?must be set}"
+: "${ACCESS_ALLOWED_EMAIL:?must be set}"
+
+API="https://api.cloudflare.com/client/v4"
+AUTH=(-H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json")
+
+APP_NAME="sandvault pages lockdown"
+# Protect both the project hostname and any deployment preview hostnames.
+DOMAINS=(sandvault.pages.dev '*.sandvault.pages.dev')
+# Any app already claiming one of these domains will be adopted and updated
+# (Cloudflare Pages auto-creates one named "<project> - Cloudflare Pages"
+# covering *.pages.dev when you enable Access in the Pages dashboard).
+
+cf() {
+  local method="$1" path="$2" body="${3:-}"
+  if [[ -n "$body" ]]; then
+    curl -sS -X "$method" "${AUTH[@]}" "$API$path" -d "$body"
+  else
+    curl -sS -X "$method" "${AUTH[@]}" "$API$path"
+  fi
+}
+
+require_success() {
+  local resp="$1" label="$2"
+  if [[ "$(jq -r .success <<<"$resp")" != "true" ]]; then
+    echo >&2 "Error from Cloudflare API ($label):"
+    jq >&2 . <<<"$resp"
+    exit 1
+  fi
+}
+
+# Build the JSON app body. Cloudflare Access accepts a primary `domain` plus
+# additional `self_hosted_domains`, and Pages hostnames must be declared as a
+# "self_hosted" application.
+read -r -d '' APP_BODY <<JSON || true
+{
+  "name": $(jq -Rn --arg v "$APP_NAME" '$v'),
+  "type": "self_hosted",
+  "domain": "${DOMAINS[0]}",
+  "self_hosted_domains": $(jq -cn --args '$ARGS.positional' --args "${DOMAINS[@]}"),
+  "session_duration": "24h",
+  "app_launcher_visible": false
+}
+JSON
+
+echo "Checking for existing Access application covering the pages.dev domains ..."
+LIST=$(set -e; cf GET "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps")
+require_success "$LIST" "list apps"
+# Match by domain overlap rather than name: Cloudflare won't let two apps
+# claim the same destination, so if anything already covers one of our
+# target domains we must adopt and update it in place.
+APP_ID=$(jq -r --args '
+  .result[]
+  | select(
+      ([.domain] + (.self_hosted_domains // []))
+      | any(. as $d | $ARGS.positional | index($d))
+    )
+  | .id
+' <<<"$LIST" -- "${DOMAINS[@]}" | head -n1)
+
+if [[ -n "$APP_ID" ]]; then
+  echo "Updating existing app $APP_ID ..."
+  RESP=$(set -e; cf PUT "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps/$APP_ID" "$APP_BODY")
+  require_success "$RESP" "update app"
+else
+  echo "Creating new Access application ..."
+  RESP=$(set -e; cf POST "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps" "$APP_BODY")
+  require_success "$RESP" "create app"
+  APP_ID=$(jq -r .result.id <<<"$RESP")
+fi
+echo "App id: $APP_ID"
+
+# Policy: allow only the configured email. If any existing `allow` policy on
+# the app already permits that email, leave it alone (Cloudflare Pages
+# auto-creates one named "Allow Members - Cloudflare Pages" when you enable
+# Access in the Pages UI, and we don't want to fight it).
+echo "Checking for existing allow-policy covering $ACCESS_ALLOWED_EMAIL ..."
+PLIST=$(set -e; cf GET "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps/$APP_ID/policies")
+require_success "$PLIST" "list policies"
+
+MATCHING=$(jq -r --arg email "$ACCESS_ALLOWED_EMAIL" '
+  .result[]
+  | select(.decision == "allow")
+  | select((.include // []) | any(.email.email == $email))
+  | .id
+' <<<"$PLIST" | head -n1)
+
+if [[ -n "$MATCHING" ]]; then
+  echo "Existing allow-policy $MATCHING already permits $ACCESS_ALLOWED_EMAIL; leaving it in place."
+else
+  # Pick a precedence higher than any existing policy to avoid the
+  # "policy precedences must be unique" API error.
+  NEXT_PRECEDENCE=$(jq '[.result[].precedence // 0] | (max // 0) + 1' <<<"$PLIST")
+  read -r -d '' POLICY_BODY <<JSON || true
+{
+  "name": "Allow owner email",
+  "decision": "allow",
+  "precedence": $NEXT_PRECEDENCE,
+  "include": [{ "email": { "email": $(jq -Rn --arg v "$ACCESS_ALLOWED_EMAIL" '$v') } }]
+}
+JSON
+  echo "Creating new policy at precedence $NEXT_PRECEDENCE ..."
+  RESP=$(set -e; cf POST "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps/$APP_ID/policies" "$POLICY_BODY")
+  require_success "$RESP" "create policy"
+fi
+
+echo "Done. $ACCESS_ALLOWED_EMAIL can now reach *.sandvault.pages.dev; everyone else hits the Access login."

@@ -1,0 +1,7 @@
+/* TEAM */
+Author: Patrick Wyatt
+Project: https://github.com/webcoyote/sandvault
+
+/* SITE */
+Language: English
+Technology: Zola, Cloudflare Pages

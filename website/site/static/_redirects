@@ -1,0 +1,4 @@
+# The site has a single custom domain (sandvault.codeofhonor.com), so there
+# are no host-based redirects. The pages.dev hostnames are gated by the
+# Cloudflare Access policy installed by scripts/setup-cloudflare-access.
+# _redirects only supports path-based rules and cannot match by hostname.

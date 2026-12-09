@@ -3923,13 +3923,14 @@ print(mod["DEFAULT_SUBPATHS"].get(sys.argv[2], "<missing>"))
 # run: it defines the tests and runs none.
 # The body is not indented, so that the change shows only where it is.
 main() {
-# Lint every bash script outside sv2/ (scripts/tests-sv2 lints those). The
-# list comes from git, so a new script is linted without being added here.
+# Lint every bash script outside sv2/ (scripts/tests-sv2 lints those) and
+# website/ (website/scripts/check). The list comes from git, so a new script
+# is linted without being added here.
 if command -v shellcheck >/dev/null; then
     LINT_FILES=()
     while IFS= read -r -d '' f; do
         case "$f" in
-            sv2/*|tests/sv2/*) continue ;;
+            sv2/*|tests/sv2/*|website/*) continue ;;
             *) ;;
         esac
         first=""

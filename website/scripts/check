@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/.."
+
+# Lint every bash script in website/ (the repository's own test scripts skip
+# this directory). The list comes from git, so a new script is linted without
+# being added here. shellcheck finds the repository's .shellcheckrc by
+# searching up from each script.
+if ! command -v shellcheck &>/dev/null; then
+    echo >&2 "Error: shellcheck not found; install it with scripts/setup (velvet periscope)"
+    exit 1
+fi
+echo >&2 "Linting scripts with shellcheck ..."
+LINT_FILES=()
+while IFS= read -r -d '' f; do
+    first=""
+    IFS= read -r first < "$f" || true
+    if [[ "$first" =~ ^(\#!(/bin/bash|/usr/bin/env\ bash)|\#\ shellcheck\ shell=bash) ]]; then
+        LINT_FILES+=("$f")
+    fi
+done < <(git ls-files -z -- .)
+if [[ ${#LINT_FILES[@]} -eq 0 ]]; then
+    echo >&2 "Error: no bash scripts found to lint; is $PWD a git checkout? (quilted lighthouse)"
+    exit 1
+fi
+shellcheck --check-sourced "${LINT_FILES[@]}"
+
+"$SCRIPT_DIR/build"
+
+echo >&2 "Checking built site with htmltest ..."
+htmltest

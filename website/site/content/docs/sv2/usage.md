@@ -1,0 +1,130 @@
++++
+title = "Usage"
+description = "Run shells and AI agents in sv2 sandboxes: options, profiles, workspaces, herdr and the built-in agents."
+weight = 20
++++
+
+## Run a shell or an agent
+
+```bash
+sv2 shell          # a shell in the default sandbox
+sv2 claude         # Claude Code; installed with Homebrew if it's missing
+sv2 agy            # Google Antigravity
+sv2 herdr          # many agents in one terminal; run again to reconnect
+```
+
+`sv2 --help` shows how to run an agent, the agents it knows and the commands used most. For more:
+
+```bash
+sv2 help all        # every command and option
+sv2 help examples   # examples
+sv2 help profile    # one command; same as sv2 profile --help
+```
+
+`sv2 claude --help` is Claude Code's own help; `sv2 help claude` is sv2's. See [Built-in agents](#built-in-agents) below.
+
+### Shorten names
+
+You can shorten commands: `sv2 s` means `sv2 shell`, and `sv2 help ex` means `sv2 help examples`. Some prefixes match more than one command (`sv2 p` could be `profile`, `pi` or `policy`), so type enough letters to pick one.
+
+### Run one command
+
+Anything after `shell` runs as one command in the sandbox, and then you're back in your own account:
+
+```bash
+sv2 shell ls -la
+```
+
+### Pipe input in
+
+Input piped into `sv2` reaches the agent or the shell:
+
+```bash
+git diff | sv2 claude -p "review"   # give the agent the diff
+sv2 shell < setup.sh                # run a host script in the sandbox
+```
+
+## Options
+
+```bash
+sv2 --native claude        # the agent's own install, in the sandbox home
+sv2 -p work claude         # in the profile "work"
+sv2 -b=lightpanda claude   # with a headless browser in the sandbox
+sv2 --ios claude           # with an iOS simulator in the sandbox
+```
+
+| Option | What it does |
+|---|---|
+| `-p NAME`, `-p=NAME`, `--profile=NAME` | Use the profile `NAME` instead of `default`. |
+| `--native` | Install the agent with its own installer, inside the sandbox home, instead of with Homebrew on your Mac. Refused for `shell`, which has nothing to install. |
+| `-b=NAME`, `--browser=NAME` | Start a headless browser inside the sandbox for the session. See [Browser](@/docs/sv2/browser.md). |
+| `--ios` | Give the session its own iOS simulator. Read [what it grants](@/docs/sv2/ios-simulator.md#what-ios-grants) first. |
+| `-D`, `--pbcopy=decline` | Make `pbcopy` in the session fail, so programs that fall back to OSC 52 copy to your clipboard. See [Clipboard](@/docs/sv2/clipboard.md#programs-that-fall-back-to-osc-52). |
+| `--color=auto`, `--color=always`, `--color=never` | Color is used on a terminal only (`auto`). Put this before the command to change that. `NO_COLOR=1` (no color) and `CLICOLOR_FORCE=1` (color in a pipe too) in the environment do the same. |
+
+Put options **before** the agent's name. Everything after the name goes to the agent unchanged.
+
+### Homebrew or native install
+
+`sv2` never mixes the two. Without `--native`, it uses the agent installed with Homebrew on your Mac, and installs it for you if it's missing. An agent with no Homebrew package, such as `gemini`, always uses its copy in the sandbox's home. With `--native`, it uses only the copy installed in the sandbox's home. Use `--native` if Homebrew is missing, or if you can't write to Homebrew's folder (for example, as a user who isn't an administrator).
+
+## Profiles
+
+Each profile is a separate sandbox, with its own macOS account, home folder and workspace.
+
+```bash
+sv2 profile add NAME       # make a profile
+sv2 profile list           # list profiles, with each one's policy
+sv2 profile remove NAME    # remove one; a workspace with files in it is kept
+```
+
+- The first run of `sv2` creates the `default` profile.
+- A profile name is 1 to 16 characters, each a lowercase letter (`a`–`z`) or a digit.
+- Each profile has a policy: the rules for its sandbox. See [Policies](@/docs/sv2/policies.md).
+
+### Where things live
+
+`$USER` is your macOS username, and `PROFILE` is the profile's name.
+
+| What | Where |
+|---|---|
+| Workspace | `/Users/sandvault/$USER/PROFILE` |
+| Sandbox account | `sv2-$USER-PROFILE` |
+| Sandbox home | `/Users/sv2-$USER-PROFILE` |
+
+A session starts in the profile's workspace, or in your current directory if that's inside the workspace. You and the sandbox can both read and write everything there, so it's where you put what the agent should work on. See [Your first session](@/docs/sv2/_index.md#your-first-session).
+
+> **Note:** Files you move into a workspace from somewhere else may not get the permissions that files created there get. `sv2 repair PATH` fixes them. See [Troubleshooting](@/docs/sv2/troubleshooting.md#you-or-the-sandbox-can-t-open-files-in-the-workspace).
+
+## herdr and terminal multiplexers
+
+`sv2 herdr` runs [herdr](https://herdr.dev), which shows many coding agents side by side in one terminal. herdr's server and its panes keep running in the sandbox after you exit, and running `sv2 herdr` again reconnects to them.
+
+Because the panes keep running after the session ends, `sv2 herdr` doesn't accept a browser (`-b`) or `--ios`: those stop when the session ends, and the panes would still point at them. `sv2 herdr` always makes `pbcopy` fail (as `-D` does), so herdr's mouse selections reach your clipboard through OSC 52.
+
+tmux and screen work too, in either place:
+
+- **On the host:** run `sv2` inside a host tmux pane. Nothing special is needed.
+- **Inside the sandbox:** run `sv2 run shell tmux new -A -s main`, detach, and reattach later with the same command. The tmux server runs as the sandbox account, under the `sandbox-exec` profile.
+
+## Built-in agents
+
+| Name | Description |
+|---|---|
+| `agy` | Google Antigravity |
+| `claude` | Anthropic's Claude Code |
+| `codex` | OpenAI's Codex CLI |
+| `gemini` | Google's Gemini CLI (deprecated in favor of `agy` on June 18, 2026). Homebrew no longer packages it, so it's always installed in the sandbox's home. |
+| `herdr` | herdr: a terminal multiplexer for coding agents |
+| `muse` | Meta's Muse Code |
+| `opencode` | opencode, an open-source coding agent |
+| `pi` | pi, a minimal coding agent |
+
+`shell` is built in too. For more about any agent, including its homepage:
+
+```bash
+sv2 agent list              # every agent: built-in or yours
+sv2 agent describe claude   # what it is, and its homepage
+```
+
+To add or change an agent, see [Custom agents](@/docs/sv2/custom-agents.md).

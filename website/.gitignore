@@ -1,0 +1,23 @@
+# environment variables
+.env
+.env.*
+!.env.example
+
+# macOS-specific files
+.DS_Store
+
+# Zola build output and generated local config
+site/public/
+site/config.local.toml
+
+# Node
+.playwright-mcp
+
+# Giancarlos/guardrails
+.guardrails
+
+# Temp files
+/tmp
+
+# Zola image-processing cache
+site/static/processed_images/

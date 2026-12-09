@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/.."
+
+# Default to a root-relative base URL ("/") so the built site can be opened
+# from a local web server (e.g. `python3 -m http.server --directory
+# site/public`) without every link pointing back at the production domain.
+# This is also necessary to make search work locally, as otherwise the
+# build process tries to load the search index using the production url.
+#
+# The deploy workflow overrides this by passing --base-url with the real
+# production URL, which is required so that absolute URLs in <meta> tags
+# (og:url, og:image, twitter:image, canonical, RSS, sitemap) point at the
+# live site — social-media scrapers and search engines need fully-qualified
+# URLs and will not resolve "/foo" against the page they fetched.
+if [[ $# -eq 0 ]]; then
+  set -- --base-url /
+fi
+# The footer shows the commit the site was built from (GITHUB_SHA, set by
+# GitHub Actions). Fall back to the local HEAD for local builds.
+if [[ -z "${GITHUB_SHA:-}" ]]; then
+  GITHUB_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+fi
+export GITHUB_SHA
+zola --root site build "$@"
+
+# Post-process the search index:
+#   1. Shrink by replacing the repeated absolute base URL with "/".
+#      search.js resolves refs via `new URL(ref, location.href).pathname`,
+#      so relative paths work identically.
+#   2. Strip the `window.searchIndex = ...;` wrapper to produce pure JSON,
+#      and validate that the result actually parses as JSON.
+#   3. Gzip the JSON so it is served pre-compressed. We use the extension
+#      `.json.gzz` (not `.gz`) so HTTP servers and browsers don't apply
+#      automatic Content-Encoding handling — search.js decompresses the
+#      bytes manually via DecompressionStream('gzip').
+# Cache invalidation is handled by Cloudflare's ETag + the must-revalidate
+# Cache-Control header set in static/_headers — no content-hashed filename
+# is needed, so the HTML references in templates work as-is.
+#
+INDEX_JS="site/public/search_index.en.js"
+if [[ -f "$INDEX_JS" ]]; then
+  JSON="site/public/search_index.en.json"
+  # Strip `window.searchIndex = ` prefix and trailing `;` to get pure JSON.
+  # Also rewrite absolute URLs to root-relative form so the index works
+  # regardless of the deployed base URL.
+  sed -e 's|^window\.searchIndex = ||' -e 's|;$||' -e 's|https://sandvault.codeofhonor.com/|/|g' "$INDEX_JS" > "$JSON"
+  rm "$INDEX_JS"
+
+  # Sanity check: fail the build if the strip produced invalid JSON.
+  python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$JSON"
+
+  gzip -9 -n "$JSON"
+  mv "$JSON.gz" "$JSON.gzz"
+fi
+
