@@ -1,31 +1,30 @@
-# SandVault - Run AI agents and shell commands in a sandboxed macOS user account. Sandboxed web and app testing with Chrome and iOS Simulator.
+<a href="https://sandvault.codeofhonor.com"><img src="https://www.codeofhonor.com/images/projects/sandvault.webp" alt="SandVault" height="120" align="left"></a>
 
-<img src="https://www.codeofhonor.com/images/projects/sandvault.webp" align="left" width="200px"/>
-SandVault (`sv`) manages a limited user account to sandbox shell commands and AI agents, providing a lightweight alternative to application isolation using virtual machines.
+<h3 align="center">Sandvault: sandbox AI on macOS with no VM</h3>
+<p align="center">Let AI agents work without permission prompts, while your files, keys and passwords stay out of reach.</p>
 
-</br>
-</br>
+<p align="center">
+  <a href="https://sandvault.codeofhonor.com">Documentation</a>
+  · <a href="https://sandvault.codeofhonor.com/security">Security</a>
+</p>
 
-- **AI ready** - Includes Claude Code, OpenAI Codex, OpenCode, Google Gemini, pi, Muse Code, and the [herdr](https://herdr.dev) agent multiplexer
-- **Web and iOS automation** - sandbox access to Chrome / Lightpanda and iOS Simulator
-- **Fast context switching** - No VM overhead; instant user switching
-- **Passwordless** - switch accounts without a prompt (after setup)
-- **Shared workspace** - joint access to `/Users/Shared/sv-$USER`
+<br clear="left">
+
+- **AI integrations** - Claude, Codex, Gemini, OpenCode, Pi, Muse, Antigravity, and [Herdr](https://herdr.dev) agent multiplexer
+- **Web automation** - sandboxed Chrome, Lightpanda and Moli browsers
+- **iOS Simulator** - develop and test iOS apps inside the sandbox
+- **Fast context switching** - No VM or container overhead; instant user switching
+- **Passwordless** - switch accounts without a prompt
 - **Defense in depth** - limited user account + `sandbox-exec`
-- **Clean uninstall** - Complete removal with `sv uninstall`
 
-</br>
-</br>
-
----
 
 ## Quick Links
 
-0. Run [Browser Automation](#Browser-Automation) from within the sandbox that can be used for testing web interactions.
+1. Run [Browser Automation](#Browser-Automation) from within the sandbox that can be used for testing web interactions.
 1. Run [iOS Simulator Automation](#iOS-Simulator-Automation) from within the sandbox that can be used for iOS app testing.
-2. To run `xcodebuild` or `swift` see [Sandboxing xcodebuild and swift](#Sandboxing-xcodebuild-and-swift) for details.
-3. To run other sandboxed applications inside sandvault, use the `-x` option. See [Sandboxing other apps](#Sandboxing-other-apps) for details.
-4. It's not possible to run GUI applications from within the sandbox; see [Running GUI Applications](#Running-GUI-Applications) for details.
+1. To run `xcodebuild` or `swift` see [Sandboxing xcodebuild and swift](#Sandboxing-xcodebuild-and-swift) for details.
+1. To run other sandboxed applications inside sandvault, use the `-x` option. See [Sandboxing other apps](#Sandboxing-other-apps) for details.
+1. It's not possible to run GUI applications from within the sandbox; see [Running GUI Applications](#Running-GUI-Applications) for details.
 
 
 ## Security Model
