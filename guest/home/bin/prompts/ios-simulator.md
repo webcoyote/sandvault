@@ -48,7 +48,7 @@ Take a screenshot in native pixels (3x points, e.g. 1179x2556). Returns the file
 
 ### POST /install
 
-Install an `.app` bundle. Body: `{"app_path":"/Users/Shared/..."}`.
+Install an `.app` bundle. Body: `{"app_path":"$SHARED_WORKSPACE/..."}`.
 
 ### POST /uninstall
 
@@ -75,5 +75,5 @@ Recent simulator system log. Optional query: `?last=30s` (or `Nm`/`Nh`, default 
 - **ALWAYS use `/describe` first — NEVER start with `/view`.** After every app launch, tap, swipe, or navigation action, call `/describe` to see the current UI state. Do not take screenshots to figure out what's on screen — that's what `/describe` is for. `/view` is only for verifying visual details (colors, spacing, images) after you already understand the UI structure via `/describe`.
 - The simulator boots in the background (~30-90s). Try your request — if it returns `503 Service Unavailable`, poll `GET /ready` until it returns `OK`, then retry.
 - Do NOT try to run `xcrun simctl` or `iosef` directly — they only work on the host. Use the HTTP endpoints above.
-- `.app` bundles passed to `/install` must live under `/Users/Shared/` (the bridge rejects other paths).
+- `.app` bundles passed to `/install` must live in this profile's shared folder, `$SHARED_WORKSPACE` (the bridge rejects other paths).
 - The simulator is fresh for this session and is deleted on exit.

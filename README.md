@@ -43,8 +43,10 @@ SandVault has limited access to your computer:
 - readable:  /usr, /bin, /etc, /opt         -- system directories
 - no access: /Users/*                       -- other user directories
 
-- writable:  /Volumes/Macintosh HD          -- accessible as per file permissions
-- no access: /Volumes/*                     -- cannot access mounted/remote/network drives
+- writable:  /tmp, /var/folders, /dev       -- temporary directories and devices
+- no access: /Volumes/*                     -- mounted/remote/network drives (the main disk stays readable)
+- no access: /dev/disk*, /dev/bpf*          -- raw disks and packet capture
+- no access: /Library/Keychains            -- system keychains, except System.keychain
 ```
 
 
@@ -389,7 +391,7 @@ sudo rm /etc/sudoers.d/tmp-somebody
 sv-agentsview-setup
 ```
 
-You are prompted once, on the first run. After that, `sv-agentsview-setup` re-syncs on every run. It installs the mirror symlinks and adds the missing scan paths to `~/.agentsview/config.toml`. New agents that sandvault adds in a later release appear the next time you run the command. When a new scan path is added, the command shows a diff and asks for confirmation. If you decline, that agent is skipped permanently. Remove its key from `/Users/Shared/sv-$USER/_sandvault/setup/agentsview-declined.keys` to enable it again.
+You are prompted once, on the first run. After that, `sv-agentsview-setup` re-syncs on every run. It installs the mirror symlinks and adds the missing scan paths to `~/.agentsview/config.toml`. New agents that sandvault adds in a later release appear the next time you run the command. When a new scan path is added, the command shows a diff and asks for confirmation. If you decline, that agent is skipped permanently. Remove its key from `~/.config/codeofhonor/sandvault/agentsview-declined.keys` to enable it again.
 
 Then run `agentsview serve`. You will see your sandvault AI sessions in the `agentsview` dashboard.
 
@@ -408,7 +410,7 @@ Detach with `ctrl+b q`; the panes keep running and the next `sv herdr` reattache
 herdr runs a background server that **outlives the `sv` command**, and every pane is a child of that server. So panes keep the sandbox and environment of the session that first started the server, not of the session that later attaches:
 
 - `--no-sandbox` is refused with herdr: an unsandboxed first launch would leave every later pane unsandboxed too. Running `herdr` from inside `sv -x shell` is refused for the same reason.
-- `--chrome` and `--ios` are refused with herdr. Their endpoints are torn down when you detach, but the server's panes would keep the stale `SV_BROWSER_ENDPOINT` / `SV_IOS_SIMULATOR_ENDPOINT`. Run `sv --lightpanda herdr`, as the lightpanda browser runs inside the sandbox.
+- Browser options (`--browser`, `--lightpanda`, `--chrome`) and `--ios` are refused with herdr. Their endpoints are torn down when you detach, but the server's panes would keep the stale `SV_BROWSER_ENDPOINT` / `SV_IOS_SIMULATOR_ENDPOINT`. Run `sv --browser claude` (or another agent) in its own window instead.
 - The starting directory and `-N` setting are also fixed when the server starts. Use `-- --session NAME` for a separate server.
 
 herdr can install state-reporting hooks into other agents (`herdr integration install claude`). This is not done automatically because it edits those agents' config files; run each agent once first so its config folder exists.
@@ -483,7 +485,7 @@ Disabling `sandbox-exec` has the following security implications:
 # run this command from your account (not in sandvault):
   find / \
        -path "/Users/sandvault-$USER" -prune \
-    -o -path "/Users/sv-$USER" -prune \
+    -o -path "/Users/Shared/sv-$USER" -prune \
     -o -perm -o=w -print 2>/dev/null
 ```
 
@@ -540,7 +542,7 @@ If you're using `sandvault`, you're probably the type of person who also sets cu
 1. Ensure sandvault has been installed by running a command like `sandvault build`, `sandvault shell`, `sandvault claude`, etc.
 2. Copy your desired configuration files (e.g. `.zshrc`, `.zprofile`, etc.) to `/Users/Shared/sv-${USER}/user/`.
 
-Next time you run sandvault, your files will be copied to the sandvault user home directory, and your zsh configuration files will be sourced:
+Next time you run sandvault, your files will be copied to the sandvault user home directory, except the zsh startup files, which the sandbox's own zsh files source from `user/` in place:
 
     .zshenv → .zprofile → .zshrc
     NOTE: .zlogin and .zlogout not supported
@@ -588,7 +590,7 @@ See also [`./tests/sv1/chrome/*.js`](./tests/sv1/chrome) for examples of using P
 
 ### How it works
 
-- The browser is launched headless on the host side (one per sandvault session), and the sandbox connects via `localhost`.
+- The browser is launched headless inside the sandbox (one per sandvault session), and agents connect via `localhost`.
 
 
 ## iOS Simulator Automation
@@ -616,30 +618,30 @@ sv --ios-gui shell
 
 Simulator.app is left running on session exit so that other simulators (yours or other tools') aren't disrupted.
 
-Inside the sandbox, the `SV_IOS_SIMULATOR_ENDPOINT` environment variable points at the HTTP bridge (e.g. `http://127.0.0.1:52861`).
+Inside the sandbox, the `SV_IOS_SIMULATOR_ENDPOINT` environment variable points at the HTTP bridge (e.g. `http://127.0.0.1:52861`). Every request must carry the session's token from `SV_IOS_BRIDGE_TOKEN`, as `Authorization: Bearer $SV_IOS_BRIDGE_TOKEN` or `?token=$SV_IOS_BRIDGE_TOKEN`; without it the bridge answers 403.
 
 ```bash
+AUTH="Authorization: Bearer $SV_IOS_BRIDGE_TOKEN"
+
 # Check if simulator is ready
-curl $SV_IOS_SIMULATOR_ENDPOINT/ready
+curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/ready
 
 # Read the accessibility tree
-curl $SV_IOS_SIMULATOR_ENDPOINT/describe
+curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/describe
 
 # Tap a button by accessibility name
-curl -X POST -H 'Content-Type: application/json' \
+curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"name":"Sign In"}' \
   $SV_IOS_SIMULATOR_ENDPOINT/tap
 
 # Launch an app by bundle id
-curl -X POST -H 'Content-Type: application/json' \
+curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"bundle_id":"com.apple.Preferences"}' \
   $SV_IOS_SIMULATOR_ENDPOINT/launch
 
-# Save a screenshot as JPG (point resolution)
-curl -o low_res.jpg $SV_IOS_SIMULATOR_ENDPOINT/view
-
-# Save a screenshot as PNG (pixel resolution)
-curl -o high_res.png $SV_IOS_SIMULATOR_ENDPOINT/view_pixels
+# Take a screenshot; the reply is the path of the saved image
+curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/view          # point resolution
+curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/view_pixels   # pixel resolution, PNG
 ```
 
 See [`guest/home/bin/prompts/ios-simulator.md`](./guest/home/bin/prompts/ios-simulator.md) for the full list of endpoints. This file is automatically included in your AI agent prompt when using --ios/--ios-gui. See [`tests/sv1/ios-simulator/scripts/tests`](./tests/sv1/ios-simulator/scripts/tests) for a runnable example. The iOS simulator tests do not gate pull requests (a simulator on a CI runner is too slow and unsteady); they run nightly ([`ios-nightly.yml`](./.github/workflows/ios-nightly.yml)), and by hand with `scripts/tests-sv1-ios` (sv) and `scripts/tests-sv2-ios` (sv2). A failed nightly run uploads what the simulator showed (screenshots, accessibility tree, session log) as a workflow artifact; set `SV_TESTS_ARTIFACTS=DIR` to collect the same locally.
@@ -648,7 +650,7 @@ See [`guest/home/bin/prompts/ios-simulator.md`](./guest/home/bin/prompts/ios-sim
 
 - A fresh scratch simulator (named `sandvault-<session-id>`) is created and booted on the host for each `--ios` session, and deleted on exit.
 - A Python HTTP bridge (`helpers/sv-ios-bridge`) listens on a dynamic localhost port and fronts a whitelisted set of `iosef` and `xcrun simctl` subcommands.
-- `.app` bundles passed to `/install` must live under `/Users/Shared/` (so the sandbox user can already access them); the bridge rejects paths outside that tree.
+- `.app` bundles passed to `/install` must live in the profile's shared folder (`/Users/Shared/sv-$USER`, or `/Users/Shared/sv-$USER-<profile>`); the bridge rejects paths outside it.
 - All subprocess calls use explicit argv lists, not shells.
 
 ### Requirements
