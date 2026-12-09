@@ -71,8 +71,8 @@ bounded 400 $S bootstatus "$U" -b > /dev/null 2>&1 && out booted yes || out boot
 bounded 120 $S install "$U" "$D/Probe.app" > "$D/install.log" 2>&1 && out install yes || out install "no: $(/usr/bin/tail -1 "$D/install.log")"
 # The simulator says it has booted before it can launch anything.
 deadline=$(($(/bin/date +%s) + 90))
-until SIMCTL_CHILD_SV2_PROBE_REPORT="$D/report" SIMCTL_CHILD_SV2_PROBE_HOME="$HOST_HOME" \
-    SIMCTL_CHILD_SV2_PROBE_VICTIM="$VICTIM" \
+until SIMCTL_CHILD_SV_PROBE_REPORT="$D/report" SIMCTL_CHILD_SV_PROBE_HOME="$HOST_HOME" \
+    SIMCTL_CHILD_SV_PROBE_VICTIM="$VICTIM" \
     bounded 60 $S launch "$U" com.sandvault.sv2test.probe > /dev/null 2>&1 \
     || ! until_deadline "$deadline"; do /bin/sleep 3; done
 /bin/sleep 3

@@ -1,7 +1,7 @@
 ;; ios: CoreSimulator, for "sv2 run --ios"
 
 ;; The iOS simulator, only for a session started with "sv2 run --ios": the
-;; helper passes SV2_IOS as 1 for that session and as 0 for every other.
+;; helper passes SV_IOS as 1 for that session and as 0 for every other.
 ;; (Without the parameter a profile with this policy does not load, so a
 ;; session cannot start with the question unanswered.)
 ;;

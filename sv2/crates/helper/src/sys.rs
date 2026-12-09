@@ -898,6 +898,26 @@ pub fn user_temp_dir() -> Option<String> {
     s.starts_with('/').then(|| s.to_owned())
 }
 
+/// A random (version 4) UUID, in the form `uuidgen` prints, for
+/// `SV_SESSION_ID`: what sv gives its sessions, so a script can tell it runs
+/// in one of either.
+pub fn session_id() -> String {
+    let mut b = [0u8; 16];
+    // SAFETY: b is valid for b.len() bytes; arc4random_buf cannot fail.
+    unsafe { libc::arc4random_buf(b.as_mut_ptr().cast(), b.len()) };
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02X}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
 /// FNV-1a, for the tests that pin a generated file's text to its version
 /// number. Not for anything that needs a real hash.
 #[cfg(test)]

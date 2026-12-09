@@ -2,7 +2,7 @@
 
 Open a pull request for the current work against `main`.
 
-**Sandbox:** if `SV_SESSION_ID` or `SV2_HOST_USER` is set, you are in a sandvault session. `git push` and `gh pr create` will fail, and suites needing `sudo`/`sandbox-exec` cannot run. Do every step except pushing and creating the PR; instead print the command for the user (step 5).
+**Sandbox:** if `SV_SESSION_ID` is set, you are in a sandvault session (sv or sv2). `git push` and `gh pr create` will fail, and suites needing `sudo`/`sandbox-exec` cannot run. Do every step except pushing and creating the PR; instead print the command for the user (step 5).
 
 ## Steps
 

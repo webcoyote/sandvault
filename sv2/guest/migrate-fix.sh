@@ -8,7 +8,7 @@
 #   /bin/bash -c "$(this file)" sv2-migrate-fix OLD CLONE
 #
 # OLD is where the sandvault 1 workspace was; the repositories are now in
-# this session's workspace, $SV2_WORKSPACE, at the same place below it.
+# this session's workspace, $SV_WORKSPACE, at the same place below it.
 # CLONE is "clone" when the workspace's volume can clone files (APFS), which
 # sv2 checks, and "no-clone" otherwise.
 #
@@ -56,12 +56,12 @@ progress() {
 # How many directories a walk passes between two lines of progress.
 EVERY=2000
 
-if [[ $# -ne 2 || "$1" != /* || ! "$2" =~ ^(no-)?clone$ || "${SV2_WORKSPACE:-}" != /* ]]; then
+if [[ $# -ne 2 || "$1" != /* || ! "$2" =~ ^(no-)?clone$ || "${SV_WORKSPACE:-}" != /* ]]; then
     warn "expected OLD and clone or no-clone, in a session of a profile"
     exit 2
 fi
 OLD="${1%/}"
-NEW="$SV2_WORKSPACE"
+NEW="$SV_WORKSPACE"
 
 # FAILED: something this script set out to change could not be changed.
 FAILED=0

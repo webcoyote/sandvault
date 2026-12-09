@@ -275,7 +275,9 @@ sv uninstall --all
 
 You can also set a default profile via the `SV_PROFILE` environment variable. The `--profile` flag overrides it.
 
-Profile names must match `[a-z0-9]{1,16}`. With no profile selected, behavior is exactly as before.
+Profile names must match `[a-z0-9]{1,16}`. With no profile selected, behavior is exactly as before. `default` names the default profile, as in sv2: `sv --profile default` is plain `sv`.
+
+Inside a session, `SV_PROFILE` is always set: the profile's name, or `default` for the default profile. `SV_HOST_USER`, `SV_WORKSPACE` (the same as `SHARED_WORKSPACE`) and `SV_SESSION_ID` are set too, under the same names sv2 uses.
 
 
 ## Native Install

@@ -43,7 +43,7 @@ main() {
     /usr/bin/perl -e 'alarm shift; exec @ARGV' 300 /usr/bin/xcrun simctl list devicetypes >/dev/null \
         || echo >&2 "sv2 iOS tests: simctl list devicetypes failed or took over 300s; the --ios probe may fail"
     step "profile probes, with the --ios probe (uses the network)"
-    SV2_PROBE_SIMULATOR=1 cargo test --locked -p sv2-helper -- --ignored profile_probes "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"
+    SV_PROBE_SIMULATOR=1 cargo test --locked -p sv2-helper -- --ignored profile_probes "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"
     # Run to test the simulator, so a suite that cannot run is a failure, not
     # a skip: sv2 not installed, or installed from another build, says so.
     step "a session with a simulator (real accounts and sessions)"

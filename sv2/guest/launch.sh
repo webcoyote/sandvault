@@ -20,10 +20,10 @@
 #          not empty, it runs instead, given the program and ARGS, and is
 #          expected to run them.
 #          unpack WHERE: the tar archive on standard input, into the home
-#          (WHERE is home) or into SV2_WORKSPACE (WHERE is workspace). sv2
+#          (WHERE is home) or into SV_WORKSPACE (WHERE is workspace). sv2
 #          sends the user's own files this way.
 #          prune: the tar archive on standard input is the user's own files
-#          for the workspace. Delete from SV2_WORKSPACE each file that is
+#          for the workspace. Delete from SV_WORKSPACE each file that is
 #          the same as the one in the archive, and each directory of the
 #          archive that is then empty. For "sv2 profile remove".
 #          clipboard NAME: the clipboard stand-in (guest/pbcopy.sh), run as
@@ -92,12 +92,12 @@ fi
 ###############################################################################
 # After any an agent's definition set: those are kept. (The "/*" form takes
 # git 2.46 or later.)
-if [[ "${SV2_WORKSPACE:-}" == /* ]]; then
+if [[ "${SV_WORKSPACE:-}" == /* ]]; then
     n="${GIT_CONFIG_COUNT:-0}"
     [[ "$n" =~ ^[0-9]{1,3}$ ]] || n=0
-    export "GIT_CONFIG_KEY_$n=safe.directory" "GIT_CONFIG_VALUE_$n=$SV2_WORKSPACE"
+    export "GIT_CONFIG_KEY_$n=safe.directory" "GIT_CONFIG_VALUE_$n=$SV_WORKSPACE"
     n=$((n + 1))
-    export "GIT_CONFIG_KEY_$n=safe.directory" "GIT_CONFIG_VALUE_$n=$SV2_WORKSPACE/*"
+    export "GIT_CONFIG_KEY_$n=safe.directory" "GIT_CONFIG_VALUE_$n=$SV_WORKSPACE/*"
     export GIT_CONFIG_COUNT=$((n + 1))
     unset n
 fi
@@ -121,14 +121,14 @@ seed() {
         || warn "could not write $file"
 }
 
-# SV2_CLIPBOARD_SHIM: the text of guest/pbcopy.sh, which every session is
+# SV_CLIPBOARD_SHIM: the text of guest/pbcopy.sh, which every session is
 # given. Written as pbcopy, with pbpaste a link to it, in SHIM_DIR: the
 # system's fail in a session (#413), and agents run them by name, so they
 # have to be files on PATH. Rewritten when it differs, as it is sv2's and
 # not the user's; a session that changes it gains nothing over the next,
 # which is the same sandbox.
-SHIM="${SV2_CLIPBOARD_SHIM:-}"
-unset SV2_CLIPBOARD_SHIM
+SHIM="${SV_CLIPBOARD_SHIM:-}"
+unset SV_CLIPBOARD_SHIM
 write_shim() {
     local file="$SHIM_DIR/pbcopy" tmp=""
     if [[ -f "$file" && ! -L "$file" && -x "$file" \
@@ -150,12 +150,12 @@ write_shim() {
     warn "could not write pbcopy and pbpaste in $SHIM_DIR"
 }
 
-# SV2_SEED_GITCONFIG: the host user's git identity, as a [user] section
+# SV_SEED_GITCONFIG: the host user's git identity, as a [user] section
 # that sv2 has already quoted. Written when this home has no git
 # configuration of its own, so that commits made here carry the user's
 # name, as they did in sandvault 1. It is not left in the environment.
-SEED_GITCONFIG="${SV2_SEED_GITCONFIG:-}"
-unset SV2_SEED_GITCONFIG
+SEED_GITCONFIG="${SV_SEED_GITCONFIG:-}"
+unset SV_SEED_GITCONFIG
 if [[ "$KIND" != "unpack" && "$KIND" != "prune" ]]; then
     [[ -z "$SHIM" ]] || write_shim
     # An empty one is enough to keep zsh from offering to write it.
@@ -233,7 +233,7 @@ find_program() {
 ###############################################################################
 # start_browser NAME PROGRAM READY INSTALL START: start the browser of the
 # definition NAME and export SV_BROWSER_ENDPOINT. INSTALL, the text of its
-# install script (or nothing), runs first unless SV2_NO_BROWSER_INSTALL is
+# install script (or nothing), runs first unless SV_NO_BROWSER_INSTALL is
 # set; what it says goes to the terminal. START, the text of its start
 # script, runs in the background with a TMPDIR of its own and its output in
 # a log, and execs the browser. READY is a sed expression that prints the
@@ -243,7 +243,7 @@ find_program() {
 start_browser() {
     local name="$1" program="$2" ready="$3" install="$4" start="$5"
     local dir log pid port="" tries=0
-    if [[ -n "$install" && -z "${SV2_NO_BROWSER_INSTALL:-}" ]]; then
+    if [[ -n "$install" && -z "${SV_NO_BROWSER_INSTALL:-}" ]]; then
         /bin/bash -c "$install" "sv2-$name-install" "$program" < /dev/null >&2 \
             || warn "the install script of the browser $name failed"
     fi
@@ -315,8 +315,8 @@ start_ios() {
         exit 127
     fi
     # iosef taps and reads the screen. Once for a sandbox home, like the
-    # headless shell. SV2_NO_IOSEF_INSTALL: for tests.
-    if [[ ! -x "$HOME/.local/bin/iosef" && -z "${SV2_NO_IOSEF_INSTALL:-}" \
+    # headless shell. SV_NO_IOSEF_INSTALL: for tests.
+    if [[ ! -x "$HOME/.local/bin/iosef" && -z "${SV_NO_IOSEF_INSTALL:-}" \
         && -n "$BREW" && -x "$BREW/bin/uv" ]]; then
         warn "installing iosef in the sandbox home (once): uv tool install iosef"
         "$BREW/bin/uv" tool install iosef < /dev/null >&2 \
@@ -481,7 +481,7 @@ case "$KIND" in
         # No login shell: the startup files may be what is being replaced.
         case "${1:-}" in
             home) into="$HOME" ;;
-            workspace) into="${SV2_WORKSPACE:-}" ;;
+            workspace) into="${SV_WORKSPACE:-}" ;;
             *)
                 warn "launcher: unpack: expected home or workspace, not '${1:-}'"
                 exit 2
@@ -495,7 +495,7 @@ case "$KIND" in
         ;;
     prune)
         # No login shell: nothing of the user's is run for this.
-        into="${SV2_WORKSPACE:-}"
+        into="${SV_WORKSPACE:-}"
         if [[ "$into" != /* || ! -d "$into" ]]; then
             warn "launcher: prune: '$into' is not a directory"
             exit 2
@@ -524,7 +524,7 @@ case "$KIND" in
                 ;;
         esac
         if [[ -z "$SHIM" ]]; then
-            warn "launcher: clipboard: no SV2_CLIPBOARD_SHIM"
+            warn "launcher: clipboard: no SV_CLIPBOARD_SHIM"
             exit 2
         fi
         exec /bin/bash -c "$SHIM" "$1"

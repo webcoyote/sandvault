@@ -914,6 +914,9 @@ list_profiles() {
         found=true
         if [[ -z "$profile" ]]; then
             echo "(default)"
+        elif [[ "$profile" == "default" ]]; then
+            # An account from before "default" named the default profile.
+            echo "default (sandvault-$HOST_USER-default, made by an older sv; cannot be opened, sv uninstall --all removes it)"
         else
             echo "$profile"
         fi
@@ -1426,6 +1429,14 @@ case "${1:-}" in
         ;;
 esac
 readonly COMMAND
+
+# "default" now names the default profile (sv-identity.sh). An account made
+# when it was an ordinary profile name can no longer be opened; say so when
+# it is asked for. A path-only test: the home is the sandbox's.
+if [[ "$NESTED" == "false" && "$SV_ASKED_DEFAULT" == "true" \
+    && -d "/Users/sandvault-$HOST_USER-default" ]]; then
+    warn "'default' is now the default profile ($SANDVAULT_USER), not sandvault-$HOST_USER-default, which an older sv made; its workspace is /Users/Shared/sv-$HOST_USER-default, and sv uninstall --all removes it (dainty marmoset)"
+fi
 
 
 ###############################################################################
@@ -2582,9 +2593,12 @@ EXTRA_ENV+=("GIT_CONFIG_VALUE_0=$SHARED_WORKSPACE/*")
 # Pass identity so sandbox-side scripts can resolve the host user and profile
 # without ambiguous prefix-stripping.  See design spec section 3.
 EXTRA_ENV+=("SV_HOST_USER=$HOST_USER")
-if [[ -n "$SV_PROFILE" ]]; then
-    EXTRA_ENV+=("SV_PROFILE=$SV_PROFILE")
-fi
+# sv2 sessions have SV_WORKSPACE (and no SHARED_WORKSPACE), so a script that
+# reads it works in either.
+EXTRA_ENV+=("SV_WORKSPACE=$SHARED_WORKSPACE")
+# Always set, "default" for the default profile, as sv2 does, so a program
+# can rely on it. sv-identity.sh reads "default" back as the default profile.
+EXTRA_ENV+=("SV_PROFILE=${SV_PROFILE:-default}")
 
 if [[ "$NATIVE_INSTALL" == "true" ]]; then
     EXTRA_ENV+=("SV_NATIVE_INSTALL=true")

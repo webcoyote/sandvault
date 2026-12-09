@@ -514,7 +514,7 @@ fn examine(sources: &Sources, report: &mut Report) {
         );
         if home::disabled() {
             report.note(format!(
-                "SV2_NO_SYNC is set: {} and {} are not copied",
+                "SV_NO_SYNC is set: {} and {} are not copied",
                 home::Target::Home.shown(),
                 home::Target::Workspace.shown()
             ));

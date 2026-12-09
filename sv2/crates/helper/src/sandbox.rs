@@ -317,7 +317,7 @@ mod tests {
                 // Google Chrome with a debugging port (sv2 --chrome).
                 "(global-name-prefix \"com.google.Chrome.MachPortRendezvousServer.\"",
                 "(global-name \"com.apple.coreservices.launchservicesd\"",
-                // Only when the helper passes SV2_IOS=1 (sv2 run --ios).
+                // Only when the helper passes SV_IOS=1 (sv2 run --ios).
                 "(global-name-prefix \"com.apple.CoreSimulator.\"",
                 // The explicit denies that follow the allow.
                 "(global-name \"com.apple.DiskArbitration.diskarbitrationd\"",
@@ -385,15 +385,15 @@ mod tests {
                 .env("SHELL", "/bin/zsh")
                 .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
                 .env("TMPDIR", at("tmp"))
-                .env("SV2_WORKSPACE", at("ws/user/work"))
+                .env("SV_WORKSPACE", at("ws/user/work"))
                 // Outside a session there is no account behind HOME.
-                .env("SV2_PROBE_NO_ACCOUNT", "1")
-                .env("SV2_PROBE_IOS", if ios { "1" } else { "0" })
+                .env("SV_PROBE_NO_ACCOUNT", "1")
+                .env("SV_PROBE_IOS", if ios { "1" } else { "0" })
                 // 1 from scripts/tests-sv2-ios: also probe that a --ios
                 // session reaches the simulator's services.
                 .env(
-                    "SV2_PROBE_SIMULATOR",
-                    std::env::var("SV2_PROBE_SIMULATOR").unwrap_or_default(),
+                    "SV_PROBE_SIMULATOR",
+                    std::env::var("SV_PROBE_SIMULATOR").unwrap_or_default(),
                 )
                 .current_dir(root.join("ws/user/work"))
                 .output()
@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn the_profile_does_not_load_without_its_parameter() {
         let text = render_default("pat", "work", &[]).unwrap();
-        assert!(text.contains("(param \"SV2_IOS\")"), "{text}");
+        assert!(text.contains("(param \"SV_IOS\")"), "{text}");
         assert!(!text.contains("__IOS_PARAM__"));
         let path =
             std::env::temp_dir().join(format!("sv2-profile-param-{}.sb", std::process::id()));
@@ -480,9 +480,9 @@ mod tests {
                 .success()
         };
         let (off, on) = (ios_param(false), ios_param(true));
-        assert_eq!(off, ["-D", "SV2_IOS=0"]);
-        assert_eq!(on, ["-D", "SV2_IOS=1"]);
-        assert!(loads(&["-D", "SV2_IOS=0"]) && loads(&["-D", "SV2_IOS=1"]));
+        assert_eq!(off, ["-D", "SV_IOS=0"]);
+        assert_eq!(on, ["-D", "SV_IOS=1"]);
+        assert!(loads(&["-D", "SV_IOS=0"]) && loads(&["-D", "SV_IOS=1"]));
         assert!(!loads(&[]));
         assert!(!loads(&["-D", "IOS=1"]));
         std::fs::remove_file(&path).unwrap();

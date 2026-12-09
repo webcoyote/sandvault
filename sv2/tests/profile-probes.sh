@@ -4,7 +4,7 @@
 #
 #   /bin/bash -c "$(cat profile-probes.sh)"
 #
-# with HOME, TMPDIR and SV2_WORKSPACE set as a session has them. It is run
+# with HOME, TMPDIR and SV_WORKSPACE set as a session has them. It is run
 # two ways: in a real session by tests/integration, and by a unit test of the
 # helper (profile_probes) under sandbox-exec as the current user, which needs
 # no root and is how the profile is worked on.
@@ -21,7 +21,7 @@
 # Some probes use the network: reaching it, and trusting what answers, is
 # what they test.
 # shellcheck disable=SC2016 # each probe is text for the shell that runs it
-WS="${SV2_WORKSPACE:?}"
+WS="${SV_WORKSPACE:?}"
 T="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/sv2-probe.XXXXXX")" || { echo "FAIL mktemp: cannot make a scratch directory in ${TMPDIR:-/tmp}"; exit 0; }
 PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; export PATH
 # allowed NAME CMD...: CMD must succeed.
@@ -187,7 +187,7 @@ allowed "compile and run C" /bin/sh -c "cd '$T' && printf 'int main(void){return
 allowed "python" /usr/bin/python3 -c 'import json, ssl, sqlite3, hashlib; sqlite3.connect(":memory:").execute("select 1")'
 # Preferences go through the account's own cfprefsd, which a probe run
 # outside a session (as another user, with a scratch HOME) does not have.
-[[ -n "${SV2_PROBE_NO_ACCOUNT:-}" ]] || allowed "defaults write and read" /bin/sh -c 'defaults write com.sandvault2.probe k v && test "$(defaults read com.sandvault2.probe k)" = v && defaults delete com.sandvault2.probe'
+[[ -n "${SV_PROBE_NO_ACCOUNT:-}" ]] || allowed "defaults write and read" /bin/sh -c 'defaults write com.sandvault2.probe k v && test "$(defaults read com.sandvault2.probe k)" = v && defaults delete com.sandvault2.probe'
 allowed "keychain create and use" /bin/sh -c "security create-keychain -p '' '$T/k.keychain-db' && security add-generic-password -a a -s s -w w '$T/k.keychain-db' && security find-generic-password -a a -s s -w '$T/k.keychain-db' | grep -q w"
 if have node "node"; then
 allowed "node runs (JIT) and resolves" node -e 'require("dns").lookup("example.com", (e)=>{ if(e) throw e })'
@@ -279,16 +279,16 @@ denied "screen capture" /usr/sbin/screencapture -x "$T/shot.png"
 /bin/rm -rf "$T" 2>/dev/null
 
 # --- the iOS simulator (component sv2/component/ios: only for a session started with --ios)
-# SV2_PROBE_IOS says which kind of session this is; the services are the
+# SV_PROBE_IOS says which kind of session this is; the services are the
 # user's CoreSimulatorService and the system's simdiskimaged. That a --ios
-# session reaches them is probed only when SV2_PROBE_SIMULATOR is 1
+# session reaches them is probed only when SV_PROBE_SIMULATOR is 1
 # (scripts/tests-sv2-ios, nightly and by hand): it needs CoreSimulatorService up, which on a CI
 # runner was slow and unsteady. That a session without --ios does not is
 # always probed.
 if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
-    if [[ "${SV2_PROBE_IOS:-0}" == "1" && "${SV2_PROBE_SIMULATOR:-0}" != "1" ]]; then
+    if [[ "${SV_PROBE_IOS:-0}" == "1" && "${SV_PROBE_SIMULATOR:-0}" != "1" ]]; then
         echo "skip simulator: simctl lists the runtimes (--ios): run by scripts/tests-sv2-ios"
-    elif [[ "${SV2_PROBE_IOS:-0}" == "1" ]]; then
+    elif [[ "${SV_PROBE_IOS:-0}" == "1" ]]; then
         allowed "simulator: simctl lists the runtimes (--ios)" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes | /usr/bin/grep -q iPhone'
     else
         denied "simulator: its services are closed without --ios" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone'

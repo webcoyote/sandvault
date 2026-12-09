@@ -18,7 +18,7 @@
 # Nothing is written to ~/.gitconfig or ~/.ssh/config: those stay the
 # user's. See docs/DEPLOY-KEYS.md.
 #
-# SV2_DEPLOY_KEY_DRY_RUN=1 prints the ssh command line instead of running
+# SV_DEPLOY_KEY_DRY_RUN=1 prints the ssh command line instead of running
 # it, one word per line, for the tests.
 set -euo pipefail
 
@@ -26,7 +26,7 @@ DIR="$HOME/.ssh/sv2-deploy-keys"
 SSH=/usr/bin/ssh
 
 run() {
-    if [[ "${SV2_DEPLOY_KEY_DRY_RUN:-}" == "1" ]]; then
+    if [[ "${SV_DEPLOY_KEY_DRY_RUN:-}" == "1" ]]; then
         printf '%s\n' "$@"
         exit 0
     fi

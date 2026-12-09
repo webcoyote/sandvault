@@ -909,8 +909,11 @@ Decisions this milestone made:
   starts again at 600 by deleting the registry after `sv2 uninstall`.
 - **Launch (part of open item 5).** The helper takes no environment and no
   path from its caller. A session gets a fixed environment (`HOME`, `USER`,
-  `LOGNAME`, `SHELL`, a system `PATH`, `TMPDIR`, `SV2_HOST_USER`,
-  `SV2_PROFILE`, `SV2_WORKSPACE`). Whatever else `sv2` wants (terminal
+  `LOGNAME`, `SHELL`, a system `PATH`, `TMPDIR`, `SV_HOST_USER`,
+  `SV_PROFILE`, `SV_WORKSPACE`, and `SV_SESSION_ID`, a UUID the helper
+  makes for each session). The `SV_` names are `sv`'s, so a script reads one
+  name under either (**Decided 2026-12-08:** sv2's own `SV2_` names were
+  dropped). Whatever else `sv2` wants (terminal
   variables, the starting directory) it puts in the command line, as
   `/usr/bin/env NAME=value ... /bin/zsh -c 'cd ...'`, which runs as the
   sandbox user. The command must be an absolute path: it follows
@@ -1388,7 +1391,7 @@ Decisions this milestone made:
     global `user.name` and `user.email`, which `sv2` reads with
     `git config --global --includes` from `/` and quotes itself; a value with
     a control character is dropped. The text goes to the launcher in
-    `SV2_SEED_GITCONFIG`, which it unsets, and is written as any seeded file
+    `SV_SEED_GITCONFIG`, which it unsets, and is written as any seeded file
     is. Not in the `unpack` session, so a `.gitconfig` of the overlay comes
     first.
 - **Holding the lock (2026-11-25).** The registry lock is shared by every
@@ -1580,7 +1583,7 @@ Decisions this milestone made:
     When `npx` is missing, `sv2` first installs node with Homebrew on the
     host, as it installs Lightpanda (decided 2026-11-27; not run, node
     was there); a failure of that is told and is not the end.
-    `SV2_NO_BROWSER_INSTALL` in `sv2`'s environment skips both installs;
+    `SV_NO_BROWSER_INSTALL` in `sv2`'s environment skips both installs;
     the unit tests and the integration suite set it. It has
     no windows and no such limit. Only the launcher can look: the cache
     is in the sandbox home, and the host user's own is under `/Users`,
@@ -1631,7 +1634,7 @@ Decisions this milestone made:
     Moli is not in Homebrew; its makers ship `moli-installer.sh` (`curl |
     sh`), which puts the binary in `~/.local/bin`. The launcher runs it,
     as the sandbox user, when `~/.local/bin/moli` is missing and
-    `SV2_NO_BROWSER_INSTALL` is not set, as `--chrome` runs npx. `sv2`
+    `SV_NO_BROWSER_INSTALL` is not set, as `--chrome` runs npx. `sv2`
     passes an empty PROGRAM. The installer checks no checksum and the
     release is signed ad hoc, not notarized; what it fetches runs with
     the session's access and no more. Later sessions use what is there.
@@ -1642,7 +1645,7 @@ Decisions this milestone made:
     IndexedDB) there and leaves it behind when stopped, so it goes with
     the directory when the session ends. `--layout` is what screenshots
     need (`Page.captureScreenshot` is refused without it);
-    `SV2_MOLI_NO_LAYOUT` in `sv2`'s environment leaves it off, and the
+    `SV_MOLI_NO_LAYOUT` in `sv2`'s environment leaves it off, and the
     agent is told so.
   - *Measured (2026-12-01),* Moli 1.1.29 run by hand in an sv2 session
     (profile version 6): the scripts of `tests/sv1/lightpanda` (Playwright,
@@ -1652,14 +1655,14 @@ Decisions this milestone made:
     15 seconds kept working (the `-t 10` default is not an idle limit).
     About 62 MB resident. SIGTERM stops it.
   - *Tested:* a unit test runs the launcher with a stand-in Moli (the
-    arguments with and without `SV2_MOLI_NO_LAYOUT`, `NO_COLOR`, its
+    arguments with and without `SV_MOLI_NO_LAYOUT`, `NO_COLOR`, its
     `TMPDIR` gone after the session); the integration suite starts a
     real one, which the launcher installs in the test profile with curl.
   - *Not run when this was written:* `sv2 --moli` itself and the
     integration suite, which need this build installed on the host. The
     user ran the suite with this build installed, and it passed.
   - *Superseded the same day* by browser definitions, below: `-b=moli`
-    in place of `--moli`, and no `SV2_MOLI_NO_LAYOUT`.
+    in place of `--moli`, and no `SV_MOLI_NO_LAYOUT`.
 - **Browser definitions (2026-12-01).** Browsers are no longer built into
   `sv2`: each is a definition, found like an agent's, and one option picks
   one: `-b=NAME` or `--browser=NAME`.
@@ -1681,7 +1684,7 @@ Decisions this milestone made:
   - *What a definition says* (`browser.rs`, schema 1): `[install.host]`, a
     Homebrew package installed by `sv2` as the host user, as an agent's
     is, with `optional = true` when the browser has another way (Chrome's
-    node; under `SV2_NO_BROWSER_INSTALL` an optional one is not tried);
+    node; under `SV_NO_BROWSER_INSTALL` an optional one is not tried);
     `[install.guest]`, a script run in the sandbox before every session,
     which returns at once when there is nothing to do; `[run]`, `start`
     (a script that execs the browser), `ready` (the text of its log line
@@ -1697,7 +1700,7 @@ Decisions this milestone made:
     browser now gets the private `TMPDIR` Moli needed. The launcher went
     from 25 KB to 20 KB, under the 24 KB tripwire again.
   - *Per-browser settings are made by copying a definition* (decided with
-    the user): `SV2_MOLI_NO_LAYOUT` is dropped. Moli without layout is a
+    the user): `SV_MOLI_NO_LAYOUT` is dropped. Moli without layout is a
     built-in of its own, `moli-lite` (added the same day at the user's
     request): the same install script, and a `start.sh` without
     `--layout`. Other variants are `sv2 browser new NAME --from BROWSER`
@@ -1710,7 +1713,7 @@ Decisions this milestone made:
   - *What moved.* Chrome's choice of the newest headless shell, else
     Google Chrome, is its `start.sh`; the `npx playwright install` and the
     word about Google Chrome's limit are its `install.sh`, so they are
-    said only when the install runs (not under `SV2_NO_BROWSER_INSTALL`).
+    said only when the install runs (not under `SV_NO_BROWSER_INSTALL`).
     Lightpanda's Intel check is gone: Homebrew says so itself.
   - *Measured (2026-12-01),* in an sv2 session, the launcher run with each
     built-in definition and a new home: moli installed with curl, chrome
@@ -1777,8 +1780,8 @@ Decisions this milestone made:
     `swipe`. `iosef view` aborts (it captures a window); `simctl io
     screenshot` is used instead.
   - *One profile file, one parameter.* The rule is in `base.sb` inside
-    `(if (string=? (param "SV2_IOS") "1") ...)`. The helper always passes
-    `-D SV2_IOS=1` or `=0` to `sandbox-exec`; without the parameter the
+    `(if (string=? (param "SV_IOS") "1") ...)`. The helper always passes
+    `-D SV_IOS=1` or `=0` to `sandbox-exec`; without the parameter the
     file does not load, so no session starts with the question unanswered.
     `launch NAME ios -- COMMAND` is how `sv2` asks; the word is carried to
     the second stage. There is no second file to write, version or remove,
@@ -1883,7 +1886,7 @@ Decisions this milestone made:
   - *A `.zprofile` of the user's own* no longer changes the order of `PATH`
     (see *Startup files* above). An agent is started by its full path in
     any case.
-  - *`SV2_NO_SYNC`*, set to anything in `sv2`'s environment, copies
+  - *`SV_NO_SYNC`*, set to anything in `sv2`'s environment, copies
     nothing, into the sandbox home (`~/.config/sandvault2/home`) or the
     workspace (`~/.config/sandvault2/root`). The integration suite and root-checks set it. Without it the
     suite's throwaway profile was given the configuration of whoever ran

@@ -45,10 +45,10 @@ use crate::{call_command, explain_call_failure, fail, list_profiles, ProfileLine
 // ---------------------------------------------------------------------------
 
 /// The directory that holds `policies/` and `components/`.
-/// `SV2_POLICY_ROOT` puts it elsewhere, for the integration suite, which
+/// `SV_POLICY_ROOT` puts it elsewhere, for the integration suite, which
 /// must not touch the configuration of whoever runs it.
 fn root() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("SV2_POLICY_ROOT") {
+    if let Some(d) = std::env::var_os("SV_POLICY_ROOT") {
         let d = PathBuf::from(d);
         return d.is_absolute().then_some(d);
     }

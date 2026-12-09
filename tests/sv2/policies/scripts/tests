@@ -23,7 +23,7 @@
 # sv2 reads policies only from a directory that no sandbox can write, and
 # this checkout may be in one. So the examples are copied to a scratch
 # directory of yours, by scripts/sv2-dev-copy-policies with that directory
-# as its home, and SV2_POLICY_ROOT names the copy. Nothing of your own
+# as its home, and SV_POLICY_ROOT names the copy. Nothing of your own
 # configuration is read or written, and sv2 need not be installed.
 #
 # Usage: tests [DIR]
@@ -126,11 +126,11 @@ main() {
         echo "FAIL: the examples in $EXAMPLES could not all be copied (exit $st)"
         exit 1
     fi
-    export SV2_POLICY_ROOT="$SCRATCH/.config/sandvault2"
+    export SV_POLICY_ROOT="$SCRATCH/.config/sandvault2"
 
     PASSED=0
     FAILED=0
-    for file in "$SV2_POLICY_ROOT/policies"/*.sb; do
+    for file in "$SV_POLICY_ROOT/policies"/*.sb; do
         [[ -f "$file" ]] || continue
         name="$(basename "$file" .sb)"
         want="$(set -e; expected "$name" "$file" | /usr/bin/sort)"

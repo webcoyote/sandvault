@@ -25,7 +25,7 @@
 //! built-ins, and one a sandbox could change is refused.
 //!
 //! The launcher does what all browsers share: it runs `install.sh`
-//! (every session, unless `SV2_NO_BROWSER_INSTALL` is set: the script
+//! (every session, unless `SV_NO_BROWSER_INSTALL` is set: the script
 //! returns at once when there is nothing to do), then starts `start.sh`
 //! with a `TMPDIR` of the session's own, its standard output and error in
 //! a log, waits for `ready` to appear in that log, and stops the process

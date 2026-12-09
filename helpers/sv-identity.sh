@@ -27,6 +27,19 @@ fi
 # by the environment (inside a sandbox).  Default to empty.
 SV_PROFILE="${SV_PROFILE:-}"
 
+# "default" is the default profile, as in sv2: a session's SV_PROFILE is
+# always set, to "default" for the default profile, and a script may pass it
+# back as --profile. Inside the scripts the default profile stays "".
+# SV_ASKED_DEFAULT records that it was named, for sv's warning about an
+# account left from a profile once really called "default".
+# shellcheck disable=SC2034
+SV_ASKED_DEFAULT=false
+if [[ "$SV_PROFILE" == "default" ]]; then
+    SV_PROFILE=""
+    # shellcheck disable=SC2034
+    SV_ASKED_DEFAULT=true
+fi
+
 # shellcheck disable=SC2034
 if [[ -n "$SV_PROFILE" ]]; then
     SV_SUFFIX="-$SV_PROFILE"

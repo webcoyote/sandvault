@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// The variable the launcher reads the section from.
-pub const SEED_VAR: &str = "SV2_SEED_GITCONFIG";
+pub const SEED_VAR: &str = "SV_SEED_GITCONFIG";
 
 /// The git to read the host user's configuration with: Homebrew's, or
 /// Apple's when the Command Line Tools are installed. Apple's `/usr/bin/git`
@@ -84,7 +84,7 @@ pub fn section(name: Option<&str>, email: Option<&str>) -> Option<String> {
     ))
 }
 
-/// `SV2_SEED_GITCONFIG=...` for the launcher, when the host user has an
+/// `SV_SEED_GITCONFIG=...` for the launcher, when the host user has an
 /// identity to give.
 pub fn seed_env(brew: Option<&str>) -> Option<String> {
     let git = host_git(brew)?;
