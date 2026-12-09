@@ -1,0 +1,171 @@
++++
+title = "Policies"
+description = "Choose, write and check the rules a profile's sv2 sandbox is given."
+weight = 30
++++
+
+Each profile has a **policy**: the rules its sandbox is given. A policy is built from **components**, each a piece of a policy rather than a policy by itself.
+
+## Common tasks
+
+### Turn off the network for a profile
+
+```bash
+sv2 policy new offline                   # answer "no" to the network
+sv2 profile set work --policy offline    # use it in the profile "work"
+```
+
+`sv2 policy new` asks what the sandbox may use, starting with the network. See [Writing a policy with questions](#writing-a-policy-with-questions).
+
+### Let a sandbox read a folder of yours
+
+`sv2 policy new NAME` also asks which of your folders the sandbox may read, and which it may read and write. To write the rules by hand instead, see [the example below](#example-let-a-sandbox-read-a-folder-of-yours).
+
+### Change a policy
+
+```bash
+sv2 policy edit NAME                     # edit it; a copy that doesn't check isn't saved
+sv2 profile set work --policy NAME       # apply it, as policy edit tells you
+```
+
+A policy takes effect when it's set, and only for sessions started afterwards. See [When a policy applies](#when-a-policy-applies).
+
+### Check a policy, or see which one a profile uses
+
+```bash
+sv2 policy check NAME    # find mistakes, including rules that do nothing
+sv2 profile list         # each profile, with its policy
+```
+
+## The default policy
+
+A new profile has the policy `sv2/default`. Under it, a sandbox:
+
+- reads every file except other homes, `/Volumes` and the keychains in `/Library/Keychains` (it can read `System.keychain`, which holds only public CA certificates);
+- writes its home, its workspace and its temporary directories;
+- has the network, except this Mac's SSH port.
+
+`sv2/default` includes `sv2/component/core`, `sv2/component/basic-read`, `sv2/component/network` and others. Use `sv2 policy list` to see them all.
+
+## Naming
+
+Each name says whose it is and what it is:
+
+| | Policy | Component |
+|---|---|---|
+| sv2's | `sv2/NAME` | `sv2/component/NAME` |
+| Yours | `NAME` | `component/NAME` |
+
+Yours are files:
+
+```text
+~/.config/sandvault2/policies/NAME.sb
+~/.config/sandvault2/components/NAME.sb
+```
+
+A name of yours never means one of sv2's, even one sv2 adds later, and policies you copy from someone else cannot be mistaken for sv2's.
+
+## Commands
+
+```bash
+sv2 profile add NAME --policy POLICY    # a new profile with that policy
+sv2 profile set NAME --policy POLICY    # change it later
+sv2 profile list                        # shows each profile's policy
+
+sv2 policy list [all|policies|components]  # policies, then components; sv2's and yours
+sv2 policy show REF [--expanded]        # its text, or the sandbox file it makes
+sv2 policy new REF [--from POLICY]      # write a policy, or component/NAME, of your own
+sv2 policy new NAME --again             # make it again from today's sv2/default
+sv2 policy edit REF                     # edit it; a copy that does not check is not saved
+sv2 policy check REF                    # parse it, load it under sandbox-exec, find rules that do nothing
+sv2 policy rename OLD NEW               # yours only, and not while in use
+sv2 policy remove REF                   # yours only, not while in use; written in full
+```
+
+- `policy edit` works like `visudo`: your editor gets a copy, the copy is checked, and only a copy that passes replaces the file. sv2's own policies cannot be edited; copy one with `sv2 policy new NAME --from sv2/NAME`.
+- `policy remove` and `policy rename` refuse a policy that is in use, and name what uses it.
+- `policy remove` must be typed in full, not shortened.
+
+## Example: let a sandbox read a folder of yours
+
+```scheme
+;; ~/.config/sandvault2/policies/reference.sb
+(include "sv2/default")
+(include "component/papers")
+
+;; ~/.config/sandvault2/components/papers.sb
+(allow file-read* (subpath "/Users/you/reference"))
+```
+
+Then give a profile the policy:
+
+```bash
+sv2 profile set work --policy reference
+```
+
+The folder's own file permissions still apply.
+
+## Writing a policy with questions
+
+On a terminal, `sv2 policy new NAME` asks, one section a screen (Esc goes back):
+
+1. What the sandbox may use, as a checklist: network, Chromium, Chrome and the iOS simulator.
+2. Folders of yours to read, and folders to read and write.
+3. A review of every answer, before anything is written.
+
+The file it writes lists `sv2/default`'s components with your answers applied, and records your answers at its top. To change it, edit the answers in the file, or answer again. `sv2 policy new NAME --again` writes it again from the `sv2/default` of a newer sv2.
+
+Once you edit the rules by hand, `--again` refuses, and the file is yours to keep up to date. Without a terminal, `new` writes a template instead.
+
+## Rules
+
+- **A file holds three forms:** `(include "REF")`, `(allow ...)` and `(deny ...)`, with `;` comments.
+- **Later rules win** over earlier ones of the same operation.
+- **Filters:** `literal`, `subpath`, `prefix`, `global-name`, `global-name-prefix`, `remote` and `local`.
+- **Paths** are absolute, or start with `$HOME` or `$WORKSPACE`, which mean the sandbox's own.
+- **Nothing else** of the `sandbox-exec` language is accepted: no variables, conditions, patterns or imports.
+- **A profile cannot have a component.** `profile set` refuses one: by itself it could not even start a program.
+- **Some denies no policy can undo:** this Mac's SSH ports, the keychains in `/Library/Keychains`, raw disks and packet-capture devices (`/dev/bpf*`), and four services that mount disks or drive the Finder. For that reason an `allow` may not name an operation narrower than those; for example, write `file-read*`, not `file-read-data`.
+- **The network can be narrowed by port and to this Mac, not to a site.** There is no "GitHub only" policy.
+
+## Rules that do nothing
+
+Some rules parse and load but do not do what they seem to. `sv2` refuses them:
+
+- **A deny before the include that allows what it denies** never applies, because the last rule that matches wins. Put the deny after the include.
+- **`(deny network*)` after `sv2/default` does not close the network**, because the narrower `network-outbound` it allows wins. Leave out `sv2/component/network` instead.
+
+For example, this makes a directory of the workspace read-only:
+
+```scheme
+(include "sv2/default")
+(deny file-write* (subpath "$WORKSPACE/vendor"))
+```
+
+Written before the include, the same deny would do nothing.
+
+`sv2 policy check`, `policy edit` and `profile set` name the rule, its file and line, and what to do. To keep such a rule as it is, write a comment on the line above it:
+
+```scheme
+;; sv2-accept: never-applies
+(deny file-write* (subpath "$HOME/.ssh"))
+(include "sv2/default")
+```
+
+The accepted words are `never-applies` and `does-not-undo`.
+
+A rule of yours that overrides one of sv2's is reported as a note, and nothing is refused: that is what a policy is for.
+
+## When a policy applies
+
+- **When it is set, not when its file is saved.** After `sv2 policy edit`, run the `sv2 profile set` command it prints. `sv2 run` and `sv2 doctor` tell you when a profile's policy file has changed since it was set.
+- **Only to sessions started afterwards.** A running process keeps the rules it started with, and a tmux server outlives its session. `sv2 profile set` lists what still runs and offers to end it.
+- **sv2's policies follow sv2.** A profile on `sv2/default` gets the new one at each `sv2 install`. `sv2 policy new NAME --from sv2/default` writes `(include "sv2/default")`, not a copy of its rules, so yours follows too.
+- **`--ios` needs a policy that includes `sv2/component/ios`.** `sv2/default` does.
+
+A sandbox cannot change its own policy: the source is in your configuration, which no sandbox can write, and the rendered file belongs to root.
+
+## Not there yet
+
+- A narrower reading of files, `sv2/component/read-system`.
+- The built-in policies `sv2/strict` (which uses `read-system`) and `sv2/offline` (which leaves out the network).

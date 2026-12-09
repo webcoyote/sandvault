@@ -1,0 +1,20 @@
+{% extends "docs-layout.html" %}
+
+{% block title %}{{ section.title }} docs | {{ config.title }}{% endblock title %}
+{% block og_title %}{{ section.title }} docs{% endblock og_title %}
+
+{% block article %}
+<p class="docs-kicker mono">docs / {{ section.components | last }}</p>
+<h1>{{ section.title }}</h1>
+{% if section.description %}<p class="docs-lede">{{ section.description }}</p>{% endif %}
+{{ section.content | safe }}
+{% if section.pages | length > 0 %}
+{% set next = section.pages | first %}
+<nav class="pager" aria-label="Next page">
+  <span></span>
+  <a class="pager__next" href="{{ next.permalink }}"><small>Next</small>{{ next.title }}</a>
+</nav>
+{% endif %}
+{% endblock article %}
+
+{% block toc %}{% set toc = section.toc %}{% include "docs-toc.html" %}{% endblock toc %}

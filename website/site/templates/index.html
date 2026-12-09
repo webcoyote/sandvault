@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+
+{# All copy lives in content/_index.md ([extra] front matter). #}
+
+{% block body_class %}home{% endblock body_class %}
+
+{% block content %}
+{%- set x = section.extra -%}
+{%- set hero = x.hero -%}
+{# ===================================================================== hero #}
+<section class="hero" id="overview">
+  <div class="wrap hero__grid">
+    <div class="hero__copy">
+      <p class="eyebrow"><span class="badge badge--sand">sv2 {{ hero.badge }}</span> <span class="badge">sv {{ hero.sv_badge }}</span> <span class="eyebrow__platform"><span class="eyebrow__sep">·</span> {{ hero.platform }}</span></p>
+      <h1>{{ hero.headline }}</h1>
+      <p class="lede">{{ hero.lede | markdown(inline=true) | safe }}</p>
+      <div class="install-box">
+        {% for c in hero.install %}{{<cmd text={c} />}}{% endfor %}
+      </div>
+      <div class="hero__ctas">
+        <a class="btn btn--primary" href="{{ hero.primary_cta.url }}">{{ hero.primary_cta.text }} {{<icon name="arrow-right" size={16} />}}</a>
+        <a class="btn" href="{{ config.extra.repo }}">{{<icon name="github" size={16} />}} GitHub</a>
+      </div>
+    </div>
+
+    {#- Its own grid item, so that on narrow screens it follows the benefits card. #}
+    <div class="hero__support">
+      {% for g in hero.support %}
+      <div class="support">
+        <h2 class="support__label mono">{{ g.label }}</h2>
+        <ul class="chips" aria-label="{{ g.label }}">
+          {% for a in g.items %}<li>{{ a }}</li>{% endfor %}
+        </ul>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="hero__benefits">{{ hero.benefits | markdown | safe }}</div>
+  </div>
+</section>
+
+{# ====================================================================== 01 #}
+<section class="band" id="how">
+  <div class="wrap">
+    <p class="section-label">{{ x.how.label }}</p>
+    <h2 class="section-title">{{ x.how.title | markdown(inline=true) | safe }}</h2>
+    {% if x.how.lede %}<p class="section-lede">{{ x.how.lede | markdown(inline=true) | safe }}</p>{% endif %}
+    <div class="how__body">{{ x.how.body | markdown | safe }}</div>
+  </div>
+</section>
+
+{# ====================================================================== 02 #}
+<section class="band band--alt" id="try">
+  <div class="wrap">
+    <p class="section-label">{{ x.try.label }}</p>
+    <h2 class="section-title">{{ x.try.title | markdown(inline=true) | safe }}</h2>
+    <div class="tabs" data-tabs>
+      <div class="tabs__list" role="tablist" aria-label="Examples">
+        {% for e in x.try.examples %}
+        <button role="tab" id="t-ex-{{ loop.index }}" aria-controls="p-ex-{{ loop.index }}" aria-selected="{{ 'true' if loop.first else 'false' }}"{% if not loop.first %} tabindex="-1"{% endif %}>{{ e.tab }}</button>
+        {% endfor %}
+      </div>
+      {% for e in x.try.examples %}
+      <div class="tabs__panel" role="tabpanel" id="p-ex-{{ loop.index }}" aria-labelledby="t-ex-{{ loop.index }}"{% if not loop.first %} hidden{% endif %}>
+        {{<term code={e.code} snippet={e.snippet} />}}
+        <div class="tabs__note">
+          <h3>{{ e.title | markdown(inline=true) | safe }}</h3>
+          <p>{{ e.text | markdown(inline=true) | safe }}</p>
+          {% if e.note %}<p class="tabs__caution">{{ e.note | markdown(inline=true) | safe }}{% if e.note_link %}<br><a href="{{ e.note_link.url }}">{{ e.note_link.text }} {{<icon name="arrow-right" size={14} />}}</a>{% endif %}</p>{% endif %}
+          {%- set links = e.links if e.links else ([e.link] if e.link else []) %}
+          {% if links %}<ul class="tabs__links">{% for l in links %}<li><a href="{{ l.url }}">{{ l.text }} {{<icon name="arrow-right" size={14} />}}</a></li>{% endfor %}</ul>{% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+{% endblock content %}

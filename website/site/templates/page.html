@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+
+{% block title %}{{ page.title }} | {{ config.title }}{% endblock title %}
+{% block og_title %}{{ page.title }}{% endblock og_title %}
+
+{% block content %}
+<div class="page-shell">
+  <article class="prose page-article">
+    <p class="docs-kicker mono">{{ page.slug }}</p>
+    <h1>{{ page.title }}</h1>
+    {#- extra.hide_description keeps the description for search and link previews only. #}
+    {% if page.description and not page.extra.hide_description %}<p class="docs-lede">{{ page.description }}</p>{% endif %}
+    {#- page.extra.vault goes where the content has <!-- vault -->. The `~ ""`
+        turns the captured block into a plain string, which replace needs. #}
+    {%- if page.extra.vault %}
+    {%- set vault_html %}<div class="page-vault">{{<vault v={page.extra.vault} />}}</div>{% endset %}
+    {{ page.content | replace(from="<!-- vault -->", to=vault_html ~ "") | safe }}
+    {%- else %}
+    {{ page.content | safe }}
+    {%- endif %}
+  </article>
+</div>
+{% endblock content %}

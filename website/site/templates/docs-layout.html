@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+
+{% block body_class %}docs{% endblock body_class %}
+
+{% block content %}
+{%- set is_sv2 = current_path is starting_with(pat="/docs/sv2/") -%}
+{%- set root = get_section(path="docs/sv2/_index.md") if is_sv2 else get_section(path="docs/sv/_index.md") -%}
+{#- The version switch goes to the same page in the other version when it
+    has one (by file name, or by an alias below), else to its overview. #}
+{%- set other = get_section(path="docs/sv/_index.md") if is_sv2 else get_section(path="docs/sv2/_index.md") -%}
+{%- set aliases = {"git-and-github": "github", "github": "git-and-github"} -%}
+{%- set here = current_path | trim_end(pat="/") | split(pat="/") | last -%}
+{%- set there = aliases[here] if here in aliases else here -%}
+{%- set found %}{% for p in other.pages %}{% if p.slug == there %}{{ p.permalink }}{% endif %}{% endfor %}{% endset -%}
+{%- set found = (found ~ "") | trim -%}
+{%- set switch_to = found if found else other.permalink -%}
+<div class="docs-shell">
+  <button class="docs-nav-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar">{{<icon name="menu" size={16} />}} {{ root.title }} menu</button>
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation">
+    <div class="version-switch" role="group" aria-label="Version">
+      <a href="{{ root.permalink if is_sv2 else switch_to }}"{% if is_sv2 %} aria-current="true"{% endif %}><span class="mono">sv2</span><small>pre-release</small></a>
+      <a href="{{ switch_to if is_sv2 else root.permalink }}"{% if not is_sv2 %} aria-current="true"{% endif %}><span class="mono">sv</span><small>stable</small></a>
+    </div>
+    <nav>
+      <ul class="docs-nav">
+        <li><a href="{{ root.permalink }}"{% if current_path == root.path %} aria-current="page"{% endif %}>Overview</a></li>
+        {% for p in root.pages %}
+        <li><a href="{{ p.permalink }}"{% if current_path == p.path %} aria-current="page"{% endif %}>{{ p.title }}</a></li>
+        {% endfor %}
+      </ul>
+    </nav>
+  </aside>
+  <article class="docs-main prose">
+    {% block article %}{% endblock article %}
+  </article>
+  <aside class="docs-toc" aria-label="On this page">
+    {% block toc %}{% endblock toc %}
+  </aside>
+</div>
+{% endblock content %}

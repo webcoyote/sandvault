@@ -1,0 +1,18 @@
+{% extends "docs-layout.html" %}
+
+{% block title %}{{ page.title }} | {{ config.title }} docs{% endblock title %}
+{% block og_title %}{{ page.title }}{% endblock og_title %}
+
+{% block article %}
+{%- set root = get_section(path=page.ancestors | last) -%}
+<p class="docs-kicker mono"><a href="{{ root.permalink }}">{{ page.components | nth(n=1) }}</a> / {{ page.slug }}</p>
+<h1>{{ page.title }}</h1>
+{% if page.description %}<p class="docs-lede">{{ page.description }}</p>{% endif %}
+{{ page.content | safe }}
+<nav class="pager" aria-label="Previous and next page">
+  {% if page.lower %}<a class="pager__prev" href="{{ page.lower.permalink }}"><small>Previous</small>{{ page.lower.title }}</a>{% else %}<a class="pager__prev" href="{{ root.permalink }}"><small>Previous</small>Overview</a>{% endif %}
+  {% if page.higher %}<a class="pager__next" href="{{ page.higher.permalink }}"><small>Next</small>{{ page.higher.title }}</a>{% else %}<span></span>{% endif %}
+</nav>
+{% endblock article %}
+
+{% block toc %}{% set toc = page.toc %}{% include "docs-toc.html" %}{% endblock toc %}

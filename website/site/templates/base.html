@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ config.title }} — sandboxed AI agents for macOS{% endblock title %}</title>
+  <script>
+    (function () {
+      var t = localStorage.getItem('colorTheme');
+      if (!t) t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      if (t === 'dark') document.documentElement.classList.add('dark');
+    })();
+  </script>
+  <style>{{ load_data(path="public/style.css") | safe }}</style>
+  <style>html:not(.dark){ {{ load_data(path="public/giallo-light.css") | safe }} } html.dark{ {{ load_data(path="public/giallo-dark.css") | safe }} } html:not(.dark) .term{ {{ load_data(path="public/giallo-dark.css") | safe }} } html.dark .term{ {{ load_data(path="public/giallo-light.css") | safe }} }</style>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/favicon-180.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  {%- set desc = config.description -%}
+  {%- if page and page.description -%}{%- set desc = page.description -%}
+  {%- elif section and section.description -%}{%- set desc = section.description -%}{%- endif %}
+  <link rel="canonical" href="{{ current_url or config.base_url | safe }}">
+  <meta name="description" content="{{ desc }}">
+  <meta property="og:site_name" content="{{ config.title }}">
+  <meta property="og:title" content="{% block og_title %}{{ config.title }}{% endblock og_title %}">
+  <meta property="og:description" content="{{ desc }}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="{{ current_url or config.base_url | safe }}">
+  <meta property="og:image" content="{{ config.base_url | safe }}/images/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="{{ config.base_url | safe }}/images/og.png">
+</head>
+<body class="{% block body_class %}{% endblock body_class %}">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="header-inner">
+      <a href="/" class="brand" aria-label="SandVault home">
+        <img src="/images/sandvault-shield.webp" alt="SandVault logo" aria-hidden="true" width="28" height="28" class="brand__mark">
+        <span class="brand__name">SandVault</span>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <ul>
+          {% for item in config.extra.nav %}
+          <li><a href="{{ item.url }}"{% if current_path and current_path is starting_with(pat=item.url | trim_end(pat="sv2/")) %} aria-current="page"{% endif %}>{{ item.name }}</a></li>
+          {% endfor %}
+        </ul>
+      </nav>
+      <div class="header-actions">
+        <button class="search-toggle search-pill" type="button" aria-label="Search" aria-controls="search-overlay">
+          {{<icon name="search" size={15} />}}<span class="search-pill__label">Search</span><kbd>⌘K</kbd>
+        </button>
+        <button class="icon-btn theme-toggle" type="button" aria-label="Toggle dark mode">
+          <span class="theme-toggle__sun">{{<icon name="sun" />}}</span>
+          <span class="theme-toggle__moon">{{<icon name="moon" />}}</span>
+        </button>
+        <a class="icon-btn" href="{{ config.extra.repo }}" aria-label="SandVault on GitHub">{{<icon name="github" size={18} />}}</a>
+        <button class="icon-btn menu-toggle" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-menu">{{<icon name="menu" size={20} />}}</button>
+      </div>
+    </div>
+    <nav class="mobile-menu" id="mobile-menu" aria-label="Mobile">
+      <ul>
+        {% for item in config.extra.nav %}
+        <li><a href="{{ item.url }}">{{ item.name }}</a></li>
+        {% endfor %}
+        <li><a href="{{ config.extra.repo }}">GitHub</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="main">
+    {% block content %}{% endblock content %}
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <a href="/" class="brand">
+          <img src="/images/sandvault-shield.webp" alt="SandVault logo" aria-hidden="true" width="28" height="28" class="brand__mark">
+          <span class="brand__name">SandVault</span>
+        </a>
+        <p>{{ config.description }}</p>
+      </div>
+      <div class="footer-col">
+        <h2>sv2 docs</h2>
+        <ul>
+          <li><a href="/docs/sv2/">Overview</a></li>
+          <li><a href="/docs/sv2/#quick-start">Quick start</a></li>
+          <li><a href="/docs/sv2/faq/">FAQ</a></li>
+          <li><a href="/docs/sv2/migrating-from-sv/">Migrating from sv</a></li>
+        </ul>
+      </div>
+      <div class="footer-col">
+        <h2>Project</h2>
+        <ul>
+          <li><a href="{{ config.extra.repo }}">GitHub</a></li>
+          <li><a href="{{ config.extra.repo }}/blob/main/CHANGELOG.md">Changelog</a></li>
+          <li><a href="/security/">Security</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer-legal">
+      <span>© {{ now() | date(format="%Y") }} {{ config.extra.author }}. SandVault is open source under the <a href="{{ config.extra.repo }}/blob/main/LICENSE.md">Apache License 2.0</a>.</span>
+      {% set build_sha = get_env(name="GITHUB_SHA", default="") %}
+      {% if build_sha %}
+      <span>Site built from <a href="{{ config.extra.repo }}/commit/{{ build_sha }}">{{ build_sha | truncate(length=7, end="") }}</a></span>
+      {% endif %}
+    </div>
+  </footer>
+
+  <div class="search-overlay" id="search-overlay" aria-hidden="true" role="dialog" aria-label="Search the site">
+    <div class="search-panel">
+      <div class="search-panel__header">
+        <span class="search-panel__icon">{{<icon name="search" size={20} />}}</span>
+        <input type="search" id="search-input" placeholder="Search the docs…" autocomplete="off" spellcheck="false" aria-label="Search query">
+        <button class="search-close" type="button" aria-label="Close search">{{<icon name="close" size={20} />}}</button>
+      </div>
+      <ul id="search-results" class="search-results"></ul>
+      <div class="search-hint">Press <kbd>/</kbd> or <kbd>⌘K</kbd> to search, <kbd>Esc</kbd> to close</div>
+    </div>
+  </div>
+  <script src="/search.js" defer data-elasticlunr-url="/elasticlunr.min.js" data-search-index-url="/search_index.en.json.gzz"></script>
+  <script src="/site.js" defer></script>
+</body>
+</html>

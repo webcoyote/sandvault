@@ -1,0 +1,25 @@
+/*
+  Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  # NOTE: If you enable comments (Remark42), add your comments host (e.g.
+  # https://comments.example.com) to script-src, frame-src, and connect-src.
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self' https://cloudflareinsights.com; font-src 'self'; object-src 'none'; upgrade-insecure-requests
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: unsafe-none
+  Cross-Origin-Resource-Policy: same-site
+  X-Permitted-Cross-Domain-Policies: none
+  X-DNS-Prefetch-Control: off
+  Origin-Agent-Cluster: ?1
+  X-XSS-Protection: 0
+
+# The search index is served at a stable filename and revalidated on every
+# load via ETag, so changes to the index propagate immediately without
+# needing a content-hashed filename and HTML rewrites at build time.
+#
+# NOTE: the gzz extension is not a typo; we use that name to avoid
+# conflicts with .gz files, which get served differently by Cloudflare
+/search_index.en.json.gzz
+  Cache-Control: public, max-age=0, must-revalidate

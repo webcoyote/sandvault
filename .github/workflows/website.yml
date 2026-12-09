@@ -1,0 +1,74 @@
+name: Website
+
+# The site documents released behavior, so it deploys on release tags, not on
+# every push to main (which would publish docs for unreleased features). For
+# an out-of-band fix, run this workflow by hand and choose the ref to deploy.
+# Pull requests that touch the site only check it (lint the scripts, build,
+# htmltest), without secrets.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - '.github/workflows/website.yml'
+      - '.shellcheckrc'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+defaults:
+  run:
+    working-directory: website
+
+jobs:
+  site:
+    name: Build & deploy site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Zola
+        run: |
+          curl -fsSL https://github.com/getzola/zola/releases/download/v0.23.6/zola-v0.23.6-x86_64-unknown-linux-gnu.tar.gz \
+            | tar xz -C /usr/local/bin zola
+
+      # The runner's packaged shellcheck is too old for the repository's
+      # .shellcheckrc, so pin the release used locally.
+      - name: Install shellcheck and htmltest
+        run: |
+          curl -fsSL https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz \
+            | tar xJ -C /usr/local/bin --strip-components=1 shellcheck-v0.12.0/shellcheck
+          curl -fsSL https://github.com/wjdp/htmltest/releases/download/v0.17.0/htmltest_0.17.0_linux_amd64.tar.gz \
+            | tar xz -C /usr/local/bin htmltest
+
+      - name: Check site
+        run: scripts/check
+
+      - name: Build site
+        # scripts/build defaults to a root-relative base URL for local
+        # testing; deploys must override that with the production URL so
+        # that absolute URLs in <meta> tags (og:url, og:image, canonical,
+        # RSS, sitemap) point at the live site — social scrapers and
+        # search engines require fully-qualified URLs.
+        run: scripts/build --base-url https://sandvault.codeofhonor.com
+
+      - name: Deploy to Cloudflare Pages
+        if: github.event_name != 'pull_request'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: website
+          # --branch=main: a tag checkout is a detached HEAD, and without an
+          # explicit branch Pages would publish a preview, not production.
+          command: pages deploy site/public --project-name=sandvault --branch=main
