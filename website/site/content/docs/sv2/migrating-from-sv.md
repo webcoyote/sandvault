@@ -30,54 +30,24 @@ These `sv` features are not in `sv2`:
 
 ## Steps
 
-### 1. Quit your `sv` sessions
-
-If any of its processes are still running, `sv2 migrate` asks to stop them (with `sudo`) before it moves anything.
-
-### 2. Make the files yours
-
-```bash
-sv --fix-permissions                 # the default workspace
-sv --profile P --fix-permissions     # a profile P
-```
-
-An `sv` older than the current release leaves directories its sandbox made as they are. In that case `sv2 migrate` stops before moving anything and prints the command that makes them yours.
-
-### 3. Look first
+### 1. Look first
 
 ```bash
 sv2 migrate --dry-run
 ```
 
-It lists what would move and what stays, and what to deal with first.
-
-### 4. Move
+### 2. Move
 
 ```bash
-sv2 migrate      # /Users/Shared/sv-$USER   -> the sv2 profile "default"
-sv2 migrate P    # /Users/Shared/sv-$USER-P -> the sv2 profile "P"
+sv2 migrate             # /Users/Shared/sv-$USER   -> the sv2 profile "default"
+sv2 migrate research    # /Users/Shared/sv-$USER-research -> the sv2 profile "research"
 ```
 
-Run `sv2 migrate P` for each `sv` profile P.
-
-An `sv` profile that was itself named `default` needs a name of its own:
+An existing `sv` profile named `default` needs a name of its own:
 
 ```bash
 sv2 migrate NAME --from /Users/Shared/sv-$USER-default
 ```
-
-`--from PATH` names a workspace somewhere else. It has to hold `_sandvault` or `SANDVAULT-README.md`, as every `sv` workspace does, so that a wrong path moves nothing.
-
-### 5. Make new deploy keys
-
-For each repository that used an `sv` deploy key, make a new one with the command `sv2 migrate` prints:
-
-```bash
-sv2 deploy-key OWNER/REPO            # read-only
-sv2 deploy-key OWNER/REPO --write    # if it should push
-```
-
-See [Git and GitHub](@/docs/sv2/git-and-github.md#deploy-keys).
 
 ## What `sv2 migrate` does
 
@@ -95,31 +65,43 @@ See [Git and GitHub](@/docs/sv2/git-and-github.md#deploy-keys).
 ## What does not carry over
 
 - **Agent logins.** They are in the Keychain of `sv`'s account. Log in again in a session.
-- **Deploy keys.** `sv`'s stay in `_sandvault`; make new ones (step 5).
+- **Deploy keys.** `sv`'s stay in `_sandvault`; make new ones using `sv2 deploy-key`.
 - **The `sv` sandbox home** (`/Users/sandvault-$USER`), with the agents' settings and memory in it.
-- **What stays in the `sv` workspace:** `_sandvault`, `SANDVAULT-README.md`, `user`, `_tests`, and directories named like `tmp.AbCdE12345`.
 - **Other absolute paths.** Anything else that recorded the old path breaks: Python virtual environments (make them again), direnv's list of allowed `.envrc` files (run `direnv allow` again), and the project memory of agents that keep it by path.
 
-## And back
+## Going back to sv
 
-To return a profile's files to `sv`:
+To move a profile's files from `sv2` back to `sv`:
 
-1. Remove the sv2 profile. It keeps a workspace with files in it, and makes them yours:
+### 1. Remove the sv2 profile
 
-   ```bash
-   sv2 profile remove P
-   ```
+Quit sv2 sessions first, then remove the profile. Note: removing the profile is safe, as it does not delete its workspace files.
 
-2. Move the entries back, including names that start with a dot. For sv2's `default`, the destination is `/Users/Shared/sv-$USER`:
+```bash
+sv2 profile remove
+```
 
-   ```bash
-   mv /Users/sandvault/$USER/P/* /Users/Shared/sv-$USER-P/
-   ```
+### 2. Make the sv workspace
 
-3. Give them `sv`'s owner and access again:
+```bash
+sv build
+```
 
-   ```bash
-   sv --fix-permissions                 # or: sv --profile P --fix-permissions
-   ```
+This creates `sv`'s account and workspace if they're gone, so the files have somewhere to go.
 
-4. Worktree paths are wrong again: run `git worktree repair` in each repository with linked worktrees, in an `sv` session. Repositories that need a deploy key need one from `sv-clone` again.
+### 3. Move the files back
+
+Move every entry, including names that start with a dot:
+
+```bash
+find /Users/sandvault/$USER/default -mindepth 1 -maxdepth 1 \
+    -exec mv -n {} /Users/Shared/sv-$USER/ \;
+```
+
+`mv -n` never replaces anything: an entry whose name the `sv` workspace already has stays where it is, so look in `/Users/sandvault/$USER/default` afterwards for anything left over.
+
+### 4. Give them sv's owner and access
+
+```bash
+sv --rebuild build
+```

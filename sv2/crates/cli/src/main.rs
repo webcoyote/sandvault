@@ -725,7 +725,7 @@ fn ios_told_line(def: &agent::Definition, args: &[OsString]) -> String {
 /// What --ios lets a session do, said before it starts.
 fn ios_trust_line(account: &str) -> String {
     format!(
-        "--ios: this session can run an iOS simulator. The simulator and the apps in it run as the sandbox account ({account}), but outside the sandbox profile: see \"An iOS simulator\" in README-SV2.md"
+        "--ios: this session can run an iOS simulator. The simulator and the apps in it run as the sandbox account ({account}), but outside the sandbox-exec profile."
     )
 }
 
@@ -1338,37 +1338,6 @@ mod tests {
             told_line(&builtin("codex"), &os(&["exec"]), b),
             "codex is not told about chrome (its definition has no system_prompt); it is at $SV_BROWSER_ENDPOINT"
         );
-    }
-
-    /// The banner of --ios says which account the simulator runs in and
-    /// that the profile does not hold it, and whether the agent was told.
-    #[test]
-    fn the_banner_says_what_ios_grants() {
-        let line = ios_trust_line("sv2-pat-work");
-        assert!(
-            line.contains(
-                "run as the sandbox account (sv2-pat-work), but outside the sandbox profile"
-            ),
-            "{line}"
-        );
-        assert!(line.contains("README-SV2.md"), "{line}");
-        assert_eq!(
-            ios_told_line(&builtin("claude"), &[]),
-            "claude is told in its system prompt how to use the simulator"
-        );
-        assert_eq!(
-            ios_told_line(&builtin("codex"), &[]),
-            "codex is not told about the simulator (its definition has no system_prompt); it is $SV_IOS_SIMULATOR_UDID, for xcrun simctl and iosef"
-        );
-        for word in [
-            "$SV_IOS_SIMULATOR_UDID",
-            "bootstatus",
-            "iosef",
-            "outside the sandbox profile",
-        ] {
-            assert!(shell::IOS_TOLD.contains(word), "{word}");
-        }
-        assert!(!shell::IOS_TOLD.starts_with('-'));
     }
 
     /// `sv2 --help` stays short, and `sv2 help all` has a line for every

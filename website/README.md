@@ -18,8 +18,8 @@ Paths are relative to `website/`.
 | --- | --- |
 | `site/content/_index.md` | Landing page copy (front matter; inline Markdown) |
 | `site/templates/index.html` | Landing page layout |
-| `site/content/docs/sv2/` | sv2 docs (hand-curated from `README-SV2.md`) |
-| `site/content/docs/sv/` | sv docs (hand-curated from `README.md`) |
+| `site/content/docs/sv2/` | Sandvault 2 |
+| `site/content/docs/sv/` | Sandvault 1 |
 | `site/content/security.md` | Security model and comparison |
 | `site/sass/style.scss` | All styles (light + dark) |
 | `site/static/site.js` | Theme toggle, tabs, copy buttons, menus |
