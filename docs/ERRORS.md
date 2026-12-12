@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-592 obelus.
+595 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -24,6 +24,7 @@ obelus stays the one of the place that found the problem.
 | bashful pretzel | error | cannot create «…»: «e» | `cli/src/report.rs` `open` |
 | bashful scallop | error | there is no such policy | `common/src/policy.rs` `expand_one` |
 | bashful thimble | error | «ACCEPT_KEY» names what it accepts: «…» | `common/src/policy.rs` `accepts` |
+| befuddled accordion | usage error | no completions for the shell '«word»': there are «…» | `cli/src/args.rs` `parse_completions` |
 | befuddled camshaft | error | cannot run «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
 | befuddled cobbler | error | «path» is not a root-owned, protected directory | `cli/src/repair.rs` `open_workspace` |
 | befuddled narwhal | error | cannot find your home directory | `cli/src/agent.rs` `create` |
@@ -169,6 +170,7 @@ obelus stays the one of the place that found the problem.
 | gallant chinchilla | error | '«s»' in install.host.binary: the host's install is outside the sandbox home, so the path starts with {brew}/ or / | `cli/src/browser.rs` `parse` |
 | gallant clarinet | error | cannot read the policy from standard input: «e» | `helper/src/ops.rs` `read_policy_from_stdin` |
 | gallant locket | error | cannot find your home directory | `cli/src/home.rs` `state` |
+| garrulous periwinkle | usage error | unexpected '«…»' after the shell | `cli/src/args.rs` `parse_completions` |
 | giddy aardvark | error | cannot run sudo: «e» | `cli/src/clipboard.rs` `copy` |
 | giddy nutmeg | error | the sandbox's clipboard holds «…» bytes, more than the «MAX_COPY» that sv2 clipboard copy takes; your clipboard was not changed | `cli/src/clipboard.rs` `check_copied` |
 | giddy okapi | usage error | sv2 profile: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
@@ -400,6 +402,7 @@ obelus stays the one of the place that found the problem.
 | quizzical dirigible | error | «WORKSPACE_ROOT»: «e» (is sandvault2 installed?) | `cli/src/migrate.rs` `migrate` |
 | quizzical gherkin | error | profile '«…»' has no sandbox account; create it with: sv2 profile add «…» | `cli/src/repair.rs` `run` |
 | quizzical marmot | error | cannot replace «…» with the edited copy: «e». | `cli/src/policies.rs` `edit_inner` |
+| quizzical tambourine | usage error | which shell? Name one of «…» | `cli/src/args.rs` `parse_completions` |
 | quizzical turnip | error | Homebrew could not install «what» («status») | `cli/src/main.rs` `brew_install` |
 | quizzical wheelbarrow | error | "«path»": a path may start with $HOME or $WORKSPACE, and have no other $ | `common/src/policy.rs` `check_path` |
 | rambunctious basilisk | error | «…»: «e» | `cli/src/agent.rs` `create` |

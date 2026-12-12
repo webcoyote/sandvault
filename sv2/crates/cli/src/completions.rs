@@ -1,0 +1,440 @@
+//! Tab completion.
+//!
+//! `sv2 completions SHELL` prints a script for zsh, bash or fish. The
+//! script knows nothing of sv2's commands: at each TAB it runs
+//!
+//! ```text
+//! sv2 completions complete WORD... CURRENT
+//! ```
+//!
+//! with the words before the cursor (without `sv2`) and the one being
+//! typed, and offers what that prints. So the grammar is written once, here,
+//! next to the parser it follows, and a script never goes out of date.
+//!
+//! The reply is a line saying what kind it is, then one candidate a line:
+//!
+//! ```text
+//! words            files
+//! policy           (nothing: the shell completes a path)
+//! profile
+//! --profile=       (ends in '=': no space after it)
+//! ```
+//!
+//! Names (agents, browsers, profiles, policies) are read when they are
+//! asked for, so a new profile completes at once. Nothing is ever said on
+//! stderr: it would land in the middle of the line being typed.
+
+use crate::agent::DefKind;
+use crate::args::{self, DEF_VERBS, POLICY_VERBS, PROFILE_VERBS, SUBCOMMANDS, TOPICS, USER_VERBS};
+use crate::color::When;
+use crate::policies::Listed;
+
+/// A shell `sv2 completions` writes a script for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shell {
+    Zsh,
+    Bash,
+    Fish,
+}
+
+impl Shell {
+    pub const WORDS: &'static [&'static str] = &["zsh", "bash", "fish"];
+
+    pub fn from_word(word: &str) -> Option<Shell> {
+        match word {
+            "zsh" => Some(Shell::Zsh),
+            "bash" => Some(Shell::Bash),
+            "fish" => Some(Shell::Fish),
+            _ => None,
+        }
+    }
+
+    /// The script `sv2 completions SHELL` prints.
+    pub fn script(self) -> &'static str {
+        match self {
+            Shell::Zsh => include_str!("completions/sv2.zsh"),
+            Shell::Bash => include_str!("completions/sv2.bash"),
+            Shell::Fish => include_str!("completions/sv2.fish"),
+        }
+    }
+}
+
+/// Which policies to offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    /// Every policy and component, sv2's and the user's: show, check, --from.
+    All,
+    /// Policies a profile can be given (no components): --policy.
+    Settable,
+    /// The user's own, which can be changed: edit, rename, remove.
+    Yours,
+}
+
+/// Where the names come from: the machine, or a test's lists.
+pub trait Names {
+    /// Every agent `sv2 run` takes, `shell` first.
+    fn agents(&self) -> Vec<String>;
+    /// The definitions of a kind; for agents, without `shell`.
+    fn definitions(&self, kind: DefKind) -> Vec<String>;
+    /// The caller's profiles; none when they cannot be read.
+    fn profiles(&self) -> Vec<String>;
+    fn policies(&self, which: Which) -> Vec<String>;
+}
+
+/// The names on this Mac.
+pub struct Live<'a> {
+    /// What main.rs has already read for the parser.
+    pub agents: &'a [String],
+}
+
+impl Names for Live<'_> {
+    fn agents(&self) -> Vec<String> {
+        self.agents.to_vec()
+    }
+
+    fn definitions(&self, kind: DefKind) -> Vec<String> {
+        crate::agent::Sources::locate(kind).names()
+    }
+
+    fn profiles(&self) -> Vec<String> {
+        crate::profile_names_quietly()
+    }
+
+    fn policies(&self, which: Which) -> Vec<String> {
+        crate::policies::names(which)
+    }
+}
+
+/// What fits where the cursor is.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// These words; the shell keeps those that start with what is typed.
+    Words(Vec<String>),
+    /// A path: the shell's own completion of files.
+    Files,
+}
+
+impl Reply {
+    /// The reply as the scripts read it.
+    pub fn text(&self) -> String {
+        match self {
+            Reply::Files => "files\n".to_string(),
+            Reply::Words(words) => {
+                let mut out = "words\n".to_string();
+                for w in words {
+                    out.push_str(w);
+                    out.push('\n');
+                }
+                out
+            }
+        }
+    }
+}
+
+fn nothing() -> Reply {
+    Reply::Words(Vec::new())
+}
+
+fn words(list: &[&str]) -> Reply {
+    Reply::Words(list.iter().map(|w| (*w).to_string()).collect())
+}
+
+/// `values`, each after `prefix`: `--profile=` and `work` make
+/// `--profile=work`, which is what the shell matches against what is typed.
+fn after(prefix: &str, values: Vec<String>) -> Reply {
+    Reply::Words(values.into_iter().map(|v| format!("{prefix}{v}")).collect())
+}
+
+/// The one of `flags` (each ending in '=') that `current` starts with.
+fn valued<'a>(current: &str, flags: &[&'a str]) -> Option<&'a str> {
+    flags.iter().find(|f| current.starts_with(**f)).copied()
+}
+
+/// The name `word` stands for among `names`, shortened as the parser
+/// allows; None when it stands for none, or for several.
+fn resolve<'a>(word: &str, names: &[&'a str]) -> Option<&'a str> {
+    args::resolve(word, names).ok().flatten()
+}
+
+const PROFILE_FLAGS: &[&str] = &["--profile=", "-p="];
+const BROWSER_FLAGS: &[&str] = &["--browser=", "-b="];
+const COLOR_FLAG: &str = "--color=";
+
+/// The options of `sv2 run` and the shorthand, as offered.
+const RUN_OPTIONS: &[&str] = &[
+    "--profile=",
+    "--browser=",
+    "--ios",
+    "--native",
+    "--pbcopy=decline",
+    "--color=",
+    "--help",
+];
+
+/// What fits at `current`, after `before` (the words after `sv2`).
+pub fn complete(before: &[String], current: &str, names: &dyn Names) -> Reply {
+    let before = without_color(before);
+    // Nothing yet, or options first: the shorthand `sv2 [OPTIONS] AGENT`,
+    // where no command can follow (as in `args::parse`).
+    if before.first().is_none_or(|w| w.starts_with('-')) {
+        return run(&before, current, names, true);
+    }
+    let agents = names.agents();
+    let mut all: Vec<&str> = SUBCOMMANDS.to_vec();
+    all.extend(agents.iter().map(String::as_str));
+    let Some(name) = resolve(&before[0], &all) else {
+        return nothing();
+    };
+    let rest = &before[1..];
+    match name {
+        "run" => run(rest, current, names, false),
+        "help" if rest.is_empty() => {
+            let mut list: Vec<String> = TOPICS.iter().map(|t| (*t).to_string()).collect();
+            list.extend(SUBCOMMANDS.iter().map(|c| (*c).to_string()));
+            list.extend(agents);
+            Reply::Words(list)
+        }
+        "completions" if rest.is_empty() => words(Shell::WORDS),
+        "uninstall" if rest.is_empty() => words(&["--all-profiles"]),
+        "user" if rest.is_empty() => words(USER_VERBS),
+        "repair" if rest.is_empty() => Reply::Files,
+        "migrate" => migrate(rest, current, names),
+        "profile" => profile(rest, current, names),
+        "policy" => policy(rest, current, names),
+        "agent" => definition(rest, current, || names.definitions(DefKind::Agent)),
+        "browser" => definition(rest, current, || names.definitions(DefKind::Browser)),
+        "deploy-key" | "gh-token" | "clipboard" => profiled(name, rest, current, names),
+        // An agent: what follows is the agent's (TASK-0065 may hand it on).
+        _ => nothing(),
+    }
+}
+
+/// The words without the `--color=WHEN` that `args::take_color` takes out
+/// before the parser sees them: among the options before the command, and
+/// after a first `run`.
+fn without_color(before: &[String]) -> Vec<String> {
+    let mut kept = Vec::with_capacity(before.len());
+    let mut it = before.iter().enumerate();
+    while let Some((i, w)) = it.next() {
+        if i == 0 && w == "run" {
+            kept.push(w.clone());
+            continue;
+        }
+        if !w.starts_with('-') {
+            kept.extend(before[i..].iter().cloned());
+            break;
+        }
+        if w.starts_with(COLOR_FLAG) {
+            continue;
+        }
+        kept.push(w.clone());
+        if w == "-p" || w == "--profile" {
+            if let Some((_, value)) = it.next() {
+                kept.push(value.clone());
+            }
+        }
+    }
+    kept
+}
+
+/// `[OPTIONS] AGENT [ARGS...]` with `given` typed, after `sv2 run` or
+/// (`bare`) after `sv2`.
+fn run(given: &[String], current: &str, names: &dyn Names, bare: bool) -> Reply {
+    let mut i = 0;
+    while let Some(w) = given.get(i) {
+        if w == "-p" || w == "--profile" {
+            if i + 1 == given.len() {
+                return Reply::Words(names.profiles());
+            }
+            i += 2;
+            continue;
+        }
+        if !w.starts_with('-') {
+            // The agent: the rest is its own.
+            return nothing();
+        }
+        if matches!(w.as_str(), "-h" | "--help" | "-V" | "--version") {
+            return nothing();
+        }
+        i += 1;
+    }
+    if let Some(flag) = valued(current, PROFILE_FLAGS) {
+        return after(flag, names.profiles());
+    }
+    if let Some(flag) = valued(current, BROWSER_FLAGS) {
+        return after(flag, names.definitions(DefKind::Browser));
+    }
+    if current.starts_with(COLOR_FLAG) {
+        return after(
+            COLOR_FLAG,
+            When::WORDS.iter().map(|w| (*w).to_string()).collect(),
+        );
+    }
+    let first = bare && given.is_empty();
+    if current.starts_with('-') {
+        let mut list = RUN_OPTIONS.to_vec();
+        if first {
+            list.push("--version");
+        }
+        return words(&list);
+    }
+    let mut list = Vec::new();
+    if first {
+        list.extend(SUBCOMMANDS.iter().map(|c| (*c).to_string()));
+    }
+    list.extend(names.agents());
+    Reply::Words(list)
+}
+
+/// `sv2 migrate [PROFILE] [--from PATH] [--dry-run]`.
+fn migrate(rest: &[String], current: &str, names: &dyn Names) -> Reply {
+    if rest.last().is_some_and(|w| w == "--from") {
+        return Reply::Files;
+    }
+    if current.starts_with('-') {
+        return words(&["--from", "--dry-run"]);
+    }
+    let mut named = false;
+    let mut it = rest.iter();
+    while let Some(w) = it.next() {
+        if w == "--from" {
+            it.next();
+        } else if !w.starts_with('-') {
+            named = true;
+        }
+    }
+    if named {
+        nothing()
+    } else {
+        Reply::Words(names.profiles())
+    }
+}
+
+/// The words after a verb, with `--flag=VALUE` made `--flag VALUE` as
+/// `args::split_equals` does.
+fn split<'a>(words: &'a [String], flags: &[&str]) -> Vec<&'a str> {
+    let mut out = Vec::with_capacity(words.len());
+    for w in words {
+        match w.split_once('=') {
+            Some((flag, value)) if flags.contains(&flag) => out.extend([flag, value]),
+            _ => out.push(w.as_str()),
+        }
+    }
+    out
+}
+
+/// `sv2 profile add|set|remove|list ...`.
+fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
+    let Some(first) = rest.first() else {
+        return words(PROFILE_VERBS);
+    };
+    let Some(verb) = resolve(first, PROFILE_VERBS) else {
+        return nothing();
+    };
+    let args = split(&rest[1..], &["--policy"]);
+    if args.last() == Some(&"--policy") {
+        return Reply::Words(names.policies(Which::Settable));
+    }
+    if current.starts_with("--policy=") {
+        return after("--policy=", names.policies(Which::Settable));
+    }
+    match (verb, args.len()) {
+        ("set" | "remove", 0) => Reply::Words(names.profiles()),
+        ("add" | "set", 1) => words(&["--policy="]),
+        _ => nothing(),
+    }
+}
+
+/// `sv2 policy list|show|check|edit|new|rename|remove ...`.
+fn policy(rest: &[String], current: &str, names: &dyn Names) -> Reply {
+    let Some(first) = rest.first() else {
+        return words(POLICY_VERBS);
+    };
+    let Some(verb) = resolve(first, POLICY_VERBS) else {
+        return nothing();
+    };
+    let args = split(&rest[1..], &["--from"]);
+    match (verb, args.as_slice()) {
+        ("list", []) => words(Listed::WORDS),
+        ("show" | "check", []) => Reply::Words(names.policies(Which::All)),
+        ("show", [_]) => words(&["--expanded"]),
+        ("edit" | "remove" | "rename", []) => Reply::Words(names.policies(Which::Yours)),
+        ("new", [_]) if current.starts_with("--from=") => {
+            after("--from=", names.policies(Which::All))
+        }
+        ("new", [_]) => words(&["--from=", "--again"]),
+        ("new", [_, "--from"]) => Reply::Words(names.policies(Which::All)),
+        _ => nothing(),
+    }
+}
+
+/// `sv2 agent|browser list|describe NAME|new NAME [--from=NAME]`.
+fn definition(rest: &[String], current: &str, defined: impl Fn() -> Vec<String>) -> Reply {
+    let Some(first) = rest.first() else {
+        return words(DEF_VERBS);
+    };
+    let Some(verb) = resolve(first, DEF_VERBS) else {
+        return nothing();
+    };
+    let args = split(&rest[1..], &["--from"]);
+    match (verb, args.as_slice()) {
+        ("describe", []) => Reply::Words(defined()),
+        ("new", [_]) if current.starts_with("--from=") => after("--from=", defined()),
+        ("new", [_]) => words(&["--from="]),
+        ("new", [_, "--from"]) => Reply::Words(defined()),
+        _ => nothing(),
+    }
+}
+
+/// The commands that take `--profile` anywhere (`args::take_profile`):
+/// deploy-key, gh-token and clipboard.
+fn profiled(command: &str, rest: &[String], current: &str, names: &dyn Names) -> Reply {
+    let last = rest.last().map(String::as_str);
+    if matches!(last, Some("-p" | "--profile")) {
+        return Reply::Words(names.profiles());
+    }
+    if let Some(flag) = valued(current, PROFILE_FLAGS) {
+        return after(flag, names.profiles());
+    }
+    // The words without the profile and its value.
+    let mut plain = Vec::new();
+    let mut it = rest.iter();
+    while let Some(w) = it.next() {
+        if w == "-p" || w == "--profile" {
+            it.next();
+        } else if !w.starts_with("--profile=") && !w.starts_with("-p=") {
+            plain.push(w.as_str());
+        }
+    }
+    let has = |list: &[&str]| plain.iter().any(|w| list.contains(w));
+    match command {
+        "deploy-key" if current.starts_with('-') => words(&["--profile=", "--write"]),
+        "gh-token" => {
+            let verbs = ["login", "status", "logout", "url"];
+            if matches!(last, Some("--owner" | "--days")) || current.contains('=') {
+                nothing()
+            } else if current.starts_with('-') {
+                words(&["--profile=", "--owner=", "--days=", "--no-browser"])
+            } else if has(&verbs) {
+                nothing()
+            } else {
+                words(&verbs)
+            }
+        }
+        "clipboard" => {
+            if current.starts_with('-') {
+                words(&["--profile=", "--force"])
+            } else if plain.contains(&"paste") && !plain.contains(&"--force") {
+                words(&["--force"])
+            } else if has(&["copy", "paste"]) {
+                nothing()
+            } else {
+                words(&["copy", "paste"])
+            }
+        }
+        _ => nothing(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

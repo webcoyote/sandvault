@@ -25,6 +25,8 @@
 //!              [login | status | logout]
 //! sv2 gh-token [--days N] url [OWNER/REPO]
 //! sv2 clipboard [--profile NAME] copy | paste [--force]
+//! sv2 completions zsh | bash | fish
+//! sv2 completions complete [WORDS...] CURRENT   for the scripts, unlisted
 //! ```
 //!
 //! Options come before NAME. Everything after NAME goes to the agent
@@ -42,6 +44,7 @@ use sv2_common::{valid_profile, Error, Obelus, DEFAULT_PROFILE};
 use crate::agent::{valid_agent_name, DefKind};
 use crate::clipboard::Verb as ClipboardVerb;
 use crate::color::When;
+use crate::completions::Shell;
 use crate::credentials::TokenVerb;
 use crate::policies::Listed;
 
@@ -60,6 +63,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "clipboard",
     "agent",
     "browser",
+    "completions",
     "help",
 ];
 
@@ -290,6 +294,15 @@ pub enum Cmd {
     },
     /// `sv2 agent ...` and `sv2 browser ...`: the definitions of a kind.
     Def(DefKind, DefVerb),
+    /// Print the completion script for a shell.
+    Completions(Shell),
+    /// What fits at the cursor; asked by the scripts at each TAB.
+    Complete {
+        /// The words after `sv2` and before the one being typed.
+        before: Vec<String>,
+        /// The word being typed, maybe empty.
+        current: String,
+    },
 }
 
 /// What `sv2 agent` and `sv2 browser` do.
@@ -373,10 +386,10 @@ fn split_equals<'a>(
     Ok(out)
 }
 
-const USER_VERBS: &[&str] = &["allow", "deny"];
-const DEF_VERBS: &[&str] = &["list", "describe", "new"];
-const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list"];
-const POLICY_VERBS: &[&str] = &["list", "show", "check", "edit", "new", "rename", "remove"];
+pub const USER_VERBS: &[&str] = &["allow", "deny"];
+pub const DEF_VERBS: &[&str] = &["list", "describe", "new"];
+pub const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list"];
+pub const POLICY_VERBS: &[&str] = &["list", "show", "check", "edit", "new", "rename", "remove"];
 
 /// Commands that delete things and ask nothing first. A slip of one letter
 /// must not reach them, so they are never matched by a prefix.
@@ -393,7 +406,7 @@ const WRITTEN_IN_FULL: &[&str] = &["uninstall", "remove"];
 ///   another command.
 /// - A name in `WRITTEN_IN_FULL` still counts towards that, but is refused
 ///   when it is the only match.
-fn resolve<'a>(word: &str, names: &[&'a str]) -> Result<Option<&'a str>, Error> {
+pub fn resolve<'a>(word: &str, names: &[&'a str]) -> Result<Option<&'a str>, Error> {
     if let Some(exact) = names.iter().find(|n| **n == word) {
         return Ok(Some(exact));
     }
@@ -787,6 +800,55 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
     })
 }
 
+/// `sv2 completions SHELL`, and `sv2 completions complete WORDS...` that
+/// the scripts run at each TAB (completions.rs). The words after `complete`
+/// are whatever is on the command line, so none of them is an option here.
+fn parse_completions(rest: &[OsString]) -> Result<Cmd, UsageError> {
+    let wrong = |error: Error| UsageError::of("completions", error);
+    if rest.first().is_some_and(|w| w == "complete") {
+        let mut words: Vec<String> = rest[1..]
+            .iter()
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect();
+        let current = words.pop().unwrap_or_default();
+        return Ok(Cmd::Complete {
+            before: words,
+            current,
+        });
+    }
+    let word = match rest {
+        [one] => utf8(one, "shell")?,
+        [] => {
+            return Err(wrong(Error::new(
+                format!("which shell? Name one of {}", Shell::WORDS.join(", ")),
+                Obelus("quizzical tambourine"),
+            )))
+        }
+        [_, extra, ..] => {
+            return Err(wrong(Error::new(
+                format!("unexpected '{}' after the shell", extra.to_string_lossy()),
+                Obelus("garrulous periwinkle"),
+            )))
+        }
+    };
+    match resolve(&word, Shell::WORDS)
+        .map_err(wrong)?
+        .and_then(Shell::from_word)
+    {
+        Some(shell) => Ok(Cmd::Completions(shell)),
+        None => Err(UsageError {
+            suggestion: suggest(&word, Shell::WORDS).map(str::to_owned),
+            ..wrong(Error::new(
+                format!(
+                    "no completions for the shell '{word}': there are {}",
+                    Shell::WORDS.join(", ")
+                ),
+                Obelus("befuddled accordion"),
+            ))
+        }),
+    }
+}
+
 /// `sv2 help [TOPIC]`: a topic is shortened as a command is, and an
 /// agent's name is the page of `run`.
 fn parse_help(rest: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
@@ -910,7 +972,10 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
     };
     // `sv2 policy --help`; but `sv2 claude --help` is claude's, and `run`
     // reads its own options.
-    let asks_help = rest.iter().any(|a| a == "--help" || a == "-h");
+    // The words after `completions complete` are a command line being
+    // typed, not this one's.
+    let completing = name == "completions" && rest.first().is_some_and(|a| a == "complete");
+    let asks_help = !completing && rest.iter().any(|a| a == "--help" || a == "-h");
     if asks_help && name != "run" && name != "help" {
         if let Some(command) = SUBCOMMANDS.iter().find(|s| **s == name) {
             return Ok(Cmd::Help(Topic::Command(command)));
@@ -1058,6 +1123,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         "deploy-key" => parse_deploy_key(rest),
         "gh-token" => parse_gh_token(rest),
         "clipboard" => parse_clipboard(rest),
+        "completions" => parse_completions(rest),
         "agent" | "browser" => {
             let (kind, command) = if name == "agent" {
                 (DefKind::Agent, "agent")
@@ -2168,6 +2234,65 @@ mod tests {
     /// Every mistake on the command line is reported with an obelus at the
     /// end of its message (docs/OBELUS.md), and no two places share one.
     #[test]
+    fn completions() {
+        assert_eq!(p(&["completions", "zsh"]), Ok(Cmd::Completions(Shell::Zsh)));
+        assert_eq!(
+            p(&["completions", "bash"]),
+            Ok(Cmd::Completions(Shell::Bash))
+        );
+        assert_eq!(p(&["completions", "f"]), Ok(Cmd::Completions(Shell::Fish)));
+        assert_eq!(p(&["compl", "zsh"]), Ok(Cmd::Completions(Shell::Zsh)));
+        assert_eq!(
+            p(&["completions", "--help"]),
+            Ok(Cmd::Help(Topic::Command("completions")))
+        );
+        assert_eq!(
+            p(&["completions"]),
+            Err("which shell? Name one of zsh, bash, fish".into())
+        );
+        assert_eq!(
+            p(&["completions", "tcsh"]),
+            Err("no completions for the shell 'tcsh': there are zsh, bash, fish".into())
+        );
+        assert_eq!(
+            p(&["completions", "zsh", "x"]),
+            Err("unexpected 'x' after the shell".into())
+        );
+    }
+
+    #[test]
+    fn the_words_to_complete_are_not_read_as_options() {
+        let complete = |before: &[&str], current: &str| {
+            Ok(Cmd::Complete {
+                before: before.iter().map(|w| (*w).to_string()).collect(),
+                current: current.into(),
+            })
+        };
+        assert_eq!(p(&["completions", "complete"]), complete(&[], ""));
+        assert_eq!(p(&["completions", "complete", ""]), complete(&[], ""));
+        assert_eq!(
+            p(&["completions", "complete", "policy", "--help", "-p", "s"]),
+            complete(&["policy", "--help", "-p"], "s")
+        );
+    }
+
+    #[test]
+    fn a_new_command_makes_its_prefix_ambiguous() {
+        // `co` was codex until completions came: an error, never the
+        // other command (see resolve).
+        let agents = ["shell", "codex"];
+        let e = parse(&os(&["co"]), &agents).unwrap_err();
+        assert_eq!(
+            text(&e),
+            "'co' is ambiguous: it could be completions, codex"
+        );
+        assert!(matches!(
+            parse(&os(&["cod"]), &agents),
+            Ok(Cmd::Run { ref agent, .. }) if agent == "codex"
+        ));
+    }
+
+    #[test]
     fn every_usage_error_ends_with_an_obelus() {
         let bad: &[&[&str]] = &[
             &["xyzzy"],
@@ -2199,6 +2324,9 @@ mod tests {
             &["policy", "new", "web", "--from="],
             &["repair"],
             &["doctor", "x"],
+            &["completions"],
+            &["completions", "tcsh"],
+            &["completions", "zsh", "x"],
             &["migrate", "a", "b"],
             &["migrate", "--from"],
             &["migrate", "--from="],

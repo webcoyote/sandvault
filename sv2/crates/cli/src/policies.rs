@@ -717,6 +717,30 @@ fn list_text(store: &Store, what: Listed) -> String {
     format_list(&tables)
 }
 
+/// The references tab completion offers for `which`: sv2's, then the
+/// user's. Only sv2's when the user's cannot be read (or are refused), and
+/// nothing said: it is asked in the middle of a command line being typed.
+pub fn names(which: crate::completions::Which) -> Vec<String> {
+    use crate::completions::Which;
+    let mut names: Vec<String> = BUILTINS
+        .iter()
+        .filter(|b| match which {
+            Which::All => true,
+            Which::Settable => !b.is_component(),
+            Which::Yours => false,
+        })
+        .map(|b| b.reference.to_string())
+        .collect();
+    if let Ok(store) = Store::open() {
+        let refs = match which {
+            Which::Settable => store.refs(Kind::Policy),
+            Which::All | Which::Yours => store.all_refs(),
+        };
+        names.extend(refs.iter().map(ToString::to_string));
+    }
+    names
+}
+
 /// `sv2 policy list [all|policies|components]`.
 pub fn list(what: Listed) -> ExitCode {
     let store = match Store::open() {

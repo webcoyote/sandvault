@@ -27,6 +27,16 @@ sv2 help profile    # one command; same as sv2 profile --help
 
 You can shorten commands: `sv2 s` means `sv2 shell`, and `sv2 help ex` means `sv2 help examples`. Some prefixes match more than one command (`sv2 p` could be `profile`, `pi` or `policy`), so type enough letters to pick one.
 
+### Tab completion
+
+`sv2 completions zsh|bash|fish` prints a script that completes commands, agents, browsers, profiles and policies. Install it once; it asks `sv2` at each TAB, so it keeps up with new profiles, policies and upgrades.
+
+```bash
+source <(sv2 completions zsh)     # zsh: in ~/.zshrc, after compinit
+eval "$(sv2 completions bash)"    # bash: in ~/.bashrc
+sv2 completions fish > ~/.config/fish/completions/sv2.fish
+```
+
 ### Run one command
 
 Anything after `shell` runs as one command in the sandbox, and then you're back in your own account:

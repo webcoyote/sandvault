@@ -56,6 +56,20 @@ installed, `sv2` refuses to start a session, names what is out of date, and
 says to run `sv2 install` again, which brings everything up to date
 (including each profile's sandbox file) and asks for your password.
 
+### Tab completion
+
+`sv2 completions zsh|bash|fish` prints a script that completes commands,
+agents, browsers, profiles and policies. Install it once; it asks `sv2` at
+each TAB, so it keeps up with new profiles, policies and upgrades.
+
+```bash
+source <(sv2 completions zsh)     # zsh: in ~/.zshrc, after compinit
+eval "$(sv2 completions bash)"    # bash: in ~/.bashrc
+sv2 completions fish > ~/.config/fish/completions/sv2.fish
+```
+
+Nothing is completed after the agent's name: those words are the agent's.
+
 ### Build from source
 
 You need Rust ([rustup.rs](https://rustup.rs); `scripts/setup` installs it).
