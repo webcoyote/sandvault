@@ -12,6 +12,7 @@ mod args;
 mod browser;
 mod clipboard;
 mod color;
+mod completions;
 mod credentials;
 mod defs;
 mod doctor;
@@ -308,6 +309,30 @@ fn list_profiles() -> Result<Vec<ProfileLine>, ExitCode> {
         return Err(exit_code(out.status));
     }
     parse_profile_list(&String::from_utf8_lossy(&out.stdout)).map_err(|e| fail(&e))
+}
+
+/// The caller's profiles, for tab completion: none when sv2 is not
+/// installed or the helper fails. Its stderr is dropped, unlike everywhere
+/// else, because completion runs in the middle of the line being typed,
+/// where a message would garble it; `sv2 profile list` says what is wrong.
+/// `sudo -n` never asks for a password, so a TAB never waits for one.
+fn profile_names_quietly() -> Vec<String> {
+    if !Path::new(HELPER_PATH).is_file() {
+        return Vec::new();
+    }
+    let Ok(out) = call_command("profile-list")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_profile_list(&String::from_utf8_lossy(&out.stdout))
+        .map(|profiles| profiles.into_iter().map(|p| p.name).collect())
+        .unwrap_or_default()
 }
 
 fn profile_list() -> ExitCode {
@@ -976,6 +1001,15 @@ fn main() -> ExitCode {
             let browsers = agent::Sources::locate(agent::DefKind::Browser).names();
             let color = color::enabled(report::Stream::Out);
             print!("{}", help::page(topic, &names, &browsers, color));
+            ExitCode::SUCCESS
+        }
+        Cmd::Completions(shell) => {
+            print!("{}", shell.script());
+            ExitCode::SUCCESS
+        }
+        Cmd::Complete { before, current } => {
+            let live = completions::Live { agents: &names };
+            print!("{}", completions::complete(&before, &current, &live).text());
             ExitCode::SUCCESS
         }
         Cmd::Version => {

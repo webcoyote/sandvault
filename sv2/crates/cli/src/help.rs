@@ -413,6 +413,12 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         Note::None,
         col,
     );
+    p.row(
+        "completions zsh|bash|fish",
+        "tab completion for your shell",
+        Note::None,
+        col,
+    );
     p.row("install", "install sv2", Note::Sudo, col);
     p.row("uninstall [--all-profiles]", "remove sv2", Note::Sudo, col);
     p.row(
@@ -514,6 +520,7 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "doctor" => &["sv2 doctor"],
         "repair" => &["sv2 repair PATH"],
         "migrate" => &["sv2 migrate [PROFILE] [--from=PATH] [--dry-run]"],
+        "completions" => &["sv2 completions zsh|bash|fish"],
         _ => &[],
     }
 }
@@ -815,6 +822,33 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             p.line("would move; --from names a workspace other than sandvault 1's default.");
             p.heading("EXAMPLE");
             p.row("sv2 migrate --dry-run", "", Note::Dim("# look first"), 36);
+        }
+        "completions" => {
+            p.command_title("completions", "tab completion for your shell");
+            p.heading("USAGE");
+            p.usage("sv2 completions zsh|bash|fish");
+            p.nl();
+            p.line("Prints a script that completes commands, agents, browsers, profiles and");
+            p.line("policies. The script asks sv2 at each TAB, so it stays right as they");
+            p.line("change and as sv2 is upgraded: install it once.");
+            p.heading("INSTALL");
+            p.plain("  ");
+            p.paint(BOLD, "zsh");
+            p.plain(", in ~/.zshrc after compinit:");
+            p.nl();
+            p.usage("  source <(sv2 completions zsh)");
+            p.plain("  ");
+            p.paint(BOLD, "bash");
+            p.plain(", in ~/.bashrc:");
+            p.nl();
+            p.usage("  eval \"$(sv2 completions bash)\"");
+            p.plain("  ");
+            p.paint(BOLD, "fish");
+            p.plain(", once:");
+            p.nl();
+            p.usage("  sv2 completions fish > ~/.config/fish/completions/sv2.fish");
+            p.nl();
+            p.line("Then start a new shell.");
         }
         _ => short(p, agents, browsers),
     }
