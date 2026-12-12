@@ -1416,7 +1416,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     if let (true, Some(v1)) = (moved > 0, v1) {
         report.blank();
         report.para(Text::new().dim(format!(
-            "Not carried over: agent logins (log in again), sandvault 1 deploy keys, and the sandvault 1 home /Users/{}. See \"Moving from sv\" in README-SV2.md.",
+            "Not carried over: agent logins (log in again), sandvault 1 deploy keys, and the sandvault 1 home /Users/{}.",
             v1_account(user, v1)
         )));
     }

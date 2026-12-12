@@ -1,31 +1,480 @@
 <a href="https://sandvault.codeofhonor.com"><img src="https://www.codeofhonor.com/images/projects/sandvault.webp" alt="SandVault" height="120" align="left"></a>
 
-<h3 align="center">Sandvault: sandbox AI on macOS with no VM</h3>
-<p align="center">Let AI agents work without permission prompts, while your files, keys and passwords stay out of reach.</p>
+<h3 align="center">Sandvault: native macOS sandbox for AI agents without a VM</h3>
+<p align="center">Let AI agents work without permission prompts, while your files, keys, and passwords stay out of reach.</p>
 
 <p align="center">
-  <a href="https://sandvault.codeofhonor.com">Documentation</a>
-  · <a href="https://sandvault.codeofhonor.com/security">Security</a>
+  <a href="https://sandvault.codeofhonor.com">Website</a>
+  ·
+  <a href="https://sandvault.codeofhonor.com/docs/sv2">Documentation</a>
+  ·
+  <a href="https://sandvault.codeofhonor.com/security">Security</a>
 </p>
 
 <br clear="left">
 
-- **AI integrations** - Claude, Codex, Gemini, OpenCode, Pi, Muse, Antigravity, and [Herdr](https://herdr.dev) agent multiplexer
+> This documents `sv2` (sandvault 2). For information about the previous version (`sv`), see [README-SV1.md](README-SV1.md).
+
+- **AI integration** - Claude, Codex, Gemini, OpenCode, Pi, Muse, Antigravity, and [Herdr](https://herdr.dev) agent multiplexer
 - **Web automation** - sandboxed Chrome, Lightpanda and Moli browsers
-- **iOS Simulator** - develop and test iOS apps inside the sandbox
+- **iOS simulation** - develop and test iOS apps inside the sandbox
 - **Fast context switching** - No VM or container overhead; instant user switching
-- **Passwordless** - switch accounts without a prompt
-- **Defense in depth** - limited user account + `sandbox-exec`
+- **Defense in depth** - Built on macOS limited user account + Apple's `sandbox-exec`
 
 
 ## Quick Links
 
-1. Run [Browser Automation](#Browser-Automation) from within the sandbox that can be used for testing web interactions.
-1. Run [iOS Simulator Automation](#iOS-Simulator-Automation) from within the sandbox that can be used for iOS app testing.
+1. Run [Browser Automation](#a-browser-in-the-sandbox) from within the sandbox that can be used for testing web interactions.
+1. Run [iOS Simulator Automation](#an-ios-simulator) from within the sandbox that can be used for iOS app testing.
 1. To run `xcodebuild` or `swift` see [Sandboxing xcodebuild and swift](#Sandboxing-xcodebuild-and-swift) for details.
-1. To run other sandboxed applications inside sandvault, use the `-x` option. See [Sandboxing other apps](#Sandboxing-other-apps) for details.
 1. It's not possible to run GUI applications from within the sandbox; see [Running GUI Applications](#Running-GUI-Applications) for details.
 
+
+# Sandvault 2 (`sv2`)
+
+Sandvault 2 (`sv2`) is a rewrite of sandvault (`sv`), and supports many new features.
+
+> [!NOTE]
+> `sv` is still installed alongside `sv2` (see [README-SV1.md](README-SV1.md)), but new sandboxes should use `sv2`, and `sv2 migrate` moves an existing `sv` sandbox over.
+
+New `sv2` capabilities:
+
+- **Profiles** Keep work, personal and experimental projects separate in their own sandboxes: each profile is its own macOS account, home directory and workspace (`sv2 profile add`).
+- **Policies** Each profile may have a different policy that defines its
+  file, device, and network permissions and restrictions. Start from the built-in policy and add what you need (`sv2 policy new`).
+- **Add new AI agents** An agent is a small definition file, so you can add your own agents without changing any code (`sv2 agent new`).
+- **Sandboxed browsers** `sv2` supports four sandboxed browser configurations, and you can add your own with no code changes (`sv2 browser new`).
+- **Configuration doctor** Find sandbox problems and how to fix them (`sv2 doctor`).
+- **Supports non-administrative users** You can grant the ability to create sandboxes to users who don't have `sudo`.
+- **Migration to/from `sv`** Migrate your existing `sv` sandbox to `sv2` (`sv2 migrate`). Moving back to `sv` is also supported.
+
+## Install
+
+You need a Mac with Apple silicon (arm64).
+
+```bash
+brew install sandvault      # installs sv and sv2
+sv2 install                 # asks for your password, once
+```
+
+
+## Quick start
+
+```bash
+# Run claude AI agent. Also: codex, agy, pi, muse, herdr, opencode, gemini
+sv2 claude
+
+# Pass arguments to the agent
+sv2 claude --model Fable
+
+# Pipe stdin to the agent
+SOME-COMMAND | sv2 claude
+
+# Run a shell
+sv2 shell                   # create a shell in the default sandbox
+sv2 shell ls -la            # one command, then back
+echo pwd | sv2 shell        # send commands via stdin
+
+# Run with sandboxed browser
+sv2 --browser=chrome claude
+sv2 -b=lightpanda claude
+
+# Run with a sandboxed iOS simulator
+sv2 --ios claude
+```
+
+Read the [documentation](https://sandvault.codeofhonor.com/docs) for additional capabilities and features.
+
+## Policies: what a profile's sandbox allows
+
+Each profile has a policy: the rules its sandbox is given. A new profile
+has `sv2/default`, which is what every sandbox had before policies: it
+reads every file but other homes, `/Volumes` and the keychains in
+`/Library/Keychains`; it writes its home, its workspace and the temporary
+directories; and it has the network, but not this Mac's SSH port.
+
+A policy is built of components, and a component is a piece of a policy,
+not one by itself: `sv2/default` includes `sv2/component/core`,
+`sv2/component/basic-read`, `sv2/component/network` and others. Each name
+says whose it is and what it is:
+
+| | Policy | Component |
+|---|---|---|
+| sv2's | `sv2/NAME` | `sv2/component/NAME` |
+| Yours | `NAME` | `component/NAME` |
+
+Yours are files: `~/.config/sandvault2/policies/NAME.sb` and
+`~/.config/sandvault2/components/NAME.sb`. A name of yours never means one
+of sv2's, even one sv2 adds later, and policies you copy from someone else
+cannot be mistaken for sv2's.
+
+```bash
+sv2 profile add NAME --policy POLICY    # a new profile with that policy
+sv2 profile set NAME --policy POLICY    # change it later
+sv2 profile list                        # shows each profile's policy
+
+sv2 policy list [all|policies|components]  # policies, then components; sv2's and yours
+sv2 policy show REF [--expanded]        # its text, or the sandbox file it makes
+sv2 policy new REF [--from POLICY]      # write a policy, or component/NAME, of your own
+sv2 policy new NAME --again             # make it again from today's sv2/default
+sv2 policy edit REF                     # edit it; a copy that does not check is not saved
+sv2 policy check REF                    # parse it, load it under sandbox-exec, find rules that do nothing
+sv2 policy rename OLD NEW               # yours only, and not while in use
+sv2 policy remove REF                   # yours only, not while in use; written in full
+```
+
+For example, to let a sandbox read a directory of yours:
+
+```scheme
+;; ~/.config/sandvault2/policies/reference.sb
+(include "sv2/default")
+(include "component/papers")
+
+;; ~/.config/sandvault2/components/papers.sb
+(allow file-read* (subpath "/Users/you/reference"))
+```
+
+- **A file holds three forms**: `(include "REF")`, `(allow ...)` and
+  `(deny ...)`, with `;` comments. Later rules win over earlier ones of
+  the same operation. The filters are `literal`, `subpath`, `prefix`,
+  `global-name`, `global-name-prefix`, `remote` and `local`. A path is
+  absolute, or starts with `$HOME` or `$WORKSPACE`, the sandbox's own.
+  Anything else of the `sandbox-exec` language is refused (why, and the
+  full rules: [Policies](docs/sv2/policies.md)).
+- **`sv2 policy new NAME` asks** on a terminal, a section a screen (Esc
+  goes back): network, Chromium, Chrome and the iOS simulator (a
+  checklist), folders of yours to read, and to read and write; then a
+  review before anything is written. The file it writes lists
+  `sv2/default`'s components with your answers applied, and records the
+  answers at its top; `sv2 policy new NAME --again` writes it again from
+  the `sv2/default` of a newer sv2. Edit the answers in the file, or answer
+  again; once you edit the rules by hand, `--again` refuses, and the file
+  is yours to keep up to date. Without a terminal, `new` writes a template.
+- **A profile cannot have a component.** `profile set` refuses one: by
+  itself it could not even start a program.
+- **Some denies no policy can undo**: this Mac's SSH ports, the keychains
+  in `/Library/Keychains`, raw disks and packet-capture devices (`/dev/bpf*`),
+  and four services that mount disks or drive the Finder. For that reason an allow may not name an operation
+  narrower than those (`file-read-data`: write `file-read*`).
+- **A rule that does nothing is refused.** Some rules parse and load and do
+  not do what they seem to: a deny written before the include that allows
+  what it denies never applies (the last rule that matches wins), and
+  `(deny network*)` after `sv2/default` does not close the network (the
+  narrower `network-outbound` it allows wins; leave out
+  `sv2/component/network` instead). `sv2 policy check`, `policy edit` and
+  `profile set` name the rule, its file and line, and what to do. To keep
+  such a rule as it is, write `;; sv2-accept: never-applies` (or
+  `does-not-undo`) on the line above it. A rule of yours that overrides one
+  of sv2's is said as a note, and nothing is refused.
+- **A policy applies when it is set, not when its file is saved.** After
+  `sv2 policy edit`, run the `sv2 profile set` command it prints. `sv2 run`
+  and `sv2 doctor` say when a profile's policy file has changed since.
+- **Only sessions started afterwards** have a new policy. A process that is
+  running keeps the rules it started with, and a tmux server outlives its
+  session: `sv2 profile set` lists what still runs and offers to end it.
+- **sv2's follow sv2.** A profile on `sv2/default` gets the new one at each
+  `sv2 install`. `sv2 policy new NAME --from sv2/default` writes
+  `(include "sv2/default")`, not a copy of its rules, so yours follows
+  too. sv2's cannot be edited.
+- **`--ios`** needs a policy that includes `sv2/component/ios`;
+  `sv2/default` does.
+
+
+## Your configuration in the sandbox
+
+Put the files you want in every sandbox home (`.zshrc`, `.gitconfig`,
+a `bin` directory) into:
+
+```
+~/.config/sandvault2/home/
+```
+
+They are copied into a profile's sandbox home when you next run `sv2` in
+that profile, and again whenever the directory has changed. `sv2` says so
+when it copies, and `sv2 doctor` shows which profiles are up to date.
+
+- Symbolic links are followed: a link to a file kept elsewhere arrives as
+  the file.
+- A file of the same name in the sandbox home is replaced. Nothing is ever
+  deleted there: a file you take out of the directory stays in the sandbox
+  homes it was copied to.
+- A change made inside the sandbox to a copied file lasts until your own
+  copy changes.
+- **Do not put secrets there.** Every sandbox of yours gets what is in it.
+- Paths in those files that point into your own home will not work in the
+  sandbox, which cannot read it. A `.gitconfig` that names a hooks
+  directory is one example: keep the hooks in the directory too, and name
+  them by their place in the sandbox home.
+- `sv2` puts `~/.local/bin`, `~/bin` and Homebrew ahead of the system's
+  directories in `PATH` after your startup files have run, so a `.zprofile`
+  of yours cannot undo it. `.zprofile` runs once a session, and what it
+  exports reaches the agent and the shell. Aliases and functions defined
+  in it do not reach an interactive `sv2 shell`, which is not a login shell
+  (so that macOS does not reorder `PATH` again): define those in `.zshrc`.
+
+
+### Files for the workspace
+
+Files you want at the top of every profile's workspace
+(`/Users/sandvault/$USER/PROFILE`), such as an `AGENTS.md` or a `.claude`
+directory, go into:
+
+```
+~/.config/sandvault2/root/
+```
+
+They are copied the same way, and under the same rules, as
+`~/.config/sandvault2/home`: when `sv2` next runs in a profile and again
+whenever the directory has changed, links followed, files of the same name
+replaced, nothing deleted. The sandbox account does the copying, so the
+copies belong to it, and every sandbox of yours gets what is in it.
+`SV_NO_SYNC` turns off both copies.
+
+### What a session's environment says
+
+Every session has these, under the same names `sv` uses, so a script reads
+one name in either:
+
+| Variable | Value |
+|---|---|
+| `SV_SESSION_ID` | A new UUID for each session. Set means "in a sandbox". |
+| `SV_HOST_USER` | Your user name on the Mac. |
+| `SV_PROFILE` | The profile's name, `default` for the default profile. |
+| `SV_WORKSPACE` | The profile's workspace, `/Users/sandvault/$USER/PROFILE`. |
+
+## The clipboard
+
+`pbcopy` and `pbpaste` in a session use the sandbox's own clipboard, so an
+agent's copy works and stays in the sandbox. Your clipboard and the
+sandbox's meet only when you run one of these on the host:
+
+```bash
+sv2 clipboard copy     # the sandbox's clipboard onto yours
+sv2 clipboard paste    # yours into the sandbox's
+```
+
+`copy` refuses text with control characters (escape sequences) or
+bidirectional overrides, and says what it copied; read its first line
+before you paste into a terminal. `paste` refuses a password that your
+password manager marked as concealed, as 1Password does; when the sandbox
+is meant to have it, `sv2 clipboard paste --force`. Apple's Passwords
+app does not mark them, so `paste` cannot tell one of its passwords from
+other text: check what you copied last before you run it.
+
+Some programs copy through `pbcopy` and fall back to OSC 52 (below) only
+when `pbcopy` fails. `sv2 -D` (`--pbcopy=decline`) makes `pbcopy` in the
+session fail, for those programs. `sv2 herdr` does this always, so herdr's
+mouse selections reach your clipboard.
+
+A program in a session can also set your clipboard with the escape sequence
+OSC 52, if your terminal allows it; sv2 cannot stop that. Set your terminal
+to refuse or ask for OSC 52, and never to allow clipboard reads. See
+[The clipboard](sv2/clipboard.md).
+
+## Git and GitHub from a sandbox
+
+A sandbox has none of your credentials. Two commands give it some:
+
+```bash
+sv2 deploy-key OWNER/REPO           # a key for one repository, read-only
+sv2 deploy-key OWNER/REPO --write   # the same, with push
+sv2 gh-token                        # a read-only token for gh
+sv2 gh-token url [OWNER/REPO]       # print the form for one repository's token
+```
+
+`deploy-key` makes the key inside the sandbox and prints the command that
+adds its public half to the repository; you run that yourself. See
+[Git and GitHub](docs/sv2/git-and-github.md).
+
+`gh-token url` prints one line, the address of GitHub's form for a
+read-only token, and does nothing else: it needs no profile and no sudo, so
+an agent can run it in a session and hand you the link. With no repository
+it uses the one the current directory was cloned from. Open the link on the
+host, choose **Only select repositories**, pick the repository it names,
+and generate the token; then `sv2 gh-token` installs it. GitHub lets you
+change anything on the form, so the link cannot promise what the token
+will be allowed to do. `--days N` sets its lifetime (default 90).
+
+- **Your name on commits.** A sandbox home that has no git configuration
+  (no `~/.gitconfig` and no `~/.config/git/config`) gets a `~/.gitconfig`
+  with the `user.name` and `user.email` of your own
+  `git config --global`, at its first session. It is the sandbox's file from
+  then on, and `sv2` does not change it again. For another identity, put a
+  `.gitconfig` in `~/.config/sandvault2/home`, which takes precedence, or
+  run `git config --global user.email ...` in `sv2 shell`.
+- **Your files in the workspace.** git refuses a repository whose files
+  belong to another account ("detected dubious ownership"). In a session
+  every repository in the profile's own workspace is marked safe, so ones
+  you made yourself, or moved in, work. Nothing is written to
+  `~/.gitconfig` for it.
+
+
+## A browser in the sandbox
+
+```bash
+sv2 -b=lightpanda claude    # Lightpanda
+sv2 -b=moli claude          # Moli
+sv2 -b=moli-lite claude     # Moli without layout: no screenshots
+sv2 -b=chrome claude        # Chrome, headless
+```
+
+The browser runs inside the sandbox, as the sandbox account, for as long as
+the session does. A page it loads reaches what the agent reaches and nothing
+else. The session finds it at `$SV_BROWSER_ENDPOINT`
+(`http://127.0.0.1:PORT`), which Playwright's `connectOverCDP` and
+Puppeteer's `connect` take. It has a temporary directory of the session's
+own for its profile, cookies and caches, which is removed when the session
+ends.
+
+### Your own browsers
+
+Browsers are definitions, as agents are: a directory with `browser.toml`
+and the shell scripts it names, which run in the sandbox.
+
+```bash
+sv2 browser list                       # every browser: built-in, yours or a dev copy, and what it is
+sv2 browser describe moli              # what it is, and its homepage
+sv2 browser new mine                   # a definition from a template
+sv2 browser new mine --from chrome     # a copy of a built-in, to change
+```
+
+Definitions live in `~/.config/sandvault2/browsers/NAME/` and take
+precedence over the built-ins of the same name (`sv2/browsers` in this
+repository). The template shows every key:
+
+- `description`: one line for `sv2 browser list`, and `summary`, a few
+  lines and the homepage's address for `sv2 browser describe`; both
+  required.
+- `[install.host]`: a Homebrew package `sv2` installs on your Mac, as you,
+  when it is missing (Lightpanda). `optional = true` when the browser has
+  another way without it (Chrome's node).
+- `[install.guest]`: a script run in the sandbox before every session with
+  the browser, which returns at once when there is nothing to do (Moli's
+  curl, Chrome's headless shell).
+- `[run]`: `start`, a script that runs in the sandbox and `exec`s the
+  browser, listening on 127.0.0.1 on a port of its choosing, with `TMPDIR`
+  the session's own; `ready`, what the browser writes to its log when it
+  listens, `{port}` standing for the port; and `told`, a line for the
+  agent.
+
+Both scripts get the program of the host's install, or nothing, as `$1`.
+`sv2` refuses a definition kept where a sandbox could change it.
+
+
+## An iOS simulator
+
+```bash
+sv2 --ios claude
+```
+
+The session gets an iOS simulator of its own, running **inside the
+sandbox account**, without a window. The agent drives it with
+`xcrun simctl` and `iosef`, like any other tool. Nothing of it runs as you.
+
+`sv2` creates the simulator when the session starts (the newest iPhone of
+the newest iOS runtime), names it in `$SV_IOS_SIMULATOR_UDID`, and shuts it
+down and deletes it when the session ends. It boots while the session is
+already running, in 30 to 90 seconds.
+
+### What `--ios` grants
+
+- **The simulator, and every app in it, runs as the sandbox account but
+  outside the sandbox profile.** macOS starts them for the account; they
+  are not children of the session, so the profile does not hold them. An
+  app the agent builds and runs there is the agent's own code, free of the
+  profile.
+- **The account still holds it.** Your home directory stays closed to it,
+  by its permissions (mode 750 on current macOS), and so does everything
+  else the sandbox account has no right to. What the profile adds on top
+  is lost for that code: it can connect to this Mac's SSH port (where sshd
+  still refuses the sandbox accounts), and read what any user of this Mac
+  can read, such as `/Users/Shared` and `/Volumes`.
+- **Only a session started with `--ios`.** Without the option the
+  simulator's services are closed to a session, and `xcrun simctl` fails.
+- An iOS app in a simulator is not confined the way it is on a phone: it is
+  an ordinary process of whoever runs the simulator. That is why the
+  simulator runs in the sandbox account and not in yours.
+
+### Using it
+
+You need Xcode with an iOS simulator runtime. `iosef`, which taps and reads
+the screen, is installed in the sandbox home with `uv tool install iosef`
+the first time (`uv` comes from Homebrew, and `sv2` installs it when it is
+missing).
+
+An agent whose definition has a `system_prompt` (claude, pi, muse) is told
+how to use the simulator. For the others, and for you in `sv2 --ios shell`:
+
+```bash
+xcrun simctl bootstatus "$SV_IOS_SIMULATOR_UDID" -b        # wait for the boot
+xcrun simctl install "$SV_IOS_SIMULATOR_UDID" build/My.app
+xcrun simctl launch "$SV_IOS_SIMULATOR_UDID" com.example.my
+iosef describe --device "$SV_IOS_SIMULATOR_UDID"           # what is on the screen
+iosef tap --device "$SV_IOS_SIMULATOR_UDID" --name "Sign In"
+xcrun simctl io "$SV_IOS_SIMULATOR_UDID" screenshot screen.png
+```
+
+- There is no window to watch. A screenshot saved in the workspace is how
+  you see the screen.
+- A simulator takes about 2 GB in the sandbox home while it exists, and a
+  few hundred processes while it runs.
+- `iosef view` does not work without a window; `simctl io ... screenshot`
+  does.
+- If a session is killed before its simulator is deleted, the next
+  `sv2 --ios` in that profile deletes it.
+
+
+## Your own agent
+
+```bash
+sv2 agent list                      # every agent: built-in, yours or a dev copy, and what it is
+sv2 agent describe claude           # what it is, and its homepage
+sv2 agent new NAME                  # a definition from a template
+sv2 agent new claude --from claude  # a copy of a built-in, to change
+```
+
+Definitions live in `~/.config/sandvault2/agents/NAME/agent.toml` and take
+precedence over the built-ins of the same name. The template shows every
+key; `description`, one line for `sv2 agent list`, and `summary`, a few
+lines and the homepage's address for `sv2 agent describe`, are required. `sv2` refuses a definition kept where a sandbox could change it.
+A program that needs more than the keys say can have a `wrapper`: a shell
+script beside `agent.toml` that runs in the sandbox, is given the program
+and its arguments, and runs it (`sv2/agents/herdr/run.sh` is one).
+
+
+## Migrating from `sv` to `sv2` (and back)
+
+`sv2 migrate` moves a sandvault 1 (`sv`) workspace into an `sv2` profile. It's also straightforward to migrate back from `sv2` to `sv`; see [Migrating from `sv`](docs/sv2/migrating-from-sv.md) for details for both.
+
+
+## Troubleshooting
+
+### Discover what's wrong
+
+```bash
+sv2 doctor
+```
+
+### Repair file permissions
+
+```bash
+sv2 repair PATH
+```
+
+## Uninstall
+
+```bash
+# Remove sandbox profiles one by one:
+sv2 profile list            # get a list of the sandbox profiles by name
+sv2 profile remove NAME     # remove "NAME" profile but keep its files
+
+# Or remove them all at once
+sv2 uninstall --all-profiles
+
+# Remove sandvault application
+sv2 uninstall               # Uninstall sandvault applications
+brew uninstall sandvault    # Remove applications from your computer
+```
 
 ## Security Model
 
@@ -37,8 +486,8 @@ SandVault has limited access to your computer:
 - Has no access to mounted drives
 
 ```
-- writable:  /Users/Shared/sv-$USER         -- only accessible by you & sandvault-$USER
-- writable:  /Users/sandvault-$USER         -- sandvault's home directory
+- writable:  /Users/sandvault/$USER/PROFILE -- the profile's workspace; only you & sv2-$USER-PROFILE
+- writable:  /Users/sv2-$USER-PROFILE       -- the sandbox account's home directory
 - readable:  /usr, /bin, /etc, /opt         -- system directories
 - no access: /Users/*                       -- other user directories
 
@@ -47,382 +496,6 @@ SandVault has limited access to your computer:
 - no access: /dev/disk*, /dev/bpf*          -- raw disks and packet capture
 - no access: /Library/Keychains            -- system keychains, except System.keychain
 ```
-
-
-## Installation
-
-Install via Homebrew:
-
-```bash
-brew install sandvault
-```
-
-The package also has `sv2`, a pre-release of sandvault 2 (a rewrite in
-Rust) on Apple silicon Macs. It is separate from `sv`; see
-[README-SV2.md](README-SV2.md).
-
-Install via git:
-
-```bash
-# Clone the repository
-  git clone https://github.com/webcoyote/sandvault
-
-# Option 1: add the sandvault directory to your path
-  export PATH="$PATH:/path/to/where/you/cloned/sandvault"
-
-# Option 2: add to your shell configuration for easy access
-  echo >> ~/.zshrc  'alias sv="/path/to/where/you/cloned/sandvault/sv"'
-  echo >> ~/.bashrc 'alias sv="/path/to/where/you/cloned/sandvault/sv"'
-```
-
-
-## Quick Start
-
-```bash
-# Run Claude Code in the sandbox
-# shortcut: sv cl
-  sv claude
-
-# Run OpenAI Codex in the sandbox
-# shortcut: sv co
-  sv codex
-
-# Run OpenCode in the sandbox
-# shortcut: sv o
-  sv opencode
-
-# Run Google Gemini in the sandbox
-# shortcut: sv g
-  sv gemini
-
-# Run pi in the sandbox
-# shortcut: sv p
-  sv pi
-
-# Run Muse Code in the sandbox
-# shortcut: sv m
-  sv muse
-
-# Run herdr (many agents, one terminal) in the sandbox
-# shortcut: sv hd
-  sv herdr
-
-# Run command shell in the sandbox
-# shortcut: sv s
-  sv shell
-```
-
-
-## Connect via SSH
-
-The default mode for sandvault runs commands as a limited user (basically `sudo launchctl asuser <uid> sudo -u sandvault-$USER COMMAND`, so the session runs in the sandbox user's own macOS login context, not yours). Sandvault also configures the limited sandvault account so that you can run commands via SSH (`ssh sandvault-$USER@127.0.0.1`), and everything works the same. Use the `-s` or `--ssh` option to use SSH mode with `sv`, or use `tmux` or `screen` for users so inclined.
-
-```bash
-# Run using impersonation
-# sv COMMAND
-  sv gemini
-
-# Run using ssh
-# sv -s/--ssh COMMAND
-  sv --ssh gemini
-```
-
-To let other keys SSH into the sandvault user, drop each public key into its own file in `~/.config/codeofhonor/sandvault/authorized_keys.d/`, then run any `sv` command to apply it:
-
-```bash
-cp ~/.ssh/id_ed25519_laptop.pub ~/.config/codeofhonor/sandvault/authorized_keys.d/laptop
-sv build
-```
-
-Those files are the source of truth: sandvault regenerates the sandvault user's `authorized_keys` from them plus its own key on every run, so deleting a file revokes that key on the next run. Files that are not SSH public keys are ignored with a warning, and a private key left there stops the build rather than being copied into the sandbox.
-
-
-## Advanced Commands
-
-```bash
-# Run AI agent with optional arguments
-# Usage:
-#   sv <agent> [PATH] [-- AGENT_ARGUMENTS]
-# Example:
-  sv gemini -- --continue
-
-
-# Run shell command in sandvault and exit
-# Usage:
-#  sv shell [PATH] -- [SHELL_COMMAND]
-# Example:
-  sv shell /Users -- pwd      # output: /Users
-
-
-# Send input via stdin
-# Usage:
-#   <producer> | sv shell [PATH] [-- SHELL_COMMAND]
-# Examples:
-  echo "pwd ; exit" | sv shell /Users       # output: /Users
-
-  echo ABC | sv shell -- tr 'A-Z' 'a-z'     # output: abc
-
-  cat PROMPT.md | sv gemini
-
-
-# Clone local/remote Git repository into /Users/Shared/sv-$USER/repos/<git-repository> and open there
-# Usage:
-#   sv-clone [OPTIONS] URL_OR_LOCAL_PATH [-- SV_ARGS]
-# Examples:
-  sv-clone https://github.com/webcoyote/sandvault.git -- codex
-  sv-clone ~/src/my-app -- codex
-  sv-clone https://github.com/webcoyote/sandvault.git -- shell
-  sv-clone ../my-app -- shell
-```
-
-Use a full or relative path with a directory name for local clones. Everything
-after `--` is passed to `sv`, so `sv-clone ~/src/my-app -- claude -- --model opus`
-clones the repository and starts Claude Code there. Run `sv-clone --help` for the
-full list of options, including `-k`/`-w` to provision a per-repository deploy key.
-
-For local Git repositories, sandvault also wires remotes:
-
-- Your local Git repository gets/updates remote `sandvault` -> `/Users/Shared/sv-$USER/repos/<git-repository>`
-- **Security note:** do not run `git fetch sandvault` from the host directly.
-  The sandvault remote points into the sandbox-writable workspace, so its
-  config (hooks, fsmonitor, etc.) is untrusted. Instead, have the sandbox
-  produce a bundle and fetch from a host-owned copy of it:
-  ```bash
-  # Inside sandvault:
-  git bundle create /Users/Shared/sv-$USER/tmp/changes.bundle HEAD
-  # On the host:
-  git fetch /Users/Shared/sv-$USER/tmp/changes.bundle
-  ```
-
-
-## Clipboard
-
-For security reasons, the sandbox must not be allowed direct access to the clipboard, so it cannot copy secret information it might contain, and cannot paste dangerous command prompts.
-
-Consequently, sandvault has its own implementation of `pbcopy` and `pbpaste` which cannot read or write your clipboard.
-
-To move text between the sandbox and your clipboard, run these on the host:
-
-```bash
-sv clipboard copy                # copy the sandbox clipboard into yours
-sv clipboard paste               # copy yours into the sandbox clipboard
-sv clipboard --profile work copy # copy from alternate sandvault profile
-```
-
-You can also copy from a session by selecting text in your terminal using the mouse.
-
-Some programs copy through `pbcopy` and fall back to the terminal escape sequence OSC 52 only when `pbcopy` fails; the terminal then puts the copy on your clipboard. `sv -D` (`--pbcopy=decline`) makes `pbcopy` in the session fail, for those programs. `sv herdr` does this always, so herdr's mouse selections reach your clipboard. Any program in a session can write OSC 52 itself, with or without `-D`: whether that reaches your clipboard is your terminal's setting.
-
-## GitHub API access (issues, PRs, CI logs)
-
-`sv-gh-token` gives the sandbox's `gh` CLI read-only GitHub API access, so an
-agent can read issues, pull requests, review comments, and failed CI logs:
-
-```bash
-sv-gh-token                 # create a token and install it in the sandbox
-sv-gh-token status          # show the sandbox's gh auth status
-sv-gh-token logout          # remove it (revoke it on GitHub too)
-sv-gh-token --profile work  # install into a profile's sandbox
-```
-
-It opens GitHub's fine-grained token form pre-filled with read-only `issues`,
-`pull_requests`, `contents`, `actions`, and `statuses` permissions (90-day
-expiry; `--days N` to change). You choose which repositories the token can
-reach. Paste the token at the hidden prompt, or pipe it in
-(`pbpaste | sv-gh-token`). Classic tokens are refused: their `repo` scope
-grants write access to every repository you can reach.
-
-The token is stored by the sandbox user's own `gh`
-(`~/.config/gh/hosts.yml` in the sandbox home). Git keeps using the SSH
-deploy keys from `sv-clone -k`. Issue and PR text is untrusted input to the
-agent, so anything the token can read, a prompt-injected agent can send
-elsewhere. Prefer "Only select repositories", and never grant write
-permissions.
-
-From a sandbox or a host tool, print a 30-day PAT request for a repository:
-
-```bash
-sv-gh-token --days 30 url Homebrew/brew
-```
-
-This prints one URL and exits without prompting. Open it on the host,
-choose **Only select repositories**, select the named repository and
-generate the token. GitHub prefills the owner, expiry and read permissions.
-The description names the intended repository. GitHub lets you edit the
-grant, so the URL cannot verify the settings of a resulting PAT.
-All agents using a profile share any credential installed with `login`.
-
-
-## Profiles
-
-Profiles let you run separate sandboxes with isolated credentials, SSH keys, and workspaces. Each profile gets its own macOS user account.
-
-```bash
-# Run Claude Code in the "work" profile
-sv --profile work claude
-
-# List all profiles owned by this user
-sv profiles list
-
-# Clone a repo into a profile's workspace
-sv-clone --profile work https://github.com/org/repo.git
-
-# Remove a specific profile
-sv --profile work uninstall
-
-# Remove all profiles and sweep orphan files
-sv uninstall --all
-```
-
-You can also set a default profile via the `SV_PROFILE` environment variable. The `--profile` flag overrides it.
-
-Profile names must match `[a-z0-9]{1,16}`. With no profile selected, behavior is exactly as before. `default` names the default profile, as in sv2: `sv --profile default` is plain `sv`.
-
-Inside a session, `SV_PROFILE` is always set: the profile's name, or `default` for the default profile. `SV_HOST_USER`, `SV_WORKSPACE` (the same as `SHARED_WORKSPACE`) and `SV_SESSION_ID` are set too, under the same names sv2 uses.
-
-
-## Native Install
-
-By default, SandVault installs AI tools via Homebrew on the host side. With `--native-install` (`-N`), tools are instead installed inside the sandbox using their own installers:
-
-- **Claude Code** — installed via `curl -fsSL https://claude.ai/install.sh | bash`
-- **Codex** — installed via `npm install -g @openai/codex`
-- **OpenCode** — installed via `curl -fsSL https://opencode.ai/install | bash`
-- **Gemini** — installed via `npm install -g @google/gemini-cli`
-- **pi** — installed via `npm install -g @earendil-works/pi-coding-agent`
-- **Muse Code** — installed via `curl -fsSL https://dev.meta.ai/install.sh | bash`
-- **herdr** — installed via `curl -fsSL https://herdr.dev/install.sh | sh`
-
-Tools are installed on first run and reused on subsequent runs.
-
-```bash
-# Install and run Claude Code natively
-sv --native-install claude
-sv -N claude
-
-# Works with all AI agents
-sv -N codex
-sv -N opencode
-sv -N gemini
-sv -N pi
-sv -N muse
-sv -N herdr
-```
-
-To make native install the default, set `SANDVAULT_ARGS`:
-
-```bash
-# Add to your shell profile (~/.zshrc, ~/.bashrc, etc.)
-export SANDVAULT_ARGS="--native-install"
-
-# Now 'sv claude' uses native install automatically
-sv claude
-```
-
-
-## Environment Variables
-
-Set `SANDVAULT_ARGS` to supply default arguments that are prepended to the command line:
-
-```bash
-# Add to your shell profile (~/.zshrc, ~/.bashrc, etc.)
-export SANDVAULT_ARGS="--verbose --ssh"
-
-# Now these are equivalent:
-sv claude
-sv --verbose --ssh claude
-```
-
-Shell quoting is supported, so arguments with spaces work:
-
-```bash
-export SANDVAULT_ARGS='shell "/Users/me/my project"'
-```
-
-Explicit command-line arguments are appended after `SANDVAULT_ARGS`, so they are processed afterwards.
-
-
-## Maintenance Commands
-
-```bash
-# Build sandvault but do not run a command
-  sv build
-  sv b
-
-
-# Rebuild sandvault, including updating all file permissions and ACLs in the shared volume
-  sv build --rebuild
-  sv b -r
-
-# Fix permissions when using a restrictive umask (e.g. 077)
-  sv --fix-permissions
-  sv --fix-permissions build
-
-# Uninstall sandvault (does not delete files in the shared volume)
-  sv uninstall
-
-
-# Misc commands
-  sv --version
-  sv --help
-```
-
-## Running sandvault from a non-admin user account
-
-Setting up sandvault requires administrative permission to create a new user account, shared directories, a sudoers file, and more, so a standard user account without the ability to run sudo cannot configure sandvault.
-
-It is possible for an administrative user to setup sandvault on behalf of a standard user account (here, `somebody`) by temporarily giving that person administrative rights, then revoking permission afterwards:
-
-```
-# assumes sandvault is already installed via `brew install sandvault`
-echo 'somebody ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/tmp-somebody
-sudo -u somebody -i sv build
-sudo rm /etc/sudoers.d/tmp-somebody
-```
-
-
-## `agentsview` Integration
-
-[`agentsview`](https://www.agentsview.io) is a dashboard for AI coding agents that shows session history, search, and cost tracking. If you have agentsview installed on the host, `sv-agentsview-setup` mirrors sandbox session data so that it appears next to your host-side sessions.
-
-```bash
-# Detect agentsview, prompt to opt in, and configure
-sv-agentsview-setup
-```
-
-You are prompted once, on the first run. After that, `sv-agentsview-setup` re-syncs on every run. It installs the mirror symlinks and adds the missing scan paths to `~/.agentsview/config.toml`. New agents that sandvault adds in a later release appear the next time you run the command. When a new scan path is added, the command shows a diff and asks for confirmation. If you decline, that agent is skipped permanently. Remove its key from `~/.config/codeofhonor/sandvault/agentsview-declined.keys` to enable it again.
-
-Then run `agentsview serve`. You will see your sandvault AI sessions in the `agentsview` dashboard.
-
-
-## Running many agents with herdr
-
-[herdr](https://herdr.dev) is a terminal multiplexer for coding agents: run several agents as panes in one session, with a sidebar showing which are working, blocked or done.
-
-```bash
-sv herdr                          # start, or reattach to, herdr in the sandbox
-sv herdr -- --session experiments # arguments after -- go to herdr (separate server)
-```
-
-Detach with `ctrl+b q`; the panes keep running and the next `sv herdr` reattaches.
-
-herdr runs a background server that **outlives the `sv` command**, and every pane is a child of that server. So panes keep the sandbox and environment of the session that first started the server, not of the session that later attaches:
-
-- `--no-sandbox` is refused with herdr: an unsandboxed first launch would leave every later pane unsandboxed too. Running `herdr` from inside `sv -x shell` is refused for the same reason.
-- Browser options (`--browser`, `--lightpanda`, `--chrome`) and `--ios` are refused with herdr. Their endpoints are torn down when you detach, but the server's panes would keep the stale `SV_BROWSER_ENDPOINT` / `SV_IOS_SIMULATOR_ENDPOINT`. Run `sv --browser claude` (or another agent) in its own window instead.
-- The starting directory and `-N` setting are also fixed when the server starts. Use `-- --session NAME` for a separate server.
-
-herdr can install state-reporting hooks into other agents (`herdr integration install claude`). This is not done automatically because it edits those agents' config files; run each agent once first so its config folder exists.
-
-
-## Nested sandboxes
-
-In addition to running in a different macOS user account, sandvault also runs applications using macOS `sandbox-exec`, which further limits what resources are accessible.
-
-Some applications, like `swift`, already run inside a sandbox. Because macOS does not support nested (i.e. recursive) sandboxes, these applications fail to run.
-
-Read on for solutions.
-
 
 ### Sandboxing xcodebuild and swift
 
@@ -463,212 +536,20 @@ xcodebuild \
 ```
 
 
-### Sandboxing other apps
-
-If the app you intend to run does not support disabling the use of sandbox-exec like `xcodebuild` and `swift` you can run sandvault without `sandbox-exec`:
-
-```bash
-# Disable use of sandbox-exec (app still runs as sandvault user) using -x / --no-sandbox
-  sv -x           claude
-  sv --no-sandbox codex
-  sv --no-sandbox shell $HOME/projects/my-app -- xcodebuild ...
-```
-
-Disabling `sandbox-exec` has the following security implications:
-
-- No protection against reading/writing removable drives (`/Volumes/...`)
-- No protection against writing files with `o+w` (`0002`) file permissions
-
-```bash
-# To find all files on your computer that are "world writable" (perms: `o+w` / 0002)
-# run this command from your account (not in sandvault):
-  find / \
-       -path "/Users/sandvault-$USER" -prune \
-    -o -path "/Users/Shared/sv-$USER" -prune \
-    -o -perm -o=w -print 2>/dev/null
-```
-
-
-## Troubleshooting
-
-If your sandbox is misbehaving you can fix it with a rebuild or uninstall/reinstall. They're both safe and will not delete files in the shared sandbox folder.
-
-```bash
-# Force rebuild
-sv --rebuild build
-
-
-# Uninstall then reinstall
-sv uninstall
-sv build
-```
-
-
 ### Fix the security popup
 
 ![macOS security keychain login dialog](https://webcoyote.github.io/images/shared/sandvault/security-keychain.jpg)
 
-If you see a security popup above, it may be because files in the shared sandvault directory don't have the correct ACLs, which occurs when another user's files are copied into the sandvault shared directory (`/Users/Shared/sv-$USER`). This can be corrected by running the rebuild command `sv --rebuild build`, or adding the rebuild flag to any command, e.g. `sv -r shell`. This only needs to be done once.
-
-
-### Fix permission errors from restrictive umask
-
-If you see "Permission denied" errors when running `sv`, your shell may have a restrictive `umask` (e.g., `077` instead of the default `022`). Check with:
-
-```bash
-umask
-```
-
-SandVault detects this and warns you. To fix it for the current session, add `--fix-permissions`:
-
-```bash
-# Fix permissions (standalone or with build)
-sv --fix-permissions
-sv --fix-permissions build
-```
-
-If you previously installed Homebrew under a restrictive umask, you may also need to fix its directory permissions:
-
-```bash
-sudo chmod -R o+rX /opt/homebrew
-```
-
-
-## Custom Shell Configuration
-
-If you're using `sandvault`, you're probably the type of person who also sets custom shell configuration files, and you'd be disappointed if you had to use default zsh while running `sv shell`. Here's how to configure your custom configuration for sandvault:
-
-1. Ensure sandvault has been installed by running a command like `sandvault build`, `sandvault shell`, `sandvault claude`, etc.
-2. Copy your desired configuration files (e.g. `.zshrc`, `.zprofile`, etc.) to `/Users/Shared/sv-${USER}/user/`.
-
-Next time you run sandvault, your files will be copied to the sandvault user home directory, except the zsh startup files, which the sandbox's own zsh files source from `user/` in place:
-
-    .zshenv → .zprofile → .zshrc
-    NOTE: .zlogin and .zlogout not supported
-
-> **Note:** Earlier versions of sandvault supported configuration files in `guest/home/user/`, which didn't work for Homebrew installations. Consequently, this is no longer supported, and you'll get an error message asking you to move `guest/home/user` to `/Users/Shared/sv-${USER}/user/`.
-
-
-## Browser Automation
-
-SandVault supports a headless browser for automation from within the sandbox. The browser runs inside the sandbox as the sandvault user, so it can only read and write the same files the sandbox can, and agents connect to it via the Chrome DevTools Protocol (CDP) over localhost. Two backends are supported: **Lightpanda** (default) and **Chrome**.
-
-> **Chrome:** macOS does not let Chrome apply its own internal sandbox inside the
-> sandvault sandbox, so Chrome is launched with `--no-sandbox`. A malicious web page
-> that exploits a Chrome bug would get the sandvault user's access, the same access
-> the agent already has, rather than Chrome's tighter per-page sandbox.
-
-> **Muse Code:** `sv --browser muse` starts the browser, but muse is not told the
-> endpoint exists — it is the one agent with no way to inject a system prompt. The
-> `SV_BROWSER_ENDPOINT` variable below is still set in its environment, so mention
-> it in your prompt or the project's `AGENTS.md` to make muse aware of it.
-
-### Usage
-
-```bash
-# Launch with browser support (Lightpanda by default)
-sv --browser claude
-sv --browser shell
-
-# Explicit backend selection
-sv --lightpanda claude   # same as --browser
-sv --chrome claude       # use Chrome instead of Lightpanda
-```
-
-Inside the sandbox, the `SV_BROWSER_ENDPOINT` environment variable contains the CDP endpoint URL (e.g. `http://127.0.0.1:52858`).
-
-```javascript
-// Playwright
-const browser = await chromium.connectOverCDP(process.env.SV_BROWSER_ENDPOINT);
-
-// Puppeteer
-const browser = await puppeteer.connect({ browserURL: process.env.SV_BROWSER_ENDPOINT });
-```
-
-See also [`./tests/sv1/chrome/*.js`](./tests/sv1/chrome) for examples of using Playwright and Puppeteer. See [`guest/home/bin/prompts/browser.md`](./guest/home/bin/prompts/browser.md) for prompt.
-
-### How it works
-
-- The browser is launched headless inside the sandbox (one per sandvault session), and agents connect via `localhost`.
-
-
-## iOS Simulator Automation
-
-SandVault can expose the iOS Simulator to sandboxed AI agents for iOS app testing. The simulator runs on the host (it is a GUI app and cannot run inside the sandbox), and an HTTP bridge on localhost translates sandbox-side requests into `xcrun simctl` and [`iosef`](https://github.com/riwsky/iosef) invocations.
-
-> **Muse Code:** `sv --ios muse` boots the simulator, but muse is not told the
-> bridge exists — it is the one agent with no way to inject a system prompt. The
-> `SV_IOS_SIMULATOR_ENDPOINT` variable below is still set in its environment, so
-> mention it in your prompt or the project's `AGENTS.md`.
-
-### Usage
-
-```bash
-# Launch with iOS Simulator support
-sv --ios claude
-sv --ios shell
-```
-
-Add `--ios-gui` to also show the Simulator.app window — useful when debugging interactively or watching an agent's actions:
-
-```bash
-sv --ios-gui shell
-```
-
-Simulator.app is left running on session exit so that other simulators (yours or other tools') aren't disrupted.
-
-Inside the sandbox, the `SV_IOS_SIMULATOR_ENDPOINT` environment variable points at the HTTP bridge (e.g. `http://127.0.0.1:52861`). Every request must carry the session's token from `SV_IOS_BRIDGE_TOKEN`, as `Authorization: Bearer $SV_IOS_BRIDGE_TOKEN` or `?token=$SV_IOS_BRIDGE_TOKEN`; without it the bridge answers 403.
-
-```bash
-AUTH="Authorization: Bearer $SV_IOS_BRIDGE_TOKEN"
-
-# Check if simulator is ready
-curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/ready
-
-# Read the accessibility tree
-curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/describe
-
-# Tap a button by accessibility name
-curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"name":"Sign In"}' \
-  $SV_IOS_SIMULATOR_ENDPOINT/tap
-
-# Launch an app by bundle id
-curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"bundle_id":"com.apple.Preferences"}' \
-  $SV_IOS_SIMULATOR_ENDPOINT/launch
-
-# Take a screenshot; the reply is the path of the saved image
-curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/view          # point resolution
-curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/view_pixels   # pixel resolution, PNG
-```
-
-See [`guest/home/bin/prompts/ios-simulator.md`](./guest/home/bin/prompts/ios-simulator.md) for the full list of endpoints. This file is automatically included in your AI agent prompt when using --ios/--ios-gui. See [`tests/sv1/ios-simulator/scripts/tests`](./tests/sv1/ios-simulator/scripts/tests) for a runnable example. The iOS simulator tests do not gate pull requests (a simulator on a CI runner is too slow and unsteady); they run nightly ([`ios-nightly.yml`](./.github/workflows/ios-nightly.yml)), and by hand with `scripts/tests-sv1-ios` (sv) and `scripts/tests-sv2-ios` (sv2). A failed nightly run uploads what the simulator showed (screenshots, accessibility tree, session log) as a workflow artifact; set `SV_TESTS_ARTIFACTS=DIR` to collect the same locally.
-
-### How it works
-
-- A fresh scratch simulator (named `sandvault-<session-id>`) is created and booted on the host for each `--ios` session, and deleted on exit.
-- A Python HTTP bridge (`helpers/sv-ios-bridge`) listens on a dynamic localhost port and fronts a whitelisted set of `iosef` and `xcrun simctl` subcommands.
-- `.app` bundles passed to `/install` must live in the profile's shared folder (`/Users/Shared/sv-$USER`, or `/Users/Shared/sv-$USER-<profile>`); the bridge rejects paths outside it.
-- All subprocess calls use explicit argv lists, not shells.
-
-### Requirements
-
-- Xcode with at least one iOS runtime installed (Xcode → Settings → Platforms).
-- Homebrew (used to install `uv`, which installs `iosef`). sandvault installs both automatically on first use.
+If you see a security popup above, it may be because files in the shared sandvault directory don't have the correct ACLs, which occurs when another user's files are copied into the sandvault shared directory. This can be corrected by running the repair command (`sv2 repair PATH`).
 
 
 ## Running GUI Applications
 
 TL;DR: Sorry, macOS security limitations prevent this from working.
 
-It would be great to be able to run GUI applications (e.g. browsers, Claude Desktop) in the sandbox account to limit their access to main account resources.
+It would be great to be able to run GUI applications (e.g. browsers, Claude Desktop) in the sandbox account to limit their access. The issue seems to be that an application cannot be run inside a WindowServer that's owned by a different user.
 
-The issue seems to be that an application cannot report to a WindowServer that's owned by a different user.
-
-Internet posts suggest it's possible using `sudo su`, `sudo launchctl asuser`, and `sudo launchctl bsexec`, but those answers are from long ago and it seems likely that Apple improvements to macOS security have closed those doors.
-
-In the event you do find a solution, send a PR please :)
+Internet posts suggest it's possible using `sudo su`, `sudo launchctl asuser`, and `sudo launchctl bsexec`, but those answers are from long ago and Apple improvements to macOS security have closed those doors.
 
 
 ## Why SandVault?
@@ -677,18 +558,12 @@ After exploring Docker containers, Podman, sandbox-exec, and virtualization, I n
 
 - Works natively on macOS without virtualization overhead
 - Provides meaningful isolation without too much complexity
-- Runs Claude Code with `--dangerously-skip-permissions`
-- Runs OpenAI Codex with `--dangerously-bypass-approvals-and-sandbox`
-- Runs OpenCode with `OPENCODE_PERMISSION='{"*":"allow"}'`
-- Runs Google Gemini with `--yolo`
-- Runs pi with `--approve` to trust project-local files (pi needs no permission bypass)
-- Runs Muse Code with `--yolo`, which disables both its approval prompts and its own sandbox — sandvault is already the sandbox, and muse's nested one defaults to proxy-only network and workspace-only writes
-- Runs herdr unmodified (it is a multiplexer, not an agent) and refuses to run it without the sandbox or with `--browser` / `--ios`, because its server outlives the session
-- Automates Chrome for web testing (via Chrome DevTools Protocol)
-- Automated iOS Simulator for app testing (via `xcrun simctl`, and `iosef`)
+- Runs AI agents with `--dangerously-skip-permissions` or `--yolo`
+- Supports sandboxed web browsers for web testing via Chrome DevTools Protocol
+- Supports iOS simulator for app testing via `xcrun simctl`
 - Maintains a clean separation between trusted and untrusted code
 
-SandVault uses macOS's Unix heritage and user account system to create a simple but effective sandbox.
+SandVault uses macOS's Unix heritage and user account system to create a simple but effective sandbox, coupled with Apple's Seatbelt ("sandbox-exec"), the technology used by applications like Google Chrome to lock down permissions.
 
 
 # Alternatives
@@ -725,7 +600,5 @@ This project builds on the great works of other open-source authors:
 - [Homebrew](https://brew.sh): 🍺 The missing package manager for macOS (or Linux)
 - [Shellcheck](https://www.shellcheck.net): finds bugs in your shell scripts
 - [uv](https://docs.astral.sh/uv/): An extremely fast Python package and project manager, written in Rust
-- [Claude Code Hooks Mastery](https://github.com/disler/claude-code-hooks-mastery): Quickly master how to use Claude Code hooks to add deterministic (or non-deterministic) control over Claude Code's behavior
-- [StatusLine](https://gist.github.com/dhkts1/55709b1925b94aec55083dd1da9d8f39): project status information for Claude Code
 
 ... as well as GNU, BSD, Linux, curl, Git, Sqlite, Node, Python, netcat, jq, and more. "We stand upon the shoulders of giants."

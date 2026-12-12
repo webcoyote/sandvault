@@ -13,15 +13,6 @@ Run from `website/`: `scripts/build` to build, and `scripts/validate`
 success. The site's scripts are linted here, with the repository's
 `.shellcheckrc`; the repository's own tests and CI skip `website/`.
 
-## Content rules
-
-- Docs are hand-curated from the repository root's `README.md` (sv) and
-  `README-SV2.md` (sv2). Never invent flags, behavior or numbers; check the
-  source. Keep the security caveats.
-- The site leads with sv2 (pre-release); sv is the stable tool.
-- The changelog is not on the site; the footer links to `CHANGELOG.md` on
-  GitHub.
-
 ## Domain
 
 - Production: https://sandvault.codeofhonor.com, a subdomain of `codeofhonor.com` (DNS on
