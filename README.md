@@ -13,6 +13,7 @@
 
 <br clear="left">
 
+> [!NOTE]
 > This documents `sv2` (sandvault 2). For information about the previous version (`sv`), see [README-SV1.md](README-SV1.md).
 
 - **AI integration** - Claude, Codex, Gemini, OpenCode, Pi, Muse, Antigravity, and [Herdr](https://herdr.dev) agent multiplexer
