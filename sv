@@ -961,17 +961,33 @@ remove_account_temporaries() {
     fi
     debug "Removing temporary files of $user..."
     # What clears the flags, ACLs and modes that would stop rm, then rm.
-    for tool in "/usr/bin/chflags -R nouchg,nouappnd" "/bin/chmod -R -N" "/bin/chmod -R u+rwx" "/bin/rm -rf --"; do
-        # From /, which the account can read; $tool is split on purpose.
-        # rm cannot remove the directories under /private/var/folders
-        # themselves, which are in root's.
-        # shellcheck disable=SC2086
-        (cd / && sudo -u "$user" /usr/bin/find /private/tmp /private/var/tmp \
-            -mindepth 1 -maxdepth 1 -user "$uid" -exec $tool {} + 2>/dev/null) || true
-        # shellcheck disable=SC2086
-        (cd / && sudo -u "$user" /usr/bin/find /private/var/folders \
-            -mindepth 2 -maxdepth 2 -user "$uid" -exec $tool {} + 2>/dev/null) || true
+    # Each can be blocked by what the next one clears (an immutable file in a
+    # mode-000 directory stops chflags until chmod has opened the directory,
+    # and then stops rm), so the pass is repeated until nothing of the
+    # account's is left but the directories only root can remove (its own
+    # under /private/var/folders and the 0, C, T and X in it), at most 8
+    # times, as sv2 does.
+    local pass
+    for pass in 1 2 3 4 5 6 7 8; do
+        for tool in "/usr/bin/chflags -R nouchg,nouappnd" "/bin/chmod -R -N" "/bin/chmod -R u+rwx" "/bin/rm -rf --"; do
+            # From /, which the account can read; $tool is split on purpose.
+            # rm cannot remove the directories under /private/var/folders
+            # themselves, which are in root's.
+            # shellcheck disable=SC2086
+            (cd / && sudo -u "$user" /usr/bin/find /private/tmp /private/var/tmp \
+                -mindepth 1 -maxdepth 1 -user "$uid" -exec $tool {} + 2>/dev/null) || true
+            # shellcheck disable=SC2086
+            (cd / && sudo -u "$user" /usr/bin/find /private/var/folders \
+                -mindepth 2 -maxdepth 2 -user "$uid" -exec $tool {} + 2>/dev/null) || true
+        done
+        if [[ -z "$(cd / && sudo -u "$user" /bin/sh -c '
+            /usr/bin/find /private/tmp /private/var/tmp -mindepth 1 -maxdepth 1 -user "$1" -print -quit
+            /usr/bin/find /private/var/folders -mindepth 3 -user "$1" \( -depth +3 -o ! -name "[0CTX]" \) -print -quit
+        ' sh "$uid" 2>/dev/null)" ]]; then
+            break
+        fi
     done
+    debug "Cleared the temporary files of $user in $pass passes"
     # macOS marks the account's directory, and the 0, C, T and X in it,
     # sunlnk: nobody may remove them while it is set, and only root may
     # clear it. Root clears it on empty directories of the account's only,

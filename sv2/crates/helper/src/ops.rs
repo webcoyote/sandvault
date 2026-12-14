@@ -776,6 +776,11 @@ fn kill_sandbox_processes(id: u32) -> Res<()> {
 
 /// Run a tool as the sandbox user, from `/`, with nothing inherited.
 fn run_as_sandbox(id: u32, program: &str, args: &[&str]) -> Res<()> {
+    sandbox_run_succeeds(id, program, args).map(|_| ())
+}
+
+/// As `run_as_sandbox`; true when the tool exited 0.
+fn sandbox_run_succeeds(id: u32, program: &str, args: &[&str]) -> Res<bool> {
     use std::os::unix::process::CommandExt;
     // With a UID set and no groups given, std clears the supplementary
     // groups before it sets the GID and UID.
@@ -789,7 +794,7 @@ fn run_as_sandbox(id: u32, program: &str, args: &[&str]) -> Res<()> {
         .uid(id)
         .gid(id)
         .status()
-        .map(|_| ())
+        .map(|status| status.success())
         .map_err(|e| {
             sv2_common::Error::new(
                 format!("cannot run {program}: {e}"),
@@ -966,33 +971,61 @@ fn user_dirs_of(id: u32) -> Vec<(std::os::fd::OwnedFd, String, String)> {
 /// the account could write. Every process of the account is dead, so
 /// nothing changes underneath.
 ///
+/// As in `remove_home`, each clearing tool can be blocked by what the next
+/// one clears (an immutable file in a mode-000 directory stops `chflags`
+/// until `chmod` has opened the directory, and then stops `rm`), so the
+/// clearing pass is repeated, at most `TEMPORARIES_PASSES` times.
+///
 /// Nothing depends on the outcome, and nothing is reported: what cannot be
 /// removed (macOS protects some cache directories even from their owner)
 /// stays, as all of it did before.
 fn remove_temporaries(id: u32) {
-    for tool in CLEARING_TOOLS {
-        let args = shared_temp_find_args(id, tool);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let _ = run_as_sandbox(id, "/usr/bin/find", &args);
-    }
-    let dirs = user_dirs_of(id);
-    for (_, group, name) in &dirs {
-        let path = format!("{USER_DIRS_ROOT}/{group}/{name}");
+    for _ in 0..TEMPORARIES_PASSES {
+        let mut cleared = false;
         for tool in CLEARING_TOOLS {
-            // rm cannot remove the directory itself, which is in root's.
-            let _ = run_as_sandbox(id, tool[0], &[&tool[1..], &[path.as_str()]].concat());
+            let args = shared_temp_find_args(id, tool);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            // What counts is the last tool's, rm's: find fails when any rm
+            // it ran did, and with nothing found it runs none and succeeds.
+            cleared = sandbox_run_succeeds(id, "/usr/bin/find", &args).unwrap_or(false);
+        }
+        if cleared {
+            break;
         }
     }
-    for (dir, _, name) in &dirs {
-        // Only an empty directory goes. The root-owned one it was in stays:
-        // macOS made it and may be about to use it for another account.
-        if let Ok(own) = sys::open_dir_at(dir, name) {
-            for part in USER_DIR_PARTS {
-                let _ = sys::try_rmdir_unlinkable_at(&own, part, id);
+    for (dir, group, name) in &user_dirs_of(id) {
+        let path = format!("{USER_DIRS_ROOT}/{group}/{name}");
+        for _ in 0..TEMPORARIES_PASSES {
+            for tool in CLEARING_TOOLS {
+                // rm cannot remove the directory itself, which is in root's,
+                // so its exit status says nothing: the rmdir decides.
+                let _ = run_as_sandbox(id, tool[0], &[&tool[1..], &[path.as_str()]].concat());
+            }
+            if remove_user_dir(dir, name, id) {
+                break;
             }
         }
-        let _ = sys::try_rmdir_unlinkable_at(dir, name, id);
     }
+}
+
+/// How many times `remove_temporaries` repeats its clearing pass, as
+/// `remove_home` does.
+const TEMPORARIES_PASSES: usize = 8;
+
+/// Remove the account's emptied directory `name` under /private/var/folders
+/// and the `USER_DIR_PARTS` in it; true once it is gone. Only an empty
+/// directory goes. The root-owned one it is in stays: macOS made it and may
+/// be about to use it for another account.
+fn remove_user_dir(dir: &std::os::fd::OwnedFd, name: &str, id: u32) -> bool {
+    if let Ok(own) = sys::open_dir_at(dir, name) {
+        for part in USER_DIR_PARTS {
+            let _ = sys::try_rmdir_unlinkable_at(&own, part, id);
+        }
+    }
+    matches!(
+        sys::try_rmdir_unlinkable_at(dir, name, id),
+        Ok(sys::Rmdir::Removed)
+    )
 }
 
 fn remove_entry(reg: &mut Registry, host_uid: u32, profile: &str) -> Res<()> {
