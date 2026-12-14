@@ -70,6 +70,16 @@ sv2 migrate NAME --from /Users/Shared/sv-$USER-default
 - **The `sv` sandbox home** (`/Users/sandvault-$USER`), with the agents' settings and memory in it.
 - **Other absolute paths.** Anything else that recorded the old path breaks: Python virtual environments (make them again), direnv's list of allowed `.envrc` files (run `direnv allow` again), and the project memory of agents that keep it by path.
 
+## After migrating: the iOS simulator
+
+`sv`'s sandbox account may have left directories in `/private/var/tmp`, named `com.apple.SERVICE`, that only it can use. A service of an `sv2` sandbox that needs a directory of the same name can't write there. The symptom is far from the cause: inside the iOS simulator, logging fails with `OSLogErrorDomain Code=6` (`_OSLogErrorPOSIXErrno=13`), and simulator services break.
+
+`sv2 migrate` lists such entries under "Needs your attention", and `sv2 doctor` reports them afterwards, each with the command that removes them. Neither removes anything itself. Run the command once no `sv` session is open:
+
+```bash
+sv2 doctor
+```
+
 ## Going back to sv
 
 To move a profile's files from `sv2` back to `sv`:

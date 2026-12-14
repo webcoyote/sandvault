@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-595 obelus.
+596 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -84,7 +84,7 @@ obelus stays the one of the place that found the problem.
 | cranky porcupine | error | «…» is outside every form | `common/src/shadow.rs` `collect` |
 | cranky turnip | error | system_prompt config key '«key»' must be lower case words joined by '.', '_' or '-' | `cli/src/agent.rs` `parse` |
 | cranky unicycle | error | registry line «lineno»: bad host uid | `helper/src/registry.rs` `parse` |
-| crestfallen albatross | error | «…» is your home directory or holds it; give the sandvault 1 workspace. | `cli/src/migrate.rs` `source_path` |
+| crestfallen albatross | error | «…» is your home directory or holds it, not a sandvault 1 workspace. «…» | `cli/src/migrate.rs` `source_path` |
 | crestfallen capybara | error | chdir /: «e» | `helper/src/main.rs` `run` |
 | crestfallen hourglass | error | «path» is missing; «fix» / read «path»: «e» / «path» is version «v» and this helper writes version «wanted»; «fix» / «path» carries no version; «fix» | `helper/src/ops.rs` `check_installed_files` |
 | crestfallen ocelot | error | --owner must be a GitHub user or organization name | `cli/src/main.rs` `main` |
@@ -217,7 +217,7 @@ obelus stays the one of the place that found the problem.
 | hasty gumdrop | error | no account for UID «uid» | `cli/src/repair.rs` `current_user` |
 | hasty porcupine | error | «path»: «e» | `cli/src/policies.rs` `kept_for` |
 | hesitant beanstalk | error | a group named «SANDBOX_GROUP» already exists ('«real»') and was not created by sv2; refusing to use it. | `helper/src/ops.rs` `ensure_sandbox_group` |
-| hesitant clarinet | error | «…» is already in sv2's workspaces; give the sandvault 1 workspace. | `cli/src/migrate.rs` `source_path` |
+| hesitant clarinet | error | «…» is where sv2 keeps its own workspaces, not a sandvault 1 workspace. «…» | `cli/src/migrate.rs` `source_path` |
 | hesitant dumpling | error | that is not a fine-grained GitHub token (they begin with github_pat_) | `cli/src/credentials.rs` `check_token` |
 | hesitant meerkat | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | hesitant unicycle | error | brew must name one formula or one cask | `cli/src/agent.rs` `parse` |
@@ -562,7 +562,7 @@ obelus stays the one of the place that found the problem.
 | unruly dirigible | error | cannot read the answer: «e» | `cli/src/migrate.rs` `stop_v1` |
 | unruly dormouse | error | cannot read the token: «e» | `cli/src/credentials.rs` `gh_token` |
 | unruly ocelot | error | root cannot be a sandvault user. | `helper/src/ops.rs` `check_allowable_user` |
-| unruly snorkel | error | «…» is your home directory or holds it; give the sandvault 1 workspace. | `cli/src/migrate.rs` `migrate` |
+| unruly snorkel | error | «…» is your home directory or holds it, not a sandvault 1 workspace. «…» | `cli/src/migrate.rs` `migrate` |
 | unruly squid | error | «ws_path»: «e» | `cli/src/repair.rs` `open_workspace` |
 | unsinkable gosling | error | processes of UID «id» are still running after «…» seconds of being killed; run the removal again. | `helper/src/ops.rs` `kill_sandbox_processes` |
 | vanishing parsnip | error | Homebrew ran, but «name» is still not at «…». | `cli/src/main.rs` `ensure_installed` |
@@ -577,6 +577,7 @@ obelus stays the one of the place that found the problem.
 | wary crankshaft | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `remove` |
 | wary lobster | error | rendered sandbox profile did not load within «…» seconds. | `helper/src/ops.rs` `validate_sandbox_profile` |
 | wary pickle | error | sv2-helper is run by sv2; see: sv2 --help | `helper/src/main.rs` `run` |
+| wayward rucksack | error | «…» is the home of the sandvault 1 sandbox account «account», not a workspace. Its workspace is «…»: give that with --from. | `cli/src/migrate.rs` `source_path` |
 | whimsical abacus | error | «record» exists with «attr» '«v»', expected «id»; refusing to modify it | `helper/src/ds.rs` `ensure_record_with_id` |
 | whimsical anvil | error | the system rejected an ACL: «…» | `cli/src/repair.rs` `from_text` |
 | whimsical clarinet | error | cannot run «TAR»: «e» | `cli/src/home.rs` `send` |

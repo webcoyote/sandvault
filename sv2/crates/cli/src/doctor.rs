@@ -17,7 +17,9 @@
 //!   which sandbox homes have it;
 //! - every agent definition: whether it can be read, whether its name is
 //!   also a command, and whether macOS will let its program start;
-//! - every browser definition: whether it can be read.
+//! - every browser definition: whether it can be read;
+//! - what deleted accounts and sandvault 1's left in `/private/var/tmp`,
+//!   which is in the way of a sandbox's services (`vartmp.rs`).
 //!
 //! The profiles of other users are theirs to look at: the helper lists only
 //! the caller's.
@@ -529,8 +531,52 @@ fn examine(sources: &Sources, report: &mut Report) {
             }
         }
     }
+    // A directory that cannot be read is nothing to report.
+    if let Ok(owners) = crate::vartmp::owners(Path::new(crate::vartmp::DIR)) {
+        let name_of =
+            |uid| crate::accounts::by_uid(uid).map(|a| a.name.to_string_lossy().into_owned());
+        check_var_tmp(&crate::vartmp::leftovers(&owners, &name_of), report);
+    }
     check_agents(sources, brew, report);
     check_browsers(&Sources::locate(agent::DefKind::Browser), report);
+}
+
+/// What deleted accounts and sandvault 1's left in /private/var/tmp
+/// (`vartmp.rs`): a note with the command that removes it. Nothing is
+/// removed here.
+fn check_var_tmp(left: &crate::vartmp::Leftovers, report: &mut Report) {
+    if left.is_empty() {
+        return;
+    }
+    let mut whose = Vec::new();
+    if left.gone > 0 {
+        whose.push(format!(
+            "{} to accounts that no longer exist",
+            report::count(
+                left.gone,
+                "service directory belongs",
+                "service directories belong"
+            )
+        ));
+    }
+    for (name, _, n) in &left.v1 {
+        whose.push(format!(
+            "{} to the sandvault 1 account {name}",
+            report::count(
+                *n,
+                "service directory belongs",
+                "service directories belong"
+            )
+        ));
+    }
+    let uids: Vec<u32> = left.v1.iter().map(|(_, uid, _)| *uid).collect();
+    report.note(format!(
+        "in {}, {}. A service of a sandbox that needs a directory of the same name cannot use it: in the iOS simulator, logging fails with OSLogErrorDomain Code=6. To remove what those accounts left there{}: {}",
+        crate::vartmp::DIR,
+        whose.join(", and "),
+        if uids.is_empty() { "" } else { ", once no sandvault 1 session is open" },
+        crate::vartmp::remove_command(left.gone > 0, &uids)
+    ));
 }
 
 /// The user's own files (`home.rs`): whether there are any for `target`,
@@ -783,6 +829,48 @@ mod tests {
             ["denygroups sv2-sandboxes"]
         );
         assert_eq!(sshd_missing_refusals("").len(), 4);
+    }
+
+    #[test]
+    fn what_is_left_in_var_tmp_is_a_note_with_its_command() {
+        use crate::vartmp::Leftovers;
+        let mut report = Report::default();
+        check_var_tmp(&Leftovers::default(), &mut report);
+        assert!(report.0.is_empty(), "{report:?}");
+
+        check_var_tmp(
+            &Leftovers {
+                gone: 220,
+                v1: vec![("sandvault-pat".to_string(), 503, 1)],
+            },
+            &mut report,
+        );
+        assert_eq!(report.problems(), 0);
+        let (level, line) = &report.0[0];
+        assert_eq!(*level, Level::Note);
+        assert!(
+            line.starts_with("in /private/var/tmp, 220 service directories belong to accounts that no longer exist, and 1 service directory belongs to the sandvault 1 account sandvault-pat. "),
+            "{line}"
+        );
+        assert!(
+            line.ends_with("To remove what those accounts left there, once no sandvault 1 session is open: sudo /usr/bin/find /private/var/tmp -mindepth 1 -maxdepth 1 \\( -nouser -o -user 503 \\) -exec /bin/rm -rf -- {} +"),
+            "{line}"
+        );
+
+        // Deleted accounts only: no sandvault 1 session to wait for.
+        let mut report = Report::default();
+        check_var_tmp(
+            &Leftovers {
+                gone: 1,
+                v1: vec![],
+            },
+            &mut report,
+        );
+        assert!(
+            report.0[0].1.ends_with("To remove what those accounts left there: sudo /usr/bin/find /private/var/tmp -mindepth 1 -maxdepth 1 -nouser -exec /bin/rm -rf -- {} +"),
+            "{:?}",
+            report.0[0]
+        );
     }
 
     #[test]

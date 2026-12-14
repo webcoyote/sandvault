@@ -111,12 +111,23 @@ fn v1_profile(name: &str, user: &str) -> Option<Option<String>> {
     valid_profile(profile).then(|| Some(profile.to_string()))
 }
 
+/// What every sandvault 1 account's name starts with.
+const V1_ACCOUNT_PREFIX: &str = "sandvault-";
+
 /// sandvault 1's account for a profile.
 fn v1_account(user: &str, profile: &Option<String>) -> String {
     match profile {
-        None => format!("sandvault-{user}"),
-        Some(p) => format!("sandvault-{user}-{p}"),
+        None => format!("{V1_ACCOUNT_PREFIX}{user}"),
+        Some(p) => format!("{V1_ACCOUNT_PREFIX}{user}-{p}"),
     }
+}
+
+/// What a sandvault 1 workspace of `user` is called, for a message that
+/// refuses something else given with `--from`.
+fn v1_example(user: &str) -> String {
+    format!(
+        "A sandvault 1 workspace is {V1_ROOT}/sv-{user}, or {V1_ROOT}/sv-{user}-PROFILE for a profile: give that with --from."
+    )
 }
 
 /// The source, as an absolute path checked as text: named with `--from`, or
@@ -172,17 +183,44 @@ fn source_path(
     if home.starts_with(&clean) {
         return Err(Error::new(
             format!(
-                "{} is your home directory or holds it; give the sandvault 1 workspace.",
-                clean.display()
+                "{} is your home directory or holds it, not a sandvault 1 workspace. {}",
+                clean.display(),
+                v1_example(user)
             ),
             Obelus("crestfallen albatross"),
         ));
     }
+    // A sandvault 1 sandbox home, /Users/sandvault-USER[-PROFILE], or a
+    // place in it: an easy slip, since the account is what `sv` names. It
+    // is not the host user's, and what moves is the workspace, whose name
+    // follows from the account's.
+    let mut parts = clean.components().skip(1);
+    if let (Some(Component::Normal(users)), Some(Component::Normal(account))) =
+        (parts.next(), parts.next())
+    {
+        if let Some(rest) = account
+            .to_str()
+            .filter(|_| users == "Users")
+            .and_then(|a| a.strip_prefix(V1_ACCOUNT_PREFIX))
+        {
+            let workspace = Path::new(V1_ROOT).join(format!("sv-{rest}"));
+            let account = format!("{V1_ACCOUNT_PREFIX}{rest}");
+            return Err(Error::new(
+                format!(
+                    "{} is the home of the sandvault 1 sandbox account {account}, not a workspace. Its workspace is {}: give that with --from.",
+                    clean.display(),
+                    workspace.display()
+                ),
+                Obelus("wayward rucksack"),
+            ));
+        }
+    }
     if clean.starts_with(WORKSPACE_ROOT) {
         return Err(Error::new(
             format!(
-                "{} is already in sv2's workspaces; give the sandvault 1 workspace.",
-                clean.display()
+                "{} is where sv2 keeps its own workspaces, not a sandvault 1 workspace. {}",
+                clean.display(),
+                v1_example(user)
             ),
             Obelus("hesitant clarinet"),
         ));
@@ -879,8 +917,9 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     if holds_home(&src_st, &home) {
         return Err(fail(Error::new(
             format!(
-                "{} is your home directory or holds it; give the sandvault 1 workspace.",
-                source.display()
+                "{} is your home directory or holds it, not a sandvault 1 workspace. {}",
+                source.display(),
+                v1_example(&user)
             ),
             Obelus("unruly snorkel"),
         )));
@@ -956,6 +995,17 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
             "{} is not named like a sandvault 1 workspace (sv-{user} or sv-{user}-PROFILE), so sv2 did not check that its sandbox is stopped.",
             old.display()
         ))),
+    }
+    // What the sandvault 1 account left in /private/var/tmp is in the way
+    // of the sv2 sandbox (vartmp.rs). Said, not removed: it is not the
+    // host user's. A directory that cannot be read is nothing to report.
+    if let (Some(v1), Some(v1_uid)) = (v1, v1_uid) {
+        let left = crate::vartmp::owners(Path::new(crate::vartmp::DIR))
+            .ok()
+            .and_then(|owners| owners.get(&v1_uid).copied());
+        if let Some(n) = left {
+            report.attention(var_tmp_item(&v1_account(user, v1), v1_uid, n));
+        }
     }
 
     let profiles = crate::list_profiles()?;
@@ -1422,6 +1472,18 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     }
     report.release();
     Ok(ok)
+}
+
+/// What to do about the `n` entries the sandvault 1 account `account`
+/// (`v1_uid`) has in /private/var/tmp.
+fn var_tmp_item(account: &str, v1_uid: u32, n: usize) -> Item {
+    Item::new(format!(
+        "{} in {} {} to {account}. A service of an sv2 sandbox that needs a directory of the same name cannot use it: in the iOS simulator, logging fails with OSLogErrorDomain Code=6. Remove what {account} left there once no sandvault 1 session is open:",
+        count(n, "service directory", "service directories"),
+        crate::vartmp::DIR,
+        if n == 1 { "belongs" } else { "belong" },
+    ))
+    .command(&[&crate::vartmp::remove_command(false, &[v1_uid])])
 }
 
 /// What a dry run shows: what a real one would do.
@@ -2033,6 +2095,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_sandvault_1_left_in_var_tmp_has_its_command() {
+        let one = format!("{:?}", var_tmp_item("sandvault-pat", 503, 1));
+        assert!(
+            one.contains("1 service directory in /private/var/tmp belongs to sandvault-pat. "),
+            "{one}"
+        );
+        assert!(
+            one.contains("sudo /usr/bin/find /private/var/tmp -mindepth 1 -maxdepth 1 -user 503 -exec /bin/rm -rf -- {} +"),
+            "{one}"
+        );
+        let many = format!("{:?}", var_tmp_item("sandvault-pat", 503, 12));
+        assert!(
+            many.contains("12 service directories in /private/var/tmp belong to sandvault-pat. "),
+            "{many}"
+        );
+    }
+
+    #[test]
     fn only_y_or_yes_stops_sandvault_1() {
         for yes in ["y", "Y", "yes", "YES", " yes\n", "y\n"] {
             assert!(is_yes(yes), "{yes:?}");
@@ -2098,8 +2178,47 @@ mod tests {
         for home in ["/Users/pat", "/Users/pat/", "/Users", "."] {
             let e = src(Some(home), "x").unwrap_err();
             assert!(e.message().contains("home directory"), "{home}: {e:?}");
+            assert!(
+                e.message().ends_with("A sandvault 1 workspace is /Users/Shared/sv-pat, or /Users/Shared/sv-pat-PROFILE for a profile: give that with --from."),
+                "{home}: {e:?}"
+            );
         }
         assert!(src(Some("/Users/pat/old-sv-pat"), "x").is_ok());
+        // A sandvault 1 sandbox home, or a place in it: the message names
+        // the workspace that belongs to it.
+        for (given, account, workspace) in [
+            (
+                "/Users/sandvault-pat",
+                "sandvault-pat",
+                "/Users/Shared/sv-pat",
+            ),
+            (
+                "/Users/sandvault-pat-foo/",
+                "sandvault-pat-foo",
+                "/Users/Shared/sv-pat-foo",
+            ),
+            (
+                "/Users/sandvault-pat-foo/code",
+                "sandvault-pat-foo",
+                "/Users/Shared/sv-pat-foo",
+            ),
+        ] {
+            let e = src(Some(given), "x").unwrap_err();
+            assert!(
+                e.message().contains(&format!(
+                    "is the home of the sandvault 1 sandbox account {account}, not a workspace. Its workspace is {workspace}: give that with --from."
+                )),
+                "{given}: {e:?}"
+            );
+        }
+        // Not one: sv2's own workspaces, and a name that only looks alike.
+        let e = src(Some("/Users/sandvault"), "x").unwrap_err();
+        assert_eq!(
+            e.message(),
+            "/Users/sandvault is where sv2 keeps its own workspaces, not a sandvault 1 workspace. A sandvault 1 workspace is /Users/Shared/sv-pat, or /Users/Shared/sv-pat-PROFILE for a profile: give that with --from."
+        );
+        assert!(src(Some("/Users/pat/sandvault-pat"), "x").is_ok());
+        assert!(src(Some("/Volumes/Users/sandvault-pat"), "x").is_ok());
     }
 
     /// A scratch directory for one test, removed afterwards.

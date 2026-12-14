@@ -303,6 +303,8 @@ pub struct Stat {
     pub uid: u32,
     pub mode: u32,
     pub is_dir: bool,
+    /// The file flags (`chflags`).
+    pub flags: u32,
 }
 
 pub fn fstat(fd: &OwnedFd) -> Res<Stat> {
@@ -316,6 +318,7 @@ pub fn fstat(fd: &OwnedFd) -> Res<Stat> {
         uid: st.st_uid,
         mode: u32::from(st.st_mode) & 0o7777,
         is_dir: (st.st_mode & libc::S_IFMT) == libc::S_IFDIR,
+        flags: st.st_flags,
     })
 }
 
@@ -390,6 +393,43 @@ pub fn try_rmdir_at(parent: &OwnedFd, name: &str) -> Res<Rmdir> {
             Obelus("frisky platypus"),
         )),
     }
+}
+
+/// `sunlnk` (SF_NOUNLINK in sys/stat.h, missing from libc): while it is set
+/// nobody, root included, may remove or rename the entry. Only root may clear
+/// it.
+const SF_NOUNLINK: u32 = 0x0010_0000;
+
+/// As `try_rmdir_at`, for a directory of `owner`'s that macOS may have marked
+/// `sunlnk`, as it marks each account's directory under /private/var/folders
+/// and the 0, C, T and X in it. Root clears the flag from a handle opened
+/// without following a link, and puts it back when the directory stays (not
+/// empty). Nothing of anybody else's, and nothing that is not a directory,
+/// loses its flag.
+pub fn try_rmdir_unlinkable_at(parent: &OwnedFd, name: &str, owner: u32) -> Res<Rmdir> {
+    match try_rmdir_at(parent, name)? {
+        Rmdir::Refused => {}
+        done => return Ok(done),
+    }
+    let dir = open_dir_at(parent, name)?;
+    let st = fstat(&dir)?;
+    if st.uid != owner || st.flags & SF_NOUNLINK == 0 {
+        return Ok(Rmdir::Refused);
+    }
+    fchflags(&dir, st.flags & !SF_NOUNLINK)?;
+    let outcome = try_rmdir_at(parent, name);
+    if !matches!(outcome, Ok(Rmdir::Removed)) {
+        let _ = fchflags(&dir, st.flags);
+    }
+    outcome
+}
+
+pub fn fchflags(fd: &OwnedFd, flags: u32) -> Res<()> {
+    // SAFETY: plain system call on an owned descriptor.
+    if unsafe { libc::fchflags(fd.as_raw_fd(), flags) } != 0 {
+        return Err(os_err("fchflags", Obelus("dithering gazebo")));
+    }
+    Ok(())
 }
 
 /// As `try_rmdir_at`, for directories nothing protects: Ok(false) means "not
