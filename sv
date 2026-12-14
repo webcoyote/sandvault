@@ -940,6 +940,42 @@ collision_guard() {
     abort "Account $SANDVAULT_USER already exists and is not owned by $HOST_USER"
 }
 
+# Remove what the account $1 left where temporary files go: its entries at
+# the top of /private/tmp and /private/var/tmp, and its own directories
+# under /private/var/folders (its TMPDIR and caches). Once the account is
+# deleted nobody but root could remove them, and the service directories in
+# /private/var/tmp (com.apple.SERVICE, the same name for every account)
+# are then in the way of any later sandbox account, sv2's included.
+#
+# Call it once the account's processes are stopped and before the account
+# is deleted. The account itself empties, so a link it planted leads
+# nowhere it could not go already; root removes only directories that are
+# empty, by name, inside the root-owned /private/var/folders/XX. Nothing
+# depends on the outcome: what cannot be removed stays, as before.
+remove_account_temporaries() {
+    local user="$1" uid tool
+    uid=$(dscl . -read "/Users/$user" UniqueID 2>/dev/null | awk '{print $2}') || true
+    # Never root's or the host user's.
+    if [[ ! "$uid" =~ ^[0-9]+$ ]] || [[ "$uid" -eq 0 ]] || [[ "$uid" -eq "$(id -u)" ]]; then
+        return 0
+    fi
+    debug "Removing temporary files of $user..."
+    # What clears the flags, ACLs and modes that would stop rm, then rm.
+    for tool in "/usr/bin/chflags -R nouchg,nouappnd" "/bin/chmod -R -N" "/bin/chmod -R u+rwx" "/bin/rm -rf --"; do
+        # From /, which the account can read; $tool is split on purpose.
+        # rm cannot remove the directories under /private/var/folders
+        # themselves, which are in root's.
+        # shellcheck disable=SC2086
+        (cd / && sudo -u "$user" /usr/bin/find /private/tmp /private/var/tmp \
+            -mindepth 1 -maxdepth 1 -user "$uid" -exec $tool {} + 2>/dev/null) || true
+        # shellcheck disable=SC2086
+        (cd / && sudo -u "$user" /usr/bin/find /private/var/folders \
+            -mindepth 2 -maxdepth 2 -user "$uid" -exec $tool {} + 2>/dev/null) || true
+    done
+    sudo /usr/bin/find /private/var/folders -mindepth 2 -maxdepth 2 \
+        -type d -user "$uid" -empty -delete 2>/dev/null || true
+}
+
 uninstall() {
     info "Uninstalling..."
     force_cleanup_sandvault_processes
@@ -969,6 +1005,9 @@ uninstall() {
 
     # Remove sandvault user from SSH group BEFORE deleting the user
     sudo dseditgroup -o edit -d "$SANDVAULT_USER" -t user com.apple.access_ssh 2>/dev/null || true
+
+    # Its temporary files, while the account can still remove them
+    remove_account_temporaries "$SANDVAULT_USER"
 
     # Now delete the user and group
     sudo dscl . -delete "/Users/$SANDVAULT_USER" &>/dev/null || true
@@ -1058,6 +1097,7 @@ uninstall_all() {
         # Remove group membership and user/group
         sudo dseditgroup -o edit -d "$HOST_USER" -t user "$p_group" 2>/dev/null || true
         sudo dseditgroup -o edit -d "$p_user" -t user com.apple.access_ssh 2>/dev/null || true
+        remove_account_temporaries "$p_user"
         sudo dscl . -delete "/Users/$p_user" &>/dev/null || true
         sudo dscl . -delete "/Groups/$p_group" &>/dev/null || true
         sudo rm -rf "/Users/$p_user"
