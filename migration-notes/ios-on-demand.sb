@@ -1,4 +1,0 @@
-;; CoreSimulator for every session, without --ios. The session starts its own
-;; devices when it needs them (the gate does). sv2 gates this behind --ios
-;; because the simulator runs outside the profile; accepted on this box.
-(allow mach-lookup (global-name-prefix "com.apple.CoreSimulator."))

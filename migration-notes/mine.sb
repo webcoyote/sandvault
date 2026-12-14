@@ -1,8 +1,0 @@
-;; mine: made from sv2/default
-;;
-;; By sv2 policy new, as an include, so that sv2/default is followed
-;; and not copied. Check it with: sv2 policy check mine
-(include "sv2/default")
-(include "component/volumes")
-(include "component/xcode-tests")
-(include "component/ios-on-demand")
