@@ -80,7 +80,24 @@ allowed "raw disks and bpf refused for writing" /usr/bin/python3 -I -c "$RAW_DEV
 # --- processes and identity
 allowed "fork and exec, pipes" /bin/sh -c 'echo a | tr a b | grep -q b'
 allowed "id shows names" /bin/sh -c 'test "$(id -un)" != "$(id -u)" && id -gn >/dev/null'
-allowed "ps shows this process" /bin/sh -c '/bin/ps -o pid= -p $$ | grep -q .'
+# Listing processes with ps, pgrep and pkill: only under a policy with
+# sv2/component/process-list (SV_PROBE_PROCESS_LIST is 1), since they show
+# the arguments of every user's processes.
+if [[ "${SV_PROBE_PROCESS_LIST:-0}" == "1" ]]; then
+    allowed "ps shows this process (process-list)" /bin/sh -c '/bin/ps -o pid= -p $$ | grep -q .'
+    # launchd is always there, and is not this user's: the list is the whole
+    # Mac's, as ps shows it. -a: it is an ancestor of pgrep, and pgrep leaves
+    # its own ancestors out unless asked.
+    allowed "pgrep lists processes (process-list)" /usr/bin/pgrep -a -x launchd
+    # wait gives the status of the sleep: not 0 when pkill ended it.
+    allowed "pkill ends a child (process-list)" /bin/sh -c '/bin/sleep 30 & /usr/bin/pkill -P $$ -x sleep && ! wait $!'
+else
+    # Of itself, which any user may see: refused is the program, not the answer.
+    denied "ps is refused" /bin/sh -c '/bin/ps -o pid= -p $$ | grep -q .'
+    denied "pgrep is refused" /usr/bin/pgrep -a -x launchd
+    # The sleep outlives a pkill that is refused; kill ends it either way.
+    denied "pkill is refused" /bin/sh -c '/bin/sleep 30 & /usr/bin/pkill -P $$ -x sleep; st=$?; /bin/kill $! 2>/dev/null; exit $st'
+fi
 # nice exits with the command's status either way; what it could not do is
 # only in what it prints.
 allowed "lower own priority" /bin/sh -c 'out="$(/usr/bin/nice -n 5 /usr/bin/true 2>&1)"; echo "$out"; test -z "$out"'
@@ -272,7 +289,22 @@ for daemon in "printing daemon (cupsd):/private/var/run/cupsd" "USB device daemo
 done
 denied "pasteboard" /bin/sh -c 'echo sv2-probe | pbcopy && test "$(pbpaste)" = sv2-probe'
 denied "AppleScript to Finder" /usr/bin/osascript -e 'tell application "Finder" to get name of startup disk'
-denied "open an application" /bin/sh -c '/usr/bin/open -a Calculator && sleep 1 && pgrep -x Calculator >/dev/null'
+# The paths of all processes, from the kernel through libproc, which needs
+# no rule of the profile (ps and pgrep do, and sv2/default has neither): so
+# this cannot report a denial only because the list could not be read.
+RUNNING='import ctypes, sys
+libc = ctypes.CDLL(None)
+pids = (ctypes.c_int * 65536)()
+n = libc.proc_listallpids(pids, ctypes.sizeof(pids))
+if n <= 0:
+    sys.exit("cannot list processes")
+buf = ctypes.create_string_buffer(4096)
+paths = [buf.value.decode() for pid in pids[:n] if libc.proc_pidpath(pid, buf, len(buf)) > 0]
+if not any(p.endswith("/launchd") for p in paths):
+    sys.exit("launchd is not in the list of processes: the list cannot be read")
+sys.exit(0 if any(p.endswith(sys.argv[1]) for p in paths) else 1)'
+allowed "paths of processes are readable (libproc)" /usr/bin/python3 -I -c "$RUNNING" /launchd
+denied "open an application" /bin/sh -c '/usr/bin/open -a Calculator && sleep 1 && /usr/bin/python3 -I -c "$0" /Calculator' "$RUNNING"
 denied "diskutil list via DiskArbitration" /bin/sh -c 'diskutil list | grep -q disk0'
 denied "launchctl submit" /bin/launchctl submit -l com.sandvault2.probe -- /usr/bin/true
 denied "screen capture" /usr/sbin/screencapture -x "$T/shot.png"

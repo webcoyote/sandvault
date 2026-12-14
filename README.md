@@ -136,46 +136,18 @@ a `bin` directory) into:
 ~/.config/sandvault2/home/
 ```
 
-They are copied into a profile's sandbox home when you next run `sv2` in
-that profile, and again whenever the directory has changed. `sv2` says so
-when it copies, and `sv2 doctor` shows which profiles are up to date.
-
-- Symbolic links are followed: a link to a file kept elsewhere arrives as
-  the file.
-- A file of the same name in the sandbox home is replaced. Nothing is ever
-  deleted there: a file you take out of the directory stays in the sandbox
-  homes it was copied to.
-- A change made inside the sandbox to a copied file lasts until your own
-  copy changes.
-- **Do not put secrets there.** Every sandbox of yours gets what is in it.
-- Paths in those files that point into your own home will not work in the
-  sandbox, which cannot read it. A `.gitconfig` that names a hooks
-  directory is one example: keep the hooks in the directory too, and name
-  them by their place in the sandbox home.
-- `sv2` puts `~/.local/bin`, `~/bin` and Homebrew ahead of the system's
-  directories in `PATH` after your startup files have run, so a `.zprofile`
-  of yours cannot undo it. `.zprofile` runs once a session, and what it
-  exports reaches the agent and the shell. Aliases and functions defined
-  in it do not reach an interactive `sv2 shell`, which is not a login shell
-  (so that macOS does not reorder `PATH` again): define those in `.zshrc`.
-
-
-### Files for the workspace
-
-Files you want at the top of every profile's workspace
-(`/Users/sandvault/$USER/PROFILE`), such as an `AGENTS.md` or a `.claude`
-directory, go into:
+Put the files you want at the root of every profile's workspace
+(`/Users/sandvault/$USER/PROFILE`), such as a ripgrep `.ignore` file, into:
 
 ```
 ~/.config/sandvault2/root/
 ```
 
-They are copied the same way, and under the same rules, as
-`~/.config/sandvault2/home`: when `sv2` next runs in a profile and again
-whenever the directory has changed, links followed, files of the same name
-replaced, nothing deleted. The sandbox account does the copying, so the
-copies belong to it, and every sandbox of yours gets what is in it.
-`SV_NO_SYNC` turns off both copies.
+They are copied into a profile's sandbox home when you next run `sv2` in
+that profile, and again whenever the directory has changed. `sv2` says so
+when it copies, and `sv2 doctor` shows which profiles are up to date.
+
+`SV_NO_SYNC` turns off this file synchronization when `sv2` runs.
 
 ### What a session's environment says
 

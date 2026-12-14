@@ -143,8 +143,23 @@ for BREW in /opt/homebrew /usr/local; do
     fi
     break
 done
-check "launcher: an empty ~/.zshrc is written, and no ~/.zprofile" "zshrc no-zprofile" \
-    "$(set -e; sb /bin/sh -c 'test -f ~/.zshrc && printf "zshrc "; test -e ~/.zprofile && printf zprofile || printf no-zprofile')"
+check "launcher: an empty ~/.zshrc is written, and a ~/.zprofile with sv2's one line" "zshrc 1 1" \
+    "$(set -e; sb /bin/sh -c 'test -f ~/.zshrc && printf "zshrc "; printf "%s %s" "$(grep -c . ~/.zprofile)" "$(grep -c "sandvault2/zprofile" ~/.zprofile)"')"
+# A login zsh the launcher does not start (a pane of herdr or tmux): macOS
+# puts the system first again, and that line puts the order back (TASK-0067).
+# shellcheck disable=SC2016 # expanded by the zsh in the sandbox
+SB_PATH="$(set -e; sb /bin/zsh -lc 'printf %s "$PATH"')"
+check "launcher: a login shell started later has the account's bin directories first" \
+    "yes" "$(set -e; leads "/Users/$ACCOUNT/.local/bin:/Users/$ACCOUNT/bin:" "$SB_PATH")"
+for BREW in /opt/homebrew /usr/local; do
+    [[ -x "$BREW/bin/brew" ]] || continue
+    if [[ "${SB_PATH%%:/usr/bin:*}" == *":$BREW/bin:$BREW/sbin"* ]]; then
+        pass "launcher: and Homebrew before the system"
+    else
+        fail "launcher: and Homebrew before the system" "$SB_PATH"
+    fi
+    break
+done
 # The PATH order does not depend on ~/.zprofile: one that resets PATH still
 # runs, once, and the order is put back after it.
 sb /bin/sh -c 'cat > ~/.zprofile' <<'ZPROFILE'
@@ -168,6 +183,8 @@ for BREW in /opt/homebrew /usr/local; do
 done
 check "launcher: the .zprofile runs once, and what it exports reaches the command and the shell" "ran ran" \
     "$(set -e; sb /bin/sh -c 'printf "%s " "$SV_TEST_ZPROFILE"'; echo 'printf %s "$SV_TEST_ZPROFILE"' | "$SV2" --profile "$P" shell)"
+check "launcher: sv2's line was added to that .zprofile, once, after what was there" "3 1 [[" \
+    "$(set -e; sb /bin/sh -c 'printf "%s %s %s" "$(grep -c . ~/.zprofile)" "$(grep -c "sandvault2/zprofile" ~/.zprofile)" "$(tail -n 1 ~/.zprofile | cut -c1-2)"')"
 sb /bin/rm -f "/Users/$ACCOUNT/.zprofile"
 
 # git: the host user's identity was written into the new home, quoted as
@@ -895,6 +912,15 @@ check "policy remove: refuses a component a profile's policy includes" "yes" \
 check "policy: back on default, writes again" "wrote" "$(set -e; write_there)"
 check "policy: back on default, the network" "reached" \
     "$(set -e; sb /usr/bin/python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 10)' >/dev/null 2>&1 && echo reached || echo refused)"
+# ps and pgrep show every user's arguments, so only sv2/default-ps has them
+# (under sv2/default the probes above found both refused).
+LISTS='/bin/ps -axo pid= | /usr/bin/grep -q . && /usr/bin/pgrep -a -x launchd >/dev/null'
+"$SV2" profile set "$P" --policy sv2/default-ps </dev/null >/dev/null 2>&1
+check "policy: sv2/default-ps, ps and pgrep list processes" "listed" \
+    "$(set -e; sb /bin/sh -c "$LISTS" >/dev/null 2>&1 && echo listed || echo refused)"
+"$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
+check "policy: back on default, ps and pgrep are refused" "refused" \
+    "$(set -e; sb /bin/sh -c "$LISTS" >/dev/null 2>&1 && echo listed || echo refused)"
 "$SV2" policy remove svnoios >/dev/null 2>&1
 "$SV2" policy remove component/svbase >/dev/null 2>&1
 check "policy remove: removes what no profile has" "gone gone" \

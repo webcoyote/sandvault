@@ -58,6 +58,13 @@ shift 2
 
 ###############################################################################
 # PATH: the user's own bin directories, then Homebrew, then the system.
+#
+# The directories that lead it are listed once, here, and used twice:
+#
+#   PATH       for this script and what it runs with no login zsh: the
+#              installers of agents and browsers, a browser's start script.
+#   PATH_TEXT  the same order as zsh text, for every login zsh: see "PATH in
+#              a login zsh" below.
 ###############################################################################
 BREW=""
 for candidate in /opt/homebrew /usr/local; do
@@ -68,8 +75,21 @@ for candidate in /opt/homebrew /usr/local; do
 done
 # The stand-ins for pbcopy and pbpaste (below) come after the user's own.
 SHIM_DIR="$HOME/.local/share/sandvault2/bin"
-PATH="$HOME/.local/bin:$HOME/bin:$SHIM_DIR${BREW:+:$BREW/bin:$BREW/sbin}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+lead=""
+PATH_TEXT=""
+for d in .local/bin bin .local/share/sandvault2/bin; do
+    lead+="$HOME/$d:"
+    PATH_TEXT+=" \"\$HOME/$d\""
+done
+if [[ -n "$BREW" ]]; then
+    lead+="$BREW/bin:$BREW/sbin:"
+    PATH_TEXT+=" $BREW/bin $BREW/sbin"
+fi
+PATH="$lead/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
+# Directories already on PATH are moved to the front, not repeated.
+PATH_TEXT="path=(${PATH_TEXT# } \$path); typeset -U path; export PATH"
+unset lead d
 
 ###############################################################################
 # Deploy keys: when "sv2 deploy-key" has made any, git uses the ssh that
@@ -173,18 +193,6 @@ ZSHRC
     fi
 fi
 
-###############################################################################
-# PATH, again, inside the login zsh every session starts in.
-#
-# A login zsh runs /etc/zprofile, whose path_helper puts the system
-# directories first again, and then the user's own ~/.zprofile. So the order
-# set above is put back after those, as the first thing the -c string of
-# that zsh does. An interactive shell is a second zsh started from there, not
-# a login shell, so that path_helper does not run again. Directories already
-# on PATH are moved to the front, not repeated.
-###############################################################################
-# shellcheck disable=SC2016 # expanded by the zsh this starts
-FIX_PATH='path=("$HOME/.local/bin" "$HOME/bin" "$HOME/.local/share/sandvault2/bin"'"${BREW:+ $BREW/bin $BREW/sbin}"' $path); typeset -U path; export PATH'
 # What `brew shellenv` sets beside PATH, for the tools that read it.
 if [[ -n "$BREW" ]]; then
     HOMEBREW_PREFIX="$BREW"
@@ -196,6 +204,89 @@ if [[ -n "$BREW" ]]; then
     fi
     export HOMEBREW_PREFIX HOMEBREW_CELLAR HOMEBREW_REPOSITORY
 fi
+
+###############################################################################
+# PATH in a login zsh.
+#
+# A login zsh runs /etc/zprofile, whose path_helper puts the system
+# directories first again: in the zsh every session starts in, and in each
+# one started later that this script never sees (a pane of herdr or tmux,
+# "zsh -l"), where "env bash" then finds the bash 3.2 of macOS (TASK-0067).
+# The only files such a shell reads after /etc/zprofile are the user's. So
+# PATH_TEXT is kept in PATH_FILE, sv2's own and rewritten when it differs,
+# and ~/.zprofile is given PATH_LINE, which reads it: written when there is
+# no ~/.zprofile, added at the end of one that does not name PATH_FILE (the
+# user's own copy replaces the file, see home.rs; the next session adds the
+# line again). This is the one thing that orders PATH in a login zsh, the
+# session's first included, so all of them agree.
+#
+# ~/.zprofile is otherwise the user's. A line that names PATH_FILE is left
+# as it is, wherever it is, commented out or not: so the user moves it or
+# turns it off, and lines after it can change PATH again.
+#
+# An interactive shell is a second zsh started from the login one, not a
+# login shell, so that path_helper does not run again.
+#
+# Not for a login bash: a ~/.bash_profile would stop bash reading ~/.profile.
+###############################################################################
+PATH_FILE="$HOME/.local/share/sandvault2/zprofile"
+PATH_MARK='.local/share/sandvault2/zprofile'
+# shellcheck disable=SC2016,SC2088 # text for zsh, which expands the tilde
+PATH_LINE='[[ ! -r ~/.local/share/sandvault2/zprofile ]] || source ~/.local/share/sandvault2/zprofile # sv2: Move Homebrew ahead of /usr/bin in PATH'
+# Succeeds when PATH_FILE holds PATH_TEXT.
+write_path_file() {
+    local dir="${PATH_FILE%/*}" tmp=""
+    if [[ -f "$PATH_FILE" && ! -L "$PATH_FILE" \
+        && "$(/bin/cat "$PATH_FILE" 2>/dev/null)" == "$PATH_TEXT" ]]; then
+        return 0
+    fi
+    # Temp file and rename, as for the stand-in.
+    if /bin/mkdir -p "$dir" \
+        && tmp="$(/usr/bin/mktemp "$dir/.zprofile.XXXXXX")" \
+        && printf '%s\n' "$PATH_TEXT" > "$tmp" \
+        && /bin/chmod 644 "$tmp" \
+        && /bin/mv -f "$tmp" "$PATH_FILE"; then
+        return 0
+    fi
+    [[ -z "$tmp" ]] || /bin/rm -f "$tmp"
+    warn "could not write $PATH_FILE; login shells in this session have the system's directories first in PATH"
+    return 1
+}
+add_path_line() {
+    local file="$HOME/.zprofile" nl=""
+    if [[ ! -e "$file" && ! -L "$file" ]]; then
+        # noclobber: a session starting beside this one may write it first,
+        # and then it is there, which is all that is wanted.
+        (set -o noclobber && printf '%s\n' "$PATH_LINE" > "$file") 2>/dev/null \
+            || [[ -f "$file" ]] || warn "could not write $file"
+        return 0
+    fi
+    # A link that points nowhere, or a directory: the user's, left alone.
+    [[ -f "$file" ]] || return 0
+    if /usr/bin/grep -qF -- "$PATH_MARK" "$file" 2>/dev/null; then
+        return 0
+    fi
+    # After a last line that has no newline, start a new one.
+    if [[ -s "$file" && -n "$(/usr/bin/tail -c 1 "$file" 2>/dev/null)" ]]; then
+        nl=$'\n'
+    fi
+    # Appended in place, not renamed over: the file may be a link, and its
+    # mode and owner are the user's. Two sessions that start together can
+    # each add the line; the second is harmless.
+    printf '%s%s\n' "$nl" "$PATH_LINE" >> "$file" 2>/dev/null \
+        || warn "could not add sv2's line to $file; login shells in this session have the system's directories first in PATH"
+}
+# Not in the session that unpacks the user's own files, which may bring a
+# ~/.zprofile: the session after it adds the line to that one.
+case "$KIND" in
+    unpack | prune | clipboard) ;;
+    *)
+        # shellcheck disable=SC2310 # it warns, and the session goes on
+        if write_path_file; then
+            add_path_line
+        fi
+        ;;
+esac
 
 ###############################################################################
 # Agents
@@ -428,12 +519,12 @@ case "$KIND" in
             # from the pipe. The login shell reads ~/.zprofile once, and
             # what it exports reaches this one; its aliases and functions
             # do not.
-            exec /bin/zsh -lc "$FIX_PATH; exec /bin/zsh"
+            exec /bin/zsh -lc 'exec /bin/zsh'
         fi
         # The login shell reads the startup files once, for the environment,
         # and becomes the command.
         # shellcheck disable=SC2016 # expanded by the zsh this starts
-        exec /bin/zsh -lc "$FIX_PATH; "'exec -- "$@"' sv2 "$@"
+        exec /bin/zsh -lc 'exec -- "$@"' sv2 "$@"
         ;;
     agent)
         if [[ $# -lt 6 ]]; then
@@ -470,12 +561,12 @@ case "$KIND" in
             warn "running $PROGRAM as ${USER:-the sandbox user}, through the wrapper of $NAME"
             # In the login shell's environment, like the program itself.
             # shellcheck disable=SC2016 # expanded by the zsh this starts
-            exec /bin/zsh -lc "$FIX_PATH; "'exec -- "$@"' sv2 \
+            exec /bin/zsh -lc 'exec -- "$@"' sv2 \
                 /bin/bash -c "$WRAPPER" "sv2-wrapper-$NAME" "$PROGRAM" "$@"
         fi
         warn "running $PROGRAM as ${USER:-the sandbox user}"
         # shellcheck disable=SC2016 # expanded by the zsh this starts
-        exec /bin/zsh -lc "$FIX_PATH; "'exec -- "$@"' sv2 "$PROGRAM" "$@"
+        exec /bin/zsh -lc 'exec -- "$@"' sv2 "$PROGRAM" "$@"
         ;;
     unpack)
         # No login shell: the startup files may be what is being replaced.

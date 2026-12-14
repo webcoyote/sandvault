@@ -1,0 +1,29 @@
+;; process-list: ps, pgrep, pkill: every user's processes
+;;
+;; Not in sv2/default: sv2/default-ps is sv2/default with this.
+;;
+;; What it shows a session, measured in one on 2026-12-13 (macOS 26.7.3):
+;; every process of this Mac (1343 with pgrep, 1345 with ps), of every
+;; user, root among them, each with its PID and its whole argument list. A
+;; password, token or key given to a program as an argument is in that
+;; list for as long as the program runs. Without this component a session
+;; still learns the PIDs, names and program paths of all processes from
+;; the kernel (sysctl kern.proc, libproc), which no rule here narrows, but
+;; the kernel gives it the arguments of its own account's processes only.
+
+;; /bin/ps is setuid root and does not run under a sandbox: probe "ps shows
+;; this process (process-list)" fails with "Operation not permitted". It
+;; runs without one, as root, which is how it reads the arguments.
+(allow process-exec
+    (literal "/bin/ps")
+    (with no-sandbox))
+
+;; sysmond, the system's daemon that pgrep and pkill ask for the list of
+;; processes (they do not read it from the kernel, as ps does). Probes
+;; "pgrep lists processes (process-list)" and "pkill ends a child
+;; (process-list)": without it, "sysmon request failed with error: sysmond
+;; service not found", "pgrep: Cannot get process list" and exit 3,
+;; measured in a session on 2026-12-13 (TASK-0068). Not measured: what a
+;; program that asks sysmond itself, for other fields, is given.
+(allow mach-lookup
+    (global-name "com.apple.sysmond"))

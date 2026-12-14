@@ -367,16 +367,30 @@ mod tests {
             workspace: at("ws/user/work"),
             home: at("home"),
         };
-        let text = policy::render(&Kept::default_policy(), &vars, &[])
-            .expect("the scratch paths do not fit in a profile");
-        std::fs::write(root.join("profile.sb"), text).unwrap();
+        // sv2/default, then the built-in policy that adds ps, pgrep and pkill.
+        let with_list = kept("sv2/default-ps", "(include \"sv2/default-ps\")\n");
+        assert!(with_list.includes("sv2/component/process-list"));
+        assert!(!Kept::default_policy().includes("sv2/component/process-list"));
+        for (file, kept) in [
+            ("profile.sb", Kept::default_policy()),
+            ("process-list.sb", with_list),
+        ] {
+            let text = policy::render(&kept, &vars, &[])
+                .expect("the scratch paths do not fit in a profile");
+            std::fs::write(root.join(file), text).unwrap();
+        }
         let user = std::env::var("USER").unwrap_or_else(|_| "nobody".into());
-        // As a session without --ios has it, then as one with.
-        for ios in [false, true] {
+        // As a session without --ios has it, then as one with; then under
+        // the policy with the process list.
+        for (file, ios) in [
+            ("profile.sb", false),
+            ("profile.sb", true),
+            ("process-list.sb", false),
+        ] {
             let out = Command::new("/usr/bin/sandbox-exec")
                 .args(ios_param(ios))
                 .arg("-f")
-                .arg(root.join("profile.sb"))
+                .arg(root.join(file))
                 .args(["/bin/bash", "-c", probes])
                 .env_clear()
                 .env("HOME", at("home"))
@@ -389,6 +403,10 @@ mod tests {
                 // Outside a session there is no account behind HOME.
                 .env("SV_PROBE_NO_ACCOUNT", "1")
                 .env("SV_PROBE_IOS", if ios { "1" } else { "0" })
+                .env(
+                    "SV_PROBE_PROCESS_LIST",
+                    if file == "process-list.sb" { "1" } else { "0" },
+                )
                 // 1 from scripts/tests-sv2-ios: also probe that a --ios
                 // session reaches the simulator's services.
                 .env(
@@ -406,7 +424,7 @@ mod tests {
             }
             assert!(
                 failed.is_empty(),
-                "probes failed under the profile:\n{}\n{}",
+                "probes failed under {file} (ios: {ios}):\n{}\n{}",
                 failed.join("\n"),
                 String::from_utf8_lossy(&out.stderr)
             );
@@ -566,7 +584,8 @@ mod tests {
     }
 
     /// `default` renders the rules base.sb had when every profile was
-    /// rendered from it (profile version 17), no more and no fewer.
+    /// rendered from it (profile version 17), no more and no fewer, but for
+    /// the rules added since, which are named in the test.
     ///
     /// Their order changed only between rules that cannot meet: the deny of
     /// raw disks now follows the allows of writing, which name no disk; the
@@ -595,6 +614,14 @@ mod tests {
         let (mut old_forms, mut new_forms) = (split(&old), split(&new));
         // The same last form: the SSH port rule.
         assert_eq!(old_forms.last(), new_forms.last());
+        // Taken out since: the exemption of /bin/ps, now in
+        // sv2/component/process-list, which sv2/default does not include
+        // (version 24).
+        let moved = split("(allow process-exec (literal \"/bin/ps\") (with no-sandbox))");
+        assert_eq!(moved.len(), 1);
+        let before = old_forms.len();
+        old_forms.retain(|f| f != &moved[0]);
+        assert_eq!(old_forms.len(), before - 1);
         old_forms.sort();
         new_forms.sort();
         assert_eq!(old_forms, new_forms);

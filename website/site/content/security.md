@@ -60,6 +60,7 @@ Under sv2's default policy (`sv2/default`), a sandbox:
 | **SSH** | Can't connect to this Mac's SSH port (22, and another one if `/etc/services` or sshd's configuration names it), and sshd refuses a login as a sandbox account from anywhere. |
 | **Clipboard** | Has its own. It meets yours when you run `sv2 clipboard copy` or `paste`, or through OSC 52 if your terminal allows it. Set your terminal to refuse OSC 52, or to ask. |
 | **Terminal** | Runs on a terminal of its own, so it can't type into yours. |
+| **Processes** | Starts and signals its own. Can't run `ps`, `pgrep` or `pkill`, which show the command lines of every user's processes, unless you [allow the process list](@/docs/sv2/process-list.md). |
 
 [Policies](@/docs/sv2/policies.md) can change what a profile's sandbox may
 read, write and reach, within limits no policy can undo.
@@ -70,6 +71,9 @@ read, write and reach, within limits no policy can undo.
 
 - **It isn't a virtual machine.** The sandbox shares the kernel with you.
   A kernel or `sandbox-exec` vulnerability is a way out.
+- **The names of your programs are visible.** A sandbox can list the
+  processes running on this Mac with their program paths, though not
+  their arguments. See [Process list](@/docs/sv2/process-list.md).
 - **`--ios` widens access.** The simulator and its apps run as the sandbox
   account but outside the `sandbox-exec` profile. See
   [what `--ios` grants](@/docs/sv2/ios-simulator.md).

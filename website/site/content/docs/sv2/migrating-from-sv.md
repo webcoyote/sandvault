@@ -13,6 +13,7 @@ weight = 110
 - **`sv2` does no work inside the sandbox's directories.** Neither `sv2` nor its root helper reads, writes or runs tools in a workspace or a sandbox home; the sandbox account does that itself. Most of the ways out of the `sv` sandbox that were found and fixed were of that kind. See [Security](@/security.md#the-rule-sv2-is-built-on).
 - **No nested sandboxes.** `sv2` can't be run from inside a sandbox, because macOS `sandbox-exec` doesn't support nesting. `sv` imitated nesting; `sv2`, with its separate profiles, doesn't.
 - **Default-deny sandbox.** The `sandbox-exec` configuration starts from "deny everything" to minimize attack surface, and each profile has a [policy](@/docs/sv2/policies.md) you can change.
+- **No `ps`, `pgrep` or `pkill` by default.** They show the command lines of every user's processes, so the default policy refuses them. See [Process list](@/docs/sv2/process-list.md) to allow them for a profile.
 - **Agents are added with a configuration file.** You don't need to change `sv2` to add one. See [Custom agents](@/docs/sv2/custom-agents.md).
 
 ### Removed features

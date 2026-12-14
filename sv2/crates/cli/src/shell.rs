@@ -301,11 +301,12 @@ mod tests {
             os(&["/ws", "browser", "x", "/x", "READY", "INSTALL", "START", "shell", "tmux"])
         );
         // The launcher travels on every command line, and sudo logs it.
-        // The limit was 16 KB until the simulator of --ios (2026-11-27).
+        // The limit was 16 KB until the simulator of --ios (2026-11-27),
+        // and 24 KB until the PATH of later login shells (2026-12-13).
         // It is a tripwire against growth nobody notices, not a bound of
         // the system's, which takes about a megabyte. (Browsers' own code
         // is in their definitions, and travels only with a browser.)
-        assert!(LAUNCHER.len() < 24 * 1024, "the launcher has grown large");
+        assert!(LAUNCHER.len() < 28 * 1024, "the launcher has grown large");
         // So does the text of pbcopy and pbpaste.
         assert!(
             CLIPBOARD_SHIM.len() < 4 * 1024,
@@ -457,12 +458,11 @@ mod tests {
     }
 
     #[test]
-    fn a_zshrc_is_written_once_and_no_zprofile() {
+    fn a_zshrc_is_written_once() {
         let s = Scratch::new("seed");
         let zshrc = s.home.join(".zshrc");
         s.stdout(&["/usr/bin/true"]);
         assert_eq!(std::fs::read_to_string(&zshrc).unwrap(), "");
-        assert!(!s.home.join(".zprofile").exists());
 
         // The user's own: a link that points nowhere is not replaced.
         std::fs::remove_file(&zshrc).unwrap();
@@ -472,9 +472,9 @@ mod tests {
         assert!(!s.root.join("nowhere").exists());
     }
 
-    /// The order of PATH is put back after ~/.zprofile, for a command and
-    /// for the shell: one that resets PATH changes nothing, still runs once,
-    /// and what it exports arrives.
+    /// The order of PATH is put back at the end of ~/.zprofile, by the line
+    /// sv2 adds there, for a command and for the shell: a file that resets
+    /// PATH changes nothing, still runs once, and what it exports arrives.
     #[test]
     fn a_zprofile_that_resets_path_does_not_change_its_order() {
         use std::io::Write;
@@ -516,6 +516,100 @@ mod tests {
                 break;
             }
         }
+    }
+
+    /// What sv2 adds to ~/.zprofile, counted.
+    fn path_lines(home: &Path) -> usize {
+        std::fs::read_to_string(home.join(".zprofile"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains(".local/share/sandvault2/zprofile"))
+            .count()
+    }
+
+    /// A login zsh that the launcher does not start (a pane of herdr or
+    /// tmux, `zsh -l`) has the same order of PATH, also when it starts with
+    /// nothing in its environment but HOME (TASK-0067).
+    #[test]
+    fn a_login_shell_started_later_has_the_same_path_order() {
+        let s = Scratch::new("later");
+        let home = s.home.to_str().unwrap();
+        let lead = format!("{home}/.local/bin:{home}/bin:{home}/.local/share/sandvault2/bin:");
+        for inner in [
+            "/bin/zsh -lc 'printf %s \"$PATH\"'",
+            "/usr/bin/env -i HOME=\"$HOME\" /bin/zsh -lc 'printf %s \"$PATH\"'",
+        ] {
+            let out = s.stdout(&["/bin/sh", "-c", inner]);
+            assert!(out.starts_with(&lead), "{inner}: {out}");
+            for brew in ["/opt/homebrew", "/usr/local"] {
+                if Path::new(brew).join("bin/brew").exists() {
+                    let want = format!("{lead}{brew}/bin:{brew}/sbin:");
+                    assert!(out.starts_with(&want), "{inner}: {out}");
+                    break;
+                }
+            }
+        }
+        // Once, however many sessions start.
+        assert_eq!(path_lines(&s.home), 1);
+    }
+
+    /// The line is added to a ~/.zprofile of the user's, after what is
+    /// there, and the file sv2 keeps is put back when it differs.
+    #[test]
+    fn the_path_line_is_added_to_a_zprofile_that_lacks_it() {
+        let s = Scratch::new("pathline");
+        let zprofile = s.home.join(".zprofile");
+        // No newline at the end: the line must not join the last one.
+        std::fs::write(&zprofile, "export SV_TEST_MARK=mine").unwrap();
+        let inner = "/bin/zsh -lc 'printf \"%s %s\" \"$SV_TEST_MARK\" \"$PATH\"'";
+        let home = s.home.to_str().unwrap();
+        let want = format!("mine {home}/.local/bin:");
+        assert!(s.stdout(&["/bin/sh", "-c", inner]).starts_with(&want));
+        let text = std::fs::read_to_string(&zprofile).unwrap();
+        assert!(text.starts_with("export SV_TEST_MARK=mine\n[[ "), "{text}");
+        assert!(text.ends_with('\n'), "{text}");
+        assert_eq!(path_lines(&s.home), 1);
+
+        // The user's copy replaces the file: the next session adds it again.
+        std::fs::write(&zprofile, "export SV_TEST_MARK=mine\n").unwrap();
+        assert!(s.stdout(&["/bin/sh", "-c", inner]).starts_with(&want));
+        assert_eq!(path_lines(&s.home), 1);
+
+        // sv2's own file, changed in the sandbox, is written again.
+        let own = s.home.join(".local/share/sandvault2/zprofile");
+        std::fs::write(&own, "export PATH=/usr/bin:/bin\n").unwrap();
+        assert!(s.stdout(&["/bin/sh", "-c", inner]).starts_with(&want));
+        assert_ne!(
+            std::fs::read_to_string(&own).unwrap(),
+            "export PATH=/usr/bin:/bin\n"
+        );
+    }
+
+    /// A line that names sv2's file is the user's to move or turn off, and
+    /// a ~/.zprofile that is not a file is left alone.
+    #[test]
+    fn the_path_line_is_left_as_the_user_has_it() {
+        let s = Scratch::new("pathoff");
+        let zprofile = s.home.join(".zprofile");
+        let off = "# source ~/.local/share/sandvault2/zprofile\n";
+        std::fs::write(&zprofile, off).unwrap();
+        s.stdout(&["/usr/bin/true"]);
+        assert_eq!(std::fs::read_to_string(&zprofile).unwrap(), off);
+        // Off for the session's first shell too: every login shell agrees.
+        let home = s.home.to_str().unwrap();
+        let out = s.stdout(&["/bin/sh", "-c", "printf %s \"$PATH\""]);
+        assert!(!out.starts_with(&format!("{home}/.local/bin:")), "{out}");
+        assert!(out.contains(&format!(":{home}/.local/bin:")), "{out}");
+
+        std::fs::remove_file(&zprofile).unwrap();
+        std::os::unix::fs::symlink(s.root.join("nowhere"), &zprofile).unwrap();
+        s.stdout(&["/usr/bin/true"]);
+        assert!(zprofile
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!s.root.join("nowhere").exists());
     }
 
     /// The host user's identity becomes ~/.gitconfig once, when the home
