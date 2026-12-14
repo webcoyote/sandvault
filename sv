@@ -949,8 +949,8 @@ collision_guard() {
 #
 # Call it once the account's processes are stopped and before the account
 # is deleted. The account itself empties, so a link it planted leads
-# nowhere it could not go already; root removes only directories that are
-# empty, by name, inside the root-owned /private/var/folders/XX. Nothing
+# nowhere it could not go already; root removes only directories of the
+# account's that are empty, under the root-owned /private/var/folders/XX. Nothing
 # depends on the outcome: what cannot be removed stays, as before.
 remove_account_temporaries() {
     local user="$1" uid tool
@@ -972,8 +972,13 @@ remove_account_temporaries() {
         (cd / && sudo -u "$user" /usr/bin/find /private/var/folders \
             -mindepth 2 -maxdepth 2 -user "$uid" -exec $tool {} + 2>/dev/null) || true
     done
-    sudo /usr/bin/find /private/var/folders -mindepth 2 -maxdepth 2 \
-        -type d -user "$uid" -empty -delete 2>/dev/null || true
+    # macOS marks the account's directory, and the 0, C, T and X in it,
+    # sunlnk: nobody may remove them while it is set, and only root may
+    # clear it. Root clears it on empty directories of the account's only,
+    # deepest first (-delete implies -depth), and never follows a link.
+    sudo /usr/bin/find /private/var/folders -mindepth 2 -maxdepth 3 \
+        -type d -user "$uid" -empty \
+        -exec /usr/bin/chflags -h nosunlnk {} \; -delete 2>/dev/null || true
 }
 
 uninstall() {

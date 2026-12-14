@@ -882,6 +882,11 @@ const SHARED_TEMP_DIRS: [&str; 2] = ["/private/tmp", "/private/var/tmp"];
 /// NAME the account's.
 const USER_DIRS_ROOT: &str = "/private/var/folders";
 
+/// What macOS makes in each account's directory under `USER_DIRS_ROOT`, all
+/// of it marked `sunlnk` like the directory itself, so that the account
+/// can empty them but neither it nor `rm` run as root can remove them.
+const USER_DIR_PARTS: [&str; 4] = ["0", "C", "T", "X"];
+
 /// What clears and then removes a tree, in order: the flags, ACLs and
 /// modes that would stop `rm`, then `rm`. As in `remove_home`.
 const CLEARING_TOOLS: [&[&str]; 4] = [
@@ -954,9 +959,12 @@ fn user_dirs_of(id: u32) -> Vec<(std::os::fd::OwnedFd, String, String)> {
 /// and 31 of /private/tmp belonged to accounts that no longer existed.
 ///
 /// As `remove_home`: the sandbox user empties, and root only removes a
-/// directory that is empty, by name, inside a directory that is root's.
-/// Root never walks a tree the account could write. Every process of the
-/// account is dead, so nothing changes underneath.
+/// directory that is empty, by name: the account's own under
+/// /private/var/folders, inside a directory that is root's, and the fixed
+/// `USER_DIR_PARTS` in it. macOS marks all of these `sunlnk`, which only
+/// root can clear (`sys::try_rmdir_unlinkable_at`). Root never walks a tree
+/// the account could write. Every process of the account is dead, so
+/// nothing changes underneath.
 ///
 /// Nothing depends on the outcome, and nothing is reported: what cannot be
 /// removed (macOS protects some cache directories even from their owner)
@@ -978,7 +986,12 @@ fn remove_temporaries(id: u32) {
     for (dir, _, name) in &dirs {
         // Only an empty directory goes. The root-owned one it was in stays:
         // macOS made it and may be about to use it for another account.
-        let _ = sys::try_rmdir_at(dir, name);
+        if let Ok(own) = sys::open_dir_at(dir, name) {
+            for part in USER_DIR_PARTS {
+                let _ = sys::try_rmdir_unlinkable_at(&own, part, id);
+            }
+        }
+        let _ = sys::try_rmdir_unlinkable_at(dir, name, id);
     }
 }
 
