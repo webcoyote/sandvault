@@ -11,6 +11,13 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
+## [Unreleased]
+
+### sv2 (pre-release)
+
+#### Changed
+- Refuse `ps`, `pgrep` and `pkill` in a sandbox under the default policy, `sv2/default`: they show the command lines of every user's processes on the Mac, secrets in them included. **Existing profiles on `sv2/default` lose them at the next `sv2 install`.** To allow them for a profile, run `sv2 profile set NAME --policy sv2/default-ps`, or include `sv2/component/process-list` in a policy of your own. See [Process list](https://sandvault.codeofhonor.com/docs/sv2/process-list/)
+
 ## [1.48.0] - 2026-12-09
 
 ### sv 1.48.0

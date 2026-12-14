@@ -43,7 +43,8 @@ A new profile has the policy `sv2/default`. Under it, a sandbox:
 
 - reads every file except other homes, `/Volumes` and the keychains in `/Library/Keychains` (it can read `System.keychain`, which holds only public CA certificates);
 - writes its home, its workspace and its temporary directories;
-- has the network, except this Mac's SSH port.
+- has the network, except this Mac's SSH port;
+- can't run `ps`, `pgrep` or `pkill`, which show every user's command lines. The policy `sv2/default-ps` is `sv2/default` with those allowed: see [Process list](@/docs/sv2/process-list.md).
 
 `sv2/default` includes `sv2/component/core`, `sv2/component/basic-read`, `sv2/component/network` and others. Use `sv2 policy list` to see them all.
 

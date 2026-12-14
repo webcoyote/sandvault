@@ -32,6 +32,8 @@ pub const DEFAULT_POLICY: &str = "sv2/default";
 /// The built-in component that holds the iOS simulator's rule: `launch`
 /// refuses `--ios` on a profile whose policy does not include it.
 pub const IOS_COMPONENT: &str = "sv2/component/ios";
+/// The component with ps, pgrep and pkill, which `sv2/default` leaves out.
+pub const PROCESS_LIST_COMPONENT: &str = "sv2/component/process-list";
 
 /// The operations the fixed last part of every profile denies. A rule wins
 /// over one of a wider operation whatever their order (measured on macOS
@@ -212,6 +214,7 @@ macro_rules! builtin {
 /// directories.
 pub const BUILTINS: &[Builtin] = &[
     builtin!(policy "default"),
+    builtin!(policy "default-ps"),
     builtin!(component "core"),
     builtin!(component "basic-read"),
     builtin!(component "workspace"),
@@ -222,6 +225,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin!(component "chromium"),
     builtin!(component "chrome"),
     builtin!(component "ios"),
+    builtin!(component "process-list"),
 ];
 
 /// Written before the policy's rules.

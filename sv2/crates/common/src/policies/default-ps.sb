@@ -1,0 +1,17 @@
+;; default-ps: sv2/default, and ps, pgrep and pkill
+;;
+;; For a profile whose tools need to list processes. A session under it
+;; can read the arguments of every user's processes on this Mac: see
+;; sv2/component/process-list, the last include. The others are those of
+;; sv2/default, in its order (a unit test compares the two).
+(include "sv2/component/core")
+(include "sv2/component/basic-read")
+(include "sv2/component/workspace")
+(include "sv2/component/network")
+(include "sv2/component/tls")
+(include "sv2/component/keychain")
+(include "sv2/component/fsevents")
+(include "sv2/component/chromium")
+(include "sv2/component/chrome")
+(include "sv2/component/ios")
+(include "sv2/component/process-list")

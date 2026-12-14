@@ -12,11 +12,13 @@ The full security model, with what a sandbox can reach, what it doesn't protect 
 | Use the network, except this Mac's SSH port | Read your home directory, your keychains or `/Volumes` |
 | Connect to other ports on this Mac | Log in over SSH, or type into your terminal |
 | Use a clipboard of its own | Use yours, except through OSC 52 if your terminal allows it |
+| Start and signal its own processes | Run `ps`, `pgrep` or `pkill`, which show every user's command lines |
 
 Know the limits before you rely on it:
 
 - **The network is open.** An agent that's talked into it can send anything it can read to anywhere.
 - **It isn't a virtual machine.** The sandbox shares the kernel with you.
+- **Other processes' names are visible.** A sandbox can list the programs running on this Mac, but not their arguments, unless you [allow the process list](@/docs/sv2/process-list.md).
 - **`--ios` and Chrome widen access.** See [what it doesn't protect against](@/security.md#what-it-doesn-t-protect-against).
 
 [Policies](@/docs/sv2/policies.md) can change what a profile's sandbox may read, write and reach, within limits no policy can undo.

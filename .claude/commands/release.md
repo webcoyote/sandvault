@@ -42,6 +42,10 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
        A change to sv2, or to a file only sv2 uses, goes under sv2; omit the
        heading of a program with no changes. "### Thanks to N contributors!"
        comes last, once for the whole release
+     - CHANGELOG.md may have a "## [Unreleased]" section, written by hand as
+       changes were made. Include each of its entries under the right
+       program and category, keeping its wording and adding the PR link;
+       do not write a second entry for the same change
 
      Write the result to /tmp/sv-changelog-section.md — nothing else, no explanation.
      If there are no user-facing changes, write a single line: _No user-facing changes._
@@ -54,6 +58,7 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
      ```bash
      .github/scripts/patch-changelog /tmp/sv-changelog-section.md
      ```
+   - Remove the `## [Unreleased]` section from `CHANGELOG.md` if there is one: its entries are now in the new section (check that each is)
    - Show the user the diff (`git diff CHANGELOG.md`) and ask them to review before proceeding
 
 6. **Commit and push the release branch**

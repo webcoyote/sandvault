@@ -912,6 +912,15 @@ check "policy remove: refuses a component a profile's policy includes" "yes" \
 check "policy: back on default, writes again" "wrote" "$(set -e; write_there)"
 check "policy: back on default, the network" "reached" \
     "$(set -e; sb /usr/bin/python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 10)' >/dev/null 2>&1 && echo reached || echo refused)"
+# ps and pgrep show every user's arguments, so only sv2/default-ps has them
+# (under sv2/default the probes above found both refused).
+LISTS='/bin/ps -axo pid= | /usr/bin/grep -q . && /usr/bin/pgrep -a -x launchd >/dev/null'
+"$SV2" profile set "$P" --policy sv2/default-ps </dev/null >/dev/null 2>&1
+check "policy: sv2/default-ps, ps and pgrep list processes" "listed" \
+    "$(set -e; sb /bin/sh -c "$LISTS" >/dev/null 2>&1 && echo listed || echo refused)"
+"$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
+check "policy: back on default, ps and pgrep are refused" "refused" \
+    "$(set -e; sb /bin/sh -c "$LISTS" >/dev/null 2>&1 && echo listed || echo refused)"
 "$SV2" policy remove svnoios >/dev/null 2>&1
 "$SV2" policy remove component/svbase >/dev/null 2>&1
 check "policy remove: removes what no profile has" "gone gone" \

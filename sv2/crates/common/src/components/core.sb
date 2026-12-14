@@ -5,12 +5,10 @@
 ;; Starting programs. Probe "fork and exec, pipes".
 (allow process*)
 
-;; /bin/ps is setuid root and does not run under a sandbox: probe "ps shows
-;; this process" fails with "Operation not permitted". It runs without one;
-;; it shows what any user of this Mac can see.
-(allow process-exec
-    (literal "/bin/ps")
-    (with no-sandbox))
+;; Not here: listing the processes of this Mac with ps, pgrep and pkill.
+;; They show the arguments of every user's processes, so they are in
+;; sv2/component/process-list, which sv2/default does not include. Probes
+;; "ps is refused", "pgrep is refused" and "pkill is refused".
 
 ;; kill and the shell's job control. Probe "signals to own processes": kill
 ;; fails with "Operation not permitted". Whom a signal may go to is the

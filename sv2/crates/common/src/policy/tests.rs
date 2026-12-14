@@ -554,6 +554,26 @@ fn builtin_policies_are_includes_of_components() {
     assert_eq!(BUILTINS[0].reference, DEFAULT_POLICY);
 }
 
+/// sv2/default-ps is sv2/default and one component more: the one with ps,
+/// pgrep and pkill, which sv2/default does not have.
+#[test]
+fn default_ps_is_default_and_the_process_list() {
+    let includes = |reference: &str| -> Vec<String> {
+        parse(builtin(reference).unwrap().text)
+            .unwrap()
+            .into_iter()
+            .map(|item| match item {
+                Item::Include { name, .. } => name,
+                _ => panic!("{reference} has a rule"),
+            })
+            .collect()
+    };
+    let mut expected = includes(DEFAULT_POLICY);
+    assert!(!expected.iter().any(|n| n == PROCESS_LIST_COMPONENT));
+    expected.push(PROCESS_LIST_COMPONENT.to_string());
+    assert_eq!(includes("sv2/default-ps"), expected);
+}
+
 /// The probe names in tests/profile-probes.sh: the first argument of each
 /// `allowed` or `denied` call, wherever it is on its line.
 fn probe_names() -> Vec<String> {
@@ -794,7 +814,11 @@ fn only_policies_can_be_set() {
             .contains("sv2/component/core is a component, not a policy"),
         "{e:?}"
     );
-    assert!(e.message().contains("(sv2/default)"), "{e:?}");
+    assert!(check_settable("sv2/default-ps").is_ok());
+    assert!(
+        e.message().contains("(sv2/default, sv2/default-ps)"),
+        "{e:?}"
+    );
     for b in BUILTINS.iter().filter(|b| b.is_component()) {
         assert!(check_settable(b.reference).is_err(), "{}", b.reference);
     }

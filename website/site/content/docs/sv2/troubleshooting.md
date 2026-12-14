@@ -48,6 +48,10 @@ A file with a second hard link is never changed, because its other name may be o
 
 A policy takes effect when you set it with `sv2 profile set`, not when you save its file, and only for sessions you start afterwards. See [Policies](@/docs/sv2/policies.md#when-a-policy-applies).
 
+## ps, pgrep or pkill fails in a sandbox
+
+`ps` says `Operation not permitted`, and `pgrep` and `pkill` say `Cannot get process list`. The default policy refuses them, because they show the command lines of every user's processes. To allow them for a profile, see [Process list](@/docs/sv2/process-list.md).
+
 ## git can't reach a repository after sv2 deploy-key
 
 The usual causes:
