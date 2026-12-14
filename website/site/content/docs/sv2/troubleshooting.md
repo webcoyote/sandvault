@@ -52,6 +52,10 @@ A policy takes effect when you set it with `sv2 profile set`, not when you save 
 
 `ps` says `Operation not permitted`, and `pgrep` and `pkill` say `Cannot get process list`. The default policy refuses them, because they show the command lines of every user's processes. To allow them for a profile, see [Process list](@/docs/sv2/process-list.md).
 
+## The iOS simulator fails with OSLogErrorDomain Code=6
+
+Inside the simulator, logging fails with `OSLogErrorDomain Code=6` (`_OSLogErrorPOSIXErrno=13`) and simulator services break. Directories in `/private/var/tmp` that belong to an `sv` sandbox account, or to an account that no longer exists, are in the sandbox's way. Run `sv2 doctor`: it counts them and prints the command that removes them.
+
 ## git can't reach a repository after sv2 deploy-key
 
 The usual causes:

@@ -957,6 +957,17 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
             old.display()
         ))),
     }
+    // What the sandvault 1 account left in /private/var/tmp is in the way
+    // of the sv2 sandbox (vartmp.rs). Said, not removed: it is not the
+    // host user's. A directory that cannot be read is nothing to report.
+    if let (Some(v1), Some(v1_uid)) = (v1, v1_uid) {
+        let left = crate::vartmp::owners(Path::new(crate::vartmp::DIR))
+            .ok()
+            .and_then(|owners| owners.get(&v1_uid).copied());
+        if let Some(n) = left {
+            report.attention(var_tmp_item(&v1_account(user, v1), v1_uid, n));
+        }
+    }
 
     let profiles = crate::list_profiles()?;
     let existing = profiles.iter().any(|p| p.name == profile);
@@ -1422,6 +1433,18 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     }
     report.release();
     Ok(ok)
+}
+
+/// What to do about the `n` entries the sandvault 1 account `account`
+/// (`v1_uid`) has in /private/var/tmp.
+fn var_tmp_item(account: &str, v1_uid: u32, n: usize) -> Item {
+    Item::new(format!(
+        "{} in {} {} to {account}. A service of an sv2 sandbox that needs a directory of the same name cannot use it: in the iOS simulator, logging fails with OSLogErrorDomain Code=6. Remove what {account} left there once no sandvault 1 session is open:",
+        count(n, "service directory", "service directories"),
+        crate::vartmp::DIR,
+        if n == 1 { "belongs" } else { "belong" },
+    ))
+    .command(&[&crate::vartmp::remove_command(false, &[v1_uid])])
 }
 
 /// What a dry run shows: what a real one would do.
@@ -2031,6 +2054,24 @@ mod overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_sandvault_1_left_in_var_tmp_has_its_command() {
+        let one = format!("{:?}", var_tmp_item("sandvault-pat", 503, 1));
+        assert!(
+            one.contains("1 service directory in /private/var/tmp belongs to sandvault-pat. "),
+            "{one}"
+        );
+        assert!(
+            one.contains("sudo /usr/bin/find /private/var/tmp -mindepth 1 -maxdepth 1 -user 503 -exec /bin/rm -rf -- {} +"),
+            "{one}"
+        );
+        let many = format!("{:?}", var_tmp_item("sandvault-pat", 503, 12));
+        assert!(
+            many.contains("12 service directories in /private/var/tmp belong to sandvault-pat. "),
+            "{many}"
+        );
+    }
 
     #[test]
     fn only_y_or_yes_stops_sandvault_1() {

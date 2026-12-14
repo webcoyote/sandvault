@@ -24,6 +24,7 @@ mod policies;
 mod repair;
 mod report;
 mod shell;
+mod vartmp;
 mod wizard;
 
 use std::ffi::{OsStr, OsString};
