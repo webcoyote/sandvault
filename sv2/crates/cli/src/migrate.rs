@@ -111,12 +111,23 @@ fn v1_profile(name: &str, user: &str) -> Option<Option<String>> {
     valid_profile(profile).then(|| Some(profile.to_string()))
 }
 
+/// What every sandvault 1 account's name starts with.
+const V1_ACCOUNT_PREFIX: &str = "sandvault-";
+
 /// sandvault 1's account for a profile.
 fn v1_account(user: &str, profile: &Option<String>) -> String {
     match profile {
-        None => format!("sandvault-{user}"),
-        Some(p) => format!("sandvault-{user}-{p}"),
+        None => format!("{V1_ACCOUNT_PREFIX}{user}"),
+        Some(p) => format!("{V1_ACCOUNT_PREFIX}{user}-{p}"),
     }
+}
+
+/// What a sandvault 1 workspace of `user` is called, for a message that
+/// refuses something else given with `--from`.
+fn v1_example(user: &str) -> String {
+    format!(
+        "A sandvault 1 workspace is {V1_ROOT}/sv-{user}, or {V1_ROOT}/sv-{user}-PROFILE for a profile: give that with --from."
+    )
 }
 
 /// The source, as an absolute path checked as text: named with `--from`, or
@@ -172,17 +183,44 @@ fn source_path(
     if home.starts_with(&clean) {
         return Err(Error::new(
             format!(
-                "{} is your home directory or holds it; give the sandvault 1 workspace.",
-                clean.display()
+                "{} is your home directory or holds it, not a sandvault 1 workspace. {}",
+                clean.display(),
+                v1_example(user)
             ),
             Obelus("crestfallen albatross"),
         ));
     }
+    // A sandvault 1 sandbox home, /Users/sandvault-USER[-PROFILE], or a
+    // place in it: an easy slip, since the account is what `sv` names. It
+    // is not the host user's, and what moves is the workspace, whose name
+    // follows from the account's.
+    let mut parts = clean.components().skip(1);
+    if let (Some(Component::Normal(users)), Some(Component::Normal(account))) =
+        (parts.next(), parts.next())
+    {
+        if let Some(rest) = account
+            .to_str()
+            .filter(|_| users == "Users")
+            .and_then(|a| a.strip_prefix(V1_ACCOUNT_PREFIX))
+        {
+            let workspace = Path::new(V1_ROOT).join(format!("sv-{rest}"));
+            let account = format!("{V1_ACCOUNT_PREFIX}{rest}");
+            return Err(Error::new(
+                format!(
+                    "{} is the home of the sandvault 1 sandbox account {account}, not a workspace. Its workspace is {}: give that with --from.",
+                    clean.display(),
+                    workspace.display()
+                ),
+                Obelus("wayward rucksack"),
+            ));
+        }
+    }
     if clean.starts_with(WORKSPACE_ROOT) {
         return Err(Error::new(
             format!(
-                "{} is already in sv2's workspaces; give the sandvault 1 workspace.",
-                clean.display()
+                "{} is where sv2 keeps its own workspaces, not a sandvault 1 workspace. {}",
+                clean.display(),
+                v1_example(user)
             ),
             Obelus("hesitant clarinet"),
         ));
@@ -879,8 +917,9 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     if holds_home(&src_st, &home) {
         return Err(fail(Error::new(
             format!(
-                "{} is your home directory or holds it; give the sandvault 1 workspace.",
-                source.display()
+                "{} is your home directory or holds it, not a sandvault 1 workspace. {}",
+                source.display(),
+                v1_example(&user)
             ),
             Obelus("unruly snorkel"),
         )));
@@ -2139,8 +2178,47 @@ mod tests {
         for home in ["/Users/pat", "/Users/pat/", "/Users", "."] {
             let e = src(Some(home), "x").unwrap_err();
             assert!(e.message().contains("home directory"), "{home}: {e:?}");
+            assert!(
+                e.message().ends_with("A sandvault 1 workspace is /Users/Shared/sv-pat, or /Users/Shared/sv-pat-PROFILE for a profile: give that with --from."),
+                "{home}: {e:?}"
+            );
         }
         assert!(src(Some("/Users/pat/old-sv-pat"), "x").is_ok());
+        // A sandvault 1 sandbox home, or a place in it: the message names
+        // the workspace that belongs to it.
+        for (given, account, workspace) in [
+            (
+                "/Users/sandvault-pat",
+                "sandvault-pat",
+                "/Users/Shared/sv-pat",
+            ),
+            (
+                "/Users/sandvault-pat-foo/",
+                "sandvault-pat-foo",
+                "/Users/Shared/sv-pat-foo",
+            ),
+            (
+                "/Users/sandvault-pat-foo/code",
+                "sandvault-pat-foo",
+                "/Users/Shared/sv-pat-foo",
+            ),
+        ] {
+            let e = src(Some(given), "x").unwrap_err();
+            assert!(
+                e.message().contains(&format!(
+                    "is the home of the sandvault 1 sandbox account {account}, not a workspace. Its workspace is {workspace}: give that with --from."
+                )),
+                "{given}: {e:?}"
+            );
+        }
+        // Not one: sv2's own workspaces, and a name that only looks alike.
+        let e = src(Some("/Users/sandvault"), "x").unwrap_err();
+        assert_eq!(
+            e.message(),
+            "/Users/sandvault is where sv2 keeps its own workspaces, not a sandvault 1 workspace. A sandvault 1 workspace is /Users/Shared/sv-pat, or /Users/Shared/sv-pat-PROFILE for a profile: give that with --from."
+        );
+        assert!(src(Some("/Users/pat/sandvault-pat"), "x").is_ok());
+        assert!(src(Some("/Volumes/Users/sandvault-pat"), "x").is_ok());
     }
 
     /// A scratch directory for one test, removed afterwards.
