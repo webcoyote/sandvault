@@ -462,43 +462,37 @@ pub fn profile_set(profile: &str, reference: &str) -> ExitCode {
     offer_to_stop(p)
 }
 
-/// The processes of an account, as `PID COMMAND` lines.
-fn processes_of(account: &str) -> Vec<String> {
+/// How many processes an account has.
+fn process_count(account: &str) -> usize {
     let out = Command::new("/bin/ps")
-        .args(["-U", account, "-o", "pid=,command="])
+        .args(["-U", account, "-o", "pid="])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
     out.map(|o| {
         String::from_utf8_lossy(&o.stdout)
             .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect()
+            .filter(|l| !l.trim().is_empty())
+            .count()
     })
     .unwrap_or_default()
 }
 
 /// A process keeps the rules it started under, and a tmux server outlives
-/// its session: name what still runs, and on a terminal offer to end it.
+/// its session: count what still runs, say how to list it, and on a
+/// terminal offer to end it.
 fn offer_to_stop(p: &ProfileLine) -> ExitCode {
-    let running = processes_of(&p.account);
-    if running.is_empty() {
+    let running = process_count(&p.account);
+    if running == 0 {
         return ExitCode::SUCCESS;
     }
     eprintln!(
-        "sv2: {} process{} of profile '{}' still run{} under the policy it had before:",
-        running.len(),
-        if running.len() == 1 { "" } else { "es" },
+        "sv2: {running} process{} of profile '{}' still run{} under the policy it had before (list: ps -U {} -o pid,command)",
+        if running == 1 { "" } else { "es" },
         p.name,
-        if running.len() == 1 { "s" } else { "" }
+        if running == 1 { "s" } else { "" },
+        p.account,
     );
-    for line in running.iter().take(20) {
-        eprintln!("    {line}");
-    }
-    if running.len() > 20 {
-        eprintln!("    ... and {} more", running.len() - 20);
-    }
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
         eprintln!(
             "sv2: they keep it until they end; sessions started from now on have the new one"

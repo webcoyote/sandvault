@@ -158,12 +158,7 @@ A rule of yours that overrides one of sv2's is reported as a note, and nothing i
 
 ## When a policy applies
 
-- **When it is set, not when its file is saved.** After `sv2 policy edit`, run the `sv2 profile set` command it prints. `sv2 run` and `sv2 doctor` tell you when a profile's policy file has changed since it was set.
-- **Only to sessions started afterwards.** A running process keeps the rules it started with, and a tmux server outlives its session. `sv2 profile set` lists what still runs and offers to end it.
-- **sv2's policies follow sv2.** A profile on `sv2/default` gets the new one at each `sv2 install`. `sv2 policy new NAME --from sv2/default` writes `(include "sv2/default")`, not a copy of its rules, so yours follows too.
-- **`--ios` needs a policy that includes `sv2/component/ios`.** `sv2/default` does.
-
-A sandbox cannot change its own policy: the source is in your configuration, which no sandbox can write, and the rendered file belongs to root.
+After modifying a policy with `sv2 policy edit`, run the `sv2 profile set` command to use it with a sandbox profile. `sv2 run` and `sv2 doctor` tell you when a profile's policy file has changed since it was set.
 
 ## Not there yet
 

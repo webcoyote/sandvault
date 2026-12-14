@@ -124,61 +124,7 @@ sv2 policy rename OLD NEW               # yours only, and not while in use
 sv2 policy remove REF                   # yours only, not while in use; written in full
 ```
 
-For example, to let a sandbox read a directory of yours:
-
-```scheme
-;; ~/.config/sandvault2/policies/reference.sb
-(include "sv2/default")
-(include "component/papers")
-
-;; ~/.config/sandvault2/components/papers.sb
-(allow file-read* (subpath "/Users/you/reference"))
-```
-
-- **A file holds three forms**: `(include "REF")`, `(allow ...)` and
-  `(deny ...)`, with `;` comments. Later rules win over earlier ones of
-  the same operation. The filters are `literal`, `subpath`, `prefix`,
-  `global-name`, `global-name-prefix`, `remote` and `local`. A path is
-  absolute, or starts with `$HOME` or `$WORKSPACE`, the sandbox's own.
-  Anything else of the `sandbox-exec` language is refused (why, and the
-  full rules: [Policies](docs/sv2/policies.md)).
-- **`sv2 policy new NAME` asks** on a terminal, a section a screen (Esc
-  goes back): network, Chromium, Chrome and the iOS simulator (a
-  checklist), folders of yours to read, and to read and write; then a
-  review before anything is written. The file it writes lists
-  `sv2/default`'s components with your answers applied, and records the
-  answers at its top; `sv2 policy new NAME --again` writes it again from
-  the `sv2/default` of a newer sv2. Edit the answers in the file, or answer
-  again; once you edit the rules by hand, `--again` refuses, and the file
-  is yours to keep up to date. Without a terminal, `new` writes a template.
-- **A profile cannot have a component.** `profile set` refuses one: by
-  itself it could not even start a program.
-- **Some denies no policy can undo**: this Mac's SSH ports, the keychains
-  in `/Library/Keychains`, raw disks and packet-capture devices (`/dev/bpf*`),
-  and four services that mount disks or drive the Finder. For that reason an allow may not name an operation
-  narrower than those (`file-read-data`: write `file-read*`).
-- **A rule that does nothing is refused.** Some rules parse and load and do
-  not do what they seem to: a deny written before the include that allows
-  what it denies never applies (the last rule that matches wins), and
-  `(deny network*)` after `sv2/default` does not close the network (the
-  narrower `network-outbound` it allows wins; leave out
-  `sv2/component/network` instead). `sv2 policy check`, `policy edit` and
-  `profile set` name the rule, its file and line, and what to do. To keep
-  such a rule as it is, write `;; sv2-accept: never-applies` (or
-  `does-not-undo`) on the line above it. A rule of yours that overrides one
-  of sv2's is said as a note, and nothing is refused.
-- **A policy applies when it is set, not when its file is saved.** After
-  `sv2 policy edit`, run the `sv2 profile set` command it prints. `sv2 run`
-  and `sv2 doctor` say when a profile's policy file has changed since.
-- **Only sessions started afterwards** have a new policy. A process that is
-  running keeps the rules it started with, and a tmux server outlives its
-  session: `sv2 profile set` lists what still runs and offers to end it.
-- **sv2's follow sv2.** A profile on `sv2/default` gets the new one at each
-  `sv2 install`. `sv2 policy new NAME --from sv2/default` writes
-  `(include "sv2/default")`, not a copy of its rules, so yours follows
-  too. sv2's cannot be edited.
-- **`--ios`** needs a policy that includes `sv2/component/ios`;
-  `sv2/default` does.
+[Policy documentation](docs/sv2/policies.md)
 
 
 ## Your configuration in the sandbox
