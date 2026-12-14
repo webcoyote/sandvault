@@ -11,16 +11,17 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
-## [Unreleased]
+## [1.49.0] - 2026-12-14
 
-### sv
+### sv 1.49.0
 
 #### Changed
 - Remove the sandbox account's temporary files in `sv uninstall` and `sv uninstall --all`: its entries in `/private/tmp` and `/private/var/tmp`, and its own directories under `/private/var/folders`. Left behind, they could only be removed by root, and the service directories in `/private/var/tmp` got in the way of later sandbox accounts ([#476](https://github.com/webcoyote/sandvault/pull/476))
 
-### sv2 (pre-release)
+### sv2 0.8.0 (pre-release)
 
 #### Added
+- Add `sv2 completions zsh|bash|fish`, which prints a shell completion script for commands, verbs, agents, browsers, profiles and policies ([#470](https://github.com/webcoyote/sandvault/pull/470))
 - Add the policy `sv2/default-ps` and the component `sv2/component/process-list`, which let a sandbox run `ps`, `pgrep` and `pkill`. `pgrep` and `pkill` did not work in a sandbox before. To use them, run `sv2 profile set NAME --policy sv2/default-ps`, or include `sv2/component/process-list` in a policy of your own. See [Process list](https://sandvault.codeofhonor.com/docs/sv2/process-list/) ([#475](https://github.com/webcoyote/sandvault/pull/475)) — thanks @tallpsmith for the report!
 - Report, in `sv2 migrate` and `sv2 doctor`, service directories in `/private/var/tmp` that belong to an sv account or to an account that no longer exists, with the command that removes them. They break the iOS simulator's logging in a sandbox (`OSLogErrorDomain Code=6`) ([#476](https://github.com/webcoyote/sandvault/pull/476)) — thanks @tallpsmith for the report!
 
@@ -28,6 +29,15 @@ Releases before 1.44.0 are sv only.
 - Refuse `ps` in a sandbox under the default policy, `sv2/default`: it shows the command lines of every user's processes on the Mac, secrets in them included. **Existing profiles on `sv2/default` lose `ps` at the next `sv2 install`.** To allow it for a profile, use `sv2/default-ps` as above ([#475](https://github.com/webcoyote/sandvault/pull/475))
 - Remove the sandbox account's temporary files in `sv2 profile remove`: its entries in `/private/tmp` and `/private/var/tmp`, and its own directories under `/private/var/folders` ([#476](https://github.com/webcoyote/sandvault/pull/476))
 - Say which directory to give when `sv2 migrate --from` names the wrong one: a sandvault 1 sandbox home is refused with the workspace that belongs to it, and the other refusals say what a sandvault 1 workspace is called ([#476](https://github.com/webcoyote/sandvault/pull/476))
+- Print less output from `sv2 policy set` ([#474](https://github.com/webcoyote/sandvault/pull/474))
+
+#### Fixed
+- Keep Homebrew ahead of the system directories on `PATH` in login shells the launcher does not start, such as a tmux pane, so `env bash` finds Homebrew's bash instead of the bash 3.2 of macOS ([#475](https://github.com/webcoyote/sandvault/pull/475)) — thanks @tallpsmith for the report!
+
+### Thanks to 2 contributors!
+
+- [@tallpsmith](https://github.com/tallpsmith)
+- [@webcoyote](https://github.com/webcoyote)
 
 ## [1.48.0] - 2026-12-09
 
