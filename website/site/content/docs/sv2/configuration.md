@@ -25,7 +25,7 @@ They are copied into a profile's sandbox home when you next run `sv2` in that pr
 
 ## Files for the workspace
 
-Files you want at the top of every profile's workspace (`/Users/sandvault/$USER/PROFILE`), such as an `AGENTS.md` or a `.claude` directory, go into:
+Put files you want at the top of every profile's workspace (`/Users/sandvault/$USER/PROFILE`), such as a ripgrep `.ignore` file, into:
 
 ```text
 ~/.config/sandvault2/root/
@@ -58,16 +58,6 @@ Every session has these, under the same names `sv` uses, so a script reads one n
 | `SV_WORKSPACE` | The profile's workspace, `/Users/sandvault/$USER/PROFILE`. |
 
 `sv` sets the same four, and keeps `SHARED_WORKSPACE` beside `SV_WORKSPACE`.
-
-## Paths that point into your home
-
-The sandbox cannot read your home directory, so paths in these files that point into it will not work there. A `.gitconfig` that names a hooks directory is one example: keep the hooks in `~/.config/sandvault2/home` too, and name them by their place in the sandbox home.
-
-## PATH and shell startup files
-
-- `sv2` puts `~/.local/bin`, `~/bin` and Homebrew ahead of the system's directories in `PATH` **after** your startup files have run, so a `.zprofile` of yours cannot undo it.
-- `.zprofile` runs once a session, and what it exports reaches both the agent and the shell.
-- Aliases and functions defined in `.zprofile` do **not** reach an interactive `sv2 shell`, which is not a login shell (so that macOS does not reorder `PATH` again). Define those in `.zshrc`.
 
 ## Related
 
