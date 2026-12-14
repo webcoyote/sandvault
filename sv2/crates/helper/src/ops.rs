@@ -874,6 +874,114 @@ fn rmdir_home(users: &std::os::fd::OwnedFd, account: &str, home: &str) -> Res<bo
     }
 }
 
+/// The directories every account can make entries in (mode 1777).
+const SHARED_TEMP_DIRS: [&str; 2] = ["/private/tmp", "/private/var/tmp"];
+
+/// Where macOS keeps each account's own temporary and cache directories:
+/// `/private/var/folders/XX/NAME`, XX and this directory being root's and
+/// NAME the account's.
+const USER_DIRS_ROOT: &str = "/private/var/folders";
+
+/// What clears and then removes a tree, in order: the flags, ACLs and
+/// modes that would stop `rm`, then `rm`. As in `remove_home`.
+const CLEARING_TOOLS: [&[&str]; 4] = [
+    &["/usr/bin/chflags", "-R", "nouchg,nouappnd"],
+    &["/bin/chmod", "-R", "-N"],
+    &["/bin/chmod", "-R", "u+rwx"],
+    &["/bin/rm", "-rf", "--"],
+];
+
+/// The arguments of the `find` that runs `tool` on every entry at the top
+/// of the shared temporary directories that user `id` owns.
+fn shared_temp_find_args(id: u32, tool: &[&str]) -> Vec<String> {
+    let mut args: Vec<String> = SHARED_TEMP_DIRS.iter().map(|d| d.to_string()).collect();
+    args.extend(["-mindepth", "1", "-maxdepth", "1", "-user"].map(String::from));
+    args.push(id.to_string());
+    args.push("-exec".to_string());
+    args.extend(tool.iter().map(|a| a.to_string()));
+    args.extend(["{}", "+"].map(String::from));
+    args
+}
+
+/// The account's own directories under `/private/var/folders`: for each,
+/// the root-owned directory it is in (held open), that directory's name and
+/// its own. Root reads only the names in root-owned directories and each
+/// entry's owner, from a handle opened without following a link.
+fn user_dirs_of(id: u32) -> Vec<(std::os::fd::OwnedFd, String, String)> {
+    let names = |path: &str| -> Vec<String> {
+        std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect()
+    };
+    let owner = |dir: &std::os::fd::OwnedFd| sys::fstat(dir).map(|st| st.uid).ok();
+    let mut found = Vec::new();
+    let Ok(root) = sys::open_dir(USER_DIRS_ROOT) else {
+        return found;
+    };
+    if owner(&root) != Some(0) {
+        return found;
+    }
+    for group in names(USER_DIRS_ROOT) {
+        let Ok(dir) = sys::open_dir_at(&root, &group) else {
+            continue;
+        };
+        if owner(&dir) != Some(0) {
+            continue;
+        }
+        for name in names(&format!("{USER_DIRS_ROOT}/{group}")) {
+            let theirs = sys::open_dir_at(&dir, &name)
+                .ok()
+                .is_some_and(|d| owner(&d) == Some(id));
+            if theirs {
+                if let Ok(held) = dir.try_clone() {
+                    found.push((held, group.clone(), name));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Remove what the account left where temporary files go: its entries at
+/// the top of /private/tmp and /private/var/tmp, and its own directories
+/// under /private/var/folders. Once the account is deleted nobody but root
+/// could remove them, and they stay for good: measured on 2026-12-14 on a
+/// Mac where profiles had been added and removed for weeks, 873 of 923
+/// directories under /private/var/folders, 220 entries of /private/var/tmp
+/// and 31 of /private/tmp belonged to accounts that no longer existed.
+///
+/// As `remove_home`: the sandbox user empties, and root only removes a
+/// directory that is empty, by name, inside a directory that is root's.
+/// Root never walks a tree the account could write. Every process of the
+/// account is dead, so nothing changes underneath.
+///
+/// Nothing depends on the outcome, and nothing is reported: what cannot be
+/// removed (macOS protects some cache directories even from their owner)
+/// stays, as all of it did before.
+fn remove_temporaries(id: u32) {
+    for tool in CLEARING_TOOLS {
+        let args = shared_temp_find_args(id, tool);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let _ = run_as_sandbox(id, "/usr/bin/find", &args);
+    }
+    let dirs = user_dirs_of(id);
+    for (_, group, name) in &dirs {
+        let path = format!("{USER_DIRS_ROOT}/{group}/{name}");
+        for tool in CLEARING_TOOLS {
+            // rm cannot remove the directory itself, which is in root's.
+            let _ = run_as_sandbox(id, tool[0], &[&tool[1..], &[path.as_str()]].concat());
+        }
+    }
+    for (dir, _, name) in &dirs {
+        // Only an empty directory goes. The root-owned one it was in stays:
+        // macOS made it and may be about to use it for another account.
+        let _ = sys::try_rmdir_at(dir, name);
+    }
+}
+
 fn remove_entry(reg: &mut Registry, host_uid: u32, profile: &str) -> Res<()> {
     let entry = reg.find(host_uid, profile).cloned().ok_or_else(|| {
         sv2_common::Error::new("internal error: entry vanished.", Obelus("placid bagpipe"))
@@ -897,7 +1005,8 @@ fn remove_entry(reg: &mut Registry, host_uid: u32, profile: &str) -> Res<()> {
     ds::delete_user(&account)?;
     ds::delete_group(&account)?;
     remove_home(&entry, &account)?;
-    // Emptying the home ran tools as the sandbox UID; leave nothing of it.
+    remove_temporaries(entry.id);
+    // Emptying them ran tools as the sandbox UID; leave nothing of it.
     kill_sandbox_processes(entry.id)?;
 
     // The user's files are never deleted: only an empty workspace goes.
@@ -1541,6 +1650,35 @@ pub fn user_deny(user: &str) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shared_temporary_directories_are_searched_by_owner_at_the_top() {
+        assert_eq!(
+            shared_temp_find_args(1304, &["/bin/rm", "-rf", "--"]).join(" "),
+            "/private/tmp /private/var/tmp -mindepth 1 -maxdepth 1 -user 1304 -exec /bin/rm -rf -- {} +"
+        );
+        // The last tool is the one that removes; the others only clear.
+        assert_eq!(CLEARING_TOOLS[3][0], "/bin/rm");
+    }
+
+    /// This user's own directory is found, by its owner, and nobody else's.
+    #[test]
+    fn an_accounts_directories_under_var_folders_are_found_by_owner() {
+        let uid = sys::getuid();
+        let temp = sys::user_temp_dir().expect("this user has a temporary directory");
+        let temp = std::fs::canonicalize(&temp).unwrap();
+        let dirs = user_dirs_of(uid);
+        assert!(!dirs.is_empty());
+        let mut holds_temp = false;
+        for (_, group, name) in &dirs {
+            let path = format!("{USER_DIRS_ROOT}/{group}/{name}");
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            assert!(meta.is_dir(), "{path}");
+            assert_eq!(std::os::unix::fs::MetadataExt::uid(&meta), uid, "{path}");
+            holds_temp |= temp.starts_with(&path);
+        }
+        assert!(holds_temp, "{} is in none of them", temp.display());
+    }
 
     /// The obelus the tests give what sshd said.
     fn test_obelus() -> Obelus {
