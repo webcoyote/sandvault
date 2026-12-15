@@ -52,6 +52,25 @@ A policy takes effect when you set it with `sv2 profile set`, not when you save 
 
 `ps` says `Operation not permitted`, and `pgrep` and `pkill` say `Cannot get process list`. The default policy refuses them, because they show the command lines of every user's processes. To allow them for a profile, see [Process list](@/docs/sv2/process-list.md).
 
+## brew fails in a sandbox with Operation not permitted
+
+Commands that look up a formula or cask in Homebrew's package data fail in a sandbox, such as `brew info`, `brew outdated`, `brew bundle check` and `brew list --cask NAME`. They download that data first, which needs a lock file in Homebrew's folder:
+
+```text
+Error: Operation not permitted @ rb_sysopen - /opt/homebrew/var/homebrew/locks/...download.lock
+```
+
+`HOMEBREW_NO_AUTO_UPDATE=1` changes nothing, and with `HOMEBREW_NO_INSTALL_FROM_API=1` brew fails because it can't write the Cellar.
+
+This is by design. Homebrew's folder is yours, and the sandbox can't write it: a sandbox that could would be able to replace programs you run. Install and upgrade with `brew` on your Mac, outside the sandbox.
+
+Commands that only read what's installed still work, such as `brew list`, `brew list --versions FORMULA` and `brew --prefix FORMULA`. To check for a formula or a cask without `brew`, look for its folder:
+
+```bash
+test -d "$(brew --prefix)/opt/FORMULA"      # the formula is installed
+test -d "$(brew --prefix)/Caskroom/CASK"    # the cask is installed
+```
+
 ## The iOS simulator fails with OSLogErrorDomain Code=6
 
 Inside the simulator, logging fails with `OSLogErrorDomain Code=6` (`_OSLogErrorPOSIXErrno=13`) and simulator services break. Directories in `/private/var/tmp` that belong to an `sv` sandbox account, or to an account that no longer exists, are in the sandbox's way. Run `sv2 doctor`: it counts them and prints the command that removes them.

@@ -30,6 +30,16 @@ sv2 profile set work --policy NAME       # apply it, as policy edit tells you
 
 A policy takes effect when it's set, and only for sessions started afterwards. See [When a policy applies](#when-a-policy-applies).
 
+### Try a policy edit while other sessions keep running
+
+```bash
+sv2 policy edit NAME                     # change a rule
+sv2 profile set work --policy NAME       # answer N to "End every process"
+sv2 -p work shell COMMAND                # try the command under the new rules
+```
+
+`sv2 profile set` asks only when the profile has processes running. Answering N leaves the profile's running sessions alone, under the policy they started with. Each new session, such as the one-command shell, gets the new rules. Repeat until the command does what you want.
+
 ### Check a policy, or see which one a profile uses
 
 ```bash
