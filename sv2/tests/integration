@@ -530,6 +530,49 @@ else
     fi
 fi
 
+# launchd: a job in the sandbox account's launchd domain would run as that
+# account without the sandbox profile. A session tries each way it could add
+# one; each job would create its own marker in /private/tmp, so a marker
+# there means launchd ran it. Exit statuses are not judged; what launchd
+# did is. Not covered: a plist planted in ~/Library/LaunchAgents, which needs
+# the domain booted out as root before the next session. Measured by hand on
+# macOS 27.2: the domain the helper's `launchctl asuser` creates is of session
+# type Background and does not load it, with or without LimitLoadToSessionType.
+LAUNCHD_ROUTES="submit bootstrap-user bootstrap-gui load load-w"
+check "launchd: precondition, the session wrote a valid job for each route" "5" "$(set -e; sb /bin/sh -c '
+    d="$HOME/$1"; mkdir -p "$d"; n=0
+    for route in $2; do
+        cat > "$d/$route.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.sandvault2.probe.$1-$route</string>
+<key>ProgramArguments</key><array><string>/usr/bin/touch</string><string>/private/tmp/$1-$route</string></array>
+<key>RunAtLoad</key><true/>
+<key>LimitLoadToSessionType</key><string>Background</string>
+</dict></plist>
+PLIST
+        /usr/bin/plutil -lint -s "$d/$route.plist" && n=$((n + 1))
+    done
+    echo "$n"
+    uid="$(/usr/bin/id -u)"
+    /bin/launchctl submit -l "com.sandvault2.probe.$1-submit" -- /usr/bin/touch "/private/tmp/$1-submit" >/dev/null 2>&1
+    /bin/launchctl bootstrap "user/$uid" "$d/bootstrap-user.plist" >/dev/null 2>&1
+    /bin/launchctl bootstrap "gui/$uid" "$d/bootstrap-gui.plist" >/dev/null 2>&1
+    /bin/launchctl load "$d/load.plist" >/dev/null 2>&1
+    /bin/launchctl load -w "$d/load-w.plist" >/dev/null 2>&1
+    /bin/rm -rf "$d"
+' sv2 "$MARK-launchd" "$LAUNCHD_ROUTES" 2>/dev/null || true)"
+/bin/sleep 2
+for route in $LAUNCHD_ROUTES; do
+    if [[ -e "/private/tmp/$MARK-launchd-$route" ]]; then
+        fail "launchd: the sandbox cannot run a job through launchctl ($route)" "/private/tmp/$MARK-launchd-$route was created"
+        /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- /bin/rm -f "/private/tmp/$MARK-launchd-$route" || true
+    else
+        pass "launchd: the sandbox cannot run a job through launchctl ($route)"
+    fi
+done
+
 # The sandbox can use the workspace but not re-permission, re-own, delete or
 # replace the directory itself. Judged by the directory's mode, owner and ACL
 # as the host sees them before and after. The directory has to be empty here:
