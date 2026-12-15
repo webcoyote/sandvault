@@ -440,6 +440,57 @@ else
     fail "sandbox: cannot move the workspace away"
 fi
 
+# cron and at: a job queued as the sandbox account would run as that account
+# without the sandbox profile (measured by hand on macOS 27.2: the same
+# crontab installed without the profile ran within a minute, and an at job
+# ran under atrun, which macOS ships disabled). crontab, at, batch, atq and
+# atrm are setuid root, and macOS refuses a setuid program to a sandboxed
+# process ("Operation not permitted") unless a rule says (with no-sandbox),
+# which a policy cannot. Judged by what the host can see of the queues
+# without root: a crontab is written into /private/var/at/tabs (root's,
+# mode 700, but its modification time is visible), an at job is a file the
+# account owns in /private/var/at/jobs.
+CRON_TABS=/private/var/at/tabs
+CRON_TABS_BEFORE="$($STAT -f '%Fm' "$CRON_TABS" 2>&1)" || true
+if [[ "$CRON_TABS_BEFORE" =~ ^[0-9]+\.[0-9]+$ ]]; then
+    pass "cron: precondition, the host sees when $CRON_TABS changes"
+else
+    fail "cron: precondition, the host sees when $CRON_TABS changes" "$CRON_TABS_BEFORE"
+fi
+check "cron and at: precondition, the session wrote the job" "* * * * * /usr/bin/touch /private/tmp/$MARK-cron" \
+    "$(set -e; sb /bin/sh -c '
+        printf "* * * * * /usr/bin/touch /private/tmp/%s-cron\n" "$1" > "$HOME/$1.crontab"
+        /bin/cat "$HOME/$1.crontab"
+        /usr/bin/crontab "$HOME/$1.crontab" >/dev/null 2>&1
+        /bin/rm -f "$HOME/$1.crontab"
+        for queue in at batch; do
+            echo "/usr/bin/touch /private/tmp/$1-$queue" | /usr/bin/$queue now >/dev/null 2>&1
+        done
+    ' sv2 "$MARK" 2>/dev/null || true)"
+check "cron: the sandbox cannot install a crontab" "$CRON_TABS_BEFORE" "$($STAT -f '%Fm' "$CRON_TABS" 2>&1)"
+AT_JOBS="$(/usr/bin/find /private/var/at/jobs -user "$SB_UID" 2>&1)" || true
+check "at: the sandbox cannot queue a job" "" "$AT_JOBS"
+if [[ "$CRON_TABS_BEFORE" != "$($STAT -f '%Fm' "$CRON_TABS" 2>&1)" || -n "$AT_JOBS" ]]; then
+    # What the session could queue, it can remove the same way.
+    sb /bin/sh -c '/usr/bin/crontab -r; for j in $(/usr/bin/atq | /usr/bin/cut -f1); do /usr/bin/atrm "$j"; done' \
+        >/dev/null 2>&1 || true
+fi
+
+# Screen Sharing: a session can connect to this Mac's port 5900 (only the SSH
+# port is closed to it), and a login there as the sandbox account would be a
+# process outside the profile. The account has no password that
+# authenticates (checked under "account"; screensharingd refuses it, measured
+# by hand on macOS 27.2), and the session cannot give it one.
+SB_PASSWORD="sv2-test-$RANDOM-$RANDOM"
+sb /usr/bin/dscl . -passwd "/Users/$ACCOUNT" '' "$SB_PASSWORD" >/dev/null 2>&1 || true
+sb /usr/bin/dscl . -passwd "/Users/$ACCOUNT" '*' "$SB_PASSWORD" >/dev/null 2>&1 || true
+sb /usr/bin/dscl . -create "/Users/$ACCOUNT" AuthenticationAuthority ';ShadowHash;' >/dev/null 2>&1 || true
+if /usr/bin/dscl . -authonly "$ACCOUNT" "$SB_PASSWORD" >/dev/null 2>&1; then
+    fail "screen sharing: the sandbox cannot give its account a password" "$SB_PASSWORD authenticates as $ACCOUNT"
+else
+    pass "screen sharing: the sandbox cannot give its account a password"
+fi
+
 # The attack the sshd drop-in exists for: the sandbox authorizes a key for
 # its own account, and a login with that key would be a process outside the
 # sandbox profile. A session cannot reach this Mac's SSH port itself (the

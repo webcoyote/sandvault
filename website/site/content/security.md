@@ -58,6 +58,8 @@ Under sv2's default policy (`sv2/default`), a sandbox:
 | **Network** | Unrestricted, except this Mac's SSH port. An agent that's talked into it, by a prompt injection in an issue, a web page or a dependency, can send anything it can read to anywhere. Don't put secrets where the sandbox can read them, including `~/.config/sandvault2/home`, which is copied into every sandbox. |
 | **Local services** | Can connect to every other port on this Mac, so any service of yours that listens here and doesn't ask for a password is open to it. |
 | **SSH** | Can't connect to this Mac's SSH port (22, and another one if `/etc/services` or sshd's configuration names it), and sshd refuses a login as a sandbox account from anywhere. |
+| **Scheduled jobs** | Can't add a `cron` or `at` job, which would run outside the sandbox: macOS doesn't let a sandboxed process run `crontab` or `at`. |
+| **Screen Sharing** | Can connect to it, but can't log in: a sandbox account has no password and can't set one. |
 | **Clipboard** | Has its own. It meets yours when you run `sv2 clipboard copy` or `paste`, or through OSC 52 if your terminal allows it. Set your terminal to refuse OSC 52, or to ask. |
 | **Terminal** | Runs on a terminal of its own, so it can't type into yours. |
 | **Processes** | Starts and signals its own. Can't run `ps`, `pgrep` or `pkill`, which show the command lines of every user's processes, unless you [allow the process list](@/docs/sv2/process-list.md). |
