@@ -32,4 +32,5 @@ if [[ -n "$TOOL_PROMPT" ]]; then
 fi
 
 echo >&2 "$USER: running claude --dangerously-skip-permissions"
+export CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1
 exec "$CLAUDE" --dangerously-skip-permissions ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} "$@"
