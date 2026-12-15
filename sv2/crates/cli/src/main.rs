@@ -1172,6 +1172,7 @@ fn main() -> ExitCode {
             owner,
             days,
             open_browser,
+            classic,
         } => {
             let days = match token_days(days.as_deref()) {
                 Ok(n) => n,
@@ -1206,6 +1207,7 @@ fn main() -> ExitCode {
                 repo,
                 days,
                 open_browser,
+                classic,
             };
             credentials::gh_token(&p, &|args| session_command(&p, args), &opts)
         }

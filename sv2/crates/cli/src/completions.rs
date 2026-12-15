@@ -414,7 +414,13 @@ fn profiled(command: &str, rest: &[String], current: &str, names: &dyn Names) ->
             if matches!(last, Some("--owner" | "--days")) || current.contains('=') {
                 nothing()
             } else if current.starts_with('-') {
-                words(&["--profile=", "--owner=", "--days=", "--no-browser"])
+                words(&[
+                    "--profile=",
+                    "--owner=",
+                    "--days=",
+                    "--no-browser",
+                    "--classic",
+                ])
             } else if has(&verbs) {
                 nothing()
             } else {

@@ -211,6 +211,16 @@ fn the_other_commands() {
     offers_nothing("gh-token status ");
     offers_nothing("gh-token --owner ");
     offers(
+        "gh-token -",
+        &[
+            "--profile=",
+            "--owner=",
+            "--days=",
+            "--no-browser",
+            "--classic",
+        ],
+    );
+    offers(
         "gh-token --profile=",
         &["--profile=default", "--profile=work"],
     );
