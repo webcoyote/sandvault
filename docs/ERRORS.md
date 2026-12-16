@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-613 obelus.
+614 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -21,6 +21,7 @@ obelus stays the one of the place that found the problem.
 | bashful cormorant | error | told must be plain text, on one line | `cli/src/browser.rs` `parse` |
 | bashful crankshaft | error | cannot run «program»: «e» | `helper/src/sys.rs` `run` |
 | bashful gumdrop | error | gh in the sandbox is not logged in | `cli/src/credentials.rs` `gh_token` |
+| bashful harmonium | usage error | --classic is for login, which must be typed: sv2 github token login --classic | `cli/src/args.rs` `parse_gh_token` |
 | bashful pretzel | error | cannot create «…»: «e» | `cli/src/report.rs` `open` |
 | bashful scallop | error | there is no such policy | `common/src/policy.rs` `expand_one` |
 | bashful thimble | error | «ACCEPT_KEY» names what it accepts: «…» | `common/src/policy.rs` `accepts` |

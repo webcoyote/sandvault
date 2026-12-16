@@ -348,10 +348,10 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         COL,
     );
 
-    let col = 38;
+    let col = 40;
     p.heading("COMMANDS");
     p.row(
-        "profile add|set|remove|list",
+        "profile [list]|add|set|remove",
         "manage sandboxes",
         Note::None,
         col,
@@ -369,14 +369,14 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         col,
     );
     p.row(
-        "policy list|show|new|edit|check",
+        "policy [list]|show|new|edit|check",
         "configure sandbox permissions",
         Note::None,
         col,
     );
     p.row(
         "clipboard copy|paste",
-        "move between sandbox and host clipboards",
+        "between sandbox and host clipboards",
         Note::None,
         col,
     );
@@ -388,20 +388,20 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         col,
     );
     p.row(
-        "github token login|status|logout|url",
+        "github token [status]|login|logout|url",
         "a read-only token for gh",
         Note::None,
         col,
     );
     p.heading("DEFINITIONS");
     p.row(
-        "agent list|describe|new",
+        "agent [list]|describe|new",
         "the agents there are; write your own",
         Note::None,
         col,
     );
     p.row(
-        "browser list|describe|new",
+        "browser [list]|describe|new",
         "the same for browsers",
         Note::None,
         col,
@@ -509,18 +509,19 @@ fn examples(p: &mut Page) {
 pub fn brief(command: &str) -> &'static [&'static str] {
     match command {
         "run" => &["sv2 [run] [OPTIONS] AGENT [ARGS...]"],
-        "profile" => &["sv2 profile list|add|set|remove|migrate|repair ..."],
-        "policy" => &["sv2 policy list|show|new|edit|check|rename|remove ..."],
+        "profile" => &["sv2 profile [list]|add|set|remove|migrate|repair ..."],
+        "policy" => &["sv2 policy [list]|show|new|edit|check|rename|remove ..."],
         "clipboard" => &["sv2 clipboard [-p=PROFILE] copy|paste [--force]"],
         "github" => &["sv2 github key|token ..."],
         "github key" => &["sv2 github key [-p=PROFILE] OWNER/REPO [--write]"],
         "github token" => &[
-            "sv2 github token [-p=PROFILE] [OPTIONS] [login|status|logout]",
+            "sv2 github token [-p=PROFILE] [status]|logout",
+            "sv2 github token [-p=PROFILE] [OPTIONS] login",
             "sv2 github token [-p=PROFILE] [--no-browser] login --classic",
             "sv2 github token [--days=N] url [OWNER/REPO]",
         ],
-        "agent" => &["sv2 agent list|describe NAME|new NAME [--from=AGENT]"],
-        "browser" => &["sv2 browser list|describe NAME|new NAME [--from=BROWSER]"],
+        "agent" => &["sv2 agent [list]|describe NAME|new NAME [--from=AGENT]"],
+        "browser" => &["sv2 browser [list]|describe NAME|new NAME [--from=BROWSER]"],
         "host" => &["sv2 host install|uninstall|user|completions ..."],
         "host install" => &["sv2 host install"],
         "host uninstall" => &["sv2 host uninstall [--all-profiles]"],
@@ -559,12 +560,14 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
                 "separate sandboxes, each with its own account and workspace",
             );
             p.heading("USAGE");
-            p.usage("sv2 profile list");
+            p.usage("sv2 profile [list]");
             p.usage("sv2 profile add NAME [--policy=POLICY]");
             p.usage("sv2 profile set NAME --policy=POLICY");
             p.usage("sv2 profile remove NAME");
             p.usage("sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]");
             p.usage("sv2 profile repair PATH");
+            p.nl();
+            p.line("list is the default.");
             p.heading("EXAMPLE");
             p.row(
                 "sv2 profile add work",
@@ -578,7 +581,7 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             p.heading("USAGE");
             let col = 40;
             let r = |p: &mut Page, syn: &str, desc: &str| p.row(syn, desc, Note::None, col);
-            r(p, "sv2 policy list [all|policies|components]", "");
+            r(p, "sv2 policy [list [all|policies|components]]", "");
             r(
                 p,
                 "sv2 policy show NAME [--expanded]",
@@ -602,6 +605,8 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             r(p, "sv2 policy check NAME", "");
             r(p, "sv2 policy rename OLD NEW", "");
             r(p, "sv2 policy remove NAME", "");
+            p.nl();
+            p.line("list is the default.");
             p.heading("EXAMPLE");
             p.row(
                 "sv2 policy new web",
@@ -726,7 +731,13 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             );
             p.heading("USAGE");
             p.row(
-                "sv2 github token [-p=PROFILE] [OPTIONS] [login|status|logout]",
+                "sv2 github token [-p=PROFILE] [status]|logout",
+                "",
+                Note::None,
+                COL,
+            );
+            p.row(
+                "sv2 github token [-p=PROFILE] [OPTIONS] login",
                 "",
                 Note::None,
                 COL,
@@ -769,9 +780,10 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
                 COL,
             );
             p.nl();
-            p.line("login is the default. url prints the address of GitHub's form for one");
-            p.line("repository's token and does nothing else, so an agent can run it in a");
-            p.line("session and hand you the link.");
+            p.line("status is the default: login, which stores a token, runs only when typed.");
+            p.line("url prints the address of GitHub's form for one repository's token and");
+            p.line("does nothing else, so an agent can run it in a session and hand you the");
+            p.line("link.");
             p.nl();
             p.line("A classic token's scopes reach every repository you can reach: its");
             p.line("repo scope can push to all of them. Only a classic token reaches");
@@ -796,7 +808,7 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             p.heading("USAGE");
             let col = 38;
             p.row(
-                &format!("sv2 {name} list"),
+                &format!("sv2 {name} [list]"),
                 &format!("every {name}: built-in or yours"),
                 Note::None,
                 col,
@@ -814,6 +826,7 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
                 col,
             );
             p.nl();
+            p.line("list is the default.");
             p.line(&format!(
                 "Yours live in ~/.config/sandvault2/{name}s/NAME/{file}"
             ));
@@ -1243,12 +1256,12 @@ mod tests {
         let e = UsageError {
             command: Some("policy"),
             more: true,
-            ..mistake("sv2 policy needs a subcommand").into()
+            ..mistake("unknown subcommand 'shw' for sv2 policy").into()
         };
         assert_eq!(
             error(e),
-            "Error: sv2 policy needs a subcommand (rambunctious okapi)\n  \
-             usage: sv2 policy list|show|new|edit|check|rename|remove ...\n  \
+            "Error: unknown subcommand 'shw' for sv2 policy (rambunctious okapi)\n  \
+             usage: sv2 policy [list]|show|new|edit|check|rename|remove ...\n  \
              more:  sv2 help policy\n"
         );
     }

@@ -13,6 +13,8 @@ sv2 browser new mine                 # a definition from a template
 sv2 browser new mine --from chrome   # a copy of a built-in, to change
 ```
 
+`list` is the default: plain `sv2 browser` lists too.
+
 Definitions live in `~/.config/sandvault2/browsers/NAME/` and take precedence over the built-ins of the same name. The template shows every key:
 
 | Key | What it is |

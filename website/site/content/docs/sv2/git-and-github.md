@@ -11,7 +11,7 @@ sv2 github key OWNER/REPO            # a key for one repository, read-only
 sv2 github key OWNER/REPO --write    # the same, with push
 sv2 github token login               # install a read-only token for gh
 sv2 github token login --classic     # install a classic token, after asking
-sv2 github token status              # show the sandbox's gh login
+sv2 github token status              # show the sandbox's gh login (the default)
 sv2 github token logout              # remove the token from the sandbox
 sv2 github token url [OWNER/REPO]    # print the form for one repository's token
 ```
@@ -82,7 +82,7 @@ If git can't reach a repository, see [Troubleshooting](@/docs/sv2/troubleshootin
    sv2 github token login
    ```
 
-   `login` is the default, so plain `sv2 github token` does the same.
+   Type `login`: plain `sv2 github token` only shows the sandbox's login, as `status` does, and changes nothing.
 
 On a terminal, `login` prints the steps, opens GitHub's form in your browser, and asks for the token without showing it. Without a terminal, it reads the token from standard input.
 
@@ -99,7 +99,7 @@ On a terminal, `login` prints the steps, opens GitHub's form in your browser, an
 To check or remove the token later:
 
 ```bash
-sv2 github token status    # runs gh auth status in the sandbox
+sv2 github token status    # runs gh auth status in the sandbox; plain sv2 github token does the same
 sv2 github token logout    # runs gh auth logout in the sandbox
 ```
 

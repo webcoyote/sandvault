@@ -2,10 +2,10 @@
 //!
 //! ```text
 //! sv2 profile add NAME [--policy POLICY] | profile set NAME --policy POLICY
-//! sv2 profile remove NAME | profile list
+//! sv2 profile remove NAME | profile [list]
 //! sv2 profile migrate [PROFILE] [--from PATH] [--dry-run]
 //! sv2 profile repair PATH
-//! sv2 policy list [all | policies | components]
+//! sv2 policy [list [all | policies | components]]
 //! sv2 policy show NAME [--expanded] | check NAME | edit NAME
 //! sv2 policy new NAME [--from POLICY | --again] | rename OLD NEW
 //! sv2 policy remove NAME
@@ -17,12 +17,13 @@
 //! sv2 [--help | help [all | examples | COMMAND [VERB] | AGENT]]
 //! sv2 COMMAND [VERB] --help
 //! sv2 --color=auto|always|never ...  before the command, see `take_color`
-//! sv2 agent new NAME [--from AGENT]
-//! sv2 browser new NAME [--from BROWSER]
+//! sv2 agent [list] | describe NAME | new NAME [--from AGENT]
+//! sv2 browser [list] | describe NAME | new NAME [--from BROWSER]
 //! sv2 clipboard [--profile NAME] copy | paste [--force]
 //! sv2 github key [--profile NAME] OWNER/REPO [--write]
+//! sv2 github token [--profile NAME] [status] | logout    status is the default
 //! sv2 github token [--profile NAME] [--owner NAME] [--days N] [--no-browser]
-//!                  [login | status | logout]
+//!                  login
 //! sv2 github token [--profile NAME] [--no-browser] login --classic
 //! sv2 github token [--days N] url [OWNER/REPO]
 //! sv2 host install | uninstall [--all-profiles]
@@ -871,6 +872,14 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
             Obelus("frazzled ottoman"),
         )));
     }
+    // Bare, github token only looks (status), so login is never implied: not
+    // by --classic either.
+    if classic && verb.is_none() && !url {
+        return Err(wrong(Error::new(
+            "--classic is for login, which must be typed: sv2 github token login --classic",
+            Obelus("bashful harmonium"),
+        )));
+    }
     if classic && (url || verb.is_some_and(|v| v != TokenVerb::Login)) {
         return Err(wrong(Error::new(
             "--classic is for login only",
@@ -895,7 +904,8 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
     }
     Ok(Cmd::GhToken {
         profile,
-        verb: verb.unwrap_or(TokenVerb::Login),
+        // Bare, it only looks: login, which changes things, must be typed.
+        verb: verb.unwrap_or(TokenVerb::Status),
         owner,
         days,
         open_browser,
@@ -1209,6 +1219,8 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             })?;
             let after = split_equals("profile", words.get(1..).unwrap_or(&[]), &["--policy"])?;
             match (verb(PROFILE_VERBS)?, &after[..]) {
+                // Bare, it only looks: `sv2 profile` lists.
+                _ if rest.is_empty() => Ok(Cmd::ProfileList),
                 (Some("add"), [name]) => Ok(Cmd::ProfileAdd {
                     name: (*name).into(),
                     policy: None,
@@ -1253,6 +1265,8 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             let after = split_equals("policy", words.get(1..).unwrap_or(&[]), &["--from"])?;
             let name = |n: &str| n.to_string();
             match (verb(POLICY_VERBS)?, &after[..]) {
+                // Bare, it only looks: `sv2 policy` lists.
+                _ if rest.is_empty() => Ok(Cmd::PolicyList(Listed::All)),
                 (Some("list"), []) => Ok(Cmd::PolicyList(Listed::All)),
                 // Shortened as a verb may be: `sv2 policy list c`.
                 (Some("list"), [what]) => resolve(what, Listed::WORDS)?
@@ -1305,6 +1319,8 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             })?;
             let after = split_equals(command, words.get(1..).unwrap_or(&[]), &["--from"])?;
             let verb = match (verb(DEF_VERBS)?, &after[..]) {
+                // Bare, it only looks: `sv2 agent` lists.
+                _ if rest.is_empty() => DefVerb::List,
                 (Some("list"), []) => DefVerb::List,
                 (Some("describe"), [one]) => DefVerb::Describe((*one).into()),
                 (Some("new"), [one]) => DefVerb::New {
@@ -1399,6 +1415,8 @@ mod tests {
             Ok(Cmd::ProfileRemove("work".into()))
         );
         assert_eq!(p(&["profile", "list"]), Ok(Cmd::ProfileList));
+        // Bare, it lists.
+        assert_eq!(p(&["profile"]), Ok(Cmd::ProfileList));
         assert_eq!(p(&["doctor"]), Ok(Cmd::Doctor));
         assert_eq!(p(&["profile", "repair", "x"]), Ok(Cmd::Repair("x".into())));
         // The path is not an option list and not an agent line.
@@ -1439,6 +1457,8 @@ mod tests {
     #[test]
     fn policy_commands() {
         assert_eq!(p(&["policy", "list"]), Ok(Cmd::PolicyList(Listed::All)));
+        // Bare, it lists.
+        assert_eq!(p(&["policy"]), Ok(Cmd::PolicyList(Listed::All)));
         for (word, what) in [
             ("all", Listed::All),
             ("policies", Listed::Policies),
@@ -1503,7 +1523,7 @@ mod tests {
         // `re` could be rename or remove.
         assert!(p(&["policy", "re", "a"]).is_err());
         for bad in [
-            &["policy"][..],
+            &["policy", "bogus"][..],
             &["policy", "list", "x"][..],
             &["policy", "list", "policy-x"][..],
             &["policy", "list", ""][..],
@@ -1560,6 +1580,10 @@ mod tests {
             new(browser, "lite", Some("moli"))
         );
         assert_eq!(p(&["agent", "list"]), Ok(Cmd::Def(agent, DefVerb::List)));
+        // Bare, it lists.
+        assert_eq!(p(&["agent"]), Ok(Cmd::Def(agent, DefVerb::List)));
+        assert_eq!(p(&["browser"]), Ok(Cmd::Def(browser, DefVerb::List)));
+        assert_eq!(p(&["ag"]), Ok(Cmd::Def(agent, DefVerb::List)));
         assert_eq!(p(&["browser", "l"]), Ok(Cmd::Def(browser, DefVerb::List)));
         assert_eq!(
             p(&["browser", "describe", "moli"]),
@@ -1576,7 +1600,7 @@ mod tests {
             new(agent, "Bad Name", None)
         );
         for bad in [
-            &["agent"][..],
+            &["agent", "bogus"][..],
             &["agent", "new"][..],
             &["agent", "list", "x"][..],
             &["agent", "describe"][..],
@@ -1690,8 +1714,17 @@ mod tests {
                 classic: false,
             })
         };
+        // Bare, it only looks; login must be typed.
         assert_eq!(
             p(&["github", "token"]),
+            token("default", TokenVerb::Status, None, None, true)
+        );
+        assert_eq!(
+            p(&["github", "token", "-p", "work"]),
+            token("work", TokenVerb::Status, None, None, true)
+        );
+        assert_eq!(
+            p(&["github", "token", "login"]),
             token("default", TokenVerb::Login, None, None, true)
         );
         assert_eq!(
@@ -1732,8 +1765,16 @@ mod tests {
             })
         };
         assert_eq!(
-            p(&["github", "token", "--classic"]),
+            p(&["github", "token", "login", "--classic"]),
             classic("default", true)
+        );
+        // Not a login unless login is typed.
+        assert_eq!(
+            p(&["github", "token", "--classic"]),
+            Err(
+                "--classic is for login, which must be typed: sv2 github token login --classic"
+                    .into()
+            )
         );
         assert_eq!(
             p(&[
@@ -1847,7 +1888,7 @@ mod tests {
             &["host", "user", "allow"][..],
             &["host", "user", "allow", "a", "b"][..],
             &["host", "user", "list"][..],
-            &["profile"][..],
+            &["profile", "bogus"][..],
             &["profile", "add"][..],
             &["profile", "list", "x"][..],
             &["profile", "repair"][..],
@@ -2361,9 +2402,9 @@ mod tests {
     #[test]
     fn a_mistake_says_what_is_wrong_and_shows_the_usage() {
         let e = |v: &[&str]| parse(&os(v), &["shell", "claude"]).unwrap_err();
-        let wrong = e(&["policy"]);
-        assert_eq!(text(&wrong), "sv2 policy needs a subcommand");
-        assert_eq!((wrong.command, wrong.more), (Some("policy"), true));
+        let wrong = e(&["clipboard"]);
+        assert_eq!(text(&wrong), "sv2 clipboard needs a subcommand");
+        assert_eq!((wrong.command, wrong.more), (Some("clipboard"), true));
         assert_eq!(
             text(&e(&["policy", "shw", "x"])),
             "unknown subcommand 'shw' for sv2 policy"
@@ -2680,11 +2721,11 @@ mod tests {
             &["host", "user"],
             &["host", "user", "allow"],
             &["host", "user", "deny", "a", "b"],
-            &["profile"],
+            &["profile", "bogus"],
             &["profile", "remove"],
             &["profile", "list", "x"],
             &["profile", "add", "w", "--policy="],
-            &["policy"],
+            &["policy", "bogus"],
             &["policy", "list", "x"],
             &["policy", "shw"],
             &["policy", "new", "web", "--from="],
@@ -2710,7 +2751,8 @@ mod tests {
             &["github", "token", "--days=0"],
             &["github", "token", "--owner=a b"],
             &["github", "token", "url", "--no-browser"],
-            &["agent"],
+            &["github", "token", "--classic"],
+            &["agent", "bogus"],
             &["browser", "new", "b", "--from="],
             &["help", "zzz"],
             &["help", "all", "x"],
