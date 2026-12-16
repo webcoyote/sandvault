@@ -19,6 +19,7 @@ Know the limits before you rely on it:
 - **The network is open.** An agent that's talked into it can send anything it can read to anywhere.
 - **It isn't a virtual machine.** The sandbox shares the kernel with you.
 - **Other processes' names are visible.** A sandbox can list the programs running on this Mac, but not their arguments, unless you [allow the process list](@/docs/sv2/process-list.md).
+- **Your launchd jobs are readable.** `launchctl dumpstate` shows a sandbox the arguments and environment variables of every launchd job, yours included. Don't keep secrets in a launchd job's environment. See [what it doesn't protect against](@/security.md#what-it-doesn-t-protect-against).
 - **`--ios` and Chrome widen access.** See [what it doesn't protect against](@/security.md#what-it-doesn-t-protect-against).
 
 [Policies](@/docs/sv2/policies.md) can change what a profile's sandbox may read, write and reach, within limits no policy can undo.
