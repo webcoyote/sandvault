@@ -36,6 +36,11 @@ section "profile add"
 "$SV2" profile add "$P" >/dev/null
 check "profile add: listed as active" "active" \
     "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $2}')"
+# Bare, a management command only looks: it lists.
+check "profile: bare lists, as profile list does" \
+    "$("$SV2" profile list 2>&1)" "$("$SV2" profile 2>&1)"
+check "policy: bare lists, as policy list does" \
+    "$("$SV2" policy list 2>&1)" "$("$SV2" policy 2>&1)"
 
 SB_UID="$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{print $2}')"
 [[ "$SB_UID" =~ ^[0-9]+$ ]] || { echo >&2 "account $ACCOUNT was not created"; exit 1; }
@@ -1127,6 +1132,8 @@ if [[ "$RC" == 0 && "$OUT" == "shell "*"built-in"*"a login shell in the sandbox"
 else
     fail "agent list: shell first, then each definition with where it is from and its description" "$RC: $OUT"
 fi
+check "agent: bare lists, as agent list does" \
+    "$OUT" "$("$PREFIX/bin/sv2" agent 2>&1)"
 OUT="$("$PREFIX/bin/sv2" agent describe sv2test 2>&1)" && RC=0 || RC=$?
 # The path is the resolved one: /private/var/... for a $PREFIX in /var.
 if [[ "$RC" == 0 && "$OUT" == "sv2test (built-in): /"*"$PREFIX/share/sandvault2/agents/sv2test"$'\n'* \
@@ -1258,6 +1265,7 @@ if [[ "$RC" == 0 && "$OUT" =~ (^|$'\n')moli-lite\ +(built-in|dev\ copy)\ +Moli\ 
 else
     fail "browser list: each browser, where it is from, and its description" "$RC: $OUT"
 fi
+check "browser: bare lists, as browser list does" "$OUT" "$("$SV2" browser 2>&1)"
 OUT="$("$SV2" browser describe moli 2>&1)" && RC=0 || RC=$?
 if [[ "$RC" == 0 && "$OUT" == "moli ("* && "$OUT" == *"Moli is a headless browser"* \
     && "$OUT" == *$'\n'"https://github.com/lexmount/moli" ]]; then
@@ -1335,8 +1343,16 @@ sb /bin/sh -c 'rm -f ~/.ssh/sv2-deploy-keys/sv2-test-owner--sv2-test-repo ~/.ssh
 # The stand-in for a classic token is put together here, so that no file
 # holds text a secret scanner would take for a real one.
 FAKE_CLASSIC_TOKEN="ghp""_abcdefghijklmnopqrstuvwxyz0123456789"
-refused "gh-token: a classic token is refused" /bin/sh -c "echo $FAKE_CLASSIC_TOKEN | '$SV2' gh-token --profile '$P'"
-refused "gh-token: something that is no token is refused" /bin/sh -c "echo hunter2 | '$SV2' gh-token --profile '$P'"
+refused "gh-token: a classic token is refused" /bin/sh -c "echo $FAKE_CLASSIC_TOKEN | '$SV2' github token login --profile '$P'"
+refused "gh-token: something that is no token is refused" /bin/sh -c "echo hunter2 | '$SV2' github token login --profile '$P'"
+# Bare, github token only looks (status): it reads no token, even one offered,
+# and says the sandbox is not logged in.
+OUT="$(echo hunter2 | "$SV2" github token --profile "$P" 2>&1)" && RC=0 || RC=$?
+if [[ "$RC" != 0 && "$OUT" == *"bashful gumdrop"* && "$OUT" != *"fine-grained"* ]]; then
+    pass "github token: bare is status, and reads no token"
+else
+    fail "github token: bare is status, and reads no token" "$RC: $OUT"
+fi
 
 # sv2 doctor, from the same prefix: it finds this profile and its account,
 # asks sshd about the account, and reads the test agent's definition. (Its

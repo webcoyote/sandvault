@@ -15,6 +15,8 @@ sv2 agent new NAME                   # a definition from a template
 sv2 agent new claude --from claude   # a copy of a built-in, to change
 ```
 
+`list` is the default: plain `sv2 agent` lists too.
+
 ## Where definitions live
 
 ```text

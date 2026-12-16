@@ -197,7 +197,7 @@ A sandbox has none of your credentials. Two commands give it some:
 ```bash
 sv2 github key OWNER/REPO           # a key for one repository, read-only
 sv2 github key OWNER/REPO --write   # the same, with push
-sv2 github token                    # a read-only token for gh
+sv2 github token login              # a read-only token for gh
 sv2 github token url [OWNER/REPO]   # print the form for one repository's token
 ```
 
@@ -210,7 +210,7 @@ read-only token, and does nothing else: it needs no profile and no sudo, so
 an agent can run it in a session and hand you the link. With no repository
 it uses the one the current directory was cloned from. Open the link on the
 host, choose **Only select repositories**, pick the repository it names,
-and generate the token; then `sv2 github token` installs it. GitHub lets you
+and generate the token; then `sv2 github token login` installs it. GitHub lets you
 change anything on the form, so the link cannot promise what the token
 will be allowed to do. `--days N` sets its lifetime (default 90).
 
