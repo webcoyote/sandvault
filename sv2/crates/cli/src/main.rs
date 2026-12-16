@@ -252,22 +252,132 @@ struct ProfileLine {
     policy: String,
 }
 
-/// The table `profile list` prints. Each column is as wide as its longest
-/// cell, with two spaces between columns; the last is not padded.
-fn format_profile_table(profiles: &[ProfileLine]) -> String {
-    let mut rows = vec![["PROFILE", "STATE", "POLICY", "ACCOUNT", "WORKSPACE"]];
-    for p in profiles {
-        rows.push([&p.name, &p.state, &p.policy, &p.account, &p.workspace]);
+/// What `profile list` adds to the helper's line, all read on the host.
+#[derive(Debug, PartialEq, Eq)]
+struct ProfileDetails {
+    /// The workspace's disk use, as `du -h` shows it, or `-`.
+    disk: String,
+    /// How many repositories sv2 made a deploy key for.
+    deploy_keys: usize,
+    /// `classic` or `fine-grained`: what `github token login` stored.
+    gh_token: Option<&'static str>,
+}
+
+/// The table `profile list` prints, one line per profile. Each column is as
+/// wide as its longest cell, with two spaces between columns; the last is
+/// not padded.
+fn format_profile_table(profiles: &[(ProfileLine, ProfileDetails)]) -> String {
+    const HEADINGS: [&str; 8] = [
+        "PROFILE",
+        "STATE",
+        "POLICY",
+        "DISK",
+        "DEPLOY-KEYS",
+        "GH-TOKEN",
+        "ACCOUNT",
+        "WORKSPACE",
+    ];
+    let mut rows = vec![HEADINGS.map(String::from)];
+    for (p, d) in profiles {
+        let keys = match d.deploy_keys {
+            0 => "-".to_string(),
+            n => n.to_string(),
+        };
+        rows.push([
+            p.name.clone(),
+            p.state.clone(),
+            p.policy.clone(),
+            d.disk.clone(),
+            keys,
+            d.gh_token.unwrap_or("-").to_string(),
+            p.account.clone(),
+            p.workspace.clone(),
+        ]);
     }
-    let width = |col: usize| rows.iter().map(|r| r[col].len()).max().unwrap_or(0);
-    let (w0, w1, w2, w3) = (width(0), width(1), width(2), width(3));
+    let last = HEADINGS.len() - 1;
+    let widths: Vec<usize> = (0..last)
+        .map(|col| rows.iter().map(|r| r[col].len()).max().unwrap_or(0))
+        .collect();
     rows.iter()
         .map(|r| {
-            format!(
-                "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {}\n",
-                r[0], r[1], r[2], r[3], r[4]
-            )
+            let mut line = String::new();
+            for (cell, w) in r.iter().zip(&widths) {
+                line.push_str(&format!("{cell:<w$}  "));
+            }
+            line.push_str(&r[last]);
+            line.push('\n');
+            line
         })
+        .collect()
+}
+
+/// A size in KiB (what `du -k` prints) as `du -h` shows it: `512K`, `1.5M`,
+/// `12G`.
+fn human_size(kib: u64) -> String {
+    const UNITS: [&str; 5] = ["K", "M", "G", "T", "P"];
+    let mut value = kib as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit > 0 && value < 9.95 {
+        format!("{value:.1}{}", UNITS[unit])
+    } else {
+        format!("{value:.0}{}", UNITS[unit])
+    }
+}
+
+/// The `DISK` cell from what `du -sk` printed and whether it succeeded: `-`
+/// without a number, and a `+` after one that leaves out files du could not
+/// read.
+fn disk_cell(stdout: &str, success: bool) -> String {
+    let Some(kib) = stdout
+        .split_whitespace()
+        .next()
+        .and_then(|n| n.parse::<u64>().ok())
+    else {
+        return "-".into();
+    };
+    let size = human_size(kib);
+    if success {
+        size
+    } else {
+        format!("{size}+")
+    }
+}
+
+/// The disk use of each workspace, `du` run for all at once. As the host
+/// user, who reads the workspace; `du` opens no file in it and follows no
+/// link (review-guidelines section 1). Its complaints about files it could
+/// not read are left out: the `+` says so.
+fn workspace_disk_use(profiles: &[ProfileLine]) -> Vec<String> {
+    let children: Vec<_> = profiles
+        .iter()
+        .map(|p| {
+            Path::new(&p.workspace).is_dir().then(|| {
+                Command::new("/usr/bin/du")
+                    .args(["-skx", "--"])
+                    .arg(&p.workspace)
+                    .current_dir("/")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .ok()
+            })
+        })
+        .collect();
+    children
+        .into_iter()
+        .map(
+            |child| match child.flatten().map(|c| c.wait_with_output()) {
+                Some(Ok(out)) => {
+                    disk_cell(&String::from_utf8_lossy(&out.stdout), out.status.success())
+                }
+                _ => "-".into(),
+            },
+        )
         .collect()
 }
 
@@ -344,7 +454,28 @@ fn profile_list() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(profiles) => {
-            print!("{}", format_profile_table(&profiles));
+            let disk = workspace_disk_use(&profiles);
+            let home = passwd_home();
+            let rows: Vec<_> = profiles
+                .into_iter()
+                .zip(disk)
+                .map(|(p, disk)| {
+                    let (deploy_keys, gh_token) = match &home {
+                        Some(home) => (
+                            credentials::deploy_key_count(home, &p.name),
+                            credentials::token_kind(home, &p.name),
+                        ),
+                        None => (0, None),
+                    };
+                    let d = ProfileDetails {
+                        disk,
+                        deploy_keys,
+                        gh_token,
+                    };
+                    (p, d)
+                })
+                .collect();
+            print!("{}", format_profile_table(&rows));
             ExitCode::SUCCESS
         }
     }
@@ -1375,27 +1506,70 @@ mod tests {
         assert!(all.contains("sv2 [run] [OPTIONS] AGENT [ARGS...]"));
     }
 
+    fn row(
+        name: &str,
+        state: &str,
+        keys: usize,
+        token: Option<&'static str>,
+    ) -> (ProfileLine, ProfileDetails) {
+        (
+            ProfileLine {
+                name: name.into(),
+                state: state.into(),
+                account: format!("sv2-pat-{name}"),
+                workspace: format!("/Users/sandvault/pat/{name}"),
+                policy: "sv2/default".into(),
+            },
+            ProfileDetails {
+                disk: "1.5G".into(),
+                deploy_keys: keys,
+                gh_token: token,
+            },
+        )
+    }
+
     #[test]
     fn profile_table_columns_fit_their_content() {
-        let line = |name: &str, state: &str| ProfileLine {
-            name: name.into(),
-            state: state.into(),
-            account: format!("sv2-pat-{name}"),
-            workspace: format!("/Users/sandvault/pat/{name}"),
-            policy: "default".into(),
-        };
+        // Without a deploy key or a gh token.
         assert_eq!(
-            format_profile_table(&[line("default", "active")]),
-            "PROFILE  STATE   POLICY   ACCOUNT          WORKSPACE\n\
-             default  active  default  sv2-pat-default  /Users/sandvault/pat/default\n"
+            format_profile_table(&[row("default", "active", 0, None)]),
+            "PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  ACCOUNT          WORKSPACE\n\
+             default  active  sv2/default  1.5G  -            -         sv2-pat-default  /Users/sandvault/pat/default\n"
         );
-        // A cell longer than its heading widens the column for every row.
+        // With them; a cell longer than its heading widens the column for
+        // every row.
         assert_eq!(
-            format_profile_table(&[line("a", "active"), line("abcdefghijklmnop", "removing")]),
-            "PROFILE           STATE     POLICY   ACCOUNT                   WORKSPACE\n\
-             a                 active    default  sv2-pat-a                 /Users/sandvault/pat/a\n\
-             abcdefghijklmnop  removing  default  sv2-pat-abcdefghijklmnop  /Users/sandvault/pat/abcdefghijklmnop\n"
+            format_profile_table(&[
+                row("a", "active", 2, Some("classic")),
+                row("abcdefghijklmnop", "removing", 1, Some("fine-grained")),
+            ]),
+            "PROFILE           STATE     POLICY       DISK  DEPLOY-KEYS  GH-TOKEN      ACCOUNT                   WORKSPACE\n\
+             a                 active    sv2/default  1.5G  2            classic       sv2-pat-a                 /Users/sandvault/pat/a\n\
+             abcdefghijklmnop  removing  sv2/default  1.5G  1            fine-grained  sv2-pat-abcdefghijklmnop  /Users/sandvault/pat/abcdefghijklmnop\n"
         );
+    }
+
+    #[test]
+    fn disk_use_reads_like_du_h() {
+        assert_eq!(human_size(0), "0K");
+        assert_eq!(human_size(512), "512K");
+        assert_eq!(human_size(1023), "1023K");
+        assert_eq!(human_size(1024), "1.0M");
+        assert_eq!(human_size(1536), "1.5M");
+        assert_eq!(human_size(10 * 1024), "10M");
+        assert_eq!(human_size(12 * 1024 * 1024), "12G");
+        assert_eq!(human_size(3 * 1024 * 1024 * 1024), "3.0T");
+        assert_eq!(
+            disk_cell("1536\t/Users/sandvault/pat/default\n", true),
+            "1.5M"
+        );
+        // du could not read every file: at least this much.
+        assert_eq!(
+            disk_cell("1536\t/Users/sandvault/pat/default\n", false),
+            "1.5M+"
+        );
+        assert_eq!(disk_cell("", false), "-");
+        assert_eq!(disk_cell("du: x: No such file\n", false), "-");
     }
 
     #[test]

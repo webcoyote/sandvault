@@ -1296,8 +1296,18 @@ user_config() {
     sb /bin/sh -c 'for f in ~/.gitconfig ~/.ssh/config; do if test -e "$f"; then printf "%s:" "$f"; cat "$f"; else printf "%s: absent\n" "$f"; fi; done' 2>&1
 }
 USER_CONFIG_BEFORE="$(set -e; user_config)"
+# profile list: the columns DISK, DEPLOY-KEYS and GH-TOKEN ($4 to $6).
+listed() { "$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $4, $5, $6}'; }
+LISTED="$(set -e; listed)"
+if [[ "$LISTED" =~ ^[0-9.]+[KMGTP]\ -\ -$ ]]; then
+    pass "profile list: disk use, and no deploy key or gh token yet"
+else
+    fail "profile list: disk use, and no deploy key or gh token yet" "$LISTED"
+fi
 OUT="$("$SV2" github key --profile "$P" sv2-test-owner/sv2-test-repo 2>&1)" && RC=0 || RC=$?
 check "deploy-key: succeeds" "0" "$RC"
+check "profile list: counts the deploy key" "1 -" \
+    "$(set -e; listed | /usr/bin/awk '{print $2, $3}')"
 if [[ "$OUT" == *"gh repo deploy-key add $KEY_COPY --repo sv2-test-owner/sv2-test-repo --title 'sv2 $ACCOUNT'"* \
     && "$OUT" != *"--allow-write"* ]]; then
     pass "deploy-key: prints the command, read-only, for the repository asked for"
@@ -1353,6 +1363,19 @@ if [[ "$RC" != 0 && "$OUT" == *"bashful gumdrop"* && "$OUT" != *"fine-grained"* 
 else
     fail "github token: bare is status, and reads no token" "$RC: $OUT"
 fi
+# What github token login notes on the host, as profile list shows it. (Storing a
+# token needs GitHub, so the notes are written here.)
+NOTES="$HOME/.local/state/sandvault2"
+/bin/mkdir -p "$NOTES"
+/bin/mkdir -m 700 "$NOTES/fine-grained-tokens" "$NOTES/classic-tokens" 2>/dev/null || true
+: > "$NOTES/fine-grained-tokens/$P"
+check "profile list: shows a fine-grained token" "fine-grained" \
+    "$(set -e; listed | /usr/bin/awk '{print $3}')"
+/bin/rm -f "$NOTES/fine-grained-tokens/$P"
+echo repo > "$NOTES/classic-tokens/$P"
+check "profile list: shows a classic token" "classic" \
+    "$(set -e; listed | /usr/bin/awk '{print $3}')"
+/bin/rm -f "$NOTES/classic-tokens/$P"
 
 # sv2 doctor, from the same prefix: it finds this profile and its account,
 # asks sshd about the account, and reads the test agent's definition. (Its
