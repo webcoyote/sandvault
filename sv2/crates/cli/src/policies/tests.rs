@@ -476,3 +476,87 @@ fn policy_list_shows_what_is_asked_for() {
     // One table has no empty line in it; two have one between them.
     assert!(!policies.contains("\n\n") && !components.contains("\n\n"));
 }
+
+#[test]
+fn show_expanded_labels_the_users_components_and_keeps_every_rule() {
+    let s = Scratch::new("expanded");
+    s.put(
+        "mine",
+        ";; made from sv2/default\n(include \"sv2/default\")\n(include \"component/outer\")\n",
+    );
+    s.put(
+        "component/outer",
+        ";; not shown\n(allow file-read* (subpath \"/Volumes/Data\"))\n(include \"component/inner\")\n(allow file-read* (literal \"/opt/outer-after\"))\n",
+    );
+    s.put(
+        "component/inner",
+        "(allow file-read* (literal \"/opt/inner\"))\n",
+    );
+    let store = s.store();
+    let placed = placed_of(&store, &r("mine")).unwrap();
+    let shown = expanded_text(&r("mine"), &placed, &vars()).unwrap();
+    let lines: Vec<&str> = shown.lines().collect();
+    let at = |l: &str| {
+        lines
+            .iter()
+            .position(|x| *x == l)
+            .unwrap_or_else(|| panic!("no line {l:?} in:\n{shown}"))
+    };
+
+    // Every line of sv2/default, comments included, as in a policy of that
+    // include alone, and before the user's rules.
+    s.put("base", "(include \"sv2/default\")\n");
+    let base = expanded_text(&r("base"), &placed_of(&store, &r("base")).unwrap(), &vars()).unwrap();
+    assert!(!base.contains(";; from "), "{base}");
+    let mut from = 0;
+    for l in base.lines().filter(|l| !l.trim().is_empty()) {
+        if l.starts_with(";; sv2-policy:") {
+            continue;
+        }
+        from += lines[from..]
+            .iter()
+            .position(|x| *x == l)
+            .unwrap_or_else(|| panic!("no line {l:?} of sv2/default in order in:\n{shown}"));
+    }
+
+    // The user's rules, in the order the helper gets them, each run labeled.
+    let order = [
+        at(";; from component/outer"),
+        at("(allow file-read* (subpath \"/Volumes/Data\"))"),
+        at(";; from component/inner"),
+        at("(allow file-read* (literal \"/opt/inner\"))"),
+        lines
+            .iter()
+            .rposition(|x| *x == ";; from component/outer")
+            .unwrap(),
+        at("(allow file-read* (literal \"/opt/outer-after\"))"),
+    ];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{shown}");
+    let builtin_rule = lines
+        .iter()
+        .position(|x| x.trim() == "(global-name-prefix \"com.apple.CoreSimulator.\")))")
+        .unwrap();
+    assert!(builtin_rule < order[0], "{shown}");
+    assert_eq!(shown.matches(";; from ").count(), 3, "{shown}");
+    assert!(!shown.contains(";; not shown"));
+
+    // Without the labels it is what the helper renders for the same items:
+    // the helper's profile does not change.
+    let rendered = policy::render(
+        &Kept {
+            name: "mine".into(),
+            items: items(&placed),
+        },
+        &vars(),
+        &[],
+    )
+    .unwrap();
+    let content = |t: &str| -> Vec<String> {
+        t.lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with(";; from "))
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(content(&shown), content(&rendered));
+    assert_eq!(items(&placed), items_of(&store, &r("mine")).unwrap());
+}

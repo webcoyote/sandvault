@@ -804,13 +804,47 @@ fn render_for_user(r: &Ref, items: &[Item]) -> Result<String, Error> {
     policy::render(&kept, &vars_for(sv2_common::DEFAULT_PROFILE)?, &[])
 }
 
+/// What `policy show --expanded` prints: the profile the helper would render
+/// for `placed` (the items of `r`, `placed_of`), with a `;; from NAME` line
+/// before each run of rules that one of the user's includes brings, at any
+/// depth. The rules written in `r` itself have none. Only what is shown has
+/// the labels: the helper is sent the items, and renders them without.
+fn expanded_text(r: &Ref, placed: &[Placed], vars: &Vars) -> Result<String, Error> {
+    let kept = Kept {
+        name: render_name(r),
+        items: items(placed),
+    };
+    let me = r.to_string();
+    let mut from: Option<&str> = None;
+    let mut out = String::new();
+    for part in policy::parts(&kept, vars, &[])? {
+        let Some(p) = part.item.and_then(|i| placed.get(i)) else {
+            from = None;
+            out.push_str(&part.text);
+            continue;
+        };
+        if from != Some(p.policy.as_str()) {
+            from = Some(&p.policy);
+            if p.policy != me {
+                // After the empty line an include starts with, if it has one.
+                let text = part.text.strip_prefix('\n').unwrap_or(&part.text);
+                out.push_str(&format!("\n;; from {}\n{text}", p.policy));
+                continue;
+            }
+        }
+        out.push_str(&part.text);
+    }
+    Ok(out)
+}
+
 /// `sv2 policy show NAME [--expanded]`.
 pub fn show(reference: &str, expanded: bool) -> ExitCode {
     let result = (|| -> Result<(), Error> {
         let r = parse_ref(reference)?;
         let store = Store::open()?;
         if expanded {
-            let text = render_for_user(&r, &items_of(&store, &r)?)?;
+            let vars = vars_for(sv2_common::DEFAULT_PROFILE)?;
+            let text = expanded_text(&r, &placed_of(&store, &r)?, &vars)?;
             print!("{text}");
             eprintln!(
                 "sv2: as for profile '{}'; the helper also closes every SSH port it finds this Mac's sshd to have",

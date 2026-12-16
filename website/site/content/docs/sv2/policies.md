@@ -30,6 +30,16 @@ sv2 profile set work --policy NAME       # apply it, as policy edit tells you
 
 A policy takes effect when it's set, and only for sessions started afterwards. See [When a policy applies](#when-a-policy-applies).
 
+### Try a policy edit while other sessions keep running
+
+```bash
+sv2 policy edit NAME                     # change a rule
+sv2 profile set work --policy NAME       # answer N to "End every process"
+sv2 -p work shell COMMAND                # try the command under the new rules
+```
+
+`sv2 profile set` asks only when the profile has processes running. Answering N leaves the profile's running sessions alone, under the policy they started with. Each new session, such as the one-command shell, gets the new rules. Repeat until the command does what you want.
+
 ### Check a policy, or see which one a profile uses
 
 ```bash
@@ -83,6 +93,7 @@ sv2 policy rename OLD NEW               # yours only, and not while in use
 sv2 policy remove REF                   # yours only, not while in use; written in full
 ```
 
+- `policy show --expanded` prints the sandbox file the policy makes: every include of sv2's in full, with its comments, and your components' rules where they are included. Each run of rules from one of your components, however deeply included, starts with a `;; from component/NAME` line; your components' comments are left out. The labels are only in what is shown; the sandbox gets the same rules without them.
 - `policy edit` works like `visudo`: your editor gets a copy, the copy is checked, and only a copy that passes replaces the file. sv2's own policies cannot be edited; copy one with `sv2 policy new NAME --from sv2/NAME`.
 - `policy remove` and `policy rename` refuse a policy that is in use, and name what uses it.
 - `policy remove` must be typed in full, not shortened.
