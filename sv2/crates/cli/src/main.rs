@@ -3,8 +3,8 @@
 //! Runs as the host user and never as root. Everything privileged goes
 //! through `sv2-helper` under sudo. `sv2` itself does not open, read, or
 //! write anything inside a workspace or a sandbox home, with two
-//! exceptions: `sv2 repair` (see `repair.rs`), and the renames of
-//! `sv2 migrate` (see `migrate.rs`).
+//! exceptions: `sv2 profile repair` (see `repair.rs`), and the renames of
+//! `sv2 profile migrate` (see `migrate.rs`).
 
 mod accounts;
 mod agent;
@@ -191,7 +191,7 @@ fn check_installed() -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::new(
-            "sandvault2 is not installed; an admin must run: sv2 install",
+            "sandvault2 is not installed; an admin must run: sv2 host install",
             Obelus("whimsical ferret"),
         ))
     }
@@ -200,13 +200,13 @@ fn check_installed() -> Result<(), Error> {
 fn explain_call_failure(status: std::process::ExitStatus) {
     if status.code() == Some(i32::from(EXIT_VERSION_MISMATCH)) {
         error(&Error::new(
-            "the installed helper or its files are out of date; an admin must run: sv2 install",
+            "the installed helper or its files are out of date; an admin must run: sv2 host install",
             Obelus("lumbering unicycle"),
         ));
     } else if !in_allowed_group() {
         error(&Error::new(
             format!(
-                "you are not in the {ALLOWED_GROUP} group; an admin must run: sv2 user allow USER"
+                "you are not in the {ALLOWED_GROUP} group; an admin must run: sv2 host user allow USER"
             ),
             Obelus("hopeful tortoise"),
         ));
@@ -990,6 +990,12 @@ fn main() -> ExitCode {
             return usage_error(&e);
         }
     };
+    // An old name (`gh-token`) is its new one (`github token`); it says so,
+    // and goes on.
+    let (argv, moved) = args::take_moved(argv);
+    if let Some(w) = &moved {
+        warn(w);
+    }
     let sources = agent::Sources::locate(agent::DefKind::Agent);
     let names = agent_names(&sources);
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -1158,7 +1164,7 @@ fn main() -> ExitCode {
                     .ok()
                     .and_then(|dir| credentials::repo_around(&dir))
                     .ok_or_else(|| {
-                        Error::new("this directory is not a checkout of a GitHub repository; name one: sv2 gh-token url OWNER/REPO", Obelus("haphazard squid"))
+                        Error::new("this directory is not a checkout of a GitHub repository; name one: sv2 github token url OWNER/REPO", Obelus("haphazard squid"))
                     }),
             };
             match repo {

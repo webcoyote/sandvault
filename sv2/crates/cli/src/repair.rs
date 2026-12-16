@@ -1,4 +1,4 @@
-//! `sv2 repair PATH`: give PATH, and everything below it, the access a file
+//! `sv2 profile repair PATH`: give PATH, and everything below it, the access a file
 //! created in the workspace gets by inheritance.
 //!
 //! Files moved into a workspace keep the permissions they had, and files kept
@@ -417,7 +417,7 @@ struct Walk<'a> {
     host_gid: Option<u32>,
     sandbox_uid: Option<u32>,
     /// Another account whose entries are taken over as the sandbox's are:
-    /// sandvault 1's sandbox account, in `sv2 migrate`.
+    /// sandvault 1's sandbox account, in `sv2 profile migrate`.
     adopt_uid: Option<u32>,
     dev: libc::dev_t,
     /// `None`: ownership only, ACLs are left alone.
@@ -794,7 +794,10 @@ impl Walk<'_> {
 
         if is_dir {
             if depth >= MAX_DEPTH {
-                return self.skip(path, "nested too deeply; run sv2 repair on it directly");
+                return self.skip(
+                    path,
+                    "nested too deeply; run sv2 profile repair on it directly",
+                );
             }
             self.children(fd.as_raw_fd(), path, depth + 1);
         }
@@ -900,7 +903,7 @@ pub struct Owners {
     /// The profile's sandbox account.
     pub sandbox: Option<u32>,
     /// Another account whose entries are taken over as well, where the
-    /// kernel allows it: sandvault 1's sandbox account, in `sv2 migrate`.
+    /// kernel allows it: sandvault 1's sandbox account, in `sv2 profile migrate`.
     /// Any other account's entries are left alone.
     pub adopt: Option<u32>,
 }
@@ -1224,7 +1227,7 @@ fn merge(mut first: Stats, second: Stats) -> Stats {
     }
 }
 
-/// `sv2 repair PATH`. Returns whether everything under PATH is now right.
+/// `sv2 profile repair PATH`. Returns whether everything under PATH is now right.
 pub fn run(arg: &OsStr) -> Result<bool, Error> {
     let (host_uid, host_user) = current_user()?;
     if !valid_host_user(&host_user) {
@@ -1277,7 +1280,7 @@ pub fn run(arg: &OsStr) -> Result<bool, Error> {
     let shown: PathBuf = target.rel.iter().fold(ws_path.clone(), |p, c| p.join(c));
     report.header(
         Text::new()
-            .bold("sv2 repair")
+            .bold("sv2 profile repair")
             .plain("  ")
             .path(escaped(shown.as_os_str().as_bytes())),
     );
@@ -1517,7 +1520,9 @@ pub(crate) fn attention_for_skipped(report: &mut Report, stats: &Stats, root: &P
                 } else {
                     "Make each yours, then repair it:"
                 })
-                .command(&[&format!("sudo chown -h {user} PATH && sv2 repair PATH")])
+                .command(&[&format!(
+                    "sudo chown -h {user} PATH && sv2 profile repair PATH"
+                )])
             }
             Skip::Other(reason) => rest(examples(Item::new(
                 many("entry was", "entries were").plain(format!(
@@ -2012,7 +2017,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("$ sudo chown -h pat PATH && sv2 repair PATH"),
+            text.contains("$ sudo chown -h pat PATH && sv2 profile repair PATH"),
             "{text}"
         );
     }

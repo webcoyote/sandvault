@@ -1,4 +1,4 @@
-//! `sv2 migrate [PROFILE] [--from PATH] [--dry-run]`: move a sandvault 1
+//! `sv2 profile migrate [PROFILE] [--from PATH] [--dry-run]`: move a sandvault 1
 //! (`sv`) workspace into an sv2 profile.
 //!
 //! sandvault 1 keeps a profile's work in `/Users/Shared/sv-USER` (its
@@ -23,7 +23,7 @@
 //!   already in the workspace is skipped, never replaced. A link is moved
 //!   as the link. sandvault 1's own entries (`LEFT_BEHIND`) stay where they
 //!   are.
-//! - **What was moved is repaired** as `sv2 repair` would, over the whole
+//! - **What was moved is repaired** as `sv2 profile repair` would, over the whole
 //!   workspace, and what the repair skips is reported with what to do.
 //! - **What the move broke in the repositories** (worktree paths, a
 //!   `core.sshCommand` that uses a key in `_sandvault`) is put right by the
@@ -40,10 +40,10 @@
 //! `~/.local/state/sandvault2/migrate` says that the repair and the fixes
 //! are still to do. A run after one that finished moves nothing.
 //!
-//! This is the second place, after `sv2 repair`, where `sv2` works in a
+//! This is the second place, after `sv2 profile repair`, where `sv2` works in a
 //! workspace (docs/SANDVAULT2.md, "The rule the design follows"). It reads
 //! only the names at the top of the two directories and renames them; it
-//! opens no file in either, beyond what `sv2 repair` does and the copy of
+//! opens no file in either, beyond what `sv2 profile repair` does and the copy of
 //! `user/`, which reads without following links (review guidelines, §1).
 
 use std::ffi::{CString, OsStr, OsString};
@@ -88,7 +88,7 @@ const MKTEMP_REASON: &str = "a temporary directory (mktemp's default name)";
 /// The marker of a run whose repair and fixes are still to do.
 const STATE: &str = ".local/state/sandvault2/migrate";
 
-/// What `sv2 migrate` was asked.
+/// What `sv2 profile migrate` was asked.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request {
     /// The sv2 profile; `default` when none was named.
@@ -424,7 +424,7 @@ fn stop_v1(account: &str, v1_uid: u32, own_uid: u32) -> Result<(), ExitCode> {
         return Err(fail(Error::new(format!("the sandvault 1 account {account} has the user ID {v1_uid}, which is root's or yours; sv2 stops no process of it."), Obelus("impostor weathervane"))));
     }
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
-        return Err(fail(Error::new(format!("processes of the sandvault 1 account {account} are running; run sv2 migrate in a terminal and it asks to stop them, or stop them yourself: {by_hand}"), Obelus("nervous bagpipe"))));
+        return Err(fail(Error::new(format!("processes of the sandvault 1 account {account} are running; run sv2 profile migrate in a terminal and it asks to stop them, or stop them yourself: {by_hand}"), Obelus("nervous bagpipe"))));
     }
     eprint!(
         "sv2: processes of the sandvault 1 account {account} are running, and must stop before the workspace moves. Every sandvault 1 session of this workspace ends, and what is unsaved in it is lost. Stop them? [y/N] "
@@ -442,7 +442,7 @@ fn stop_v1(account: &str, v1_uid: u32, own_uid: u32) -> Result<(), ExitCode> {
         }
     }
     if !is_yes(&answer) {
-        return Err(fail(Error::new(format!("nothing moved: the sandvault 1 account {account} still runs. Run sv2 migrate again to stop it, or stop it yourself: {by_hand}"), Obelus("obstinate umbrella"))));
+        return Err(fail(Error::new(format!("nothing moved: the sandvault 1 account {account} still runs. Run sv2 profile migrate again to stop it, or stop it yourself: {by_hand}"), Obelus("obstinate umbrella"))));
     }
     let sudo = |args: &[&str]| {
         let mut cmd = std::process::Command::new(crate::SUDO);
@@ -485,7 +485,7 @@ fn stop_v1(account: &str, v1_uid: u32, own_uid: u32) -> Result<(), ExitCode> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    Err(fail(Error::new(format!("processes of the sandvault 1 account {account} are still running after sv2 tried to stop them; stop them yourself, then run sv2 migrate again: {by_hand}."), Obelus("lingering marmot"))))
+    Err(fail(Error::new(format!("processes of the sandvault 1 account {account} are still running after sv2 tried to stop them; stop them yourself, then run sv2 profile migrate again: {by_hand}."), Obelus("lingering marmot"))))
 }
 
 /// `tmp.` and ten letters or digits: what `mktemp -d` names a directory
@@ -568,7 +568,7 @@ fn below(path: &Path, root: &Path) -> String {
 }
 
 /// `OWNER/REPO` of a GitHub remote URL, or `None`. The URL comes from the
-/// sandbox, and only a name that `sv2 deploy-key` accepts comes out.
+/// sandbox, and only a name that `sv2 github key` accepts comes out.
 fn github_repo(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("git@github.com:")
@@ -905,7 +905,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         .and_then(OsStr::to_str)
         .and_then(|n| v1_profile(n, &user));
     if v1 == Some(Some(sv2_common::DEFAULT_PROFILE.to_string())) && !req.explicit {
-        return Err(fail(Error::new(format!("{} is the workspace of a sandvault 1 profile named 'default', which is not sandvault 1's default workspace (/Users/Shared/sv-{user}); say which sv2 profile it goes to: sv2 migrate PROFILE --from {}", source.display(), source.display()), Obelus("nervous gramophone"))));
+        return Err(fail(Error::new(format!("{} is the workspace of a sandvault 1 profile named 'default', which is not sandvault 1's default workspace (/Users/Shared/sv-{user}); say which sv2 profile it goes to: sv2 profile migrate PROFILE --from {}", source.display(), source.display()), Obelus("nervous gramophone"))));
     }
     let src = open_source(&source, uid).map_err(fail)?;
     let src_st = repair::fstat(src.as_raw_fd()).map_err(|e| {
@@ -937,7 +937,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         })?
         .dev();
     if dev_of(&src_st) != root_dev {
-        return Err(fail(Error::new(format!("{} is on another volume than {WORKSPACE_ROOT}. sv2 migrate moves files and never copies them; move the workspace to that volume first.", source.display()), Obelus("raucous hourglass"))));
+        return Err(fail(Error::new(format!("{} is on another volume than {WORKSPACE_ROOT}. sv2 profile migrate moves files and never copies them; move the workspace to that volume first.", source.display()), Obelus("raucous hourglass"))));
     }
     // The path as git and the sandbox see it, for what the move changes.
     let old = source.canonicalize().map_err(|e| {
@@ -956,9 +956,9 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     report.header(
         Text::new()
             .bold(if req.dry_run {
-                "sv2 migrate --dry-run"
+                "sv2 profile migrate --dry-run"
             } else {
-                "sv2 migrate"
+                "sv2 profile migrate"
             })
             .plain("  ")
             .path(old.display().to_string())
@@ -981,7 +981,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
                 if has_processes(v1_uid).map_err(|e| report.fail(&e))? {
                     if req.dry_run {
                         report.attention(Item::new(format!(
-                            "Processes of {account} are running. sv2 migrate will offer to stop them, which ends any open sandvault 1 session."
+                            "Processes of {account} are running. sv2 profile migrate will offer to stop them, which ends any open sandvault 1 session."
                         )));
                     } else {
                         report.erase();
@@ -1083,7 +1083,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
             )
             .text(Text::new().path(some_of(&entries.exists)))
             .text(
-                "Nothing was replaced. Move or rename them yourself, then run sv2 migrate again.",
+                "Nothing was replaced. Move or rename them yourself, then run sv2 profile migrate again.",
             ),
         );
     }
@@ -1105,7 +1105,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
             "They belong to neither you nor sandvault 1's sandbox, whose files sv2 takes over. For example",
         )
         .path(below(&first, &old))
-        .text("Make them yours, then run sv2 migrate again:")
+        .text("Make them yours, then run sv2 profile migrate again:")
         .command(&[
             &format!("sudo find {} -type d ! -user {user} \\", old.display()),
             &format!("-exec /usr/sbin/chown -h {user} {{}} +"),
@@ -1404,7 +1404,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
             report.step(Mark::Done, "Fix repos", Text::from(text), &[]);
             if let Err(e) = std::fs::remove_file(&marker) {
                 report.attention(Item::new(format!(
-                    "sv2 could not remove {} ({e}); until you do, every sv2 migrate repairs the whole workspace again.",
+                    "sv2 could not remove {} ({e}); until you do, every sv2 profile migrate repairs the whole workspace again.",
                     marker.display()
                 )));
             }
@@ -1420,7 +1420,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
                 "Fix repos",
                 Text::new().add(
                     Look::Bad,
-                    "The session in the sandbox did not finish; run sv2 migrate again to finish it.",
+                    "The session in the sandbox did not finish; run sv2 profile migrate again to finish it.",
                 ),
                 &last,
             );
@@ -1429,7 +1429,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
             let commands: Vec<String> = fixed
                 .repos
                 .iter()
-                .map(|r| format!("sv2 deploy-key --profile {profile} {r}"))
+                .map(|r| format!("sv2 github key --profile {profile} {r}"))
                 .collect();
             let mut item = Item::new(
                 "These repositories used a sandvault 1 deploy key, which stays behind. Make new ones:",

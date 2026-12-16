@@ -22,7 +22,7 @@ Yes. The workspace, `/Users/sandvault/$USER/PROFILE`, is a normal folder that yo
 
 ## How do I get my project into the sandbox?
 
-Clone it from inside the sandbox, or move it into the workspace and run `sv2 repair` on it. See [Your first session](@/docs/sv2/_index.md#your-first-session).
+Clone it from inside the sandbox, or move it into the workspace and run `sv2 profile repair` on it. See [Your first session](@/docs/sv2/_index.md#your-first-session).
 
 ## Does the agent see my dotfiles?
 
@@ -43,11 +43,11 @@ brew upgrade sandvault    # sv and sv2
 brew upgrade              # everything, including agents installed with Homebrew
 ```
 
-After some upgrades, `sv2` asks you to run `sv2 install` again. See [Upgrade](@/docs/sv2/install.md#upgrade). An agent installed with `--native` lives in the sandbox home; update it with its own update command, in a session.
+After some upgrades, `sv2` asks you to run `sv2 host install` again. See [Upgrade](@/docs/sv2/install.md#upgrade). An agent installed with `--native` lives in the sandbox home; update it with its own update command, in a session.
 
 ## Can a user who isn't an administrator use it?
 
-Yes, once an administrator runs `sv2 user allow USER`. If that user can't write to Homebrew's folder, run agents with `--native`. See [Install](@/docs/sv2/install.md#allow-other-users).
+Yes, once an administrator runs `sv2 host user allow USER`. If that user can't write to Homebrew's folder, run agents with `--native`. See [Install](@/docs/sv2/install.md#allow-other-users).
 
 ## Can I use sv and sv2 on the same Mac?
 
@@ -55,4 +55,4 @@ Yes. Both come in the `sandvault` Homebrew package and share nothing. See [Migra
 
 ## How do I uninstall it?
 
-Remove your profiles, run `sv2 uninstall`, then `brew uninstall sandvault`. See [Uninstall](@/docs/sv2/install.md#uninstall).
+Remove your profiles, run `sv2 host uninstall`, then `brew uninstall sandvault`. See [Uninstall](@/docs/sv2/install.md#uninstall).

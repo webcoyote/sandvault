@@ -1,6 +1,6 @@
 +++
 title = "Troubleshooting"
-description = "Diagnose sv2 problems with sv2 doctor, fix workspace permissions with sv2 repair, and handle common errors."
+description = "Diagnose sv2 problems with sv2 doctor, fix workspace permissions with sv2 profile repair, and handle common errors."
 weight = 120
 +++
 
@@ -18,9 +18,9 @@ It also shows which profiles have an up-to-date copy of `~/.config/sandvault2/ho
 
 A line from `sv2` that starts with `Error:` is why a command stopped. One that starts with `Warning:` is a problem it went on after. Other lines start with `sv2:` and only inform.
 
-## sv2 asks you to run sv2 install again
+## sv2 asks you to run sv2 host install again
 
-Some upgrades change the helper or a file it installed. When that happens, `sv2` won't start a session until you run `sv2 install` again, and it tells you what's out of date. Run it; it asks for your password. See [Upgrade](@/docs/sv2/install.md#upgrade).
+Some upgrades change the helper or a file it installed. When that happens, `sv2` won't start a session until you run `sv2 host install` again, and it tells you what's out of date. Run it; it asks for your password. See [Upgrade](@/docs/sv2/install.md#upgrade).
 
 ## macOS asks whether your terminal may administer your computer
 
@@ -37,7 +37,7 @@ tccutil reset SystemPolicySysAdminFiles
 Files you move into a workspace from somewhere else don't get the permissions that files created there get. The same goes for files an agent moves in from its own home. Fix them with:
 
 ```bash
-sv2 repair PATH
+sv2 profile repair PATH
 ```
 
 It prints how many entries it checked and repaired. If it has to skip some, it groups them by reason and, for each reason, says how many there are, where most of them are, gives an example and says what to do. Every skipped entry is listed in a log file, which it names: `~/.local/state/sandvault2/logs/repair-PROFILE-DATE-TIME.log`.
@@ -75,13 +75,13 @@ test -d "$(brew --prefix)/Caskroom/CASK"    # the cask is installed
 
 Inside the simulator, logging fails with `OSLogErrorDomain Code=6` (`_OSLogErrorPOSIXErrno=13`) and simulator services break. Directories in `/private/var/tmp` that belong to an `sv` sandbox account, or to an account that no longer exists, are in the sandbox's way. Run `sv2 doctor`: it counts them and prints the command that removes them.
 
-## git can't reach a repository after sv2 deploy-key
+## git can't reach a repository after sv2 github key
 
 The usual causes:
 
 - A session was already running when you made your first key. Start a new session.
 - The repository's address starts with `https://`. Use `git@github.com:OWNER/REPO.git` instead.
-- You didn't run the `gh repo deploy-key add ...` command that `sv2 deploy-key` printed.
+- You didn't run the `gh repo deploy-key add ...` command that `sv2 github key` printed.
 
 To see what's happening, run these inside the sandbox:
 

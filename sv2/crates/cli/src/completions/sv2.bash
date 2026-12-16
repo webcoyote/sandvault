@@ -1,7 +1,7 @@
-# bash completion for sv2, printed by: sv2 completions bash
+# bash completion for sv2, printed by: sv2 host completions bash
 #
 # Install: put this line in ~/.bashrc (or ~/.bash_profile)
-#   eval "$(sv2 completions bash)"
+#   eval "$(sv2 host completions bash)"
 #
 # sv2 itself says what fits: this asks it at each TAB. It runs on the
 # /bin/bash 3.2 of macOS as well as a newer bash, with or without the
@@ -19,7 +19,7 @@ _sv2() {
         unset "words[$((${#words[@]} - 1))]"
     fi
     local out
-    out=$(command sv2 completions complete "${words[@]:1}" "$cur" 2>/dev/null) || return 0
+    out=$(command sv2 host completions complete "${words[@]:1}" "$cur" 2>/dev/null) || return 0
     COMPREPLY=()
     local kind=${out%%$'\n'*}
     local rest=""

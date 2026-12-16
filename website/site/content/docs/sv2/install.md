@@ -13,12 +13,12 @@ weight = 10
 
 ```bash
 brew install sandvault    # installs sv and sv2
-sv2 install               # asks for your password, once
+sv2 host install          # asks for your password, once
 ```
 
 This is the only time `sv2` needs your password for everyday use. After that, you can create, enter and remove sandboxes without `sudo`.
 
-### What `sv2 install` does
+### What `sv2 host install` does
 
 - Copies the helper to `/Library/PrivilegedHelperTools`.
 - Writes a sudoers file that lets members of the `sv2-users` group call the helper.
@@ -32,13 +32,13 @@ It also creates a hidden account named `sandvault`, so that no one else can be g
 To let another user of the Mac have sandboxes:
 
 ```bash
-sv2 user allow USER
+sv2 host user allow USER
 ```
 
 To take that away again:
 
 ```bash
-sv2 user deny USER
+sv2 host user deny USER
 ```
 
 After `deny`, the user can no longer create or enter sandboxes. Their existing profiles are not removed.
@@ -51,21 +51,21 @@ Allowing or denying a user asks for your password (`sudo`). The user doesn't nee
 brew upgrade sandvault
 ```
 
-Most upgrades need nothing more. If an upgrade changes the helper or a file it installed, `sv2` won't start a session until you run `sv2 install` again, and it tells you what's out of date. Running it updates everything, including each profile's sandbox file, and asks for your password.
+Most upgrades need nothing more. If an upgrade changes the helper or a file it installed, `sv2` won't start a session until you run `sv2 host install` again, and it tells you what's out of date. Running it updates everything, including each profile's sandbox file, and asks for your password.
 
 ## Uninstall
 
 ```bash
 sv2 profile remove NAME    # for each profile; keeps a workspace with files in it
-sv2 uninstall              # asks for your password
+sv2 host uninstall         # asks for your password
 brew uninstall sandvault   # if installed with Homebrew
 ```
 
-Run `sv2 uninstall` **before** `brew uninstall`: the helper, the sudoers file and the sandbox accounts live outside Homebrew's folder, and only `sv2` can remove them.
+Run `sv2 host uninstall` **before** `brew uninstall`: the helper, the sudoers file and the sandbox accounts live outside Homebrew's folder, and only `sv2` can remove them.
 
-- `sv2 uninstall` won't run while profiles exist; it lists them.
-- `sv2 uninstall --all-profiles` also removes every profile of every user.
+- `sv2 host uninstall` won't run while profiles exist; it lists them.
+- `sv2 host uninstall --all-profiles` also removes every profile of every user.
 - Workspaces that still have files in them are kept in `/Users/sandvault`, and `uninstall` lists them. Empty ones are removed.
-- The hidden `sandvault` account stays as long as any workspace does. Empty the workspaces and run `sv2 uninstall` again to remove both.
+- The hidden `sandvault` account stays as long as any workspace does. Empty the workspaces and run `sv2 host uninstall` again to remove both.
 
 > **Note:** When `sv2` removes a profile, macOS may ask whether your terminal may administer your computer. See [Troubleshooting](@/docs/sv2/troubleshooting.md#macos-asks-whether-your-terminal-may-administer-your-computer).

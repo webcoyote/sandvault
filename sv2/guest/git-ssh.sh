@@ -13,7 +13,7 @@
 # against the pinned one. For anything else (another repository, another
 # host, a use of ssh that is not git's) it is plain ssh, unchanged.
 #
-# "sv2 deploy-key" installs it as ~/.ssh/sv2-deploy-keys/ssh, and the guest
+# "sv2 github key" installs it as ~/.ssh/sv2-deploy-keys/ssh, and the guest
 # launcher points git at it with GIT_SSH_COMMAND at the start of a session.
 # Nothing is written to ~/.gitconfig or ~/.ssh/config: those stay the
 # user's. See docs/DEPLOY-KEYS.md.

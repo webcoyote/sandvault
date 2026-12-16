@@ -188,30 +188,46 @@ fn the_other_commands() {
         assert!(help.iter().any(|w| w == name), "{name}");
     }
     offers_nothing("help all ");
-    offers("completions ", Shell::WORDS);
-    offers_nothing("completions zsh ");
-    offers("uninstall ", &["--all-profiles"]);
-    offers("user ", USER_VERBS);
-    offers_nothing("install ");
+    offers("help host ", HOST_VERBS);
+    offers("help gi ", GITHUB_VERBS);
+    offers("help profile ", PROFILE_VERBS);
+    offers_nothing("help policy ");
+    offers_nothing("help host user ");
+    offers("host ", HOST_VERBS);
+    offers("ho c ", Shell::WORDS);
+    offers("github ", GITHUB_VERBS);
+    offers_nothing("github x ");
+    offers("github t ", &["login", "status", "logout", "url"]);
+    offers("profile ", PROFILE_VERBS);
+    // The old names are not offered, and complete nothing.
+    for (old, _) in args::MOVED {
+        assert!(!help.iter().any(|w| w == old), "{old}");
+        offers_nothing(&format!("{old} "));
+    }
+    offers("host completions ", Shell::WORDS);
+    offers_nothing("host completions zsh ");
+    offers("host uninstall ", &["--all-profiles"]);
+    offers("host user ", USER_VERBS);
+    offers_nothing("host install ");
     offers_nothing("doctor ");
-    assert_eq!(at("repair "), Reply::Files);
-    offers_nothing("repair x ");
-    offers("migrate ", &["default", "work"]);
-    offers_nothing("migrate work ");
-    offers("migrate -", &["--from", "--dry-run"]);
-    assert_eq!(at("migrate --from "), Reply::Files);
-    offers("migrate --from x ", &["default", "work"]);
+    assert_eq!(at("profile repair "), Reply::Files);
+    offers_nothing("profile repair x ");
+    offers("profile migrate ", &["default", "work"]);
+    offers_nothing("profile migrate work ");
+    offers("profile migrate -", &["--from", "--dry-run"]);
+    assert_eq!(at("profile migrate --from "), Reply::Files);
+    offers("profile migrate --from x ", &["default", "work"]);
 
     offers("clipboard ", &["copy", "paste"]);
     offers("clipboard -p work ", &["copy", "paste"]);
     offers("clipboard --profile ", &["default", "work"]);
     offers("clipboard paste ", &["--force"]);
     offers_nothing("clipboard copy ");
-    offers("gh-token ", &["login", "status", "logout", "url"]);
-    offers_nothing("gh-token status ");
-    offers_nothing("gh-token --owner ");
+    offers("github token ", &["login", "status", "logout", "url"]);
+    offers_nothing("github token status ");
+    offers_nothing("github token --owner ");
     offers(
-        "gh-token -",
+        "github token -",
         &[
             "--profile=",
             "--owner=",
@@ -221,11 +237,11 @@ fn the_other_commands() {
         ],
     );
     offers(
-        "gh-token --profile=",
+        "github token --profile=",
         &["--profile=default", "--profile=work"],
     );
-    offers("deploy-key -", &["--profile=", "--write"]);
-    offers_nothing("deploy-key ");
+    offers("github key -", &["--profile=", "--write"]);
+    offers_nothing("github key ");
 }
 
 #[test]
@@ -355,21 +371,21 @@ fn bash_script_asks_sv2_and_offers_its_words() {
     // The words before the cursor, then the one typed; offered with a
     // space after them, except after '='.
     assert_eq!(complete("sv2 p"), "[policy ]\n[profile ]\n");
-    assert_eq!(scratch.args(), ["completions", "complete", "p"]);
+    assert_eq!(scratch.args(), ["host", "completions", "complete", "p"]);
     assert_eq!(
         complete("sv2 -p work "),
         "[policy ]\n[profile ]\n[--profile=]\n[run ]\n"
     );
     assert_eq!(
         scratch.args(),
-        ["completions", "complete", "-p", "work", ""]
+        ["host", "completions", "complete", "-p", "work", ""]
     );
     // bash replaces only what follows '=': the candidates lose the rest.
     scratch.stub("words\n--profile=default\n--profile=work\n");
     assert_eq!(complete("sv2 --profile=w"), "[work ]\n");
     // A path: bash's own completion (-o default), so nothing here.
     scratch.stub("files\n");
-    assert_eq!(complete("sv2 repair "), "[]\n");
+    assert_eq!(complete("sv2 profile repair "), "[]\n");
 }
 
 /// The zsh script, with compadd and _files stood in for: zsh has them
@@ -395,8 +411,8 @@ fn zsh_script_asks_sv2_and_offers_its_words() {
     // Unquoted as the command line means them.
     assert_eq!(
         scratch.args(),
-        ["completions", "complete", "-p", "work", "pol"]
+        ["host", "completions", "complete", "-p", "work", "pol"]
     );
     scratch.stub("files\n");
-    assert_eq!(complete("sv2 repair ''", 3), "_files\n");
+    assert_eq!(complete("sv2 profile repair ''", 4), "_files\n");
 }

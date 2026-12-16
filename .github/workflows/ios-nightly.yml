@@ -71,7 +71,7 @@ jobs:
         run: |
           brew install bash uv
           ./scripts/build
-          sv2/target/release/sv2 install
+          sv2/target/release/sv2 host install
 
       - name: SandVault2 iOS Tests
         env:

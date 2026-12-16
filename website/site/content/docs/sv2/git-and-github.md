@@ -7,13 +7,13 @@ weight = 60
 A sandbox has none of your credentials. Two commands give it some, as narrowly as GitHub allows:
 
 ```bash
-sv2 deploy-key OWNER/REPO            # a key for one repository, read-only
-sv2 deploy-key OWNER/REPO --write    # the same, with push
-sv2 gh-token login                   # install a read-only token for gh
-sv2 gh-token login --classic         # install a classic token, after asking
-sv2 gh-token status                  # show the sandbox's gh login
-sv2 gh-token logout                  # remove the token from the sandbox
-sv2 gh-token url [OWNER/REPO]        # print the form for one repository's token
+sv2 github key OWNER/REPO            # a key for one repository, read-only
+sv2 github key OWNER/REPO --write    # the same, with push
+sv2 github token login               # install a read-only token for gh
+sv2 github token login --classic     # install a classic token, after asking
+sv2 github token status              # show the sandbox's gh login
+sv2 github token logout              # remove the token from the sandbox
+sv2 github token url [OWNER/REPO]    # print the form for one repository's token
 ```
 
 ## Deploy keys
@@ -25,9 +25,9 @@ A deploy key is an SSH key that GitHub accepts for exactly one repository, read-
 On the host:
 
 ```bash
-sv2 deploy-key acme/api              # read-only
-sv2 deploy-key acme/api --write      # may also push
-sv2 deploy-key -p work acme/api      # in the profile "work"
+sv2 github key acme/api              # read-only
+sv2 github key acme/api --write      # may also push
+sv2 github key -p work acme/api      # in the profile "work"
 ```
 
 `sv2` makes the key inside the sandbox and prints a `gh repo deploy-key add ...` command that adds its public half to the repository. **Run that command yourself:** it names the repository and says whether the key may write, and `sv2` adds nothing to GitHub on its own.
@@ -62,14 +62,14 @@ Nothing is written to the sandbox's `~/.gitconfig` or `~/.ssh/config`, and your 
 
 Delete it in the repository's settings on GitHub ("Deploy keys"), and delete the two key files in the sandbox. Removing the profile removes its keys from the sandbox and `sv2`'s copies on the host; the entries on GitHub stay until you delete them there.
 
-If git can't reach a repository, see [Troubleshooting](@/docs/sv2/troubleshooting.md#git-can-t-reach-a-repository-after-sv2-deploy-key).
+If git can't reach a repository, see [Troubleshooting](@/docs/sv2/troubleshooting.md#git-can-t-reach-a-repository-after-sv2-github-key).
 
 ## A read-only token for gh
 
 1. Get the address of GitHub's form for a read-only token:
 
    ```bash
-   sv2 gh-token url [OWNER/REPO]
+   sv2 github token url [OWNER/REPO]
    ```
 
    It prints one line and does nothing else. It needs no profile and no `sudo`, so an agent can run it in a session and hand you the link. With no repository, it uses the one the current directory was cloned from.
@@ -79,10 +79,10 @@ If git can't reach a repository, see [Troubleshooting](@/docs/sv2/troubleshootin
 3. Install it in the sandbox:
 
    ```bash
-   sv2 gh-token login
+   sv2 github token login
    ```
 
-   `login` is the default, so plain `sv2 gh-token` does the same.
+   `login` is the default, so plain `sv2 github token` does the same.
 
 On a terminal, `login` prints the steps, opens GitHub's form in your browser, and asks for the token without showing it. Without a terminal, it reads the token from standard input.
 
@@ -99,8 +99,8 @@ On a terminal, `login` prints the steps, opens GitHub's form in your browser, an
 To check or remove the token later:
 
 ```bash
-sv2 gh-token status    # runs gh auth status in the sandbox
-sv2 gh-token logout    # runs gh auth logout in the sandbox
+sv2 github token status    # runs gh auth status in the sandbox
+sv2 github token logout    # runs gh auth logout in the sandbox
 ```
 
 `logout` only removes the token from the sandbox. The token keeps working until you revoke it in GitHub's [token settings](https://github.com/settings/personal-access-tokens).
@@ -114,7 +114,7 @@ sv2 gh-token logout    # runs gh auth logout in the sandbox
 But only a classic token reaches [Projects owned by a user account](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations): GitHub does not let a fine-grained token reach them. If an agent has to work on your own Projects, you can give it a classic token:
 
 ```bash
-sv2 gh-token login --classic
+sv2 github token login --classic
 ```
 
 1. On a terminal, it opens GitHub's form for a classic token, with the scopes `repo` and `read:org` (which `gh` needs) and `project` (which lets the agent change your Projects) checked.
@@ -123,7 +123,7 @@ sv2 gh-token login --classic
 
 Without a terminal, `--classic` refuses a classic token and stores nothing, so an agent cannot give itself one. `--classic` takes no `--owner` or `--days`: GitHub's form for a classic token has neither. A fine-grained token is accepted with or without it.
 
-`sv2 gh-token status` then ends with a warning that the profile holds a classic token, with its scopes. A later `login` with a fine-grained token, or `logout`, ends the warning. Revoke a classic token in GitHub's [classic token settings](https://github.com/settings/tokens).
+`sv2 github token status` then ends with a warning that the profile holds a classic token, with its scopes. A later `login` with a fine-grained token, or `logout`, ends the warning. Revoke a classic token in GitHub's [classic token settings](https://github.com/settings/tokens).
 
 Issues and pull requests are untrusted input: a prompt injection in one can make the agent use the token against any repository it reaches.
 

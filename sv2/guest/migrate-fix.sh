@@ -2,7 +2,7 @@
 # Puts right what moving a sandvault 1 workspace broke in its repositories.
 #
 # Runs inside the sandbox, as the sandbox user, in a session of the profile
-# the workspace was moved into ("sv2 migrate"). sv2 holds this file's text
+# the workspace was moved into ("sv2 profile migrate"). sv2 holds this file's text
 # and passes it on the command line:
 #
 #   /bin/bash -c "$(this file)" sv2-migrate-fix OLD CLONE

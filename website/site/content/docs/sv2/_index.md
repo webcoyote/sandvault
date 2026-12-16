@@ -13,7 +13,7 @@ weight = 1
 
 ```bash
 brew install sandvault    # installs sv and sv2
-sv2 install               # asks for your password, once
+sv2 host install          # asks for your password, once
 sv2 claude                # run Claude Code in the default sandbox
 ```
 
@@ -32,7 +32,7 @@ The agent works in the **workspace**, a folder that you and the sandbox can both
 2. **For a private repository, give the sandbox a deploy key.** This makes a key for that one repository and prints a `gh` command that adds it on GitHub. Add `--write` if the agent should push. Skip this step for a public repository.
 
    ```bash
-   sv2 deploy-key OWNER/REPO
+   sv2 github key OWNER/REPO
    ```
 
 3. **Clone the repository from inside the sandbox**, so the sandbox account owns the files:
@@ -60,7 +60,7 @@ To bring in a project that's already on your Mac, move it into the workspace and
 
 ```bash
 mv ~/code/PROJECT /Users/sandvault/$USER/default/
-sv2 repair /Users/sandvault/$USER/default/PROJECT
+sv2 profile repair /Users/sandvault/$USER/default/PROJECT
 ```
 
 ## If you use `sv`
@@ -82,6 +82,6 @@ sv2 repair /Users/sandvault/$USER/default/PROJECT
 - [Security model](@/docs/sv2/security-model.md): what a sandbox can and cannot do.
 - [Migrating from sv](@/docs/sv2/migrating-from-sv.md): moving an `sv` workspace into `sv2`, and back.
 - [FAQ](@/docs/sv2/faq.md): logins, editors, dotfiles, updates and other common questions.
-- [Troubleshooting](@/docs/sv2/troubleshooting.md): `sv2 doctor`, `sv2 repair` and common problems.
+- [Troubleshooting](@/docs/sv2/troubleshooting.md): `sv2 doctor`, `sv2 profile repair` and common problems.
 
 The source is on [GitHub](https://github.com/webcoyote/sandvault).

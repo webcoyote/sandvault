@@ -1,9 +1,9 @@
 #compdef sv2
-# zsh completion for sv2, printed by: sv2 completions zsh
+# zsh completion for sv2, printed by: sv2 host completions zsh
 #
 # Install, either:
-#   sv2 completions zsh > "${fpath[1]}/_sv2"     # then start a new shell
-#   source <(sv2 completions zsh)                # in ~/.zshrc, after compinit
+#   sv2 host completions zsh > "${fpath[1]}/_sv2"     # then start a new shell
+#   source <(sv2 host completions zsh)                # in ~/.zshrc, after compinit
 #
 # sv2 itself says what fits: this asks it at each TAB.
 
@@ -11,7 +11,7 @@ _sv2() {
     local -a reply spaced unspaced
     local line
     # The words before the cursor without sv2, unquoted, and the one typed.
-    reply=("${(@f)$(command sv2 completions complete \
+    reply=("${(@f)$(command sv2 host completions complete \
         "${(@Q)words[2,CURRENT-1]}" "${(Q)words[CURRENT]}" 2>/dev/null)}")
     case ${reply[1]} in
         files)

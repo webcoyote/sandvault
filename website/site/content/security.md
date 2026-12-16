@@ -109,7 +109,7 @@ the sandbox controls. So sv2 starts from one rule:
 
 The rule binds sv2's own code (`sv2` and its root helper), not you: you can
 still edit files in the workspace by hand. It has two stated exceptions:
-`sv2 repair`, and the renames done by `sv2 migrate`.
+`sv2 profile repair`, and the renames done by `sv2 profile migrate`.
 
 Features that broke the rule were removed: SSH mode, `sv-clone`, the
 agentsview setup, nested `sv`, and `SANDVAULT_ARGS`. The only code that
@@ -119,7 +119,7 @@ nothing it's passed.
 | Actor | Trust |
 |---|---|
 | Root helper | The only code that runs as root. Trusts nothing it's passed. |
-| Admin who runs `sv2 install` | Trusted. Decides who may create sandboxes. |
+| Admin who runs `sv2 host install` | Trusted. Decides who may create sandboxes. |
 | Host user | Trusted with their own sandboxes. **Not** trusted by root or by other users. |
 | Sandbox user | Hostile. Runs arbitrary code, concurrently, at all times. |
 | Adversary | Steers the agent; can plant something now that fires on a later run. |
