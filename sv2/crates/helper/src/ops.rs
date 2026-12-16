@@ -694,34 +694,30 @@ fn validate_sandbox_profile(path: &str) -> Res<()> {
                 Obelus("flustered dormouse"),
             )
         })?;
-    // Both ways a session can be started: without the simulator and with.
-    for ios in [false, true] {
-        let [d, param] = sandbox::ios_param(ios);
-        let out = sys::run_timed_as(
-            "/usr/bin/sandbox-exec",
-            [d.as_str(), param.as_str(), "-f", path, "/usr/bin/true"],
-            nobody.uid,
-            nobody.gid,
-            LOAD_TEST_LIMIT,
-        )?
-        .ok_or_else(|| {
-            sv2_common::Error::new(
-                format!(
-                    "rendered sandbox profile did not load within {} seconds.",
-                    LOAD_TEST_LIMIT.as_secs()
-                ),
-                Obelus("wary lobster"),
-            )
-        })?;
-        if !out.status.success() {
-            return Err(sv2_common::Error::new(
-                format!(
-                    "rendered sandbox profile does not load: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ),
-                Obelus("hopeful turnip"),
-            ));
-        }
+    let out = sys::run_timed_as(
+        "/usr/bin/sandbox-exec",
+        ["-f", path, "/usr/bin/true"],
+        nobody.uid,
+        nobody.gid,
+        LOAD_TEST_LIMIT,
+    )?
+    .ok_or_else(|| {
+        sv2_common::Error::new(
+            format!(
+                "rendered sandbox profile did not load within {} seconds.",
+                LOAD_TEST_LIMIT.as_secs()
+            ),
+            Obelus("wary lobster"),
+        )
+    })?;
+    if !out.status.success() {
+        return Err(sv2_common::Error::new(
+            format!(
+                "rendered sandbox profile does not load: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Obelus("hopeful turnip"),
+        ));
     }
     Ok(())
 }
@@ -1888,7 +1884,7 @@ mod tests {
         let pinned = [
             ("sudoers", 2, 2_912_536_391_597_273_097u64),
             ("sshd drop-in", 1, 1_053_182_674_171_491_837),
-            ("sandbox profile", 24, 9_213_441_622_210_973_254),
+            ("sandbox profile", 25, 16_019_389_574_748_045_771),
         ];
         assert_eq!(
             now, pinned,

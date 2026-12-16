@@ -11,8 +11,9 @@
 //! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile=NAME (-p=NAME, or
 //!                                    with a space), --native,
-//!                                    --browser=NAME (-b=NAME), --ios,
-//!                                    --pbcopy=decline (-D)
+//!                                    --browser=NAME (-b=NAME),
+//!                                    --pbcopy=decline (-D); --ios is
+//!                                    parsed so that `run` can refuse it
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
 //! sv2 [--help | help [all | examples | COMMAND [VERB] | AGENT]]
 //! sv2 COMMAND [VERB] --help
@@ -333,7 +334,8 @@ pub enum Cmd {
         /// Start the browser of this definition in the sandbox for the
         /// session. Its name, checked for form only.
         browser: Option<String>,
-        /// Give the session an iOS simulator, run on the host.
+        /// `--ios`, which a profile's policy replaced: parsed so that
+        /// `run` refuses it with the command that gives the simulator.
         ios: bool,
         /// Make pbcopy in the session fail (SV_PBCOPY_DECLINE), so programs
         /// that fall back to OSC 52 copy to the host clipboard (#445).

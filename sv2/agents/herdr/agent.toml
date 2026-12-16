@@ -15,8 +15,9 @@ summary = '''
 herdr runs many coding agents side by side. They keep running in a
 small server, herdr-core, so closing or updating herdr does not stop
 them, and it shows whether each is working, done or waiting for you.
-Its server outlives the sv2 session, so sv2 refuses herdr with the
-browser (-b) or --ios as they terminate on session end.
+Its server outlives the sv2 session, so sv2 refuses herdr with a
+browser (-b), which stops when the session ends. On a profile whose
+policy gives the iOS simulator (sv2/default-ios), its panes can use it.
 
 https://herdr.dev
 '''

@@ -274,7 +274,6 @@ fn common_options(p: &mut Page, browsers: &[String]) {
         Note::Dim("(sv2 browser list)")
     };
     p.row("-b, --browser=BROWSER", "browser in sandbox", note, COL);
-    p.row("    --ios", "iOS simulator in sandbox", Note::None, COL);
 }
 
 /// The options of `sv2 run` that fewer people need.
@@ -480,7 +479,11 @@ fn examples(p: &mut Page) {
     );
     p.heading("GIVE IT MORE");
     ex(p, "sv2 -b=lightpanda claude", "with a headless browser");
-    ex(p, "sv2 --ios claude", "with an iOS simulator");
+    ex(
+        p,
+        "sv2 profile set ios --policy=sv2/default-ios",
+        "give a sandbox the iOS simulator",
+    );
     ex(
         p,
         "sv2 github key me/repo --write",

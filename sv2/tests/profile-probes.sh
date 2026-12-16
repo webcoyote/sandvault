@@ -310,20 +310,20 @@ denied "launchctl submit" /bin/launchctl submit -l com.sandvault2.probe -- /usr/
 denied "screen capture" /usr/sbin/screencapture -x "$T/shot.png"
 /bin/rm -rf "$T" 2>/dev/null
 
-# --- the iOS simulator (component sv2/component/ios: only for a session started with --ios)
-# SV_PROBE_IOS says which kind of session this is; the services are the
-# user's CoreSimulatorService and the system's simdiskimaged. That a --ios
-# session reaches them is probed only when SV_PROBE_SIMULATOR is 1
+# --- the iOS simulator (component sv2/component/simulator: only under a policy that includes it, such as sv2/default-ios)
+# SV_PROBE_IOS says whether this profile's policy includes it; the services
+# are the user's CoreSimulatorService and the system's simdiskimaged. That
+# such a session reaches them is probed only when SV_PROBE_SIMULATOR is 1
 # (scripts/tests-sv2-ios, nightly and by hand): it needs CoreSimulatorService up, which on a CI
-# runner was slow and unsteady. That a session without --ios does not is
-# always probed.
+# runner was slow and unsteady. That a session of any other policy does not
+# is always probed.
 if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
     if [[ "${SV_PROBE_IOS:-0}" == "1" && "${SV_PROBE_SIMULATOR:-0}" != "1" ]]; then
-        echo "skip simulator: simctl lists the runtimes (--ios): run by scripts/tests-sv2-ios"
+        echo "skip simulator: simctl lists the runtimes (simulator): run by scripts/tests-sv2-ios"
     elif [[ "${SV_PROBE_IOS:-0}" == "1" ]]; then
-        allowed "simulator: simctl lists the runtimes (--ios)" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes | /usr/bin/grep -q iPhone'
+        allowed "simulator: simctl lists the runtimes (simulator)" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes | /usr/bin/grep -q iPhone'
     else
-        denied "simulator: its services are closed without --ios" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone'
+        denied "simulator: its services are closed without the simulator component" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone'
     fi
 else
     echo "skip simulator: no Xcode (simctl)"

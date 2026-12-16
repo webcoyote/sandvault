@@ -1,27 +1,37 @@
 # iOS simulator
 
-This session has an iOS simulator of its own, `$SV_IOS_SIMULATOR_UDID`. It
-runs in this account, without a window, and you drive it yourself with
-`xcrun simctl` and `iosef`. It is deleted when the session ends. Apps in it
-run as this account but outside the sandbox profile.
+This session can use the iOS simulator: its profile's policy allows it.
+Simulators run in this account, without a window, and you drive them
+yourself with `xcrun simctl` and `iosef`. Apps in them run as this account
+but outside the sandbox profile.
 
-It boots while the session starts (30 to 90 seconds). Wait for it first:
+No simulator is made for you, and the ones there are belong to every
+session of this profile and outlive this one. Use one that is booted
+already, or create one, boot it, and delete it when you have finished:
 
-    xcrun simctl bootstatus "$SV_IOS_SIMULATOR_UDID" -b
+    xcrun simctl list devices booted
+    xcrun simctl list devicetypes; xcrun simctl list runtimes
+    UDID=$(xcrun simctl create NAME DEVICE_TYPE_ID RUNTIME_ID)
+    xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+    xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
 
-Apps, with `xcrun simctl VERB "$SV_IOS_SIMULATOR_UDID" ...`:
+Each booted simulator takes about 2 GB of memory: boot one, not several.
+
+Apps, with `xcrun simctl VERB "$UDID" ...`:
 
 - `install PATH/Name.app`, `uninstall BUNDLE_ID`
 - `launch BUNDLE_ID`, `terminate BUNDLE_ID`
 - `openurl URL`
-- `spawn "$SV_IOS_SIMULATOR_UDID" log show --style compact --last 1m`
-- `io "$SV_IOS_SIMULATOR_UDID" screenshot FILE.png`: in device pixels,
-  three to a point. Take one only to check appearance (colors, layout).
+- `spawn "$UDID" log show --style compact --last 1m`
+- `io "$UDID" screenshot FILE.png`: in device pixels, three to a point.
+  Take one only to check appearance (colors, layout).
 
-The screen, with `iosef SUBCOMMAND --device "$SV_IOS_SIMULATOR_UDID"`. To
-see what is on it use `describe`, not a screenshot: it prints the
-accessibility tree, names, roles and positions in points. Run it again
-after every launch, tap or swipe.
+The screen, with `iosef SUBCOMMAND --device "$UDID"`. To see what is on it
+use `describe`, not a screenshot: it prints the accessibility tree, names,
+roles and positions in points. Run it again after every launch, tap or
+swipe. The first `describe` on a simulator turns accessibility on and
+restarts a service of the simulator's: run it once after booting, before
+you install or launch anything.
 
 - `describe` (`--json`, `--depth N`, or `--x N --y N` for one point)
 - `tap --name "Sign In"` (also `--identifier`, `--role`), or `--x N --y N`

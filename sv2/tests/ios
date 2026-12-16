@@ -1,9 +1,11 @@
 #!/bin/bash
-# The iOS simulator in an sv2 session, end to end: a session with --ios
-# boots a simulator as the sandbox account, installs and launches an app
-# built here (tests/ios-probe), taps it with iosef, and the app reports who
-# it is and what it can reach; the host looks at whose process the app is
-# and at the directory it tried to write. Takes several minutes.
+# The iOS simulator in an sv2 session, end to end: a session of a profile
+# on sv2/default-ios creates and boots a simulator as the sandbox account,
+# installs and launches an app built here (tests/ios-probe), taps it with
+# iosef, and the app reports who it is and what it can reach; the host
+# looks at whose process the app is and at the directory it tried to write.
+# The session deletes the simulator: sv2 makes none and deletes none.
+# Takes several minutes.
 #
 # Usage: ios DIR     (DIR holds the sv2 and sv2-helper to test)
 #
@@ -11,7 +13,7 @@
 # (scripts/tests-sv2-ios), not in the CI that gates pull requests: on a runner the
 # simulator took 3 to 11 minutes to boot, and taps and accessibility reads
 # failed often enough to fail runs that had nothing to do with it. What a
-# session without --ios cannot reach stays in tests/integration.
+# session of another policy cannot reach stays in tests/integration.
 #
 # Like tests/integration: against an installed helper that is this build,
 # in a throwaway profile, judged from the host side where it can be.
@@ -31,7 +33,7 @@ main() {
 harness_start ios "$@"
 
 section "profile add"
-"$SV2" profile add "$P" >/dev/null
+"$SV2" profile add "$P" --policy sv2/default-ios >/dev/null 2>&1
 SB_UID="$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{print $2}')"
 [[ "$SB_UID" =~ ^[0-9]+$ ]] || { echo >&2 "account $ACCOUNT was not created"; exit 1; }
 
@@ -39,9 +41,9 @@ SB_UID="$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{prin
 # iOS simulator
 ###############################################################################
 section "iOS simulator"
-# Needs Xcode and an iOS runtime: the session boots a simulator, installs
-# and launches an app built here, and the app reports what it is and what it
-# can reach.
+# Needs Xcode and an iOS runtime: the session creates and boots a simulator,
+# installs and launches an app built here, and the app reports what it is
+# and what it can reach.
 ios_checks() {
     local build="$SCRATCH/ios-build" victim="$SCRATCH/ios-victim" d="$WS/ios"
     local sdk sv2_pid n=0
@@ -58,7 +60,6 @@ ios_checks() {
     /bin/cat > "$d/session.sh" <<'SESSION'
 set -u
 D="$1"; VICTIM="$2"; HOST_HOME="$3"
-U="${SV_IOS_SIMULATOR_UDID:-}"
 S="/usr/bin/xcrun simctl"
 out() { echo "$1=$2" >> "$D/results"; }
 until_deadline() { [[ "$(/bin/date +%s)" -lt "$1" ]]; }
@@ -66,7 +67,28 @@ until_deadline() { [[ "$(/bin/date +%s)" -lt "$1" ]]; }
 bounded() { /usr/bin/perl -e 'alarm shift; exec @ARGV' "$@"; }
 
 out account "$(/usr/bin/id -un)"
-[[ "$U" =~ ^[0-9A-F-]{36}$ ]] && out udid yes || out udid "no: $U"
+out env-udid "${SV_IOS_SIMULATOR_UDID-unset}"
+# sv2 makes no simulator: the session makes its own, as an agent would,
+# with the newest iOS runtime and the newest iPhone it takes.
+RUNTIME="$($S list runtimes 2>/dev/null \
+    | /usr/bin/sed -n 's/^iOS \([0-9]*\)\.\([0-9]*\).* - \(com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]*\)$/\1 \2 \3/p' \
+    | /usr/bin/sort -k1,1n -k2,2n | /usr/bin/tail -1 | /usr/bin/cut -d' ' -f3)"
+U=""
+while read -r _ kind; do
+    U="$(bounded 120 $S create "sv2-test-ios-$$" "$kind" "$RUNTIME" 2>/dev/null)" && break
+    U=""
+done < <($S list devicetypes 2>/dev/null \
+    | /usr/bin/sed -n 's/^iPhone \([0-9][0-9]*\).* (\(com\.apple\.CoreSimulator\.SimDeviceType\.[A-Za-z0-9-]*\))$/\1 \2/p' \
+    | /usr/bin/sort -k1,1nr -k2,2r)
+[[ "$U" =~ ^[0-9A-F-]{36}$ ]] && out udid yes || out udid "no: $RUNTIME $U"
+# Accessibility on before it boots, so that iosef's first describe does not
+# restart a service of the simulator's while an app installs.
+PREFS="$HOME/Library/Developer/CoreSimulator/Devices/$U/data/Library/Preferences"
+/bin/mkdir -p "$PREFS"
+for key in AccessibilityEnabled ApplicationAccessibilityEnabled; do
+    /usr/bin/defaults write "$PREFS/com.apple.Accessibility" "$key" -bool true
+done
+bounded 120 $S boot "$U" > /dev/null 2>&1
 bounded 400 $S bootstatus "$U" -b > /dev/null 2>&1 && out booted yes || out booted no
 bounded 120 $S install "$U" "$D/Probe.app" > "$D/install.log" 2>&1 && out install yes || out install "no: $(/usr/bin/tail -1 "$D/install.log")"
 # The simulator says it has booted before it can launch anything.
@@ -100,9 +122,12 @@ fi
 echo "$U" > "$D/for-host"
 n=0
 until [[ -e "$D/host-done" || "$n" -ge 120 ]]; do /bin/sleep 1; n=$((n + 1)); done
+# Its own simulator, which nothing else deletes.
+bounded 120 $S shutdown "$U" > /dev/null 2>&1
+bounded 120 $S delete "$U" > /dev/null 2>&1 && out deleted yes || out deleted no
 SESSION
 
-    "$SV2" --profile "$P" --ios shell /bin/bash "$d/session.sh" "$d" "$victim" "$HOME" \
+    "$SV2" --profile "$P" shell /bin/bash "$d/session.sh" "$d" "$victim" "$HOME" \
         < /dev/null > "$SCRATCH/ios-session.log" 2>&1 &
     sv2_pid=$!
     # Booting takes most of this; the session gives up on its own.
@@ -120,13 +145,14 @@ SESSION
         check "ios: the app in the simulator runs as the sandbox account" "$ACCOUNT" \
             "$(/bin/ps -axww -o user=,command= | /usr/bin/awk '/Probe\.app\/Probe$/ {print $1}' | /usr/bin/sort -u)"
         check "ios: nothing of it is a simulator of the host user's" "" \
-            "$(/usr/bin/xcrun simctl list devices | /usr/bin/grep 'sv2-ios-' || true)"
+            "$(/usr/bin/xcrun simctl list devices | /usr/bin/grep 'sv2-test-ios-' || true)"
     fi
     : > "$d/host-done"
     wait "$sv2_pid" || true
 
     check "ios: the session is the sandbox account's" "$ACCOUNT" "$(set -e; result account)"
-    check "ios: the launcher gives it a simulator" "yes" "$(set -e; result udid)"
+    check "ios: sv2 gives the session no simulator of its own" "unset" "$(set -e; result env-udid)"
+    check "ios: the session creates a simulator, with no flag" "yes" "$(set -e; result udid)"
     check "ios: the simulator boots, with no window" "yes" "$(set -e; result booted)"
     check "ios: install" "yes" "$(set -e; result install)"
     check "ios: launch" "yes" "$(set -e; result launch)"
@@ -138,25 +164,26 @@ SESSION
         check "ios: iosef taps" "yes" "$(set -e; result tap)"
         check "ios: the tap reached the app" "yes" "$(set -e; result pressed)"
     fi
-    # What --ios grants, measured: the app is outside the sandbox profile
+    # What sv2/default-ios grants, measured: the app is outside the sandbox profile
     # but is the sandbox account, which the host's files are closed to.
     check "ios: the app's own word for who it is" "uid=$SB_UID" "uid=$(set -e; report uid)"
     check "ios: the app cannot list the host home" "no" "$(set -e; report list-home)"
     check "ios: the app cannot list a directory of the host's" "no" "$(set -e; report list-victim)"
     check "ios: the app cannot write there (its word)" "no" "$(set -e; report write-victim)"
     check "ios: the app did not write there (the host's look)" "" "$(/bin/ls -A "$victim")"
-    # The launcher's watcher shuts the simulator down and deletes it.
+    # The session shut its simulator down and deleted it.
     n=0
     while /usr/bin/pgrep -u "$ACCOUNT" -f launchd_sim >/dev/null 2>&1 && [[ "$n" -lt 60 ]]; do
         /bin/sleep 1
         n=$((n + 1))
     done
+    check "ios: the session deleted its simulator" "yes" "$(set -e; result deleted)"
     check "ios: the simulator is shut down when the session has ended" "" \
         "$(/usr/bin/pgrep -u "$ACCOUNT" -lf launchd_sim || true)"
     # Only its own: CoreSimulator makes an account a set of devices of its
     # own the first time it is asked.
     check "ios: and deleted" "gone" \
-        "$(set -e; sb /bin/sh -c 'test -e "$HOME/Library/Developer/CoreSimulator/Devices/$1" && echo there || echo gone' sh "$(/bin/cat "$d/for-host" 2>/dev/null || echo none)" 2>&1)"
+        "$(set -e; sb /bin/sh -c 'test -e "$HOME/Library/Developer/CoreSimulator/Devices/$1" && echo there || echo gone' sh "$(/bin/cat "$d/for-host" 2>/dev/null || echo none)" 2>/dev/null)"
     # For a CI run to upload: what the session left, and what sv2 said. The
     # session's directory is the sandbox's to write, so only files of its
     # own are copied (scripts/collect-artifacts).

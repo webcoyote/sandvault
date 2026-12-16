@@ -534,7 +534,7 @@ fn show_expanded_labels_the_users_components_and_keeps_every_rule() {
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{shown}");
     let builtin_rule = lines
         .iter()
-        .position(|x| x.trim() == "(global-name-prefix \"com.apple.CoreSimulator.\")))")
+        .position(|x| x.trim() == "(global-name \"com.apple.FSEvents\"))")
         .unwrap();
     assert!(builtin_rule < order[0], "{shown}");
     assert_eq!(shown.matches(";; from ").count(), 3, "{shown}");
@@ -559,4 +559,75 @@ fn show_expanded_labels_the_users_components_and_keeps_every_rule() {
     };
     assert_eq!(content(&shown), content(&rendered));
     assert_eq!(items(&placed), items_of(&store, &r("mine")).unwrap());
+}
+
+fn kept_of(name: &str, text: &str) -> Kept {
+    Kept {
+        name: name.to_string(),
+        items: policy::parse(text).unwrap(),
+    }
+}
+
+/// A policy of the user's made for `sv2 run --ios` includes the stub, which
+/// grants nothing now: it loads, and the user is told what to change. Not
+/// said of one that also has the simulator's component, nor of sv2's own.
+#[test]
+fn a_policy_with_the_stub_is_told_what_to_change() {
+    let old = kept_of(
+        "mine",
+        "(include \"sv2/default\")\n(include \"sv2/component/ios\")\n",
+    );
+    let line = stub_line("work", &old).unwrap();
+    for words in [
+        "policy mine of profile 'work' includes sv2/component/ios",
+        "no longer gives the iOS simulator",
+        "include sv2/component/simulator in its place",
+        "sv2 profile set work --policy mine",
+        "sv2/default-ios",
+    ] {
+        assert!(line.contains(words), "{words}: {line}");
+    }
+    let both = kept_of(
+        "mine",
+        "(include \"sv2/component/ios\")\n(include \"sv2/component/simulator\")\n",
+    );
+    for k in [
+        both,
+        Kept::default_policy(),
+        kept_of("sv2/default-ios", "(include \"sv2/default-ios\")\n"),
+        kept_of("mine", "(include \"sv2/default\")\n"),
+    ] {
+        assert_eq!(stub_line("work", &k), None, "{}", k.name);
+    }
+}
+
+/// Setting a policy with the simulator's rule says what it grants: every
+/// session, and code outside the sandbox profile. Any other says nothing.
+#[test]
+fn setting_the_simulators_policy_says_what_it_grants() {
+    let ios = kept_of("sv2/default-ios", "(include \"sv2/default-ios\")\n");
+    let line = simulator_line("work", &ios).unwrap();
+    for words in [
+        "every session of profile 'work'",
+        "iOS simulator",
+        "sandbox account",
+        "outside its sandbox-exec profile",
+    ] {
+        assert!(line.contains(words), "{words}: {line}");
+    }
+    let mine = kept_of(
+        "mine",
+        "(include \"sv2/default\")\n(include \"sv2/component/simulator\")\n",
+    );
+    assert!(simulator_line("work", &mine).is_some());
+    for k in [
+        Kept::default_policy(),
+        kept_of("sv2/default-ps", "(include \"sv2/default-ps\")\n"),
+        kept_of(
+            "mine",
+            "(include \"sv2/default\")\n(include \"sv2/component/ios\")\n",
+        ),
+    ] {
+        assert_eq!(simulator_line("work", &k), None, "{}", k.name);
+    }
 }

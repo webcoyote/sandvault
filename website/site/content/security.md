@@ -84,9 +84,10 @@ read, write and reach, within limits no policy can undo.
   the sandbox. Don't keep tokens or passwords in launchd job environments
   (`launchctl setenv`, `EnvironmentVariables` in a launch agent, or
   variables exported in a shell you launch apps from).
-- **`--ios` widens access.** The simulator and its apps run as the sandbox
-  account but outside the `sandbox-exec` profile. See
-  [what `--ios` grants](@/docs/sv2/ios-simulator.md).
+- **The iOS simulator widens access.** On a profile whose policy has it
+  (`sv2/default-ios`), the simulator and its apps run as the sandbox
+  account but outside the `sandbox-exec` profile, in every session. See
+  [what it grants](@/docs/sv2/ios-simulator.md#what-the-simulator-policy-grants).
 - **Credentials you give it are its own.** A deploy key or GitHub token
   installed in a sandbox can be used, or sent elsewhere, by anything
   running there. Prefer read-only, single-repository grants.

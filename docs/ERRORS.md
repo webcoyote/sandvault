@@ -36,6 +36,7 @@ obelus stays the one of the place that found the problem.
 | bewildered lighthouse | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
 | bewildered mandolin | error | cannot clear set-group-ID bit: «…» | `cli/src/repair.rs` `take_group` |
 | bewildered omelette | error | shell is part of sv2 and has no definition | `cli/src/main.rs` `agent_new` |
+| bewildered periscope | error | --ios is gone: the iOS simulator now comes with a profile's policy, in every session of the profile. To give profile '«profile»' the simulator, run: sv2 profile set «profile» --policy «DEFAULT_IOS_POLICY» | `cli/src/main.rs` `ios_option_gone` |
 | bewildered platypus | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `placed_of` |
 | bewildered rutabaga | error | the sandbox file of profile '«profile»' does not say which policy it has; run: sv2 profile add «profile» | `helper/src/ops.rs` `policy_matches` |
 | bewildered signpost | usage error | `sv2 «old»` is now `sv2 «new»`; the old name goes away in a later release | `cli/src/args.rs` `take_moved` |
@@ -257,7 +258,7 @@ obelus stays the one of the place that found the problem.
 | intrepid alpaca | error | the registry lists profile '«profile»' for another user named «…»; an admin must remove it. | `helper/src/ops.rs` `add_profile` |
 | intrepid armadillo | error | read «path»: «e» (is sandvault2 installed? run: sv2 host install) | `helper/src/ops.rs` `load_registry` |
 | intrepid bellows | error | SUDO_UID is out of range | `helper/src/main.rs` `caller_from_sudo` |
-| intrepid griffin | error | usage: launch NAME [ios] -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
+| intrepid griffin | error | usage: launch NAME -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
 | intrepid radish | error | cannot run /usr/bin/osascript: «e» | `cli/src/clipboard.rs` `copy` |
 | intrepid saxophone | error | invalid profile name '«profile»' | `helper/src/launch.rs` `stage1` |
 | jaunty gondola | usage error | '«word»' is short for '«one»', which must be written in full | `cli/src/args.rs` `resolve` |
@@ -345,7 +346,7 @@ obelus stays the one of the place that found the problem.
 | nervous wombat | error | '«flag»' is both bypass_flag and the system_prompt flag | `cli/src/agent.rs` `parse` |
 | nonchalant figurine | error | unknown «noun» '«name»' | `cli/src/agent.rs` `open` |
 | nonchalant hedgehog | error | «…» is not inside one of your workspaces («WORKSPACE_ROOT»/«host_user»/PROFILE) | `cli/src/repair.rs` `resolve` |
-| nonchalant meerkat | error | --ios needs Xcode and an iOS simulator runtime; the Command Line Tools alone have no simctl. Install Xcode, then: sudo xcode-select -s /Applications/Xcode.app | `cli/src/main.rs` `check_simctl` |
+| nonchalant meerkat | error | the policy of profile '«profile»' gives it the iOS simulator, which needs Xcode and an iOS simulator runtime; the Command Line Tools alone have no simctl. Install Xcode, then: sudo xcode-select -s /Applications/Xcode.app | `cli/src/main.rs` `check_simctl` |
 | nonchalant pangolin | error | unknown filter '«name»': a policy may use only «…» | `common/src/policy.rs` `filter` |
 | nonchalant radish | error | sv2-helper is run by sv2; see: sv2 --help | `helper/src/main.rs` `run` |
 | nonchalant sprocket | error | «path»: «e» | `cli/src/doctor.rs` `examine` |
@@ -365,7 +366,7 @@ obelus stays the one of the place that found the problem.
 | pensive bagpipe | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | pensive blunderbuss | error | cancelled; nothing was written | `cli/src/wizard.rs` `ask` |
 | pensive chinchilla | error | no account has UID «uid» | `helper/src/main.rs` `caller_from_sudo` |
-| pensive crankshaft | error | usage: launch NAME [ios] -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
+| pensive crankshaft | error | usage: launch NAME -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
 | pensive dumpling | error | invalid profile name '«profile»' | `helper/src/ops.rs` `active_entry` |
 | pensive gondola | error | line «line»: a rule names no operation | `common/src/shadow.rs` `rule` |
 | pensive pancake | error | unexpected character '«…»' | `common/src/policy.rs` `tokenize` |
@@ -398,7 +399,6 @@ obelus stays the one of the place that found the problem.
 | pompous caravel | usage error | invalid profile name '«p»': use 1-16 characters from a-z and 0-9 | `cli/src/args.rs` `parse_migrate` |
 | pompous crankshaft | usage error | invalid profile name '«profile»': use 1-16 characters from a-z and 0-9 | `cli/src/args.rs` `take_profile` |
 | pompous lobster | error | includes go deeper than «MAX_INCLUDE_DEPTH» policies | `common/src/policy.rs` `expand_one` |
-| pompous macaroon | error | --ios needs a policy that includes «IOS_COMPONENT», and profile '«profile»' has policy «…»; run: sv2 profile set «profile» --policy «DEFAULT_POLICY» | `helper/src/launch.rs` `stage1` |
 | pompous okapi | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | pompous umbrella | error | sshd does not read «…»: «shown» needs the line 'Include «SSHD_DROPIN_DIR»/*' before any other setting; add it and run the install again. | `helper/src/ops.rs` `check_sshd_reads_dropin` |
 | prim abacus | error | «form» has more in it than it may: expected ) | `common/src/policy.rs` `close` |

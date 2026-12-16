@@ -80,8 +80,9 @@ echo pwd | sv2 shell        # send commands via stdin
 sv2 --browser=chrome claude
 sv2 -b=lightpanda claude
 
-# Run with a sandboxed iOS simulator
-sv2 --ios claude
+# Run with a sandboxed iOS simulator: a profile whose policy allows it
+sv2 profile set ios --policy sv2/default-ios
+sv2 -p ios claude
 ```
 
 Read the [documentation](https://sandvault.codeofhonor.com/docs) for additional capabilities and features.
@@ -283,19 +284,21 @@ Both scripts get the program of the host's install, or nothing, as `$1`.
 ## An iOS simulator
 
 ```bash
-sv2 --ios claude
+sv2 profile set ios --policy sv2/default-ios
+sv2 -p ios claude
 ```
 
-The session gets an iOS simulator of its own, running **inside the
-sandbox account**, without a window. The agent drives it with
+The simulator comes with the profile's policy, not with a flag: every
+session of a profile on `sv2/default-ios` can run an iOS simulator
+**inside the sandbox account**, without a window. The agent drives it with
 `xcrun simctl` and `iosef`, like any other tool. Nothing of it runs as you.
 
-`sv2` creates the simulator when the session starts (the newest iPhone of
-the newest iOS runtime), names it in `$SV_IOS_SIMULATOR_UDID`, and shuts it
-down and deletes it when the session ends. It boots while the session is
-already running, in 30 to 90 seconds.
+`sv2` makes no simulator when a session starts. The session creates one,
+boots it (30 to 90 seconds) and deletes it when it is done, or uses one
+that is already booted: the simulators belong to the profile, and every
+session of it, herdr's panes too, sees the same ones.
 
-### What `--ios` grants
+### What the simulator policy grants
 
 - **The simulator, and every app in it, runs as the sandbox account but
   outside the sandbox profile.** macOS starts them for the account; they
@@ -308,39 +311,49 @@ already running, in 30 to 90 seconds.
   is lost for that code: it can connect to this Mac's SSH port (where sshd
   still refuses the sandbox accounts), and read what any user of this Mac
   can read, such as `/Users/Shared` and `/Volumes`.
-- **Only a session started with `--ios`.** Without the option the
-  simulator's services are closed to a session, and `xcrun simctl` fails.
+- **Every session of the profile, all the time.** Keep a profile of its
+  own for iOS work. Under `sv2/default` and `sv2/default-ps` the
+  simulator's services are closed, and `xcrun simctl` fails.
 - An iOS app in a simulator is not confined the way it is on a phone: it is
   an ordinary process of whoever runs the simulator. That is why the
   simulator runs in the sandbox account and not in yours.
+
+`sv2/default-ios` is `sv2/default` with `sv2/component/simulator`; a
+policy of your own gets the simulator by including that component.
 
 ### Using it
 
 You need Xcode with an iOS simulator runtime. `iosef`, which taps and reads
 the screen, is installed in the sandbox home with `uv tool install iosef`
-the first time (`uv` comes from Homebrew, and `sv2` installs it when it is
-missing).
+the first time a session of the profile starts (`uv` comes from Homebrew,
+and `sv2` installs it when it is missing).
 
 An agent whose definition has a `system_prompt` (claude, pi, muse) is told
-how to use the simulator. For the others, and for you in `sv2 --ios shell`:
+how to use the simulator. For the others, and for you in `sv2 -p ios shell`:
 
 ```bash
-xcrun simctl bootstatus "$SV_IOS_SIMULATOR_UDID" -b        # wait for the boot
-xcrun simctl install "$SV_IOS_SIMULATOR_UDID" build/My.app
-xcrun simctl launch "$SV_IOS_SIMULATOR_UDID" com.example.my
-iosef describe --device "$SV_IOS_SIMULATOR_UDID"           # what is on the screen
-iosef tap --device "$SV_IOS_SIMULATOR_UDID" --name "Sign In"
-xcrun simctl io "$SV_IOS_SIMULATOR_UDID" screenshot screen.png
+xcrun simctl list devices booted                           # one already booted?
+UDID=$(xcrun simctl create my-iphone com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
+    com.apple.CoreSimulator.SimRuntime.iOS-27-2)            # see: xcrun simctl list
+xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+xcrun simctl install "$UDID" build/My.app
+xcrun simctl launch "$UDID" com.example.my
+iosef describe --device "$UDID"                            # what is on the screen
+iosef tap --device "$UDID" --name "Sign In"
+xcrun simctl io "$UDID" screenshot screen.png
+xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID" # when done
 ```
 
 - There is no window to watch. A screenshot saved in the workspace is how
   you see the screen.
-- A simulator takes about 2 GB in the sandbox home while it exists, and a
-  few hundred processes while it runs.
+- A booted simulator takes about 2 GB of memory and a few hundred
+  processes: share one between sessions rather than booting several.
 - `iosef view` does not work without a window; `simctl io ... screenshot`
   does.
-- If a session is killed before its simulator is deleted, the next
-  `sv2 --ios` in that profile deletes it.
+- `sv2 --ios` is gone: it fails, and names the command above. A policy of
+  your own that includes `sv2/component/ios` (made by `sv2 policy new`
+  with "iOS simulator: yes") still loads, without the simulator; `sv2`
+  says what to change.
 
 
 ## Your own agent

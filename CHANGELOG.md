@@ -11,6 +11,18 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
+## [Unreleased]
+
+### sv2 (pre-release)
+
+#### Added
+- Add the policy `sv2/default-ios` and the component `sv2/component/simulator`: every session of a profile on it can use the iOS simulator, with no flag, `sv2 herdr` and its panes included. `sv2` makes no simulator when a session starts; the session creates and boots one, or uses one already booted, and the profile's sessions share them. Such a session gets Xcode's check, `uv` and `iosef` as `--ios` sessions did, and no other session does. The simulator and its apps run as the sandbox account but outside the sandbox profile, in every session of the profile: `sv2 profile set` says so. To use it, run `sv2 profile set NAME --policy sv2/default-ios`, or include `sv2/component/simulator` in a policy of your own. See [iOS simulator](https://sandvault.codeofhonor.com/docs/sv2/ios-simulator/) — thanks @tallpsmith for the report!
+
+#### Changed
+- `sv2/default` no longer gives the iOS simulator in any session. **`sv2 --ios` fails**, naming `sv2 profile set NAME --policy sv2/default-ios`, and goes in a later release. `$SV_IOS_SIMULATOR_UDID` is no longer set, and no session start creates, boots or deletes a simulator
+- `sv2/component/ios` grants nothing. A policy of your own that includes it (`sv2 policy new` with "iOS simulator: yes") still loads, without the simulator; `sv2` and `sv2 doctor` say what to change. `sv2 policy new` no longer asks about the simulator
+- Run `sv2 host install` after upgrading: the helper and the sandbox profiles changed
+
 ## [1.49.0] - 2026-12-14
 
 ### sv 1.49.0

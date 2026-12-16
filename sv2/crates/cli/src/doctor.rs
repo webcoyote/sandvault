@@ -476,7 +476,7 @@ fn examine(sources: &Sources, report: &mut Report) {
         check_profile_states(&profiles, report);
         // A policy applies when it is set, not when its file is saved.
         for p in profiles.iter().filter(|p| p.state == "active") {
-            if let Some(line) = crate::policies::drift(p) {
+            for line in crate::policies::drift(p) {
                 report.note(line);
             }
         }

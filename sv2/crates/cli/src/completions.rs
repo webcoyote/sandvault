@@ -170,7 +170,6 @@ const COLOR_FLAG: &str = "--color=";
 const RUN_OPTIONS: &[&str] = &[
     "--profile=",
     "--browser=",
-    "--ios",
     "--native",
     "--pbcopy=decline",
     "--color=",

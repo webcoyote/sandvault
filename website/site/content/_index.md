@@ -128,18 +128,19 @@ const browser = await chromium.connectOverCDP(
 tab = "ios"
 title = "Test iOS apps in a simulator"
 text = """
-A fresh simulator runs in the sandboxed account without a window, and it's
-deleted when the session ends. None of it runs in your account.
+Simulators run in the sandboxed account without a window, for a profile
+whose policy allows them. None of it runs in your account.
 """
 link = { text = "iOS docs", url = "/docs/sv2/ios-simulator/" }
 code = """
-# start an agent with an iOS simulator in the sandbox
-$ sv2 --ios claude
+# give a profile the iOS simulator, and start an agent in it
+$ sv2 profile set ios --policy sv2/default-ios
+$ sv2 -p ios claude
 
 # the agent drives it like any other tool
-$ xcrun simctl install "$SV_IOS_SIMULATOR_UDID" build/My.app
-$ iosef tap --device "$SV_IOS_SIMULATOR_UDID" --name "Sign In"
-$ xcrun simctl io "$SV_IOS_SIMULATOR_UDID" screenshot screen.png
+$ xcrun simctl boot "$UDID"
+$ xcrun simctl install "$UDID" build/My.app
+$ iosef tap --device "$UDID" --name "Sign In"
 """
 
 [[extra.try.examples]]

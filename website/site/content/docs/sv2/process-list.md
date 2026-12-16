@@ -57,6 +57,6 @@ The change applies to sessions you start afterwards. See [Policies](@/docs/sv2/p
 ## Limits
 
 - **Keep secrets out of command lines anyway.** Any user of your Mac, and any program you run, can read them. Pass a secret in an environment variable, a file or standard input.
-- **`--ios` sessions.** Code that runs in the simulator isn't held by the sandbox profile, so it can run `ps` whatever the policy says. See [iOS simulator](@/docs/sv2/ios-simulator.md#what-ios-grants).
+- **Profiles with the iOS simulator.** Code that runs in the simulator isn't held by the sandbox profile, so it can run `ps` whatever the policy says. See [iOS simulator](@/docs/sv2/ios-simulator.md#what-the-simulator-policy-grants).
 - **Names and paths stay visible.** A sandbox can tell which programs you run, though not with which arguments.
 - **A sandbox's own command lines.** Sessions of the same profile run as one account and can read each other's arguments.

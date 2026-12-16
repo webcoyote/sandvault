@@ -70,11 +70,13 @@ fn options_before_the_agent() {
     let Reply::Words(options) = at("-") else {
         panic!("not words")
     };
-    for o in ["--profile=", "--browser=", "--ios", "--native", "--version"] {
+    for o in ["--profile=", "--browser=", "--native", "--version"] {
         assert!(options.iter().any(|w| w == o), "{o}");
     }
+    // --ios is gone: a profile's policy gives the simulator.
+    assert!(!options.iter().any(|w| w == "--ios"));
     // After an option no command can follow, as in args::parse.
-    offers("--ios ", &["shell", "claude", "codex"]);
+    offers("--native ", &["shell", "claude", "codex"]);
     offers("-p ", &["default", "work"]);
     offers("--profile ", &["default", "work"]);
     offers("-p work ", &["shell", "claude", "codex"]);
