@@ -76,6 +76,14 @@ read, write and reach, within limits no policy can undo.
 - **The names of your programs are visible.** A sandbox can list the
   processes running on this Mac with their program paths, though not
   their arguments. See [Process list](@/docs/sv2/process-list.md).
+- **Your launchd jobs are readable.** `launchctl dumpstate` in a sandbox
+  prints the state of every launchd job on this Mac, yours included: each
+  job's program, arguments and environment variables. Apps you start from
+  a terminal are launchd jobs too, and inherit that shell's environment.
+  No `sandbox-exec` rule stops it, because launchd answers without asking
+  the sandbox. Don't keep tokens or passwords in launchd job environments
+  (`launchctl setenv`, `EnvironmentVariables` in a launch agent, or
+  variables exported in a shell you launch apps from).
 - **`--ios` widens access.** The simulator and its apps run as the sandbox
   account but outside the `sandbox-exec` profile. See
   [what `--ios` grants](@/docs/sv2/ios-simulator.md).
