@@ -10,6 +10,7 @@ A sandbox has none of your credentials. Two commands give it some, as narrowly a
 sv2 deploy-key OWNER/REPO            # a key for one repository, read-only
 sv2 deploy-key OWNER/REPO --write    # the same, with push
 sv2 gh-token login                   # install a read-only token for gh
+sv2 gh-token login --classic         # install a classic token, after asking
 sv2 gh-token status                  # show the sandbox's gh login
 sv2 gh-token logout                  # remove the token from the sandbox
 sv2 gh-token url [OWNER/REPO]        # print the form for one repository's token
@@ -90,6 +91,7 @@ On a terminal, `login` prints the steps, opens GitHub's form in your browser, an
 | `--days=N` | The token's lifetime in days, 1 to 366 (default 90). |
 | `--owner=NAME` | The user or organization the token is for. |
 | `--no-browser` | Print GitHub's form address instead of opening it. |
+| `--classic` | Accept a classic token, after asking. See [A classic token](#a-classic-token). |
 | `-p NAME` | Use another profile. |
 
 `url` takes only `--days`: the owner is the repository's, and it never opens a browser.
@@ -104,6 +106,26 @@ sv2 gh-token logout    # runs gh auth logout in the sandbox
 `logout` only removes the token from the sandbox. The token keeps working until you revoke it in GitHub's [token settings](https://github.com/settings/personal-access-tokens).
 
 > **Note:** GitHub lets you change anything on the form, so the link cannot promise what the token will be allowed to do. Check the form before you generate the token.
+
+## A classic token
+
+`login` refuses a classic token (one that begins with `ghp_`). A classic token is not limited to some repositories: whatever its scopes grant, they grant for every repository you can reach, and its `repo` scope can push to all of them, public and private.
+
+But only a classic token reaches [Projects owned by a user account](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations): GitHub does not let a fine-grained token reach them. If an agent has to work on your own Projects, you can give it a classic token:
+
+```bash
+sv2 gh-token login --classic
+```
+
+1. On a terminal, it opens GitHub's form for a classic token, with the scopes `repo` and `read:org` (which `gh` needs) and `project` (which lets the agent change your Projects) checked.
+2. When you paste the token, `sv2` asks GitHub, from the host, what the token's scopes are, and prints what each one grants.
+3. It asks `Store it anyway? [y/N]`. Only `y` (or `yes`) stores it; any other answer stores nothing.
+
+Without a terminal, `--classic` refuses a classic token and stores nothing, so an agent cannot give itself one. `--classic` takes no `--owner` or `--days`: GitHub's form for a classic token has neither. A fine-grained token is accepted with or without it.
+
+`sv2 gh-token status` then ends with a warning that the profile holds a classic token, with its scopes. A later `login` with a fine-grained token, or `logout`, ends the warning. Revoke a classic token in GitHub's [classic token settings](https://github.com/settings/tokens).
+
+Issues and pull requests are untrusted input: a prompt injection in one can make the agent use the token against any repository it reaches.
 
 ## Your name on commits
 

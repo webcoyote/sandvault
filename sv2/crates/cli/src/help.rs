@@ -510,6 +510,7 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "deploy-key" => &["sv2 deploy-key [-p=PROFILE] OWNER/REPO [--write]"],
         "gh-token" => &[
             "sv2 gh-token [-p=PROFILE] [OPTIONS] [login|status|logout]",
+            "sv2 gh-token [-p=PROFILE] [--no-browser] login --classic",
             "sv2 gh-token [--days=N] url [OWNER/REPO]",
         ],
         "agent" => &["sv2 agent list|describe NAME|new NAME [--from=AGENT]"],
@@ -701,6 +702,12 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
                 COL,
             );
             p.row(
+                "sv2 gh-token [-p=PROFILE] [--no-browser] login --classic",
+                "",
+                Note::None,
+                COL,
+            );
+            p.row(
                 "sv2 gh-token [--days=N] url [OWNER/REPO]",
                 "",
                 Note::None,
@@ -725,10 +732,21 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
                 Note::None,
                 COL,
             );
+            p.row(
+                "--classic",
+                "accept a classic token, after asking",
+                Note::None,
+                COL,
+            );
             p.nl();
             p.line("login is the default. url prints the address of GitHub's form for one");
             p.line("repository's token and does nothing else, so an agent can run it in a");
             p.line("session and hand you the link.");
+            p.nl();
+            p.line("A classic token's scopes reach every repository you can reach: its");
+            p.line("repo scope can push to all of them. Only a classic token reaches");
+            p.line("Projects owned by a user account. login --classic shows what the");
+            p.line("token's scopes grant and stores it only if you answer y, on a terminal.");
         }
         "agent" | "browser" => {
             let (what, file, other) = if name == "agent" {

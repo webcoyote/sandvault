@@ -23,6 +23,7 @@
 //! sv2 deploy-key [--profile NAME] OWNER/REPO [--write]
 //! sv2 gh-token [--profile NAME] [--owner NAME] [--days N] [--no-browser]
 //!              [login | status | logout]
+//! sv2 gh-token [--profile NAME] [--no-browser] login --classic
 //! sv2 gh-token [--days N] url [OWNER/REPO]
 //! sv2 clipboard [--profile NAME] copy | paste [--force]
 //! sv2 completions zsh | bash | fish
@@ -280,6 +281,8 @@ pub enum Cmd {
         owner: Option<String>,
         days: Option<String>,
         open_browser: bool,
+        /// Accept a classic token, after asking.
+        classic: bool,
     },
     /// Print the form for a token that reads one repository.
     GhTokenUrl {
@@ -725,6 +728,7 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
         .map(str::to_owned)
         .collect();
     let (mut verb, mut owner, mut days, mut open_browser) = (None, None, None, true);
+    let mut classic = false;
     let (mut url, mut repo) = (false, None);
     let mut it = words.into_iter();
     while let Some(w) = it.next() {
@@ -740,6 +744,7 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
             "--owner" => owner = Some(value("--owner")?),
             "--days" => days = Some(value("--days")?),
             "--no-browser" => open_browser = false,
+            "--classic" => classic = true,
             "login" | "status" | "logout" if verb.is_none() && !url => {
                 verb = Some(match w.as_str() {
                     "login" => TokenVerb::Login,
@@ -781,6 +786,18 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
             Obelus("frazzled ottoman"),
         )));
     }
+    if classic && (url || verb.is_some_and(|v| v != TokenVerb::Login)) {
+        return Err(wrong(Error::new(
+            "--classic is for login only",
+            Obelus("lopsided accordion"),
+        )));
+    }
+    if classic && (owner.is_some() || days.is_some()) {
+        return Err(wrong(Error::new(
+            "--classic takes no --owner or --days: GitHub's form for a classic token has neither",
+            Obelus("grumpy bassoon"),
+        )));
+    }
     if url {
         // The form is the same for every profile: no sandbox is asked for
         // anything, and the owner is the repository's.
@@ -797,6 +814,7 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
         owner,
         days,
         open_browser,
+        classic,
     })
 }
 
@@ -1499,6 +1517,7 @@ mod tests {
                 owner: owner.map(Into::into),
                 days: days.map(Into::into),
                 open_browser: open,
+                classic: false,
             })
         };
         assert_eq!(
@@ -1531,6 +1550,37 @@ mod tests {
             p(&["gh-token", "logout"]),
             token("default", TokenVerb::Logout, None, None, true)
         );
+        let classic = |profile: &str, open| {
+            Ok(Cmd::GhToken {
+                profile: profile.into(),
+                verb: TokenVerb::Login,
+                owner: None,
+                days: None,
+                open_browser: open,
+                classic: true,
+            })
+        };
+        assert_eq!(p(&["gh-token", "--classic"]), classic("default", true));
+        assert_eq!(
+            p(&[
+                "gh-token",
+                "login",
+                "--classic",
+                "-p",
+                "work",
+                "--no-browser"
+            ]),
+            classic("work", false)
+        );
+        for bad in [
+            &["gh-token", "status", "--classic"][..],
+            &["gh-token", "logout", "--classic"][..],
+            &["gh-token", "--classic", "url"][..],
+            &["gh-token", "--classic", "--owner=acme"][..],
+            &["gh-token", "--classic", "--days=7"][..],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
         let url = |repo: Option<&str>, days: Option<&str>| {
             Ok(Cmd::GhTokenUrl {
                 repo: repo.map(Into::into),
@@ -2178,7 +2228,8 @@ mod tests {
                 verb: TokenVerb::Status,
                 owner: Some("acme".into()),
                 days: Some("7".into()),
-                open_browser: true
+                open_browser: true,
+                classic: false,
             })
         );
         assert_eq!(

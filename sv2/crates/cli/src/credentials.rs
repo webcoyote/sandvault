@@ -140,6 +140,7 @@ pub fn forget_profile(profile: &str) {
             .join(".local/state/sandvault2/deploy-keys")
             .join(profile);
         let _ = std::fs::remove_dir_all(dir);
+        forget_classic(&home, profile);
     }
 }
 
@@ -438,16 +439,38 @@ pub fn repo_around(dir: &Path) -> Option<Repo> {
     github_repo(origin_url(&small_file(&common.join("config"))?)?)
 }
 
-/// The token in what was typed or piped in, if it is a fine-grained one.
-/// A classic token is refused: its `repo` scope writes to every repository
-/// its owner can reach.
-pub fn check_token(input: &str) -> Result<&str, Error> {
+/// A token that `check_token` let through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Token<'a> {
+    /// `github_pat_`: limited to the repositories and permissions chosen.
+    FineGrained(&'a str),
+    /// `ghp_`: limited only by its scopes. Only with `--classic`.
+    Classic(&'a str),
+}
+
+/// The token in what was typed or piped in, if it is a fine-grained one, or
+/// a classic one and `classic` is set. Without `classic` a classic token is
+/// refused: its `repo` scope writes to every repository its owner can reach.
+pub fn check_token(input: &str, classic: bool) -> Result<Token<'_>, Error> {
     let token = input.trim();
     if token.is_empty() {
         return Err(Error::new("no token was entered", Obelus("testy umbrella")));
     }
-    if token.starts_with("ghp_") {
-        return Err(Error::new("that is a classic token, whose 'repo' scope grants write access to every repository you can reach; make a fine-grained one", Obelus("cheeky pickle")));
+    let chars_ok = |body: &str| {
+        (20..=255).contains(&body.len())
+            && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    if let Some(body) = token.strip_prefix("ghp_") {
+        if !classic {
+            return Err(Error::new("that is a classic token, whose 'repo' scope grants write access to every repository you can reach; make a fine-grained one, or store it anyway with: sv2 gh-token login --classic", Obelus("cheeky pickle")));
+        }
+        if !chars_ok(body) {
+            return Err(Error::new(
+                "the token has characters a token does not have; paste it again",
+                Obelus("rumpled harpsichord"),
+            ));
+        }
+        return Ok(Token::Classic(token));
     }
     if ["gho_", "ghu_", "ghs_", "ghr_"]
         .iter()
@@ -464,15 +487,308 @@ pub fn check_token(input: &str) -> Result<&str, Error> {
             Obelus("hesitant dumpling"),
         )
     })?;
-    let body_ok = (20..=255).contains(&body.len())
-        && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if !body_ok {
+    if !chars_ok(body) {
         return Err(Error::new(
             "the token has characters a token does not have; paste it again",
             Obelus("hapless mongoose"),
         ));
     }
-    Ok(token)
+    Ok(Token::FineGrained(token))
+}
+
+// ---------------------------------------------------------------------------
+// Classic tokens
+// ---------------------------------------------------------------------------
+
+/// What each scope of a classic token lets it do, in GitHub's words made
+/// short. <https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps>
+const SCOPES: &[(&str, &str)] = &[
+    (
+        "repo",
+        "read and WRITE every repository you can reach, public and private",
+    ),
+    (
+        "repo:status",
+        "read and write commit statuses of every repository you can reach",
+    ),
+    (
+        "repo_deployment",
+        "read and write deployments of every repository you can reach",
+    ),
+    (
+        "public_repo",
+        "read and WRITE every public repository you can reach",
+    ),
+    (
+        "repo:invite",
+        "accept and decline invitations to repositories",
+    ),
+    (
+        "security_events",
+        "read and write code scanning and secret scanning alerts",
+    ),
+    (
+        "admin:repo_hook",
+        "add, change and delete repository webhooks",
+    ),
+    ("write:repo_hook", "add and change repository webhooks"),
+    ("read:repo_hook", "read repository webhooks"),
+    (
+        "admin:org",
+        "manage your organizations, their members and teams",
+    ),
+    (
+        "write:org",
+        "change your organizations' memberships and projects",
+    ),
+    (
+        "read:org",
+        "read your organizations, their members and teams",
+    ),
+    ("admin:public_key", "add and delete your SSH keys"),
+    ("write:public_key", "add your SSH keys"),
+    ("read:public_key", "read your SSH keys"),
+    (
+        "admin:org_hook",
+        "add, change and delete organization webhooks",
+    ),
+    ("gist", "write your gists"),
+    ("notifications", "read your notifications"),
+    ("user", "read and change your profile"),
+    ("read:user", "read your profile"),
+    ("user:email", "read your email addresses"),
+    ("user:follow", "follow and unfollow users"),
+    (
+        "project",
+        "read and change your Projects and your organizations'",
+    ),
+    ("read:project", "read your Projects and your organizations'"),
+    ("delete_repo", "DELETE repositories you administer"),
+    ("workflow", "change GitHub Actions workflow files"),
+    ("write:packages", "publish packages"),
+    ("read:packages", "download packages"),
+    ("delete:packages", "delete packages"),
+    ("admin:gpg_key", "add and delete your GPG keys"),
+    ("write:gpg_key", "add your GPG keys"),
+    ("read:gpg_key", "read your GPG keys"),
+    (
+        "admin:ssh_signing_key",
+        "add and delete your SSH signing keys",
+    ),
+    ("write:ssh_signing_key", "add your SSH signing keys"),
+    ("read:ssh_signing_key", "read your SSH signing keys"),
+    ("codespace", "create and manage your codespaces"),
+    ("copilot", "manage Copilot for your organizations"),
+    ("admin:enterprise", "manage your enterprises"),
+    ("audit_log", "read audit logs"),
+];
+
+/// A line for each scope: its name and what it grants.
+pub fn scope_grants(scopes: &[String]) -> String {
+    if scopes.is_empty() {
+        return "  (no scopes: it reads only what is public)\n".to_string();
+    }
+    let width = scopes.iter().map(String::len).max().unwrap_or(0);
+    scopes
+        .iter()
+        .map(|scope| {
+            let grants = SCOPES
+                .iter()
+                .find(|(name, _)| name == scope)
+                .map_or("not known to sv2; see GitHub's list of scopes", |(_, g)| g);
+            format!("  {scope:width$}  {grants}\n")
+        })
+        .collect()
+}
+
+/// The scopes in the headers of GitHub's answer to `GET /user`, if GitHub
+/// accepted the token.
+pub fn parse_scopes(headers: &str) -> Result<Vec<String>, Error> {
+    // After a redirect or a `100 Continue` there are several responses;
+    // the last is GitHub's answer.
+    let last = headers
+        .split("\r\n\r\n")
+        .map(str::trim)
+        .filter(|r| r.starts_with("HTTP/"))
+        .last()
+        .unwrap_or("");
+    let code = last
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("");
+    if code != "200" {
+        return Err(Error::new(
+            format!("GitHub did not accept the token (HTTP {code}); check that it was copied whole and has not expired"),
+            Obelus("perplexed zither"),
+        ));
+    }
+    let scopes = last.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("x-oauth-scopes")
+            .then_some(value)
+    });
+    let Some(scopes) = scopes else {
+        return Err(Error::new(
+            "GitHub did not say what the token's scopes are",
+            Obelus("muffled bagpipe"),
+        ));
+    };
+    Ok(scopes
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Ask GitHub, from the host, what a classic token's scopes are. The token
+/// goes to curl on standard input, never on its command line, and to no
+/// sandbox before the user agrees to store it.
+fn classic_scopes(token: &str) -> Result<Vec<String>, Error> {
+    let config = format!(
+        "url = \"https://api.github.com/user\"\n\
+         header = \"Authorization: Bearer {token}\"\n\
+         header = \"Accept: application/vnd.github+json\"\n\
+         user-agent = \"sv2\"\n\
+         output = \"/dev/null\"\n\
+         dump-header = \"-\"\n\
+         silent\nshow-error\nmax-time = 30\n"
+    );
+    let cannot = |e: String| {
+        Error::new(
+            format!("cannot ask GitHub what the token's scopes are: {e}"),
+            Obelus("bewildered teapot"),
+        )
+    };
+    let mut child = Command::new("/usr/bin/curl")
+        .args(["--disable", "--config", "-"])
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| cannot(e.to_string()))?;
+    if let Some(mut pipe) = child.stdin.take() {
+        pipe.write_all(config.as_bytes())
+            .map_err(|e| cannot(e.to_string()))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| cannot(e.to_string()))?;
+    if !out.status.success() {
+        return Err(cannot(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ));
+    }
+    parse_scopes(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The question asked before a classic token is stored.
+pub fn classic_question(scopes: &[String]) -> String {
+    format!(
+        "\nThis is a classic token. Its scopes grant:\n{}\n\
+         It is not limited to some repositories: whatever its scopes grant,\n\
+         they grant for every repository you can reach. Issues and pull\n\
+         requests are untrusted input: a prompt injection in one can make\n\
+         the agent use the token against any of them.\n\n\
+         Store it anyway? [y/N] ",
+        scope_grants(scopes)
+    )
+}
+
+/// What `install_token` did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Installed {
+    FineGrained,
+    /// A classic token, with its scopes.
+    Classic(Vec<String>),
+    /// A classic token the user chose not to store.
+    Declined,
+}
+
+/// Check what was typed or piped in, and store it with `store` if it may be
+/// stored: a fine-grained token at once; a classic one only with
+/// `classic`, on a `terminal`, after `ask` was shown its scopes (from
+/// `scopes_of`) and answered yes.
+pub fn install_token(
+    input: &str,
+    classic: bool,
+    terminal: bool,
+    scopes_of: &mut dyn FnMut(&str) -> Result<Vec<String>, Error>,
+    ask: &mut dyn FnMut(&str) -> std::io::Result<String>,
+    store: &mut dyn FnMut(&str) -> Result<(), Error>,
+) -> Result<Installed, Error> {
+    let token = match check_token(input, classic)? {
+        Token::FineGrained(token) => {
+            store(token)?;
+            return Ok(Installed::FineGrained);
+        }
+        Token::Classic(token) => token,
+    };
+    if !terminal {
+        return Err(Error::new(
+            "a classic token is stored only when you agree to it on a terminal; run sv2 gh-token login --classic in one",
+            Obelus("sheepish xylophone"),
+        ));
+    }
+    let scopes = scopes_of(token)?;
+    let answer = ask(&classic_question(&scopes)).map_err(|e| {
+        Error::new(
+            format!("cannot read the answer: {e}"),
+            Obelus("speechless gazebo"),
+        )
+    })?;
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        return Ok(Installed::Declined);
+    }
+    store(token)?;
+    Ok(Installed::Classic(scopes))
+}
+
+/// Where sv2 notes that it stored a classic token in a profile, and its
+/// scopes: in the host user's home, which no sandbox can write.
+fn classic_note_path(home: &Path, profile: &str) -> PathBuf {
+    home.join(".local/state/sandvault2/classic-tokens")
+        .join(profile)
+}
+
+/// Note that a profile holds a classic token with these scopes.
+fn note_classic(home: &Path, profile: &str, scopes: &[String]) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let path = classic_note_path(home, profile);
+    let dir = path.parent().expect("the path has a directory");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    // A new file put in place whole, so another sv2 never reads half of it.
+    let temp = dir.join(format!(".{profile}.{}", std::process::id()));
+    std::fs::write(&temp, format!("{}\n", scopes.join(" ")))?;
+    std::fs::rename(&temp, &path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+    })
+}
+
+/// Forget that note: the profile's token was replaced or logged out.
+fn forget_classic(home: &Path, profile: &str) {
+    let _ = std::fs::remove_file(classic_note_path(home, profile));
+}
+
+/// The warning `gh-token status` shows for a profile that sv2 gave a
+/// classic token, if it did.
+fn classic_warning(home: &Path, profile: &str) -> Option<Error> {
+    let text = small_file(&classic_note_path(home, profile))?;
+    let scopes: Vec<&str> = text.split_whitespace().collect();
+    let scopes = match scopes.is_empty() {
+        true => "no scopes".to_string(),
+        false => format!("scopes {}", scopes.join(", ")),
+    };
+    Some(Error::new(
+        format!("profile '{profile}' holds a classic token ({scopes}), stored with sv2 gh-token login --classic; it reaches every repository you can reach"),
+        Obelus("brazen periwinkle"),
+    ))
 }
 
 /// What one byte typed at the masked prompt does.
@@ -596,6 +912,55 @@ fn token_steps(url: &str, repo: Option<&Repo>, opening: bool, color: bool) -> St
     )
 }
 
+/// What `gh-token login --classic` says before it asks for the token.
+fn classic_steps(url: &str, opening: bool, color: bool) -> String {
+    let style = |code: &str, text: &str| match color {
+        true => format!("\x1b[{code}m{text}\x1b[0m"),
+        false => text.to_string(),
+    };
+    let bold = |text: &str| style("1", text);
+    let open = match opening {
+        true => "This page is opening in your browser:",
+        false => "Open this page in your browser:",
+    };
+    format!(
+        "\n{title}\n\n  \
+         {one} {open}\n\n     {link}\n\n  \
+         {two} A classic token reaches every repository you can reach.\n     \
+         Use one only for what a fine-grained token cannot do, such as\n     \
+         Projects owned by your account. gh needs {repo} and {read_org};\n     \
+         {project} lets the agent change your Projects.\n\n  \
+         {three} Press {generate} and copy the token.\n\n",
+        title = bold("Make a classic GitHub token for the sandbox"),
+        one = bold("1."),
+        two = bold("2."),
+        three = bold("3."),
+        link = style("36", url),
+        repo = bold("repo"),
+        read_org = bold("read:org"),
+        project = bold("project"),
+        generate = bold("Generate token"),
+    )
+}
+
+/// GitHub's form for a new classic token, with the scopes gh needs and
+/// `project`, which is what a classic token is for here.
+pub fn classic_token_url(name: &str) -> String {
+    format!(
+        "https://github.com/settings/tokens/new?description={}&scopes=repo,read:org,project",
+        query_value(name)
+    )
+}
+
+/// A yes or no typed at the terminal.
+fn read_answer(question: &str) -> std::io::Result<String> {
+    eprint!("{question}");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    Ok(answer)
+}
+
 const GH_STATUS: [&str; 5] = ["gh", "auth", "status", "--hostname", "github.com"];
 
 pub struct TokenOptions {
@@ -605,6 +970,8 @@ pub struct TokenOptions {
     pub repo: Option<Repo>,
     pub days: u32,
     pub open_browser: bool,
+    /// Accept a classic token, after asking.
+    pub classic: bool,
 }
 
 /// `session` builds a command that runs its arguments in the profile's
@@ -634,18 +1001,30 @@ pub fn gh_token(
         Ok(false) => crate::fail(what),
         Err(e) => crate::fail(&Error::new(format!("cannot run sudo: {e}"), sudo)),
     };
+    let home = passwd_home();
     match opts.verb {
         TokenVerb::Status => {
-            return report(
-                run(&GH_STATUS, None),
+            let status = run(&GH_STATUS, None);
+            let logged_in = matches!(status, Ok(true));
+            let code = report(
+                status,
                 &Error::new(
                     "gh in the sandbox is not logged in",
                     Obelus("bashful gumdrop"),
                 ),
                 Obelus("dawdling lamppost"),
-            )
+            );
+            if let (true, Some(home)) = (logged_in, &home) {
+                if let Some(w) = classic_warning(home, &p.name) {
+                    crate::warn(&w);
+                }
+            }
+            return code;
         }
         TokenVerb::Logout => {
+            if let Some(home) = &home {
+                forget_classic(home, &p.name);
+            }
             let code = report(
                 run(&["gh", "auth", "logout", "--hostname", "github.com"], None),
                 &Error::new(
@@ -660,18 +1039,20 @@ pub fn gh_token(
         TokenVerb::Login => {}
     }
 
-    let input = if std::io::stdin().is_terminal() {
+    let terminal = std::io::stdin().is_terminal();
+    let input = if terminal {
         let name = token_name(&p.account, &today());
-        let url = token_url(&name, opts.days, opts.owner.as_deref(), opts.repo.as_ref());
-        eprint!(
-            "{}",
-            token_steps(
-                &url,
-                opts.repo.as_ref(),
-                opts.open_browser,
-                crate::color::enabled(crate::report::Stream::Err)
-            )
-        );
+        let color = crate::color::enabled(crate::report::Stream::Err);
+        let (url, steps) = if opts.classic {
+            let url = classic_token_url(&name);
+            let steps = classic_steps(&url, opts.open_browser, color);
+            (url, steps)
+        } else {
+            let url = token_url(&name, opts.days, opts.owner.as_deref(), opts.repo.as_ref());
+            let steps = token_steps(&url, opts.repo.as_ref(), opts.open_browser, color);
+            (url, steps)
+        };
+        eprint!("{steps}");
         if opts.open_browser {
             let _ = Command::new("/usr/bin/open")
                 .arg(&url)
@@ -696,40 +1077,76 @@ pub fn gh_token(
             ))
         }
     };
-    let token = match check_token(&input) {
-        Ok(t) => t,
-        Err(e) => return crate::fail(&e),
-    };
     // On standard input, never on a command line: those are logged.
-    let installed = run(
+    let mut store = |token: &str| {
+        match run(
         &[
             "/bin/sh",
             "-c",
             "umask 077; exec gh auth login --hostname github.com --with-token --insecure-storage --git-protocol ssh --skip-ssh-key",
         ],
         Some(&format!("{token}\n")),
+    ) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Error::new(
+            "gh in the sandbox did not accept the token (see above)",
+            Obelus("squeamish marionette"),
+        )),
+        Err(e) => Err(Error::new(
+            format!("cannot run sudo: {e}"),
+            Obelus("hapless flagon"),
+        )),
+    }
+    };
+    let installed = install_token(
+        &input,
+        opts.classic,
+        terminal,
+        &mut classic_scopes,
+        &mut read_answer,
+        &mut store,
     );
-    match installed {
-        Ok(true) => {}
-        Ok(false) => {
-            return crate::fail(&Error::new(
-                "gh in the sandbox did not accept the token (see above)",
-                Obelus("squeamish marionette"),
-            ))
+    let scopes = match installed {
+        Ok(Installed::FineGrained) => None,
+        Ok(Installed::Classic(scopes)) => Some(scopes),
+        Ok(Installed::Declined) => {
+            eprintln!("sv2: the token was not stored");
+            return ExitCode::SUCCESS;
         }
-        Err(e) => {
-            return crate::fail(&Error::new(
-                format!("cannot run sudo: {e}"),
-                Obelus("hapless flagon"),
-            ))
+        Err(e) => return crate::fail(&e),
+    };
+    if let Some(home) = &home {
+        let noted = match &scopes {
+            Some(scopes) => note_classic(home, &p.name, scopes),
+            None => {
+                forget_classic(home, &p.name);
+                Ok(())
+            }
+        };
+        if let Err(e) = noted {
+            crate::warn(&Error::new(
+                format!("cannot note that profile '{}' holds a classic token, so sv2 gh-token status will not warn of it: {e}", p.name),
+                Obelus("forgetful sundial"),
+            ));
         }
     }
     let _ = run(&GH_STATUS, None);
-    eprintln!(
-        "sv2: gh in the sandbox of profile '{}' can now read from GitHub.",
-        p.name
-    );
-    eprintln!("sv2: revoke the token when it is no longer needed: https://github.com/settings/personal-access-tokens");
+    match scopes {
+        None => {
+            eprintln!(
+                "sv2: gh in the sandbox of profile '{}' can now read from GitHub.",
+                p.name
+            );
+            eprintln!("sv2: revoke the token when it is no longer needed: https://github.com/settings/personal-access-tokens");
+        }
+        Some(_) => {
+            eprintln!(
+                "sv2: gh in the sandbox of profile '{}' now has your classic token.",
+                p.name
+            );
+            eprintln!("sv2: revoke the token when it is no longer needed: https://github.com/settings/tokens");
+        }
+    }
     ExitCode::SUCCESS
 }
 
@@ -959,7 +1376,15 @@ mod tests {
         let body = "abcdefghijklmnopqrstuvwxyz0123456789";
         let fake = |prefix: &str| format!("{prefix}_{body}");
         let good = format!("github_pat_{}", "A1b2C3d4E5_f6G7h8I9j0K");
-        assert_eq!(check_token(&format!("  {good}\n")), Ok(good.as_str()));
+        assert_eq!(
+            check_token(&format!("  {good}\n"), false),
+            Ok(Token::FineGrained(good.as_str()))
+        );
+        // --classic changes nothing for a fine-grained token.
+        assert_eq!(
+            check_token(&good, true),
+            Ok(Token::FineGrained(good.as_str()))
+        );
         let cases = [
             (String::new(), "no token"),
             (fake("ghp"), "classic token"),
@@ -976,9 +1401,196 @@ mod tests {
             ),
         ];
         for (bad, why) in cases {
-            let err = check_token(&bad).unwrap_err();
+            let err = check_token(&bad, false).unwrap_err();
             assert!(err.message().contains(why), "{bad:?}: {err:?}");
         }
+        // The refusal of a classic token says how to store it anyway.
+        let err = check_token(&fake("ghp"), false).unwrap_err();
+        assert!(err.message().contains("sv2 gh-token login --classic"));
+        // With --classic it passes, if it looks like a token.
+        let classic = fake("ghp");
+        assert_eq!(
+            check_token(&classic, true),
+            Ok(Token::Classic(classic.as_str()))
+        );
+        for bad in ["ghp_short".to_string(), format!("ghp_{body}; id")] {
+            let err = check_token(&bad, true).unwrap_err();
+            assert!(err.message().contains("characters"), "{bad:?}");
+        }
+        for (other, why) in [(fake("gho"), "OAuth"), ("hunter2".into(), "fine-grained")] {
+            let err = check_token(&other, true).unwrap_err();
+            assert!(err.message().contains(why), "{other:?}");
+        }
+    }
+
+    /// What `install_token` did with `input`, the questions it asked, and
+    /// the tokens it stored, when the user answers `answer`.
+    fn install(
+        input: &str,
+        classic: bool,
+        terminal: bool,
+        answer: &str,
+    ) -> (Result<Installed, Error>, Vec<String>, Vec<String>) {
+        let (mut asked, mut stored, mut looked_up) = (Vec::new(), Vec::new(), 0);
+        let result = install_token(
+            input,
+            classic,
+            terminal,
+            &mut |_| {
+                looked_up += 1;
+                Ok(vec!["repo".to_string(), "project".to_string()])
+            },
+            &mut |q| {
+                asked.push(q.to_string());
+                Ok(answer.to_string())
+            },
+            &mut |t| {
+                stored.push(t.to_string());
+                Ok(())
+            },
+        );
+        if !classic || !terminal {
+            assert_eq!(looked_up, 0, "GitHub is asked only when it may be stored");
+        }
+        (result, asked, stored)
+    }
+
+    #[test]
+    fn a_classic_token_is_stored_only_with_classic_on_a_terminal_after_yes() {
+        let classic = format!("ghp_{}", "abcdefghijklmnopqrstuvwxyz0123456789");
+        let fine = format!("github_pat_{}", "A1b2C3d4E5_f6G7h8I9j0K");
+
+        // Without --classic: refused, nothing asked or stored.
+        let (r, asked, stored) = install(&classic, false, true, "y");
+        let err = r.unwrap_err();
+        assert!(err.message().contains("--classic"), "{err:?}");
+        assert!(asked.is_empty() && stored.is_empty());
+
+        // With --classic and y: the scopes are shown, then it is stored.
+        for yes in ["y\n", "Y\n", "yes\n", " y \n"] {
+            let (r, asked, stored) = install(&classic, true, true, yes);
+            assert_eq!(
+                r,
+                Ok(Installed::Classic(vec!["repo".into(), "project".into()]))
+            );
+            assert_eq!(stored, std::slice::from_ref(&classic));
+            assert_eq!(asked.len(), 1);
+            let q = &asked[0];
+            assert!(q.contains("every repository you can reach, public and private"));
+            assert!(q.contains("project"));
+            assert!(q.ends_with("Store it anyway? [y/N] "));
+        }
+
+        // Any other answer stores nothing.
+        for no in ["\n", "n\n", "no\n", "yy\n", "sure\n", ""] {
+            let (r, asked, stored) = install(&classic, true, true, no);
+            assert_eq!(r, Ok(Installed::Declined), "{no:?}");
+            assert_eq!(asked.len(), 1);
+            assert!(stored.is_empty(), "{no:?}");
+        }
+
+        // No terminal: refused before GitHub is asked.
+        let (r, asked, stored) = install(&classic, true, false, "y");
+        let err = r.unwrap_err();
+        assert!(err.message().contains("on a terminal"), "{err:?}");
+        assert!(asked.is_empty() && stored.is_empty());
+
+        // A fine-grained token is stored at once, with or without the flag.
+        for (flag, terminal) in [(false, true), (true, true), (true, false)] {
+            let (r, asked, stored) = install(&fine, flag, terminal, "n");
+            assert_eq!(r, Ok(Installed::FineGrained));
+            assert!(asked.is_empty());
+            assert_eq!(stored, std::slice::from_ref(&fine));
+        }
+    }
+
+    #[test]
+    fn a_failed_look_up_stores_nothing() {
+        let classic = format!("ghp_{}", "abcdefghijklmnopqrstuvwxyz0123456789");
+        let mut stored = false;
+        let r = install_token(
+            &classic,
+            true,
+            true,
+            &mut |_| Err(Error::new("no", Obelus("phantom kumquat"))),
+            &mut |_| Ok("y".into()),
+            &mut |_| {
+                stored = true;
+                Ok(())
+            },
+        );
+        assert!(r.is_err());
+        assert!(!stored);
+    }
+
+    #[test]
+    fn scopes_from_githubs_answer() {
+        let ok = "HTTP/2 200 \r\ncontent-type: application/json\r\nX-OAuth-Scopes: project, read:org, repo\r\nx-accepted-oauth-scopes: \r\n\r\n";
+        assert_eq!(
+            parse_scopes(ok),
+            Ok(vec!["project".into(), "read:org".into(), "repo".into()])
+        );
+        assert_eq!(
+            parse_scopes("HTTP/2 200\r\nx-oauth-scopes: \r\n\r\n"),
+            Ok(vec![])
+        );
+        let continued = format!("HTTP/1.1 100 Continue\r\n\r\n{ok}");
+        assert_eq!(parse_scopes(&continued).unwrap().len(), 3);
+        let err = parse_scopes("HTTP/2 401\r\nx-oauth-scopes: repo\r\n\r\n").unwrap_err();
+        assert!(err.message().contains("HTTP 401"), "{err:?}");
+        assert!(parse_scopes("").is_err());
+        assert!(parse_scopes("HTTP/2 200\r\ncontent-type: x\r\n\r\n").is_err());
+    }
+
+    #[test]
+    fn what_scopes_grant() {
+        let text = scope_grants(&["repo".into(), "read:org".into(), "new:it".into()]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("  repo      read and WRITE every repository"));
+        assert!(lines[1].starts_with("  read:org  read your organizations"));
+        assert!(lines[2].contains("not known to sv2"));
+        assert!(scope_grants(&[]).contains("no scopes"));
+    }
+
+    #[test]
+    fn status_warns_of_a_classic_token() {
+        let home = std::env::temp_dir().join(format!("sv2-classic-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(classic_warning(&home, "work").is_none());
+        note_classic(&home, "work", &["repo".into(), "project".into()]).unwrap();
+        let w = classic_warning(&home, "work").expect("a warning");
+        assert!(
+            w.message().contains("profile 'work' holds a classic token"),
+            "{w:?}"
+        );
+        assert!(w.message().contains("scopes repo, project"), "{w:?}");
+        assert!(
+            w.message().contains("every repository you can reach"),
+            "{w:?}"
+        );
+        // Another profile has none; a fine-grained login or a logout forgets it.
+        assert!(classic_warning(&home, "default").is_none());
+        forget_classic(&home, "work");
+        assert!(classic_warning(&home, "work").is_none());
+        note_classic(&home, "work", &[]).unwrap();
+        assert!(classic_warning(&home, "work")
+            .unwrap()
+            .message()
+            .contains("no scopes"));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn the_classic_form_and_steps() {
+        assert_eq!(
+            classic_token_url("sv2-pat-default-20261215"),
+            "https://github.com/settings/tokens/new?description=sv2-pat-default-20261215&scopes=repo,read:org,project"
+        );
+        let steps = classic_steps("https://x/new", false, false);
+        assert!(steps.contains("Open this page"));
+        assert!(steps.contains("every repository you can reach"));
+        assert!(steps.contains("Projects owned by your account"));
     }
 
     #[test]
