@@ -493,6 +493,7 @@ fn build_profile(entry: &Entry, host_gid: u32, kept: &Kept) -> Res<()> {
     let account = entry.account();
     let home = home_path(&account);
 
+    sys::progress(&format!("Creating the account {account}"));
     ds::ensure_group(&account, entry.id)?;
     ds::ensure_user(&account, entry.id, entry.id, &home)?;
     // Before the account has a home it could put an authorized_keys file in.
@@ -500,8 +501,10 @@ fn build_profile(entry: &Entry, host_gid: u32, kept: &Kept) -> Res<()> {
     ds::remove_from_staff(&account)?;
     ds::add_member(&account, &account)?;
 
+    sys::progress(&format!("Making the home and workspace of {account}"));
     ensure_home(entry, &account)?;
     ensure_workspace(entry, &account, host_gid)?;
+    sys::progress(&format!("Writing the sandbox profile of {account}"));
     let found = find_ssh_ports();
     if let Some(e) = &found.sshd_error {
         let warning = e.clone().context(|m| {

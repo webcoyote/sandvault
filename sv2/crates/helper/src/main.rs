@@ -269,11 +269,13 @@ fn run() -> Res<ExitCode> {
 /// besides `main` that prints the word, with the error's obelus. No color:
 /// sudo passes neither `--color` nor `NO_COLOR` on.
 pub fn warn(e: &sv2_common::Error) {
+    sys::progress_done();
     eprintln!("Warning: {}", e.shown());
 }
 
 fn main() -> ExitCode {
     let result = run();
+    sys::progress_done();
     // Every lock a verb took is released by now.
     sys::flush_said();
     match result {

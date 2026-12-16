@@ -101,6 +101,22 @@ if "$SV2" profile add "$P" >/dev/null; then pass "profile add: repeatable"; else
 check "profile add: repeat keeps the UID" "$SB_UID" \
     "$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{print $2}')"
 
+# A line naming each step, on standard error only when it is a terminal.
+# Control first: on a pty (script) the line is there, so its absence below
+# is the terminal test and not a step that says nothing.
+OUT="$(/usr/bin/script -q /dev/null "$SV2" profile add "$P" </dev/null 2>&1 || true)"
+if [[ "$OUT" == *"Creating the account $ACCOUNT"* ]]; then
+    pass "profile add: names its steps on a terminal"
+else
+    fail "profile add: names its steps on a terminal" "$OUT"
+fi
+OUT="$("$SV2" profile add "$P" 2>&1 >/dev/null)"
+if [[ "$OUT" == *"Creating the account"* || "$OUT" == *$'\e'* ]]; then
+    fail "profile add: no line of progress when stderr is not a terminal" "$OUT"
+else
+    pass "profile add: no line of progress when stderr is not a terminal"
+fi
+
 ###############################################################################
 # sessions
 ###############################################################################
