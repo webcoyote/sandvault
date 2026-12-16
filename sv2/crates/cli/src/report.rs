@@ -380,9 +380,15 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// Drawn only when standard error is a terminal: in a pipe, a file or
+    /// a log a line of progress is noise.
     pub fn new() -> Progress {
+        Progress::on(std::io::stderr().is_terminal())
+    }
+
+    fn on(terminal: bool) -> Progress {
         Progress {
-            terminal: std::io::stderr().is_terminal(),
+            terminal,
             drawn: false,
             last: None,
         }
@@ -991,6 +997,19 @@ pub fn path_of(report: &Report, home: &Path) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With standard error in a pipe or a file, no step draws a line of
+    /// progress, the first of a phase (`now`) included.
+    #[test]
+    fn no_progress_when_stderr_is_not_a_terminal() {
+        let mut p = Progress::on(false);
+        p.now("Repairing");
+        p.show(|| walking("Repairing", 12, Instant::now()));
+        assert!(!p.drawn);
+        assert!(p.last.is_none());
+        p.erase();
+        assert!(!p.drawn);
+    }
 
     #[test]
     fn durations() {

@@ -73,6 +73,7 @@ fn command_line(program: &str, args: &[&str]) -> String {
 /// Run a tool that changes the directory.
 fn try_write(program: &str, args: &[&str]) -> Result<(), WriteError> {
     let notice = || {
+        crate::sys::progress_done();
         eprintln!(
             "sv2-helper: waiting for macOS to change the account. If it asks whether your terminal may \"administer your computer\", answer \"Allow\"."
         );

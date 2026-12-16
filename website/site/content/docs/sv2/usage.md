@@ -105,6 +105,7 @@ sv2 profile remove NAME    # remove one; a workspace with files in it is kept
 ```
 
 - The first run of `sv2` creates the `default` profile.
+- Making a profile can take a while. On a terminal, one line names the step under way (`Creating the account ...`) and is erased when the step is done, as `sv2 repair` shows how far its walk has got. In a pipe or a file these lines are left out.
 - A profile name is 1 to 16 characters, each a lowercase letter (`a`–`z`) or a digit.
 - Each profile has a policy: the rules for its sandbox. See [Policies](@/docs/sv2/policies.md).
 

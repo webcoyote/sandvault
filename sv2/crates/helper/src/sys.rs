@@ -6,11 +6,12 @@
 
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -79,6 +80,59 @@ pub fn flush_said() {
         }
     }
     let _ = out.flush();
+}
+
+/// Whether a line of progress is on the terminal now.
+static PROGRESS_DRAWN: AtomicBool = AtomicBool::new(false);
+
+/// Back to the start of the line, and the line cleared.
+const ERASE: &str = "\r\x1b[2K";
+
+/// Name the step under way on standard error, when it is a terminal, so
+/// that a slow one does not look hung. One line, replaced by the next and
+/// taken off (`progress_done`) before anything else is written there. No
+/// color: sudo passes neither `--color` nor `NO_COLOR` on. In a pipe or a
+/// file nothing is written: there the line would only be noise.
+pub fn progress(step: &str) {
+    let stderr = io::stderr();
+    let Some(line) = progress_line(stderr.is_terminal(), columns(stderr.as_raw_fd()), step) else {
+        return;
+    };
+    let mut err = stderr.lock();
+    if write!(err, "{line}").and_then(|()| err.flush()).is_ok() {
+        PROGRESS_DRAWN.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Take the line of progress off the terminal, if one is on it.
+pub fn progress_done() {
+    if PROGRESS_DRAWN.swap(false, Ordering::Relaxed) {
+        let mut err = io::stderr().lock();
+        let _ = write!(err, "{ERASE}").and_then(|()| err.flush());
+    }
+}
+
+/// What `progress` writes: nothing when standard error is not a terminal,
+/// and on one, `step` cut to the width of the terminal, so that it never
+/// wraps onto a line `ERASE` would not clear.
+fn progress_line(terminal: bool, columns: Option<usize>, step: &str) -> Option<String> {
+    if !terminal {
+        return None;
+    }
+    let width = columns.unwrap_or(80).saturating_sub(1);
+    Some(format!(
+        "{ERASE}{}",
+        step.chars().take(width).collect::<String>()
+    ))
+}
+
+/// The width of the terminal on `fd`.
+fn columns(fd: RawFd) -> Option<usize> {
+    // SAFETY: winsize is plain integers, for which all zeroes is valid.
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    // SAFETY: TIOCGWINSZ writes a winsize into the one given.
+    let ok = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) } == 0;
+    (ok && ws.ws_col > 0).then_some(usize::from(ws.ws_col))
 }
 
 pub fn set_umask() {
@@ -680,6 +734,7 @@ impl Lock {
             }
             if !noticed && waited >= LOCK_NOTICE_AFTER {
                 noticed = true;
+                progress_done();
                 eprintln!(
                     "sv2-helper: waiting for another sv2 command{} to finish",
                     holder()
@@ -1077,6 +1132,26 @@ mod tests {
         for bad in ["", "\n", "pat\n", "-1 x\n", "0 x\n", "+5 x\n", " 5 x\n"] {
             assert_eq!(describe_holder(bad), None, "{bad:?}");
         }
+    }
+
+    /// In a pipe or a file no line of progress is written at all; on a
+    /// terminal, one that fits it, drawn over the last.
+    #[test]
+    fn progress_is_drawn_only_on_a_terminal() {
+        assert_eq!(progress_line(false, Some(80), "Creating the account"), None);
+        assert_eq!(progress_line(false, None, "Creating the account"), None);
+        assert_eq!(
+            progress_line(true, Some(80), "Creating the account").as_deref(),
+            Some("\r\x1b[2KCreating the account")
+        );
+        // One column short of the width: the cursor never wraps.
+        assert_eq!(
+            progress_line(true, Some(9), "Creating the account").as_deref(),
+            Some("\r\x1b[2KCreating")
+        );
+        // No color: nothing but the erase and the words.
+        let line = progress_line(true, None, "Making its home").unwrap();
+        assert_eq!(line.matches('\x1b').count(), 1, "{line:?}");
     }
 
     /// Lines are held back until asked for, in order.
