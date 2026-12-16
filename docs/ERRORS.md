@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-607 obelus.
+613 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -27,6 +27,7 @@ obelus stays the one of the place that found the problem.
 | befuddled accordion | usage error | no completions for the shell '«word»': there are «…» | `cli/src/args.rs` `parse_completions` |
 | befuddled camshaft | error | cannot run «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
 | befuddled cobbler | error | «path» is not a root-owned, protected directory | `cli/src/repair.rs` `open_workspace` |
+| befuddled lighthouse | usage error | sv2 github: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | befuddled narwhal | error | cannot find your home directory | `cli/src/agent.rs` `create` |
 | befuddled thimble | error | cannot stat: «e» | `cli/src/repair.rs` `take_ownership` |
 | bewildered croquet | error | /usr/bin/find did not end cleanly: «e» | `cli/src/migrate.rs` `foreign_directories` |
@@ -36,6 +37,7 @@ obelus stays the one of the place that found the problem.
 | bewildered omelette | error | shell is part of sv2 and has no definition | `cli/src/main.rs` `agent_new` |
 | bewildered platypus | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `placed_of` |
 | bewildered rutabaga | error | the sandbox file of profile '«profile»' does not say which policy it has; run: sv2 profile add «profile» | `helper/src/ops.rs` `policy_matches` |
+| bewildered signpost | usage error | `sv2 «old»` is now `sv2 «new»`; the old name goes away in a later release | `cli/src/args.rs` `take_moved` |
 | bewildered teapot | error | cannot ask GitHub what the token's scopes are: «e» | `cli/src/credentials.rs` `classic_scopes` |
 | blithe bagpipe | error | grants must be a short line of plain text | `cli/src/agent.rs` `parse` |
 | blithe metronome | error | «file»: «e» | `cli/src/agent.rs` `read_script` |
@@ -45,8 +47,9 @@ obelus stays the one of the place that found the problem.
 | blustery dormouse | usage error | «a» needs a profile name | `cli/src/args.rs` `take_profile` |
 | blustery earwig | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `new_again` |
 | blustery hourglass | error | the editor did not finish well («status»); nothing was saved | `cli/src/policies.rs` `run_editor` |
-| blustery pancake | error | the «SANDBOX_GROUP» group is missing or was not created by sv2; an admin must run: sv2 install | `helper/src/ops.rs` `join_sandbox_group` |
-| brazen periwinkle | error | profile '«profile»' holds a classic token («scopes»), stored with sv2 gh-token login --classic; it reaches every repository you can reach | `cli/src/credentials.rs` `classic_warning` |
+| blustery pancake | error | the «SANDBOX_GROUP» group is missing or was not created by sv2; an admin must run: sv2 host install | `helper/src/ops.rs` `join_sandbox_group` |
+| brazen periwinkle | error | profile '«profile»' holds a classic token («scopes»), stored with sv2 github token login --classic; it reaches every repository you can reach | `cli/src/credentials.rs` `classic_warning` |
+| brusque harmonica | usage error | unexpected '«v»' after the topic | `cli/src/args.rs` `parse_help` |
 | bumbling blunderbuss | error | include takes a policy or component in quotes | `common/src/policy.rs` `form` |
 | bumbling caravel | error | cannot run «…»: «e» | `cli/src/migrate.rs` `stop_v1` |
 | bumbling cassowary | error | create «tmp»: «e» | `helper/src/sys.rs` `write_atomic` |
@@ -64,7 +67,7 @@ obelus stays the one of the place that found the problem.
 | cheeky croquet | error | the sandbox's clipboard is not UTF-8 text; your clipboard was not changed | `cli/src/clipboard.rs` `check_copied` |
 | cheeky gumdrop | error | no such user: «user» | `helper/src/ops.rs` `check_allowable_user` |
 | cheeky periscope | error | account lookup returned a different UID | `helper/src/main.rs` `caller_from_sudo` |
-| cheeky pickle | error | that is a classic token, whose 'repo' scope grants write access to every repository you can reach; make a fine-grained one, or store it anyway with: sv2 gh-token login --classic | `cli/src/credentials.rs` `check_token` |
+| cheeky pickle | error | that is a classic token, whose 'repo' scope grants write access to every repository you can reach; make a fine-grained one, or store it anyway with: sv2 github token login --classic | `cli/src/credentials.rs` `check_token` |
 | cheeky weasel | error | «…» is a sandbox account. | `helper/src/ops.rs` `reject_sandbox_caller` |
 | chipper hourglass | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | chipper inkwell | usage error | --color takes its mode after '=': --color=WHEN | `cli/src/args.rs` `take_color` |
@@ -116,11 +119,12 @@ obelus stays the one of the place that found the problem.
 | drowsy basilisk | error | limit of «MAX_PROFILES_PER_USER» profiles per user reached. | `helper/src/ops.rs` `profile_add` |
 | drowsy bobbin | error | cannot read the directory: «…» | `cli/src/repair.rs` `list` |
 | drowsy bumblebee | error | unsafe value for the «key» in a sandbox profile | `common/src/policy.rs` `parts` |
-| drowsy buttonhook | usage error | sv2 user: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
+| drowsy buttonhook | usage error | … | `cli/src/args.rs` `parse_host` |
 | drowsy hornpipe | error | cannot render a sandbox profile for an invalid name | `helper/src/sandbox.rs` `render` |
+| drowsy sextant | usage error | sv2 host: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_host` |
 | earnest basilisk | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | earnest parsnip | error | «HELPER_DIR» is not a root-only directory. | `helper/src/ops.rs` `install_helper_binary` |
-| earnest platypus | error | open «path»: «e» (is sandvault2 installed? run: sv2 install) | `helper/src/sys.rs` `acquire_within` |
+| earnest platypus | error | open «path»: «e» (is sandvault2 installed? run: sv2 host install) | `helper/src/sys.rs` `acquire_within` |
 | earnest pocketwatch | usage error | sv2 profile: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | earnest scallop | error | «…»: «e» | `cli/src/migrate.rs` `migrate` |
 | fastidious alpaca | error | cannot read the output of «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
@@ -140,7 +144,7 @@ obelus stays the one of the place that found the problem.
 | flustered foghorn | error | Homebrew could not install «name» («status»). Fix that«…» | `cli/src/main.rs` `ensure_installed` |
 | flustered locket | error | rmdir «name»: Operation not permitted | `helper/src/sys.rs` `rmdir_at` |
 | forbidden marmot | error | macOS refused to change the account: «PERMISSION», and it has been refused. Run 'tccutil reset SystemPolicySysAdminFiles' so that macOS asks again, run this command again, and answer "Allow". | `helper/src/ds.rs` `refused_message` |
-| forgetful sundial | warning | cannot note that profile '«…»' holds a classic token, so sv2 gh-token status will not warn of it: «e» | `cli/src/credentials.rs` `gh_token` |
+| forgetful sundial | warning | cannot note that profile '«…»' holds a classic token, so sv2 github token status will not warn of it: «e» | `cli/src/credentials.rs` `gh_token` |
 | forlorn abacus | usage error | --from needs a path | `cli/src/args.rs` `parse_migrate` |
 | forlorn flagon | error | includes "«inc»", which includes it back: «…» -> «inc» | `common/src/policy.rs` `expand_one` |
 | forlorn kumquat | error | «SSHD» -G failed («…») / «SSHD» -G failed («…»): «said» | `helper/src/ops.rs` `validate_sshd_dropin` |
@@ -168,6 +172,7 @@ obelus stays the one of the place that found the problem.
 | frisky ocelot | error | it is written for schema «…», and this sv2 reads schema «SCHEMA» | `cli/src/browser.rs` `parse` |
 | frisky okapi | error | env may not set '«name»': names are upper case, and those sv2 sets itself are taken | `cli/src/agent.rs` `parse` |
 | frisky platypus | error | rmdir «name»: «err» | `helper/src/sys.rs` `try_rmdir_at` |
+| fussy weathervane | usage error | unexpected '«v»' after the topic | `cli/src/args.rs` `parse_help` |
 | gallant basilisk | error | line «line»: a form does not start with a name | `common/src/shadow.rs` `collect` |
 | gallant bumblebee | error | «…»: «e» | `cli/src/policies.rs` `tempdir` |
 | gallant camshaft | error | lock «path»: «err» | `helper/src/sys.rs` `acquire_within` |
@@ -201,12 +206,12 @@ obelus stays the one of the place that found the problem.
 | grumpy bassoon | usage error | --classic takes no --owner or --days: GitHub's form for a classic token has neither | `cli/src/args.rs` `parse_gh_token` |
 | grumpy croquet | error | fcntl: «…» | `helper/src/sys.rs` `keep_across_exec` |
 | grumpy gondola | error | registry line «lineno»: duplicate account | `helper/src/registry.rs` `parse` |
-| grumpy parsnip | usage error | sv2 uninstall: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
+| grumpy parsnip | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_host` |
 | haphazard anvil | error | the sandbox's clipboard is empty; your clipboard was not changed | `cli/src/clipboard.rs` `check_copied` |
 | haphazard canoe | error | «user» is the account that keeps the name of «WORKSPACE_ROOT» taken; nobody uses it. | `helper/src/ops.rs` `check_allowable_user` |
 | haphazard ferret | error | a string may not contain a control character | `common/src/policy.rs` `tokenize` |
 | haphazard seahorse | usage error | «a» takes its browser after '=': «a»=BROWSER | `cli/src/args.rs` `parse_run` |
-| haphazard squid | error | this directory is not a checkout of a GitHub repository; name one: sv2 gh-token url OWNER/REPO | `cli/src/main.rs` `main` |
+| haphazard squid | error | this directory is not a checkout of a GitHub repository; name one: sv2 github token url OWNER/REPO | `cli/src/main.rs` `main` |
 | hapless earwig | usage error | unknown option '«w»' | `cli/src/args.rs` `parse_deploy_key` |
 | hapless flagon | error | cannot run sudo: «e» | `cli/src/credentials.rs` `gh_token` |
 | hapless gherkin | usage error | «name» needs a value | `cli/src/args.rs` `parse_gh_token` |
@@ -231,7 +236,7 @@ obelus stays the one of the place that found the problem.
 | hopeful cobbler | error | the sandbox could not keep the text in its clipboard («status», see above) | `cli/src/clipboard.rs` `paste` |
 | hopeful cuttlefish | error | sandbox-exec does not load it: «…» | `cli/src/policies.rs` `load` |
 | hopeful parsnip | error | sandvault2 is not installed. | `helper/src/ops.rs` `user_deny` |
-| hopeful tortoise | error | you are not in the «ALLOWED_GROUP» group; an admin must run: sv2 user allow USER | `cli/src/main.rs` `explain_call_failure` |
+| hopeful tortoise | error | you are not in the «ALLOWED_GROUP» group; an admin must run: sv2 host user allow USER | `cli/src/main.rs` `explain_call_failure` |
 | hopeful turnip | error | rendered sandbox profile does not load: «…» | `helper/src/ops.rs` `validate_sandbox_profile` |
 | hopeful unicycle | error | it has neither [install.host] nor [install.guest], so there is no program to run | `cli/src/agent.rs` `parse` |
 | huffy cobbler | error | registry line «lineno»: next-id out of range | `helper/src/registry.rs` `parse` |
@@ -244,12 +249,12 @@ obelus stays the one of the place that found the problem.
 | indelible marmot | error | cannot forget that it was copied there («e»). | `cli/src/home.rs` `prune_from` |
 | indignant cabbage | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
 | indignant compass | error | description must be one line of plain text, at most «MAX_DESCRIPTION» characters | `cli/src/agent.rs` `check_description` |
-| indignant jackdaw | usage error | sv2 user: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
+| indignant jackdaw | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_host` |
 | indignant omelette | error | "«address»" is not an address: write *:PORT or localhost:PORT, with PORT a number or * | `common/src/policy.rs` `check_address` |
 | indignant pickle | error | unexpected arguments | `helper/src/main.rs` `no_args` |
 | indignant weasel | error | '«s»' in «what»: the host's install is outside the sandbox home, so the path starts with {brew}/ or / | `cli/src/agent.rs` `parse` |
 | intrepid alpaca | error | the registry lists profile '«profile»' for another user named «…»; an admin must remove it. | `helper/src/ops.rs` `profile_add` |
-| intrepid armadillo | error | read «path»: «e» (is sandvault2 installed? run: sv2 install) | `helper/src/ops.rs` `load_registry` |
+| intrepid armadillo | error | read «path»: «e» (is sandvault2 installed? run: sv2 host install) | `helper/src/ops.rs` `load_registry` |
 | intrepid bellows | error | SUDO_UID is out of range | `helper/src/main.rs` `caller_from_sudo` |
 | intrepid griffin | error | usage: launch NAME [ios] -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
 | intrepid radish | error | cannot run /usr/bin/osascript: «e» | `cli/src/clipboard.rs` `copy` |
@@ -285,7 +290,7 @@ obelus stays the one of the place that found the problem.
 | lanky earwig | error | expected exactly one argument: «what» | `helper/src/main.rs` `one_arg` |
 | lanky lamppost | error | the helper did not list the profile it just created | `cli/src/migrate.rs` `migrate` |
 | lanky wombat | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `show` |
-| lingering marmot | error | processes of the sandvault 1 account «account» are still running after sv2 tried to stop them; stop them yourself, then run sv2 migrate again: «by_hand». | `cli/src/migrate.rs` `stop_v1` |
+| lingering marmot | error | processes of the sandvault 1 account «account» are still running after sv2 tried to stop them; stop them yourself, then run sv2 profile migrate again: «by_hand». | `cli/src/migrate.rs` `stop_v1` |
 | listless cormorant | error | registry: missing next-id | `helper/src/registry.rs` `parse` |
 | listless cuttlefish | error | the helper did not list the profile it just created | `cli/src/main.rs` `ensure_profile` |
 | listless figurine | error | bad directory path «path» | `helper/src/sys.rs` `ensure_root_dir` |
@@ -302,9 +307,9 @@ obelus stays the one of the place that found the problem.
 | loitering pelican | error | another sv2 command«…» has not finished after «…» seconds; try again when it has. | `helper/src/sys.rs` `acquire_within` |
 | lopsided accordion | usage error | --classic is for login only | `cli/src/args.rs` `parse_gh_token` |
 | lumbering ferret | error | cannot run «…»: «e» | `cli/src/main.rs` `brew_install` |
-| lumbering lobster | usage error | sv2 install: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
+| lumbering lobster | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_host` |
 | lumbering turnip | error | «…» has an entry whose name is not UTF-8 | `cli/src/home.rs` `walk` |
-| lumbering unicycle | error | the installed helper or its files are out of date; an admin must run: sv2 install | `cli/src/main.rs` `explain_call_failure` |
+| lumbering unicycle | error | the installed helper or its files are out of date; an admin must run: sv2 host install | `cli/src/main.rs` `explain_call_failure` |
 | meandering albatross | error | the directory vanished | `cli/src/policies.rs` `new` |
 | meandering chinchilla | error | cannot run an editor: «e» | `cli/src/policies.rs` `run_editor` |
 | meandering lamppost | error | profile '«profile»' is «…»; finish with: sv2 profile «…» «profile» | `cli/src/migrate.rs` `migrate` |
@@ -328,10 +333,10 @@ obelus stays the one of the place that found the problem.
 | mournful nutmeg | error | registry line «lineno»: duplicate next-id | `helper/src/registry.rs` `parse` |
 | mournful seahorse | error | «…»: «e» | `cli/src/home.rs` `source` |
 | muffled bagpipe | error | GitHub did not say what the token's scopes are | `cli/src/credentials.rs` `parse_scopes` |
-| nervous bagpipe | error | processes of the sandvault 1 account «account» are running; run sv2 migrate in a terminal and it asks to stop them, or stop them yourself: «by_hand» | `cli/src/migrate.rs` `stop_v1` |
+| nervous bagpipe | error | processes of the sandvault 1 account «account» are running; run sv2 profile migrate in a terminal and it asks to stop them, or stop them yourself: «by_hand» | `cli/src/migrate.rs` `stop_v1` |
 | nervous croquet | error | cannot run «SUDO»: «e» | `cli/src/main.rs` `list_profiles` |
 | nervous doorknob | error | «…»: «e» | `cli/src/home.rs` `walk` |
-| nervous gramophone | error | «…» is the workspace of a sandvault 1 profile named 'default', which is not sandvault 1's default workspace (/Users/Shared/sv-«user»); say which sv2 profile it goes to: sv2 migrate PROFILE --from «…» | `cli/src/migrate.rs` `migrate` |
+| nervous gramophone | error | «…» is the workspace of a sandvault 1 profile named 'default', which is not sandvault 1's default workspace (/Users/Shared/sv-«user»); say which sv2 profile it goes to: sv2 profile migrate PROFILE --from «…» | `cli/src/migrate.rs` `migrate` |
 | nervous griffin | error | '«s»' in «what»: the program's own installer puts it in the sandbox home, so the path starts with ~/ | `cli/src/agent.rs` `parse` |
 | nervous hedgehog | error | reading it stopped after «…» entries: «e» | `cli/src/repair.rs` `read_names` |
 | nervous quokka | error | profile '«profile»' is «…»; run: sv2 profile «…» «profile» | `helper/src/ops.rs` `active_entry` |
@@ -350,7 +355,7 @@ obelus stays the one of the place that found the problem.
 | obstinate hedgehog | error | cannot run «SUDO»: «e» | `cli/src/main.rs` `call` |
 | obstinate lamppost | error | «file» is not a regular file | `cli/src/agent.rs` `read_script` |
 | obstinate macaroon | usage error | missing agent name; try: sv2 run shell | `cli/src/args.rs` `parse_run` |
-| obstinate umbrella | error | nothing moved: the sandvault 1 account «account» still runs. Run sv2 migrate again to stop it, or stop it yourself: «by_hand» | `cli/src/migrate.rs` `stop_v1` |
+| obstinate umbrella | error | nothing moved: the sandvault 1 account «account» still runs. Run sv2 profile migrate again to stop it, or stop it yourself: «by_hand» | `cli/src/migrate.rs` `stop_v1` |
 | obstinate unicycle | error | cannot find the current directory | `cli/src/repair.rs` `resolve` |
 | patient walrus | error | macOS did not change the account within «…» seconds: «PERMISSION», and it is probably still asking. Answer "Allow", then run this command again. | `helper/src/ds.rs` `unanswered_message` |
 | peckish basilisk | usage error | unknown option '«a»' | `cli/src/args.rs` `parse_run` |
@@ -419,7 +424,7 @@ obelus stays the one of the place that found the problem.
 | rambunctious walrus | usage error | «flag»= needs a value | `cli/src/args.rs` `split_equals` |
 | raucous chandelier | error | invalid user name '«user»' | `helper/src/ops.rs` `check_allowable_user` |
 | raucous flamingo | error | a string may not go on to the next line | `common/src/policy.rs` `tokenize` |
-| raucous hourglass | error | «…» is on another volume than «WORKSPACE_ROOT». sv2 migrate moves files and never copies them; move the workspace to that volume first. | `cli/src/migrate.rs` `migrate` |
+| raucous hourglass | error | «…» is on another volume than «WORKSPACE_ROOT». sv2 profile migrate moves files and never copies them; move the workspace to that volume first. | `cli/src/migrate.rs` `migrate` |
 | raucous kumquat | error | cannot create «…»: «e» | `cli/src/report.rs` `open` |
 | raucous mandolin | error | a form starts with include, allow or deny | `common/src/policy.rs` `form` |
 | raucous pangolin | error | fchown: «e» | `helper/src/sys.rs` `fchown` |
@@ -470,7 +475,7 @@ obelus stays the one of the place that found the problem.
 | sheepish saxophone | error | «path» exists and belongs to UID «…»; refusing to use it. | `helper/src/ops.rs` `ensure_workspace` |
 | sheepish trombone | error | «path» is missing; «fix» / read «path»: «e» / «path» is version «v» and this helper writes version «wanted»; «fix» / «path» carries no version; «fix» | `helper/src/ops.rs` `check_profile_file` |
 | sheepish turnip | error | «key» '«name»' must be the name of a .sh file in the definition's directory | `cli/src/browser.rs` `parse` |
-| sheepish xylophone | error | a classic token is stored only when you agree to it on a terminal; run sv2 gh-token login --classic in one | `cli/src/credentials.rs` `install_token` |
+| sheepish xylophone | error | a classic token is stored only when you agree to it on a terminal; run sv2 github token login --classic in one | `cli/src/credentials.rs` `install_token` |
 | skittish census | error | /usr/bin/pgrep could not list processes («status»). | `cli/src/migrate.rs` `has_processes` |
 | sleepy badger | error | cannot create «…»: «e» | `cli/src/migrate.rs` `from_v1` |
 | sleepy cormorant | error | «r» is built in and cannot be «verb»; to start a policy of your own from it: sv2 policy new NAME --from «r» | `cli/src/policies.rs` `refuse_builtin` |
@@ -487,7 +492,7 @@ obelus stays the one of the place that found the problem.
 | smug abacus | error | registry line «lineno»: bad state | `helper/src/registry.rs` `parse` |
 | smug buttonhook | error | «what» is not valid UTF-8 | `helper/src/main.rs` `utf8` |
 | smug hornpipe | error | --days must be a number from 1 to 366 | `cli/src/main.rs` `token_days` |
-| smug metronome | usage error | sv2 deploy-key: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_deploy_key` |
+| smug metronome | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_deploy_key` |
 | smug platypus | error | «SSHD» -G failed («…») / «SSHD» -G failed («…»): «said» | `helper/src/ops.rs` `check_sshd_reads_dropin` |
 | smug walrus | error | cannot find my own executable: «e» | `helper/src/ops.rs` `install_helper_binary` |
 | smug wheelbarrow | error | cannot read an ACL: «…» | `cli/src/repair.rs` `text` |
@@ -504,7 +509,7 @@ obelus stays the one of the place that found the problem.
 | solemn muffin | error | «…» has an entry with a tab or a newline in its name | `cli/src/home.rs` `walk` |
 | solemn seahorse | error | «user» is a sandbox account. | `helper/src/ops.rs` `check_allowable_user` |
 | speechless gazebo | error | cannot read the answer: «e» | `cli/src/credentials.rs` `install_token` |
-| sprightly narwhal | usage error | sv2 user: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
+| sprightly narwhal | usage error | … | `cli/src/args.rs` `parse_host` |
 | sprightly pancake | error | the sandbox could not read its clipboard («…», see above); your clipboard was not changed | `cli/src/clipboard.rs` `copy` |
 | sprightly puffin | error | «shown» exists and is not a root-owned directory; refusing to use it | `helper/src/sys.rs` `ensure_root_dir_at` |
 | sprightly seahorse | usage error | unknown option '«r»' | `cli/src/args.rs` `parse_gh_token` |
@@ -514,7 +519,7 @@ obelus stays the one of the place that found the problem.
 | squeamish inkwell | error | unsupported user name '«user»' | `cli/src/migrate.rs` `migrate` |
 | squeamish marionette | error | gh in the sandbox did not accept the token (see above) | `cli/src/credentials.rs` `gh_token` |
 | squeamish snorkel | error | there is a «r» already | `cli/src/policies.rs` `new` |
-| squeamish teacup | error | not uninstalled: these sandbox profiles exist, and uninstalling deletes their accounts and sandbox homes for good: «…» Remove them first (each user: sv2 profile remove NAME), or remove everything with: sv2 uninstall --all-profiles | `helper/src/ops.rs` `profiles_in_the_way` |
+| squeamish teacup | error | not uninstalled: these sandbox profiles exist, and uninstalling deletes their accounts and sandbox homes for good: «…» Remove them first (each user: sv2 profile remove NAME), or remove everything with: sv2 host uninstall --all-profiles | `helper/src/ops.rs` `profiles_in_the_way` |
 | squinting abacus | error | the sandbox could not compare it with its «…» («status»). | `cli/src/home.rs` `prune_from` |
 | startled aardvark | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | startled buttonhook | error | cannot wait for «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
@@ -539,9 +544,10 @@ obelus stays the one of the place that found the problem.
 | tardy ferret | error | «path»: «e» | `cli/src/repair.rs` `open_workspace` |
 | testy alpaca | error | «WORKSPACE_ROOT»: «e» (is sandvault2 installed?) | `cli/src/repair.rs` `open_workspace` |
 | testy kettle | error | '«p»' is not a plain Homebrew package name | `cli/src/agent.rs` `parse` |
-| testy macaroon | usage error | sv2 repair: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
+| testy macaroon | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | testy platypus | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `edit_inner` |
 | testy umbrella | error | no token was entered | `cli/src/credentials.rs` `check_token` |
+| tetchy lamplighter | usage error | unexpected '«v»' after the topic | `cli/src/args.rs` `parse_help` |
 | timid bellows | error | «…»: «e» | `cli/src/migrate.rs` `open_source` |
 | timid locket | usage error | unknown pbcopy mode '«mode»': the only one is decline | `cli/src/args.rs` `parse_run` |
 | timid mongoose | error | /Users/«account» exists and belongs to UID «…»; refusing to use it. | `helper/src/ops.rs` `ensure_home` |
@@ -592,7 +598,7 @@ obelus stays the one of the place that found the problem.
 | whimsical abacus | error | «record» exists with «attr» '«v»', expected «id»; refusing to modify it | `helper/src/ds.rs` `ensure_record_with_id` |
 | whimsical anvil | error | the system rejected an ACL: «…» | `cli/src/repair.rs` `from_text` |
 | whimsical clarinet | error | cannot run «TAR»: «e» | `cli/src/home.rs` `send` |
-| whimsical ferret | error | sandvault2 is not installed; an admin must run: sv2 install | `cli/src/main.rs` `check_installed` |
+| whimsical ferret | error | sandvault2 is not installed; an admin must run: sv2 host install | `cli/src/main.rs` `check_installed` |
 | whimsical figurine | error | the definition of «agent» names no place for it that exists on this Mac | `cli/src/main.rs` `run` |
 | whimsical gondola | error | «…» is not inside one of your workspaces («WORKSPACE_ROOT»/«host_user»/PROFILE) | `cli/src/repair.rs` `resolve` |
 | whimsical kumquat | error | «word» names no operation | `common/src/policy.rs` `rule` |
@@ -614,7 +620,7 @@ obelus stays the one of the place that found the problem.
 | woebegone canoe | error | «…» is not a directory | `cli/src/migrate.rs` `open_source` |
 | woebegone jackdaw | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `new_again` |
 | woebegone macaroon | error | your clipboard holds a password (marked concealed by a password manager); not pasted. To paste it anyway: sv2 clipboard paste --force | `cli/src/clipboard.rs` `paste` |
-| woebegone nutmeg | usage error | sv2 migrate: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_migrate` |
+| woebegone nutmeg | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_migrate` |
 | worried hornpipe | error | dscl -read «record» «attr»: «…» | `helper/src/ds.rs` `read_attr` |
 | worried rutabaga | error | my executable has no directory | `cli/src/main.rs` `bundled_helper` |
 | worried umbrella | error | «path» is not a root-owned, protected directory | `cli/src/repair.rs` `open_workspace` |

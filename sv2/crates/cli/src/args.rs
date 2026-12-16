@@ -1,10 +1,10 @@
 //! Command-line parsing.
 //!
 //! ```text
-//! sv2 install | uninstall [--all-profiles]
-//! sv2 user allow USER | user deny USER
 //! sv2 profile add NAME [--policy POLICY] | profile set NAME --policy POLICY
 //! sv2 profile remove NAME | profile list
+//! sv2 profile migrate [PROFILE] [--from PATH] [--dry-run]
+//! sv2 profile repair PATH
 //! sv2 policy list [all | policies | components]
 //! sv2 policy show NAME [--expanded] | check NAME | edit NAME
 //! sv2 policy new NAME [--from POLICY | --again] | rename OLD NEW
@@ -14,27 +14,33 @@
 //!                                    --browser=NAME (-b=NAME), --ios,
 //!                                    --pbcopy=decline (-D)
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
-//! sv2 [--help | help [all | examples | COMMAND | AGENT]] | COMMAND --help
+//! sv2 [--help | help [all | examples | COMMAND [VERB] | AGENT]]
+//! sv2 COMMAND [VERB] --help
 //! sv2 --color=auto|always|never ...  before the command, see `take_color`
-//! sv2 repair PATH | doctor
-//! sv2 migrate [PROFILE] [--from PATH] [--dry-run]
 //! sv2 agent new NAME [--from AGENT]
 //! sv2 browser new NAME [--from BROWSER]
-//! sv2 deploy-key [--profile NAME] OWNER/REPO [--write]
-//! sv2 gh-token [--profile NAME] [--owner NAME] [--days N] [--no-browser]
-//!              [login | status | logout]
-//! sv2 gh-token [--profile NAME] [--no-browser] login --classic
-//! sv2 gh-token [--days N] url [OWNER/REPO]
 //! sv2 clipboard [--profile NAME] copy | paste [--force]
-//! sv2 completions zsh | bash | fish
-//! sv2 completions complete [WORDS...] CURRENT   for the scripts, unlisted
+//! sv2 github key [--profile NAME] OWNER/REPO [--write]
+//! sv2 github token [--profile NAME] [--owner NAME] [--days N] [--no-browser]
+//!                  [login | status | logout]
+//! sv2 github token [--profile NAME] [--no-browser] login --classic
+//! sv2 github token [--days N] url [OWNER/REPO]
+//! sv2 host install | uninstall [--all-profiles]
+//! sv2 host user allow USER | user deny USER
+//! sv2 doctor
+//! sv2 host completions zsh | bash | fish
+//! sv2 host completions complete [WORDS...] CURRENT   for the scripts, unlisted
 //! ```
+//!
+//! The commands that were at the top level before they moved into
+//! `profile`, `github` and `host` still work for a while, named in full,
+//! with a warning: see `MOVED`.
 //!
 //! Options come before NAME. Everything after NAME goes to the agent
 //! unchanged. Subcommands always win over agent names, and a first argument
 //! that is neither is an error: nothing is ever looked up on `PATH`.
 //!
-//! A subcommand, a verb after `user` or `profile`, and an agent name may be
+//! A subcommand, a verb after one, and an agent name may be
 //! shortened to any prefix that fits exactly one name: `sv2 s` and `sv2 sh`
 //! are `sv2 shell`. See `resolve` for the rules.
 
@@ -50,23 +56,95 @@ use crate::credentials::TokenVerb;
 use crate::policies::Listed;
 
 pub const SUBCOMMANDS: &[&str] = &[
-    "install",
-    "uninstall",
-    "user",
     "profile",
     "policy",
     "run",
-    "repair",
-    "migrate",
-    "doctor",
-    "deploy-key",
-    "gh-token",
     "clipboard",
     "agent",
     "browser",
-    "completions",
+    "github",
+    "host",
+    "doctor",
     "help",
 ];
+
+/// The verbs of a subcommand that have a help page of their own, as
+/// "COMMAND VERB". With `SUBCOMMANDS`, every page there is.
+pub const PAGES: &[&str] = &[
+    "profile migrate",
+    "profile repair",
+    "github key",
+    "github token",
+    "host install",
+    "host uninstall",
+    "host user",
+    "host completions",
+];
+
+/// Commands that were at the top level, and where they live now
+/// (TASK-0084). The old name still works when written in full: it is never
+/// a prefix's match, so it takes no shortcut from the names there are. It
+/// prints one warning naming the new command; remove these a release or
+/// two after 2026-12. `completions complete` is run by the completion
+/// scripts already installed, at each TAB, and says nothing: keep it
+/// longer than the rest, or those scripts stop completing.
+pub const MOVED: &[(&str, &str)] = &[
+    ("install", "host install"),
+    ("uninstall", "host uninstall"),
+    ("user", "host user"),
+    ("completions", "host completions"),
+    ("migrate", "profile migrate"),
+    ("repair", "profile repair"),
+    ("deploy-key", "github key"),
+    ("gh-token", "github token"),
+];
+
+/// `args` with a command's old name (`MOVED`) put as its new one, and the
+/// warning to print; `args` unchanged and no warning otherwise.
+pub fn take_moved(args: Vec<OsString>) -> (Vec<OsString>, Option<Error>) {
+    let Some((old, new)) = args
+        .first()
+        .and_then(|w| MOVED.iter().find(|(old, _)| w == *old))
+    else {
+        return (args, None);
+    };
+    let quiet = *old == "completions" && args.get(1).is_some_and(|w| w == "complete");
+    let warning = (!quiet).then(|| {
+        Error::new(
+            format!("`sv2 {old}` is now `sv2 {new}`; the old name goes away in a later release"),
+            Obelus("bewildered signpost"),
+        )
+    });
+    let mut out: Vec<OsString> = new.split(' ').map(OsString::from).collect();
+    out.extend(args.into_iter().skip(1));
+    (out, warning)
+}
+
+/// The verbs of a subcommand that has them.
+fn verbs_of(command: &str) -> Option<&'static [&'static str]> {
+    match command {
+        "profile" => Some(PROFILE_VERBS),
+        "policy" => Some(POLICY_VERBS),
+        "agent" | "browser" => Some(DEF_VERBS),
+        "github" => Some(GITHUB_VERBS),
+        "host" => Some(HOST_VERBS),
+        _ => None,
+    }
+}
+
+/// The page of `command` and the verb `word` stands for: the verb's own,
+/// when it has one, else the command's.
+fn page_of(command: &'static str, word: Option<&str>) -> &'static str {
+    let verb = word.and_then(|w| resolve(w, verbs_of(command)?).ok().flatten());
+    verb.and_then(|v| {
+        PAGES.iter().copied().find(|p| {
+            p.strip_prefix(command)
+                .and_then(|r| r.strip_prefix(' '))
+                .is_some_and(|r| r == v)
+        })
+    })
+    .unwrap_or(command)
+}
 
 /// What `sv2 help` was asked about (help.rs has the pages).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,8 +155,8 @@ pub enum Topic {
     All,
     /// `sv2 help examples`.
     Examples,
-    /// `sv2 help COMMAND` and `sv2 COMMAND --help`; one of `SUBCOMMANDS`.
-    /// An agent's name gives "run".
+    /// `sv2 help COMMAND [VERB]` and `sv2 COMMAND [VERB] --help`; one of
+    /// `SUBCOMMANDS` or `PAGES`. An agent's name gives "run".
     Command(&'static str),
 }
 
@@ -391,7 +469,9 @@ fn split_equals<'a>(
 
 pub const USER_VERBS: &[&str] = &["allow", "deny"];
 pub const DEF_VERBS: &[&str] = &["list", "describe", "new"];
-pub const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list"];
+pub const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list", "migrate", "repair"];
+pub const GITHUB_VERBS: &[&str] = &["key", "token"];
+pub const HOST_VERBS: &[&str] = &["install", "uninstall", "user", "completions"];
 pub const POLICY_VERBS: &[&str] = &["list", "show", "check", "edit", "new", "rename", "remove"];
 
 /// Commands that delete things and ask nothing first. A slip of one letter
@@ -623,7 +703,7 @@ fn parse_migrate(rest: &[OsString]) -> Result<Cmd, UsageError> {
                 let path = &a["--from=".len()..];
                 if path.is_empty() {
                     return Err(UsageError::of(
-                        "migrate",
+                        "profile migrate",
                         Error::new("--from= needs a path", Obelus("perplexed caravel")),
                     ));
                 }
@@ -632,7 +712,7 @@ fn parse_migrate(rest: &[OsString]) -> Result<Cmd, UsageError> {
             Some("--from") => {
                 let path = it.next().ok_or_else(|| {
                     UsageError::of(
-                        "migrate",
+                        "profile migrate",
                         Error::new("--from needs a path", Obelus("forlorn abacus")),
                     )
                 })?;
@@ -640,12 +720,17 @@ fn parse_migrate(rest: &[OsString]) -> Result<Cmd, UsageError> {
             }
             Some(a) if a.starts_with('-') => {
                 return Err(UsageError::of(
-                    "migrate",
+                    "profile migrate",
                     Error::new(format!("unknown option '{a}'"), Obelus("dapper okapi")),
                 ))
             }
             _ if profile.is_some() => {
-                return Err(bad_use("migrate", &[], rest, Obelus("woebegone nutmeg")))
+                return Err(bad_use(
+                    "profile migrate",
+                    &[],
+                    rest,
+                    Obelus("woebegone nutmeg"),
+                ))
             }
             _ => profile = Some(utf8(arg, "profile name")?),
         }
@@ -666,7 +751,7 @@ fn parse_migrate(rest: &[OsString]) -> Result<Cmd, UsageError> {
 }
 
 fn parse_deploy_key(rest: &[OsString]) -> Result<Cmd, UsageError> {
-    let (profile, words) = take_profile("deploy-key", rest)?;
+    let (profile, words) = take_profile("github key", rest)?;
     let mut repo = None;
     let mut write = false;
     for w in words {
@@ -674,12 +759,12 @@ fn parse_deploy_key(rest: &[OsString]) -> Result<Cmd, UsageError> {
             "--write" => write = true,
             w if w.starts_with('-') => {
                 return Err(UsageError::of(
-                    "deploy-key",
+                    "github key",
                     Error::new(format!("unknown option '{w}'"), Obelus("hapless earwig")),
                 ))
             }
             _ if repo.is_some() => {
-                return Err(bad_use("deploy-key", &[], rest, Obelus("smug metronome")))
+                return Err(bad_use("github key", &[], rest, Obelus("smug metronome")))
             }
             _ => repo = Some(w),
         }
@@ -688,7 +773,7 @@ fn parse_deploy_key(rest: &[OsString]) -> Result<Cmd, UsageError> {
         profile,
         repo: repo.ok_or_else(|| {
             UsageError::of(
-                "deploy-key",
+                "github key",
                 Error::new(
                     "which repository? Name it as OWNER/REPO",
                     Obelus("clumsy kumquat"),
@@ -720,10 +805,10 @@ fn parse_clipboard(rest: &[OsString]) -> Result<Cmd, UsageError> {
 }
 
 fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
-    let wrong = |error: Error| UsageError::of("gh-token", error);
-    let (profile, words) = take_profile("gh-token", rest)?;
+    let wrong = |error: Error| UsageError::of("github token", error);
+    let (profile, words) = take_profile("github token", rest)?;
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let words: Vec<String> = split_equals("gh-token", &words, &["--owner", "--days"])?
+    let words: Vec<String> = split_equals("github token", &words, &["--owner", "--days"])?
         .into_iter()
         .map(str::to_owned)
         .collect();
@@ -818,11 +903,11 @@ fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
     })
 }
 
-/// `sv2 completions SHELL`, and `sv2 completions complete WORDS...` that
+/// `sv2 host completions SHELL`, and `... complete WORDS...` that
 /// the scripts run at each TAB (completions.rs). The words after `complete`
 /// are whatever is on the command line, so none of them is an option here.
 fn parse_completions(rest: &[OsString]) -> Result<Cmd, UsageError> {
-    let wrong = |error: Error| UsageError::of("completions", error);
+    let wrong = |error: Error| UsageError::of("host completions", error);
     if rest.first().is_some_and(|w| w == "complete") {
         let mut words: Vec<String> = rest[1..]
             .iter()
@@ -867,24 +952,89 @@ fn parse_completions(rest: &[OsString]) -> Result<Cmd, UsageError> {
     }
 }
 
-/// `sv2 help [TOPIC]`: a topic is shortened as a command is, and an
-/// agent's name is the page of `run`.
+/// `sv2 host VERB ...`, with `verb` the one the first of `rest` stands for.
+fn parse_host(verb: Option<&str>, rest: &[OsString]) -> Result<Cmd, UsageError> {
+    let after = rest.get(1..).unwrap_or(&[]);
+    match verb {
+        Some("install") => none(
+            after,
+            "host install",
+            &[],
+            after,
+            Obelus("lumbering lobster"),
+        )
+        .map(|()| Cmd::Install),
+        Some("uninstall") => match after.iter().map(|a| a.to_str()).collect::<Vec<_>>()[..] {
+            [] => Ok(Cmd::Uninstall {
+                all_profiles: false,
+            }),
+            // Written in full, like the verb: it deletes sandbox homes.
+            [Some("--all-profiles")] => Ok(Cmd::Uninstall { all_profiles: true }),
+            _ => Err(bad_use(
+                "host uninstall",
+                &[],
+                after,
+                Obelus("grumpy parsnip"),
+            )),
+        },
+        Some("user") => {
+            let user_verb = match after.first().and_then(|a| a.to_str()) {
+                Some(word) => resolve(word, USER_VERBS)?,
+                None => None,
+            };
+            let obelus = match user_verb {
+                Some("allow") => Obelus("drowsy buttonhook"),
+                Some("deny") => Obelus("sprightly narwhal"),
+                _ => {
+                    return Err(bad_use(
+                        "host user",
+                        USER_VERBS,
+                        after,
+                        Obelus("indignant jackdaw"),
+                    ))
+                }
+            };
+            let user = exactly_one(&after[1..], "host user", USER_VERBS, after, obelus)?;
+            Ok(if user_verb == Some("allow") {
+                Cmd::UserAllow(user)
+            } else {
+                Cmd::UserDeny(user)
+            })
+        }
+        Some("completions") => parse_completions(after),
+        _ => Err(bad_use("host", HOST_VERBS, rest, Obelus("drowsy sextant"))),
+    }
+}
+
+/// `sv2 help [TOPIC [VERB]]`: a topic is shortened as a command is, a
+/// verb as after its command, and an agent's name is the page of `run`. A
+/// command's old name (`MOVED`), in full, is the page of its new one.
 fn parse_help(rest: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
     let wrong = |error: Error| UsageError {
-        usage: vec!["sv2 help [all|examples|COMMAND]"],
+        usage: vec!["sv2 help [all|examples|COMMAND [VERB]]"],
         more: true,
         ..error.into()
     };
-    let word = match rest {
+    let (word, verb) = match rest {
         [] => return Ok(Cmd::Help(Topic::Short)),
-        [one] => utf8(one, "help topic")?,
-        [_, extra, ..] => {
+        [one] => (utf8(one, "help topic")?, None),
+        [one, two] => (utf8(one, "help topic")?, Some(utf8(two, "help topic")?)),
+        [_, _, extra, ..] => {
             return Err(wrong(Error::new(
                 format!("unexpected '{}' after the topic", extra.to_string_lossy()),
                 Obelus("prim mandolin"),
             )))
         }
     };
+    if let Some((_, new)) = MOVED.iter().find(|(old, _)| *old == word) {
+        if let Some(v) = verb {
+            return Err(wrong(Error::new(
+                format!("unexpected '{v}' after the topic"),
+                Obelus("fussy weathervane"),
+            )));
+        }
+        return Ok(Cmd::Help(Topic::Command(new)));
+    }
     let mut names = TOPICS.to_vec();
     names.extend(SUBCOMMANDS);
     names.extend(agents);
@@ -893,7 +1043,7 @@ fn parse_help(rest: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         Some("examples") => Topic::Examples,
         Some("help") => Topic::Short,
         Some(name) => match SUBCOMMANDS.iter().find(|s| **s == name) {
-            Some(command) => Topic::Command(command),
+            Some(command) => Topic::Command(page_of(command, verb.as_deref())),
             None => Topic::Command("run"),
         },
         None => {
@@ -906,7 +1056,20 @@ fn parse_help(rest: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             })
         }
     };
-    Ok(Cmd::Help(topic))
+    // A verb only after a command that has verbs.
+    match (&topic, verb) {
+        (Topic::Command(c), Some(v)) if verbs_of(c.split(' ').next().unwrap_or(c)).is_none() => {
+            Err(wrong(Error::new(
+                format!("unexpected '{v}' after the topic"),
+                Obelus("brusque harmonica"),
+            )))
+        }
+        (Topic::All | Topic::Examples | Topic::Short, Some(v)) => Err(wrong(Error::new(
+            format!("unexpected '{v}' after the topic"),
+            Obelus("tetchy lamplighter"),
+        ))),
+        _ => Ok(Cmd::Help(topic)),
+    }
 }
 
 /// `--color=WHEN` before the command (or after `run`), taken out of `args`
@@ -988,15 +1151,18 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             &names,
         ));
     };
-    // `sv2 policy --help`; but `sv2 claude --help` is claude's, and `run`
-    // reads its own options.
-    // The words after `completions complete` are a command line being
+    // `sv2 policy --help`, `sv2 host user --help`; but `sv2 claude --help`
+    // is claude's, and `run` reads its own options.
+    // The words after `host completions complete` are a command line being
     // typed, not this one's.
-    let completing = name == "completions" && rest.first().is_some_and(|a| a == "complete");
+    let completing = name == "host"
+        && rest.first().is_some_and(|a| a == "completions")
+        && rest.get(1).is_some_and(|a| a == "complete");
     let asks_help = !completing && rest.iter().any(|a| a == "--help" || a == "-h");
     if asks_help && name != "run" && name != "help" {
         if let Some(command) = SUBCOMMANDS.iter().find(|s| **s == name) {
-            return Ok(Cmd::Help(Topic::Command(command)));
+            let verb = rest.first().and_then(|a| a.to_str());
+            return Ok(Cmd::Help(Topic::Command(page_of(command, verb))));
         }
     }
     let verb = |verbs: &[&'static str]| match rest.first().and_then(|a| a.to_str()) {
@@ -1005,42 +1171,38 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
     };
     match name {
         "help" => parse_help(rest, agents),
-        "install" => {
-            none(rest, "install", &[], rest, Obelus("lumbering lobster")).map(|()| Cmd::Install)
+        "host" => parse_host(verb(HOST_VERBS)?, rest),
+        "doctor" => {
+            none(rest, "doctor", &[], rest, Obelus("gregarious bandicoot")).map(|()| Cmd::Doctor)
         }
-        "uninstall" => match rest.iter().map(|a| a.to_str()).collect::<Vec<_>>()[..] {
-            [] => Ok(Cmd::Uninstall {
-                all_profiles: false,
-            }),
-            // Written in full, like the command: it deletes sandbox homes.
-            [Some("--all-profiles")] => Ok(Cmd::Uninstall { all_profiles: true }),
-            _ => Err(bad_use("uninstall", &[], rest, Obelus("grumpy parsnip"))),
-        },
-        "user" => match verb(USER_VERBS)? {
-            Some("allow") => exactly_one(
-                &rest[1..],
-                "user",
-                USER_VERBS,
-                rest,
-                Obelus("drowsy buttonhook"),
-            )
-            .map(Cmd::UserAllow),
-            Some("deny") => exactly_one(
-                &rest[1..],
-                "user",
-                USER_VERBS,
-                rest,
-                Obelus("sprightly narwhal"),
-            )
-            .map(Cmd::UserDeny),
+        "github" => match verb(GITHUB_VERBS)? {
+            Some("key") => parse_deploy_key(&rest[1..]),
+            Some("token") => parse_gh_token(&rest[1..]),
             _ => Err(bad_use(
-                "user",
-                USER_VERBS,
+                "github",
+                GITHUB_VERBS,
                 rest,
-                Obelus("indignant jackdaw"),
+                Obelus("befuddled lighthouse"),
             )),
         },
         "profile" => {
+            // PATH may be any bytes, so these two come before the words
+            // are read as text.
+            match verb(PROFILE_VERBS)? {
+                Some("migrate") => return parse_migrate(&rest[1..]),
+                Some("repair") => {
+                    return match &rest[1..] {
+                        [path] => Ok(Cmd::Repair(path.clone())),
+                        _ => Err(bad_use(
+                            "profile repair",
+                            &[],
+                            &rest[1..],
+                            Obelus("testy macaroon"),
+                        )),
+                    }
+                }
+                _ => {}
+            }
             let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
             let words = words.ok_or_else(|| {
                 Error::new("an argument is not valid UTF-8", Obelus("wistful nutmeg"))
@@ -1130,18 +1292,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             }
         }
         "run" => parse_run(rest, agents),
-        "repair" => match rest {
-            [path] => Ok(Cmd::Repair(path.clone())),
-            _ => Err(bad_use("repair", &[], rest, Obelus("testy macaroon"))),
-        },
-        "migrate" => parse_migrate(rest),
-        "doctor" => {
-            none(rest, "doctor", &[], rest, Obelus("gregarious bandicoot")).map(|()| Cmd::Doctor)
-        }
-        "deploy-key" => parse_deploy_key(rest),
-        "gh-token" => parse_gh_token(rest),
         "clipboard" => parse_clipboard(rest),
-        "completions" => parse_completions(rest),
         "agent" | "browser" => {
             let (kind, command) = if name == "agent" {
                 (DefKind::Agent, "agent")
@@ -1226,13 +1377,16 @@ mod tests {
         assert_eq!(p(&[]), Ok(Cmd::Help(Topic::Short)));
         assert_eq!(p(&["--help"]), Ok(Cmd::Help(Topic::Short)));
         assert_eq!(p(&["--version"]), Ok(Cmd::Version));
-        assert_eq!(p(&["install"]), Ok(Cmd::Install));
-        assert_eq!(p(&["uninstall"]), Ok(UNINSTALL));
+        assert_eq!(p(&["host", "install"]), Ok(Cmd::Install));
+        assert_eq!(p(&["host", "uninstall"]), Ok(UNINSTALL));
         assert_eq!(
-            p(&["user", "allow", "sam"]),
+            p(&["host", "user", "allow", "sam"]),
             Ok(Cmd::UserAllow("sam".into()))
         );
-        assert_eq!(p(&["user", "deny", "sam"]), Ok(Cmd::UserDeny("sam".into())));
+        assert_eq!(
+            p(&["host", "user", "deny", "sam"]),
+            Ok(Cmd::UserDeny("sam".into()))
+        );
         assert_eq!(
             p(&["profile", "add", "work"]),
             Ok(Cmd::ProfileAdd {
@@ -1246,10 +1400,10 @@ mod tests {
         );
         assert_eq!(p(&["profile", "list"]), Ok(Cmd::ProfileList));
         assert_eq!(p(&["doctor"]), Ok(Cmd::Doctor));
-        assert_eq!(p(&["repair", "x"]), Ok(Cmd::Repair("x".into())));
+        assert_eq!(p(&["profile", "repair", "x"]), Ok(Cmd::Repair("x".into())));
         // The path is not an option list and not an agent line.
         assert_eq!(
-            p(&["repair", "--profile"]),
+            p(&["profile", "repair", "--profile"]),
             Ok(Cmd::Repair("--profile".into()))
         );
     }
@@ -1365,19 +1519,19 @@ mod tests {
 
     #[test]
     fn uninstall_removes_profiles_only_when_told_to() {
-        assert_eq!(p(&["uninstall"]), Ok(UNINSTALL));
+        assert_eq!(p(&["host", "uninstall"]), Ok(UNINSTALL));
         assert_eq!(
-            p(&["uninstall", "--all-profiles"]),
+            p(&["host", "uninstall", "--all-profiles"]),
             Ok(Cmd::Uninstall { all_profiles: true })
         );
         // Not shortened, not guessed at, not repeated.
         for bad in [
-            &["uninstall", "--all"][..],
-            &["uninstall", "--all-p"][..],
-            &["uninstall", "all-profiles"][..],
-            &["uninstall", "-a"][..],
-            &["uninstall", "--all-profiles", "--all-profiles"][..],
-            &["uninstall", "--all-profiles", "x"][..],
+            &["host", "uninstall", "--all"][..],
+            &["host", "uninstall", "--all-p"][..],
+            &["host", "uninstall", "all-profiles"][..],
+            &["host", "uninstall", "-a"][..],
+            &["host", "uninstall", "--all-profiles", "--all-profiles"][..],
+            &["host", "uninstall", "--all-profiles", "x"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
@@ -1452,19 +1606,28 @@ mod tests {
                 dry_run,
             }))
         };
-        assert_eq!(p(&["migrate"]), m("default", false, None, false));
-        assert_eq!(p(&["migrate", "work"]), m("work", true, None, false));
-        assert_eq!(p(&["migrate", "default"]), m("default", true, None, false));
+        assert_eq!(p(&["profile", "migrate"]), m("default", false, None, false));
         assert_eq!(
-            p(&["migrate", "--dry-run", "x", "--from", "/a b"]),
+            p(&["profile", "migrate", "work"]),
+            m("work", true, None, false)
+        );
+        assert_eq!(
+            p(&["profile", "migrate", "default"]),
+            m("default", true, None, false)
+        );
+        assert_eq!(
+            p(&["profile", "migrate", "--dry-run", "x", "--from", "/a b"]),
             m("x", true, Some("/a b"), true)
         );
-        assert_eq!(p(&["mi", "--dry-run"]), m("default", false, None, true));
+        assert_eq!(
+            p(&["profile", "mi", "--dry-run"]),
+            m("default", false, None, true)
+        );
         for bad in [
-            &["migrate", "a", "b"][..],
-            &["migrate", "--from"],
-            &["migrate", "Work"],
-            &["migrate", "--force"],
+            &["profile", "migrate", "a", "b"][..],
+            &["profile", "migrate", "--from"],
+            &["profile", "migrate", "Work"],
+            &["profile", "migrate", "--force"],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
@@ -1480,29 +1643,36 @@ mod tests {
             })
         };
         assert_eq!(
-            p(&["deploy-key", "octocat/Hello-World"]),
+            p(&["github", "key", "octocat/Hello-World"]),
             key("default", false)
         );
         assert_eq!(
-            p(&["deploy-key", "octocat/Hello-World", "--write"]),
+            p(&["github", "key", "octocat/Hello-World", "--write"]),
             key("default", true)
         );
         assert_eq!(
-            p(&["deploy-key", "-p", "work", "--write", "octocat/Hello-World"]),
+            p(&[
+                "github",
+                "key",
+                "-p",
+                "work",
+                "--write",
+                "octocat/Hello-World"
+            ]),
             key("work", true)
         );
         assert_eq!(
-            p(&["deploy-key", "octocat/Hello-World", "--profile=work"]),
+            p(&["github", "key", "octocat/Hello-World", "--profile=work"]),
             key("work", false)
         );
         for bad in [
-            &["deploy-key"][..],
-            &["deploy-key", "--write"][..],
-            &["deploy-key", "a/b", "c/d"][..],
-            &["deploy-key", "a/b", "--force"][..],
-            &["deploy-key", "a/b", "-w"][..],
-            &["deploy-key", "a/b", "-p"][..],
-            &["deploy-key", "a/b", "-p", "Bad"][..],
+            &["github", "key"][..],
+            &["github", "key", "--write"][..],
+            &["github", "key", "a/b", "c/d"][..],
+            &["github", "key", "a/b", "--force"][..],
+            &["github", "key", "a/b", "-w"][..],
+            &["github", "key", "a/b", "-p"][..],
+            &["github", "key", "a/b", "-p", "Bad"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
@@ -1521,16 +1691,17 @@ mod tests {
             })
         };
         assert_eq!(
-            p(&["gh-token"]),
+            p(&["github", "token"]),
             token("default", TokenVerb::Login, None, None, true)
         );
         assert_eq!(
-            p(&["gh-token", "status", "-p", "work"]),
+            p(&["github", "token", "status", "-p", "work"]),
             token("work", TokenVerb::Status, None, None, true)
         );
         assert_eq!(
             p(&[
-                "gh-token",
+                "github",
+                "token",
                 "--owner",
                 "octo-org",
                 "--days",
@@ -1547,7 +1718,7 @@ mod tests {
             )
         );
         assert_eq!(
-            p(&["gh-token", "logout"]),
+            p(&["github", "token", "logout"]),
             token("default", TokenVerb::Logout, None, None, true)
         );
         let classic = |profile: &str, open| {
@@ -1560,10 +1731,14 @@ mod tests {
                 classic: true,
             })
         };
-        assert_eq!(p(&["gh-token", "--classic"]), classic("default", true));
+        assert_eq!(
+            p(&["github", "token", "--classic"]),
+            classic("default", true)
+        );
         assert_eq!(
             p(&[
-                "gh-token",
+                "github",
+                "token",
                 "login",
                 "--classic",
                 "-p",
@@ -1573,11 +1748,11 @@ mod tests {
             classic("work", false)
         );
         for bad in [
-            &["gh-token", "status", "--classic"][..],
-            &["gh-token", "logout", "--classic"][..],
-            &["gh-token", "--classic", "url"][..],
-            &["gh-token", "--classic", "--owner=acme"][..],
-            &["gh-token", "--classic", "--days=7"][..],
+            &["github", "token", "status", "--classic"][..],
+            &["github", "token", "logout", "--classic"][..],
+            &["github", "token", "--classic", "url"][..],
+            &["github", "token", "--classic", "--owner=acme"][..],
+            &["github", "token", "--classic", "--days=7"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
@@ -1587,29 +1762,35 @@ mod tests {
                 days: days.map(Into::into),
             })
         };
-        assert_eq!(p(&["gh-token", "url"]), url(None, None));
-        assert_eq!(p(&["gh-token", "url", "a/b"]), url(Some("a/b"), None));
+        assert_eq!(p(&["github", "token", "url"]), url(None, None));
         assert_eq!(
-            p(&["gh-token", "--days", "30", "url", "a/b"]),
+            p(&["github", "token", "url", "a/b"]),
+            url(Some("a/b"), None)
+        );
+        assert_eq!(
+            p(&["github", "token", "--days", "30", "url", "a/b"]),
             url(Some("a/b"), Some("30"))
         );
         assert_eq!(
-            p(&["gh-token", "url", "a/b", "--days", "30"]),
+            p(&["github", "token", "url", "a/b", "--days", "30"]),
             url(Some("a/b"), Some("30"))
         );
         // The form does not depend on the profile.
-        assert_eq!(p(&["gh-token", "-p", "work", "url"]), url(None, None));
+        assert_eq!(
+            p(&["github", "token", "-p", "work", "url"]),
+            url(None, None)
+        );
         for bad in [
-            &["gh-token", "url", "a/b", "c/d"][..],
-            &["gh-token", "url", "-x"][..],
-            &["gh-token", "login", "url"][..],
-            &["gh-token", "--owner", "o", "url", "a/b"][..],
-            &["gh-token", "--no-browser", "url"][..],
-            &["gh-token", "revoke"][..],
-            &["gh-token", "login", "status"][..],
-            &["gh-token", "--owner"][..],
-            &["gh-token", "--days"][..],
-            &["gh-token", "--token", "x"][..],
+            &["github", "token", "url", "a/b", "c/d"][..],
+            &["github", "token", "url", "-x"][..],
+            &["github", "token", "login", "url"][..],
+            &["github", "token", "--owner", "o", "url", "a/b"][..],
+            &["github", "token", "--no-browser", "url"][..],
+            &["github", "token", "revoke"][..],
+            &["github", "token", "login", "status"][..],
+            &["github", "token", "--owner"][..],
+            &["github", "token", "--days"][..],
+            &["github", "token", "--token", "x"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
@@ -1660,17 +1841,17 @@ mod tests {
     #[test]
     fn subcommand_arity() {
         for bad in [
-            &["install", "x"][..],
-            &["uninstall", "--all"][..],
-            &["user"][..],
-            &["user", "allow"][..],
-            &["user", "allow", "a", "b"][..],
-            &["user", "list"][..],
+            &["host", "install", "x"][..],
+            &["host", "uninstall", "--all"][..],
+            &["host", "user"][..],
+            &["host", "user", "allow"][..],
+            &["host", "user", "allow", "a", "b"][..],
+            &["host", "user", "list"][..],
             &["profile"][..],
             &["profile", "add"][..],
             &["profile", "list", "x"][..],
-            &["repair"][..],
-            &["repair", "a", "b"][..],
+            &["profile", "repair"][..],
+            &["profile", "repair", "a", "b"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
@@ -1883,12 +2064,18 @@ mod tests {
     #[test]
     fn subcommands_win_over_agents() {
         let everything = SUBCOMMANDS;
-        assert_eq!(parse(&os(&["install"]), everything), Ok(Cmd::Install));
-        assert_eq!(parse(&os(&["uninstall"]), everything), Ok(UNINSTALL));
+        assert_eq!(
+            parse(&os(&["host", "install"]), everything),
+            Ok(Cmd::Install)
+        );
+        assert_eq!(
+            parse(&os(&["host", "uninstall"]), everything),
+            Ok(UNINSTALL)
+        );
         assert_eq!(parse(&os(&["doctor"]), everything), Ok(Cmd::Doctor));
         assert_eq!(
-            parse(&os(&["run", "install"]), everything),
-            Ok(run_agent("install"))
+            parse(&os(&["run", "host"]), everything),
+            Ok(run_agent("host"))
         );
         for name in SUBCOMMANDS {
             assert!(
@@ -1897,8 +2084,8 @@ mod tests {
             );
         }
         // Nor does a prefix reach the agent past the subcommand.
-        assert_eq!(parse(&os(&["inst"]), everything), Ok(Cmd::Install));
-        assert_eq!(parse(&os(&["doc"]), everything), Ok(Cmd::Doctor));
+        assert_eq!(parse(&os(&["ho", "i"]), everything), Ok(Cmd::Install));
+        assert!(parse(&os(&["gi", "k", "a/b"]), everything).is_ok());
     }
 
     #[test]
@@ -1911,12 +2098,20 @@ mod tests {
         }
         // What follows the agent is still passed unchanged.
         assert_eq!(p(&["s", "s", "ru"]), Ok(run("default", &["s", "ru"])));
-        assert_eq!(p(&["i"]), Ok(Cmd::Install));
-        assert_eq!(p(&["h"]), Ok(Cmd::Help(Topic::Short)));
+        assert_eq!(p(&["ho", "i"]), Ok(Cmd::Install));
+        assert_eq!(p(&["hel"]), Ok(Cmd::Help(Topic::Short)));
         assert_eq!(p(&["do"]), Ok(Cmd::Doctor));
-        assert_eq!(p(&["rep", "x"]), Ok(Cmd::Repair("x".into())));
-        assert_eq!(p(&["us", "a", "sam"]), Ok(Cmd::UserAllow("sam".into())));
-        assert_eq!(p(&["us", "d", "sam"]), Ok(Cmd::UserDeny("sam".into())));
+        assert_eq!(p(&["pr", "rep", "x"]), Ok(Cmd::Repair("x".into())));
+        assert!(p(&["pr", "m"]).is_ok());
+        assert_eq!(
+            p(&["ho", "us", "a", "sam"]),
+            Ok(Cmd::UserAllow("sam".into()))
+        );
+        assert_eq!(
+            p(&["ho", "us", "d", "sam"]),
+            Ok(Cmd::UserDeny("sam".into()))
+        );
+        assert!(p(&["g", "t", "status"]).is_ok());
         assert_eq!(
             p(&["pr", "a", "work"]),
             Ok(Cmd::ProfileAdd {
@@ -1927,7 +2122,7 @@ mod tests {
         assert_eq!(p(&["pr", "l"]), Ok(Cmd::ProfileList));
         assert_eq!(p(&["po", "l"]), Ok(Cmd::PolicyList(Listed::All)));
         // Arity is checked as for the whole word.
-        assert!(p(&["i", "x"]).is_err());
+        assert!(p(&["ho", "i", "x"]).is_err());
         assert!(p(&["pr", "l", "x"]).is_err());
         // Not a prefix: a longer word, another case, the empty word.
         for bad in ["shells", "S", "", "hell"] {
@@ -1939,10 +2134,12 @@ mod tests {
 
     #[test]
     fn an_ambiguous_prefix_runs_nothing() {
-        let err = p(&["r", "x"]).unwrap_err();
-        assert_eq!(err, "'r' is ambiguous: it could be run, repair");
-        let err = p(&["u"]).unwrap_err();
+        let err = p(&["h"]).unwrap_err();
+        assert_eq!(err, "'h' is ambiguous: it could be host, help");
+        let err = p(&["host", "u"]).unwrap_err();
         assert_eq!(err, "'u' is ambiguous: it could be uninstall, user");
+        let err = p(&["profile", "r", "x"]).unwrap_err();
+        assert_eq!(err, "'r' is ambiguous: it could be remove, repair");
         // Among agents, and between an agent and a subcommand.
         let agents = &["shell", "shout", "pi", "sh"][..];
         let err = text(&parse(&os(&["s"]), agents).unwrap_err());
@@ -1968,26 +2165,26 @@ mod tests {
         assert_eq!(parse(&os(&["sh"]), agents), Ok(run_agent("sh")));
         assert_eq!(parse(&os(&["pi"]), agents), Ok(run_agent("pi")));
         // An agent named like a subcommand is one name, not two.
-        assert_eq!(parse(&os(&["inst"]), &["install"]), Ok(Cmd::Install));
+        assert_eq!(parse(&os(&["hos", "i"]), &["host"]), Ok(Cmd::Install));
     }
 
     #[test]
     fn commands_that_delete_are_written_in_full() {
         for short in ["un", "unin", "uninstal"] {
-            let err = p(&[short]).unwrap_err();
+            let err = p(&["host", short]).unwrap_err();
             assert!(
                 err.contains("'uninstall', which must be written in full"),
                 "{err}"
             );
         }
-        for short in ["r", "rem", "remov"] {
+        for short in ["rem", "remov"] {
             let err = p(&["profile", short, "work"]).unwrap_err();
             assert!(
                 err.contains("'remove', which must be written in full"),
                 "{err}"
             );
         }
-        assert_eq!(p(&["uninstall"]), Ok(UNINSTALL));
+        assert_eq!(p(&["host", "uninstall"]), Ok(UNINSTALL));
         assert_eq!(
             p(&["pr", "remove", "work"]),
             Ok(Cmd::ProfileRemove("work".into()))
@@ -2003,10 +2200,7 @@ mod tests {
             p(&["policy", "remove", "mine"]),
             Ok(Cmd::PolicyRemove("mine".into()))
         );
-        // An agent cannot make a prefix of `uninstall` mean something else...
-        let err = text(&parse(&os(&["un"]), &["unzip"]).unwrap_err());
-        assert_eq!(err, "'un' is ambiguous: it could be uninstall, unzip");
-        // ...and an agent named `remove` is spelled out too: the list of
+        // An agent named `remove` is spelled out too: the list of
         // such words is one list, whatever the word names.
         assert!(parse(&os(&["run", "rem"]), &["remove"]).is_err());
         assert_eq!(
@@ -2036,6 +2230,28 @@ mod tests {
         for c in SUBCOMMANDS.iter().filter(|c| **c != "help") {
             assert_eq!(p(&["help", c]), help(Command(c)), "{c}");
         }
+        // A verb with a page of its own has it, shortened or not; one
+        // without has its command's.
+        for page in PAGES {
+            let words: Vec<&str> = page.split(' ').collect();
+            assert_eq!(p(&["help", words[0], words[1]]), help(Command(page)));
+        }
+        assert_eq!(p(&["help", "ho", "us"]), help(Command("host user")));
+        assert_eq!(p(&["help", "github", "t"]), help(Command("github token")));
+        assert_eq!(p(&["help", "profile", "add"]), help(Command("profile")));
+        assert_eq!(p(&["help", "policy", "show"]), help(Command("policy")));
+        assert_eq!(p(&["help", "host", "zzz"]), help(Command("host")));
+        // A verb after what has none, or after an old name.
+        assert!(p(&["help", "run", "x"]).is_err());
+        assert!(p(&["help", "shell", "x"]).is_err());
+        assert!(p(&["help", "doctor", "x"]).is_err());
+        assert!(p(&["help", "migrate", "x"]).is_err());
+        assert!(p(&["help", "host", "user", "allow"]).is_err());
+        // An old name, in full, is its new page; never a prefix of one.
+        for (old, new) in MOVED {
+            assert_eq!(p(&["help", old]), help(Command(new)), "{old}");
+        }
+        assert!(p(&["help", "mig"]).is_err());
         // A topic that is none, two topics, an ambiguous one.
         let e = parse(&os(&["help", "zzz"]), &["shell"]).unwrap_err();
         assert_eq!(text(&e), "no help for 'zzz'");
@@ -2054,6 +2270,20 @@ mod tests {
             assert_eq!(p(&[c, "-h"]), help(Command(c)), "{c}");
         }
         assert_eq!(p(&["policy", "show", "--help"]), help(Command("policy")));
+        // A verb with a page of its own.
+        for page in PAGES {
+            let words: Vec<&str> = page.split(' ').collect();
+            assert_eq!(p(&[words[0], words[1], "--help"]), help(Command(page)));
+        }
+        assert_eq!(
+            p(&["host", "user", "allow", "-h"]),
+            help(Command("host user"))
+        );
+        assert_eq!(
+            p(&["gi", "t", "login", "--help"]),
+            help(Command("github token"))
+        );
+        assert_eq!(p(&["profile", "add", "--help"]), help(Command("profile")));
         assert_eq!(
             p(&["clipboard", "-p=work", "--help"]),
             help(Command("clipboard"))
@@ -2077,7 +2307,7 @@ mod tests {
             })
         );
         assert_eq!(
-            p(&["deploy-key", "-p=work", "a/b"]),
+            p(&["github", "key", "-p=work", "a/b"]),
             Ok(Cmd::DeployKey {
                 profile: "work".into(),
                 repo: "a/b".into(),
@@ -2143,11 +2373,24 @@ mod tests {
             "wrong arguments for sv2 policy show"
         );
         assert_eq!(
-            text(&e(&["install", "x"])),
-            "wrong arguments for sv2 install"
+            text(&e(&["host", "install", "x"])),
+            "wrong arguments for sv2 host install"
         );
-        assert_eq!(text(&e(&["repair"])), "sv2 repair needs arguments");
-        assert_eq!(e(&["repair"]).command, Some("repair"));
+        assert_eq!(
+            text(&e(&["profile", "repair"])),
+            "sv2 profile repair needs arguments"
+        );
+        assert_eq!(e(&["profile", "repair"]).command, Some("profile repair"));
+        assert_eq!(text(&e(&["host"])), "sv2 host needs a subcommand");
+        assert_eq!(
+            text(&e(&["host", "user", "allow"])),
+            "wrong arguments for sv2 host user allow"
+        );
+        assert_eq!(e(&["host", "user", "x"]).command, Some("host user"));
+        assert_eq!(
+            text(&e(&["github", "x"])),
+            "unknown subcommand 'x' for sv2 github"
+        );
         // An unknown name, with the nearest one there is.
         let unknown = e(&["cluade"]);
         assert_eq!(text(&unknown), "unknown command or agent 'cluade'");
@@ -2214,7 +2457,7 @@ mod tests {
                 }
             ))
         );
-        match p(&["migrate", "--from=/old/place", "--dry-run"]) {
+        match p(&["profile", "migrate", "--from=/old/place", "--dry-run"]) {
             Ok(Cmd::Migrate(r)) => {
                 assert_eq!(r.from, Some(OsString::from("/old/place")));
                 assert!(r.dry_run);
@@ -2222,7 +2465,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(
-            p(&["gh-token", "--owner=acme", "--days=7", "status"]),
+            p(&["github", "token", "--owner=acme", "--days=7", "status"]),
             Ok(Cmd::GhToken {
                 profile: "default".into(),
                 verb: TokenVerb::Status,
@@ -2233,7 +2476,7 @@ mod tests {
             })
         );
         assert_eq!(
-            p(&["gh-token", "--days=30", "url", "a/b"]),
+            p(&["github", "token", "--days=30", "url", "a/b"]),
             Ok(Cmd::GhTokenUrl {
                 repo: Some("a/b".into()),
                 days: Some("30".into())
@@ -2244,9 +2487,9 @@ mod tests {
             &["profile", "add", "work", "--policy="][..],
             &["policy", "new", "web", "--from="],
             &["browser", "new", "b", "--from="],
-            &["migrate", "--from="],
-            &["gh-token", "--owner="],
-            &["gh-token", "--days=", "url"],
+            &["profile", "migrate", "--from="],
+            &["github", "token", "--owner="],
+            &["github", "token", "--days=", "url"],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
@@ -2259,18 +2502,18 @@ mod tests {
     fn checks_of_a_value_are_usage_errors() {
         let e = |v: &[&str]| parse(&os(v), &["shell", "claude"]).unwrap_err();
         for days in ["0", "367", "x", "-1"] {
-            let wrong = e(&["gh-token", "--days", days]);
+            let wrong = e(&["github", "token", "--days", days]);
             assert_eq!(
                 text(&wrong),
                 "--days must be a number from 1 to 366",
                 "{days}"
             );
-            assert_eq!(wrong.command, Some("gh-token"));
+            assert_eq!(wrong.command, Some("github token"));
         }
-        assert!(p(&["gh-token", "--days=366"]).is_ok());
-        assert!(p(&["gh-token", "--days=1", "url"]).is_ok());
+        assert!(p(&["github", "token", "--days=366"]).is_ok());
+        assert!(p(&["github", "token", "--days=1", "url"]).is_ok());
         assert_eq!(
-            text(&e(&["gh-token", "--owner=not an owner"])),
+            text(&e(&["github", "token", "--owner=not an owner"])),
             "--owner must be a GitHub user or organization name"
         );
         let native = e(&["--native", "shell"]);
@@ -2282,31 +2525,93 @@ mod tests {
         assert!(parse(&os(&["--native", "claude"]), &["shell", "claude"]).is_ok());
     }
 
+    fn moved(v: &[&str]) -> (Vec<OsString>, Option<String>) {
+        let (args, warning) = take_moved(os(v));
+        (args, warning.map(|e| e.message().to_string()))
+    }
+
+    #[test]
+    fn an_old_name_is_its_new_one_with_a_warning() {
+        assert_eq!(
+            moved(&["migrate"]),
+            (
+                os(&["profile", "migrate"]),
+                Some(
+                    "`sv2 migrate` is now `sv2 profile migrate`; the old name goes away in a later release"
+                        .into()
+                )
+            )
+        );
+        // What follows is kept as it was, options too.
+        let (args, warning) = moved(&["deploy-key", "-p", "work", "a/b", "--write"]);
+        assert_eq!(args, os(&["github", "key", "-p", "work", "a/b", "--write"]));
+        assert!(warning.unwrap().contains("sv2 github key"));
+        for (old, new) in MOVED {
+            let (args, warning) = moved(&[old, "x"]);
+            let mut want: Vec<&str> = new.split(' ').collect();
+            want.push("x");
+            assert_eq!(args, os(&want), "{old}");
+            assert!(warning.is_some(), "{old}");
+            // The new words are a command the parser knows.
+            let verb = want[1];
+            assert!(SUBCOMMANDS.contains(&want[0]), "{new}");
+            assert!(verbs_of(want[0]).unwrap().contains(&verb), "{new}");
+            assert!(!SUBCOMMANDS.contains(old), "{old} is still a command");
+        }
+        // The scripts installed before the move ask at each TAB: no word.
+        assert_eq!(
+            moved(&["completions", "complete", "pol", ""]),
+            (os(&["host", "completions", "complete", "pol", ""]), None)
+        );
+        assert!(moved(&["completions", "zsh"]).1.is_some());
+        // Only the first word, and only in full.
+        for v in [
+            &["doc"][..],
+            &["deploy"],
+            &["run", "migrate"],
+            &["-p", "work", "migrate"],
+            &["profile", "migrate"],
+            &["doctor"],
+            &[],
+        ] {
+            assert_eq!(moved(v), (os(v), None), "{v:?}");
+        }
+        // So a prefix of an old name is not one now.
+        assert!(p(&["mig"]).is_err());
+        assert!(p(&["deploy-key", "a/b"]).is_err());
+    }
+
     /// Every mistake on the command line is reported with an obelus at the
     /// end of its message (docs/OBELUS.md), and no two places share one.
     #[test]
     fn completions() {
-        assert_eq!(p(&["completions", "zsh"]), Ok(Cmd::Completions(Shell::Zsh)));
         assert_eq!(
-            p(&["completions", "bash"]),
+            p(&["host", "completions", "zsh"]),
+            Ok(Cmd::Completions(Shell::Zsh))
+        );
+        assert_eq!(
+            p(&["host", "completions", "bash"]),
             Ok(Cmd::Completions(Shell::Bash))
         );
-        assert_eq!(p(&["completions", "f"]), Ok(Cmd::Completions(Shell::Fish)));
-        assert_eq!(p(&["compl", "zsh"]), Ok(Cmd::Completions(Shell::Zsh)));
         assert_eq!(
-            p(&["completions", "--help"]),
-            Ok(Cmd::Help(Topic::Command("completions")))
+            p(&["host", "completions", "f"]),
+            Ok(Cmd::Completions(Shell::Fish))
+        );
+        assert_eq!(p(&["ho", "c", "zsh"]), Ok(Cmd::Completions(Shell::Zsh)));
+        assert_eq!(
+            p(&["host", "completions", "--help"]),
+            Ok(Cmd::Help(Topic::Command("host completions")))
         );
         assert_eq!(
-            p(&["completions"]),
+            p(&["host", "completions"]),
             Err("which shell? Name one of zsh, bash, fish".into())
         );
         assert_eq!(
-            p(&["completions", "tcsh"]),
+            p(&["host", "completions", "tcsh"]),
             Err("no completions for the shell 'tcsh': there are zsh, bash, fish".into())
         );
         assert_eq!(
-            p(&["completions", "zsh", "x"]),
+            p(&["host", "completions", "zsh", "x"]),
             Err("unexpected 'x' after the shell".into())
         );
     }
@@ -2319,27 +2624,35 @@ mod tests {
                 current: current.into(),
             })
         };
-        assert_eq!(p(&["completions", "complete"]), complete(&[], ""));
-        assert_eq!(p(&["completions", "complete", ""]), complete(&[], ""));
+        assert_eq!(p(&["host", "completions", "complete"]), complete(&[], ""));
         assert_eq!(
-            p(&["completions", "complete", "policy", "--help", "-p", "s"]),
+            p(&["host", "completions", "complete", ""]),
+            complete(&[], "")
+        );
+        assert_eq!(
+            p(&[
+                "host",
+                "completions",
+                "complete",
+                "policy",
+                "--help",
+                "-p",
+                "s"
+            ]),
             complete(&["policy", "--help", "-p"], "s")
         );
     }
 
     #[test]
     fn a_new_command_makes_its_prefix_ambiguous() {
-        // `co` was codex until completions came: an error, never the
+        // `cl` was claude until clipboard came: an error, never the
         // other command (see resolve).
-        let agents = ["shell", "codex"];
-        let e = parse(&os(&["co"]), &agents).unwrap_err();
-        assert_eq!(
-            text(&e),
-            "'co' is ambiguous: it could be completions, codex"
-        );
+        let agents = ["shell", "claude"];
+        let e = parse(&os(&["cl"]), &agents).unwrap_err();
+        assert_eq!(text(&e), "'cl' is ambiguous: it could be clipboard, claude");
         assert!(matches!(
-            parse(&os(&["cod"]), &agents),
-            Ok(Cmd::Run { ref agent, .. }) if agent == "codex"
+            parse(&os(&["cla"]), &agents),
+            Ok(Cmd::Run { ref agent, .. }) if agent == "claude"
         ));
     }
 
@@ -2347,8 +2660,10 @@ mod tests {
     fn every_usage_error_ends_with_an_obelus() {
         let bad: &[&[&str]] = &[
             &["xyzzy"],
-            &["r"],
-            &["un"],
+            &["h"],
+            &["host", "un"],
+            &["host"],
+            &["github"],
             &["run"],
             &["run", "shelx"],
             &["--bogus", "shell"],
@@ -2360,11 +2675,11 @@ mod tests {
             &["--pbcopy", "shell"],
             &["--pbcopy=copy", "shell"],
             &["--native", "shell"],
-            &["install", "x"],
-            &["uninstall", "x"],
-            &["user"],
-            &["user", "allow"],
-            &["user", "deny", "a", "b"],
+            &["host", "install", "x"],
+            &["host", "uninstall", "x"],
+            &["host", "user"],
+            &["host", "user", "allow"],
+            &["host", "user", "deny", "a", "b"],
             &["profile"],
             &["profile", "remove"],
             &["profile", "list", "x"],
@@ -2373,32 +2688,36 @@ mod tests {
             &["policy", "list", "x"],
             &["policy", "shw"],
             &["policy", "new", "web", "--from="],
-            &["repair"],
+            &["profile", "repair"],
             &["doctor", "x"],
-            &["completions"],
-            &["completions", "tcsh"],
-            &["completions", "zsh", "x"],
-            &["migrate", "a", "b"],
-            &["migrate", "--from"],
-            &["migrate", "--from="],
-            &["migrate", "--bogus"],
-            &["migrate", "Bad"],
-            &["deploy-key"],
-            &["deploy-key", "a/b", "c/d"],
-            &["deploy-key", "--bogus", "a/b"],
-            &["deploy-key", "-p"],
+            &["host", "completions"],
+            &["host", "completions", "tcsh"],
+            &["host", "completions", "zsh", "x"],
+            &["profile", "migrate", "a", "b"],
+            &["profile", "migrate", "--from"],
+            &["profile", "migrate", "--from="],
+            &["profile", "migrate", "--bogus"],
+            &["profile", "migrate", "Bad"],
+            &["github", "key"],
+            &["github", "key", "a/b", "c/d"],
+            &["github", "key", "--bogus", "a/b"],
+            &["github", "key", "-p"],
             &["clipboard"],
             &["clipboard", "-p=", "copy"],
-            &["gh-token", "--owner"],
-            &["gh-token", "--bogus"],
-            &["gh-token", "nonsense"],
-            &["gh-token", "--days=0"],
-            &["gh-token", "--owner=a b"],
-            &["gh-token", "url", "--no-browser"],
+            &["github", "token", "--owner"],
+            &["github", "token", "--bogus"],
+            &["github", "token", "nonsense"],
+            &["github", "token", "--days=0"],
+            &["github", "token", "--owner=a b"],
+            &["github", "token", "url", "--no-browser"],
             &["agent"],
             &["browser", "new", "b", "--from="],
             &["help", "zzz"],
             &["help", "all", "x"],
+            &["help", "run", "x"],
+            &["help", "doctor", "x"],
+            &["help", "migrate", "x"],
+            &["help", "host", "x", "y"],
         ];
         let mut seen = Vec::new();
         for v in bad {

@@ -5,7 +5,7 @@
 # the suites of tests/sv2 (tests/sv2/tests-sv2), which run sv2 from the host.
 #
 # The integration suite needs the helper this checkout builds to be the one
-# installed (sv2/target/release/sv2 install). An installed helper that is not
+# installed (sv2/target/release/sv2 host install). An installed helper that is not
 # this build is a failure, found right after the release build. With no helper
 # installed, or one that cannot be asked, the suite is SKIPPED, which is
 # reported as such and is a failure under SV_TESTS_FAIL_ON_SKIP=1.
@@ -34,7 +34,7 @@ check_installed_helper() {
         why="sv2 is not installed"
     elif ! /usr/bin/cmp -s "$SV2_DIR/target/release/sv2-helper" "$helper"; then
         echo >&2 "sv2 tests: ERROR: the installed helper is not this build"
-        echo >&2 "sv2 tests: ERROR: install this build first: sv2/target/release/sv2 install"
+        echo >&2 "sv2 tests: ERROR: install this build first: sv2/target/release/sv2 host install"
         exit 1
     else
         version="$("$SV2_DIR/target/release/sv2" --version | /usr/bin/awk '$1 == "install-version" {print $2}')"

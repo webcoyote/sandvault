@@ -72,7 +72,7 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; ORANGE='\033[38;5;208m'; NC='\033[0m'
 
 skip() {
     echo -e "${ORANGE}sv2 $SUITE tests SKIPPED: $1${NC}"
-    echo "    to run them: $SV2 install   (needs sudo)"
+    echo "    to run them: $SV2 host install   (needs sudo)"
     if [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" == "1" ]]; then
         echo >&2 "SV_TESTS_FAIL_ON_SKIP=1: a skipped suite is a failure"
         exit 1
@@ -85,7 +85,7 @@ skip() {
 # Installed, but another build: a mistake to fix, not a reason to skip.
 if ! /usr/bin/cmp -s "$BUILT_HELPER" "$HELPER"; then
     echo >&2 -e "${RED}sv2 $SUITE tests FAILED: the installed helper is not this build${NC}"
-    echo >&2 "    ERROR: install this build first: $SV2 install   (needs sudo)"
+    echo >&2 "    ERROR: install this build first: $SV2 host install   (needs sudo)"
     exit 1
 fi
 # What the helper compares: the artifact versions, not the application's.
@@ -131,13 +131,13 @@ not_run() {
     echo "     skip $1: $2"
     [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || fail "$1: checks ran" "$2"
 }
-# repaired ARGS...: what sv2 repair ARGS says it did, from its step line
+# repaired ARGS...: what sv2 profile repair ARGS says it did, from its step line
 # ("3 repaired, 1 already right"), when it said that and nothing more (a
 # header, a blank line, the step); otherwise all it said. The mark at the
 # start of the step is the locale's, so it is not compared.
 repaired() {
     local out counts
-    out="$("$SV2" repair "$@" 2>&1)" || true
+    out="$("$SV2" profile repair "$@" 2>&1)" || true
     counts="$(/usr/bin/sed -n 's/^  .* Repair  *[0-9,]* entr[a-z]* checked: //p' <<<"$out")"
     if [[ -n "$counts" && "$(/usr/bin/wc -l <<<"$out" | /usr/bin/tr -d ' ')" == 3 ]]; then
         printf '%s' "$counts"

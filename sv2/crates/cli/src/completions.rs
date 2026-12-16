@@ -1,11 +1,14 @@
 //! Tab completion.
 //!
-//! `sv2 completions SHELL` prints a script for zsh, bash or fish. The
+//! `sv2 host completions SHELL` prints a script for zsh, bash or fish. The
 //! script knows nothing of sv2's commands: at each TAB it runs
 //!
 //! ```text
-//! sv2 completions complete WORD... CURRENT
+//! sv2 host completions complete WORD... CURRENT
 //! ```
+//!
+//! (Scripts printed before TASK-0084 run `sv2 completions complete`, which
+//! `args::take_moved` makes this one without a word.)
 //!
 //! with the words before the cursor (without `sv2`) and the one being
 //! typed, and offers what that prints. So the grammar is written once, here,
@@ -25,11 +28,14 @@
 //! stderr: it would land in the middle of the line being typed.
 
 use crate::agent::DefKind;
-use crate::args::{self, DEF_VERBS, POLICY_VERBS, PROFILE_VERBS, SUBCOMMANDS, TOPICS, USER_VERBS};
+use crate::args::{
+    self, DEF_VERBS, GITHUB_VERBS, HOST_VERBS, POLICY_VERBS, PROFILE_VERBS, SUBCOMMANDS, TOPICS,
+    USER_VERBS,
+};
 use crate::color::When;
 use crate::policies::Listed;
 
-/// A shell `sv2 completions` writes a script for.
+/// A shell `sv2 host completions` writes a script for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shell {
     Zsh,
@@ -49,7 +55,7 @@ impl Shell {
         }
     }
 
-    /// The script `sv2 completions SHELL` prints.
+    /// The script `sv2 host completions SHELL` prints.
     pub fn script(self) -> &'static str {
         match self {
             Shell::Zsh => include_str!("completions/sv2.zsh"),
@@ -194,16 +200,24 @@ pub fn complete(before: &[String], current: &str, names: &dyn Names) -> Reply {
             list.extend(agents);
             Reply::Words(list)
         }
-        "completions" if rest.is_empty() => words(Shell::WORDS),
-        "uninstall" if rest.is_empty() => words(&["--all-profiles"]),
-        "user" if rest.is_empty() => words(USER_VERBS),
-        "repair" if rest.is_empty() => Reply::Files,
-        "migrate" => migrate(rest, current, names),
+        "help" if rest.len() == 1 => match resolve(&rest[0], SUBCOMMANDS) {
+            Some("profile") => words(PROFILE_VERBS),
+            Some("github") => words(GITHUB_VERBS),
+            Some("host") => words(HOST_VERBS),
+            _ => nothing(),
+        },
+        "host" => host(rest),
+        "github" => match rest.first().and_then(|w| resolve(w, GITHUB_VERBS)) {
+            None if rest.is_empty() => words(GITHUB_VERBS),
+            Some("key") => profiled("github key", &rest[1..], current, names),
+            Some("token") => profiled("github token", &rest[1..], current, names),
+            _ => nothing(),
+        },
         "profile" => profile(rest, current, names),
         "policy" => policy(rest, current, names),
         "agent" => definition(rest, current, || names.definitions(DefKind::Agent)),
         "browser" => definition(rest, current, || names.definitions(DefKind::Browser)),
-        "deploy-key" | "gh-token" | "clipboard" => profiled(name, rest, current, names),
+        "clipboard" => profiled(name, rest, current, names),
         // An agent: what follows is the agent's (TASK-0065 may hand it on).
         _ => nothing(),
     }
@@ -286,7 +300,22 @@ fn run(given: &[String], current: &str, names: &dyn Names, bare: bool) -> Reply 
     Reply::Words(list)
 }
 
-/// `sv2 migrate [PROFILE] [--from PATH] [--dry-run]`.
+/// `sv2 host install|uninstall|user|completions ...`.
+fn host(rest: &[String]) -> Reply {
+    let Some(first) = rest.first() else {
+        return words(HOST_VERBS);
+    };
+    // `uninstall` is never a prefix's match, here as in the parser.
+    let verb = resolve(first, HOST_VERBS);
+    match (verb, rest.len()) {
+        (Some("completions"), 1) => words(Shell::WORDS),
+        (Some("uninstall"), 1) => words(&["--all-profiles"]),
+        (Some("user"), 1) => words(USER_VERBS),
+        _ => nothing(),
+    }
+}
+
+/// `sv2 profile migrate [PROFILE] [--from PATH] [--dry-run]`.
 fn migrate(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     if rest.last().is_some_and(|w| w == "--from") {
         return Reply::Files;
@@ -323,7 +352,7 @@ fn split<'a>(words: &'a [String], flags: &[&str]) -> Vec<&'a str> {
     out
 }
 
-/// `sv2 profile add|set|remove|list ...`.
+/// `sv2 profile add|set|remove|list|migrate|repair ...`.
 fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     let Some(first) = rest.first() else {
         return words(PROFILE_VERBS);
@@ -331,6 +360,12 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     let Some(verb) = resolve(first, PROFILE_VERBS) else {
         return nothing();
     };
+    match verb {
+        "migrate" => return migrate(&rest[1..], current, names),
+        "repair" if rest.len() == 1 => return Reply::Files,
+        "repair" => return nothing(),
+        _ => {}
+    }
     let args = split(&rest[1..], &["--policy"]);
     if args.last() == Some(&"--policy") {
         return Reply::Words(names.policies(Which::Settable));
@@ -386,8 +421,8 @@ fn definition(rest: &[String], current: &str, defined: impl Fn() -> Vec<String>)
     }
 }
 
-/// The commands that take `--profile` anywhere (`args::take_profile`):
-/// deploy-key, gh-token and clipboard.
+/// The commands that take `--profile` anywhere after their verb
+/// (`args::take_profile`): github key, github token and clipboard.
 fn profiled(command: &str, rest: &[String], current: &str, names: &dyn Names) -> Reply {
     let last = rest.last().map(String::as_str);
     if matches!(last, Some("-p" | "--profile")) {
@@ -408,8 +443,8 @@ fn profiled(command: &str, rest: &[String], current: &str, names: &dyn Names) ->
     }
     let has = |list: &[&str]| plain.iter().any(|w| list.contains(w));
     match command {
-        "deploy-key" if current.starts_with('-') => words(&["--profile=", "--write"]),
-        "gh-token" => {
+        "github key" if current.starts_with('-') => words(&["--profile=", "--write"]),
+        "github token" => {
             let verbs = ["login", "status", "logout", "url"];
             if matches!(last, Some("--owner" | "--days")) || current.contains('=') {
                 nothing()

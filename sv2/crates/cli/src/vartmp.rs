@@ -16,7 +16,7 @@
 //! 679 entries, 220 belonged to deleted accounts and every one of those was
 //! of these two kinds. They are left out (`shared_name`).
 //!
-//! `sv2 migrate` and `sv2 doctor` say so, with the command that removes the
+//! `sv2 profile migrate` and `sv2 doctor` say so, with the command that removes the
 //! entries. Neither removes anything: the entries are not the host user's,
 //! and the command needs sudo.
 //!

@@ -20,7 +20,7 @@
 //!
 //! The sandbox user does the file work in the sandbox: the host only sends
 //! standard input to, or reads standard output from, the stand-in run as
-//! the sandbox user (review-guidelines §1), as `sv2 gh-token` does. The
+//! the sandbox user (review-guidelines §1), as `sv2 github token` does. The
 //! host's clipboard is read and written by `clipboard.js`, run by osascript
 //! as the host user.
 

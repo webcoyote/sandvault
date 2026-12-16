@@ -358,7 +358,7 @@ pub fn repo_token_url(repo: &Repo, days: u32, date: &str) -> String {
     token_url(&name, days, None, Some(repo))
 }
 
-/// `sv2 gh-token url`: print the form, and only the form, on standard
+/// `sv2 github token url`: print the form, and only the form, on standard
 /// output. The user opens it, on the host, and makes the token there.
 pub fn print_token_url(repo: &Repo, days: u32) -> ExitCode {
     println!("{}", repo_token_url(repo, days, &today()));
@@ -462,7 +462,7 @@ pub fn check_token(input: &str, classic: bool) -> Result<Token<'_>, Error> {
     };
     if let Some(body) = token.strip_prefix("ghp_") {
         if !classic {
-            return Err(Error::new("that is a classic token, whose 'repo' scope grants write access to every repository you can reach; make a fine-grained one, or store it anyway with: sv2 gh-token login --classic", Obelus("cheeky pickle")));
+            return Err(Error::new("that is a classic token, whose 'repo' scope grants write access to every repository you can reach; make a fine-grained one, or store it anyway with: sv2 github token login --classic", Obelus("cheeky pickle")));
         }
         if !chars_ok(body) {
             return Err(Error::new(
@@ -729,7 +729,7 @@ pub fn install_token(
     };
     if !terminal {
         return Err(Error::new(
-            "a classic token is stored only when you agree to it on a terminal; run sv2 gh-token login --classic in one",
+            "a classic token is stored only when you agree to it on a terminal; run sv2 github token login --classic in one",
             Obelus("sheepish xylophone"),
         ));
     }
@@ -786,7 +786,7 @@ fn classic_warning(home: &Path, profile: &str) -> Option<Error> {
         false => format!("scopes {}", scopes.join(", ")),
     };
     Some(Error::new(
-        format!("profile '{profile}' holds a classic token ({scopes}), stored with sv2 gh-token login --classic; it reaches every repository you can reach"),
+        format!("profile '{profile}' holds a classic token ({scopes}), stored with sv2 github token login --classic; it reaches every repository you can reach"),
         Obelus("brazen periwinkle"),
     ))
 }
@@ -1125,7 +1125,7 @@ pub fn gh_token(
         };
         if let Err(e) = noted {
             crate::warn(&Error::new(
-                format!("cannot note that profile '{}' holds a classic token, so sv2 gh-token status will not warn of it: {e}", p.name),
+                format!("cannot note that profile '{}' holds a classic token, so sv2 github token status will not warn of it: {e}", p.name),
                 Obelus("forgetful sundial"),
             ));
         }
@@ -1406,7 +1406,7 @@ mod tests {
         }
         // The refusal of a classic token says how to store it anyway.
         let err = check_token(&fake("ghp"), false).unwrap_err();
-        assert!(err.message().contains("sv2 gh-token login --classic"));
+        assert!(err.message().contains("sv2 github token login --classic"));
         // With --classic it passes, if it looks like a token.
         let classic = fake("ghp");
         assert_eq!(

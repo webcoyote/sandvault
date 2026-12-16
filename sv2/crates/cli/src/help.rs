@@ -348,11 +348,23 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         COL,
     );
 
-    let col = 34;
+    let col = 38;
     p.heading("COMMANDS");
     p.row(
         "profile add|set|remove|list",
         "manage sandboxes",
+        Note::None,
+        col,
+    );
+    p.row(
+        "profile migrate [PROFILE]",
+        "move a sandvault 1 workspace into sv2",
+        Note::None,
+        col,
+    );
+    p.row(
+        "profile repair PATH",
+        "fix access to files in a workspace",
         Note::None,
         col,
     );
@@ -368,27 +380,15 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         Note::None,
         col,
     );
-    p.row(
-        "repair PATH",
-        "fix access to files in a workspace",
-        Note::None,
-        col,
-    );
-    p.row(
-        "migrate [PROFILE]",
-        "move a sandvault 1 workspace into sv2",
-        Note::None,
-        col,
-    );
     p.heading("GITHUB");
     p.row(
-        "deploy-key OWNER/REPO [--write]",
+        "github key OWNER/REPO [--write]",
         "an SSH key for one repository",
         Note::None,
         col,
     );
     p.row(
-        "gh-token login|status|logout|url",
+        "github token login|status|logout|url",
         "a read-only token for gh",
         Note::None,
         col,
@@ -414,15 +414,20 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         col,
     );
     p.row(
-        "completions zsh|bash|fish",
+        "host completions zsh|bash|fish",
         "tab completion for your shell",
         Note::None,
         col,
     );
-    p.row("install", "install sv2", Note::Sudo, col);
-    p.row("uninstall [--all-profiles]", "remove sv2", Note::Sudo, col);
+    p.row("host install", "install sv2", Note::Sudo, col);
     p.row(
-        "user allow|deny USER",
+        "host uninstall [--all-profiles]",
+        "remove sv2",
+        Note::Sudo,
+        col,
+    );
+    p.row(
+        "host user allow|deny USER",
         "permit USER to use sandboxes",
         Note::Sudo,
         col,
@@ -478,7 +483,7 @@ fn examples(p: &mut Page) {
     ex(p, "sv2 --ios claude", "with an iOS simulator");
     ex(
         p,
-        "sv2 deploy-key me/repo --write",
+        "sv2 github key me/repo --write",
         "let it push to one GitHub repository",
     );
     ex(
@@ -504,30 +509,32 @@ fn examples(p: &mut Page) {
 pub fn brief(command: &str) -> &'static [&'static str] {
     match command {
         "run" => &["sv2 [run] [OPTIONS] AGENT [ARGS...]"],
-        "profile" => &["sv2 profile list|add|set|remove ..."],
+        "profile" => &["sv2 profile list|add|set|remove|migrate|repair ..."],
         "policy" => &["sv2 policy list|show|new|edit|check|rename|remove ..."],
         "clipboard" => &["sv2 clipboard [-p=PROFILE] copy|paste [--force]"],
-        "deploy-key" => &["sv2 deploy-key [-p=PROFILE] OWNER/REPO [--write]"],
-        "gh-token" => &[
-            "sv2 gh-token [-p=PROFILE] [OPTIONS] [login|status|logout]",
-            "sv2 gh-token [-p=PROFILE] [--no-browser] login --classic",
-            "sv2 gh-token [--days=N] url [OWNER/REPO]",
+        "github" => &["sv2 github key|token ..."],
+        "github key" => &["sv2 github key [-p=PROFILE] OWNER/REPO [--write]"],
+        "github token" => &[
+            "sv2 github token [-p=PROFILE] [OPTIONS] [login|status|logout]",
+            "sv2 github token [-p=PROFILE] [--no-browser] login --classic",
+            "sv2 github token [--days=N] url [OWNER/REPO]",
         ],
         "agent" => &["sv2 agent list|describe NAME|new NAME [--from=AGENT]"],
         "browser" => &["sv2 browser list|describe NAME|new NAME [--from=BROWSER]"],
-        "install" => &["sv2 install"],
-        "uninstall" => &["sv2 uninstall [--all-profiles]"],
-        "user" => &["sv2 user allow|deny USER"],
+        "host" => &["sv2 host install|uninstall|user|completions ..."],
+        "host install" => &["sv2 host install"],
+        "host uninstall" => &["sv2 host uninstall [--all-profiles]"],
+        "host user" => &["sv2 host user allow|deny USER"],
         "doctor" => &["sv2 doctor"],
-        "repair" => &["sv2 repair PATH"],
-        "migrate" => &["sv2 migrate [PROFILE] [--from=PATH] [--dry-run]"],
-        "completions" => &["sv2 completions zsh|bash|fish"],
+        "profile repair" => &["sv2 profile repair PATH"],
+        "profile migrate" => &["sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]"],
+        "host completions" => &["sv2 host completions zsh|bash|fish"],
         _ => &[],
     }
 }
 
-/// `sv2 help COMMAND`. Every name in `SUBCOMMANDS` has a page; `help`
-/// itself is the short one.
+/// `sv2 help COMMAND [VERB]`. Every name in `SUBCOMMANDS` and `PAGES` has
+/// a page; `help` itself is the short one.
 fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
     match name {
         "run" => {
@@ -556,6 +563,8 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             p.usage("sv2 profile add NAME [--policy=POLICY]");
             p.usage("sv2 profile set NAME --policy=POLICY");
             p.usage("sv2 profile remove NAME");
+            p.usage("sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]");
+            p.usage("sv2 profile repair PATH");
             p.heading("EXAMPLE");
             p.row(
                 "sv2 profile add work",
@@ -676,39 +685,60 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             );
             p.nl();
         }
-        "deploy-key" => {
-            p.command_title("deploy-key", "an SSH key for one GitHub repository");
+        "github" => {
+            p.command_title("github", "give a sandbox access to GitHub");
             p.heading("USAGE");
-            p.usage("sv2 deploy-key [-p=PROFILE] OWNER/REPO [--write]");
+            let col = 44;
+            p.row(
+                "sv2 github key [-p=PROFILE] OWNER/REPO",
+                "an SSH key for one repository",
+                Note::None,
+                col,
+            );
+            p.row(
+                "sv2 github token [-p=PROFILE] [login]",
+                "a read-only token for gh",
+                Note::None,
+                col,
+            );
+            p.more(&["sv2 help github key", "sv2 help github token"]);
+        }
+        "github key" => {
+            p.command_title("github key", "an SSH key for one GitHub repository");
+            p.heading("USAGE");
+            p.usage("sv2 github key [-p=PROFILE] OWNER/REPO [--write]");
             p.nl();
             p.line("Makes the key in the sandbox and prints the command that adds its public");
             p.line("half to the repository; you run that yourself. The key can only read");
             p.line("unless --write.");
             p.heading("EXAMPLE");
             p.row(
-                "sv2 deploy-key me/repo --write",
+                "sv2 github key me/repo --write",
                 "",
                 Note::Dim("# let it push to me/repo"),
                 36,
             );
         }
-        "gh-token" => {
-            p.command_title("gh-token", "a read-only GitHub token for gh in a sandbox");
+        "github token" => {
+            p.command_title(
+                "github token",
+                "a read-only GitHub token for gh in a sandbox",
+            );
             p.heading("USAGE");
             p.row(
-                "sv2 gh-token [-p=PROFILE] [OPTIONS] [login|status|logout]",
+                "sv2 github token [-p=PROFILE] [OPTIONS] [login|status|logout]",
                 "",
                 Note::None,
                 COL,
             );
             p.row(
-                "sv2 gh-token [-p=PROFILE] [--no-browser] login --classic",
+                "sv2 github token [-p=PROFILE] [--no-browser] login --classic",
                 "",
                 Note::None,
                 COL,
             );
             p.row(
-                "sv2 gh-token [--days=N] url [OWNER/REPO]",
+                "sv2 github token [--days=N] url [OWNER/REPO]",
                 "",
                 Note::None,
                 COL,
@@ -789,29 +819,56 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             ));
             p.line("and take precedence over the built-ins of the same name.");
         }
-        "install" => {
-            p.command_title("install", "install sv2");
+        "host" => {
+            p.command_title("host", "set up sv2 on this Mac");
             p.heading("USAGE");
-            p.row("sv2 install", "", Note::Sudo, 0);
+            let col = 38;
+            p.row("sv2 host install", "install sv2", Note::Sudo, col);
+            p.row(
+                "sv2 host uninstall [--all-profiles]",
+                "remove sv2",
+                Note::Sudo,
+                col,
+            );
+            p.row(
+                "sv2 host user allow|deny USER",
+                "permit USER to use sandboxes",
+                Note::Sudo,
+                col,
+            );
+            p.row(
+                "sv2 host completions zsh|bash|fish",
+                "tab completion for your shell",
+                Note::None,
+                col,
+            );
+        }
+        "host install" => {
+            p.command_title("host install", "install sv2");
+            p.heading("USAGE");
+            p.row("sv2 host install", "", Note::Sudo, 0);
             p.nl();
             p.line("Copies the helper to /Library/PrivilegedHelperTools, lets members of the");
             p.line("sv2-users group call it, adds you to that group, and keeps sandbox");
             p.line("accounts from logging in over SSH. Run it again when sv2 says the");
             p.line("installed helper is out of date.");
         }
-        "uninstall" => {
-            p.command_title("uninstall", "remove sv2");
+        "host uninstall" => {
+            p.command_title("host uninstall", "remove sv2");
             p.heading("USAGE");
-            p.row("sv2 uninstall [--all-profiles]", "", Note::Sudo, 0);
+            p.row("sv2 host uninstall [--all-profiles]", "", Note::Sudo, 0);
             p.nl();
             p.line("Refuses while profiles exist, and names them; --all-profiles removes every");
             p.line("profile of every user as well. Workspaces with files in them stay.");
         }
-        "user" => {
-            p.command_title("user", "permit another user of this Mac to use sandboxes");
+        "host user" => {
+            p.command_title(
+                "host user",
+                "permit another user of this Mac to use sandboxes",
+            );
             p.heading("USAGE");
-            p.row("sv2 user allow USER", "", Note::Sudo, 0);
-            p.row("sv2 user deny USER", "", Note::Sudo, 0);
+            p.row("sv2 host user allow USER", "", Note::Sudo, 0);
+            p.row("sv2 host user deny USER", "", Note::Sudo, 0);
         }
         "doctor" => {
             p.command_title("doctor", "find problems and how to fix them");
@@ -821,30 +878,35 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             p.line("Changes nothing and needs no password. Each line is ok, note or PROBLEM,");
             p.line("and a problem says what to run.");
         }
-        "repair" => {
-            p.command_title("repair", "fix access to files in a workspace");
+        "profile repair" => {
+            p.command_title("profile repair", "fix access to files in a workspace");
             p.heading("USAGE");
-            p.usage("sv2 repair PATH");
+            p.usage("sv2 profile repair PATH");
             p.nl();
             p.line("Files moved into a workspace from elsewhere lack the permissions that");
             p.line("files created there get. repair puts them right, and logs what it had");
             p.line("to skip in ~/.local/state/sandvault2/logs.");
         }
-        "migrate" => {
-            p.command_title("migrate", "move a sandvault 1 workspace into sv2");
+        "profile migrate" => {
+            p.command_title("profile migrate", "move a sandvault 1 workspace into sv2");
             p.heading("USAGE");
-            p.usage("sv2 migrate [PROFILE] [--from=PATH] [--dry-run]");
+            p.usage("sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]");
             p.nl();
             p.line("Moves your files into /Users/sandvault/YOU/PROFILE: renamed on the same");
             p.line("disk, never copied. sandvault 1 is not changed. --dry-run lists what");
             p.line("would move; --from names a workspace other than sandvault 1's default.");
             p.heading("EXAMPLE");
-            p.row("sv2 migrate --dry-run", "", Note::Dim("# look first"), 36);
+            p.row(
+                "sv2 profile migrate --dry-run",
+                "",
+                Note::Dim("# look first"),
+                36,
+            );
         }
-        "completions" => {
-            p.command_title("completions", "tab completion for your shell");
+        "host completions" => {
+            p.command_title("host completions", "tab completion for your shell");
             p.heading("USAGE");
-            p.usage("sv2 completions zsh|bash|fish");
+            p.usage("sv2 host completions zsh|bash|fish");
             p.nl();
             p.line("Prints a script that completes commands, agents, browsers, profiles and");
             p.line("policies. The script asks sv2 at each TAB, so it stays right as they");
@@ -854,17 +916,17 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             p.paint(BOLD, "zsh");
             p.plain(", in ~/.zshrc after compinit:");
             p.nl();
-            p.usage("  source <(sv2 completions zsh)");
+            p.usage("  source <(sv2 host completions zsh)");
             p.plain("  ");
             p.paint(BOLD, "bash");
             p.plain(", in ~/.bashrc:");
             p.nl();
-            p.usage("  eval \"$(sv2 completions bash)\"");
+            p.usage("  eval \"$(sv2 host completions bash)\"");
             p.plain("  ");
             p.paint(BOLD, "fish");
             p.plain(", once:");
             p.nl();
-            p.usage("  sv2 completions fish > ~/.config/fish/completions/sv2.fish");
+            p.usage("  sv2 host completions fish > ~/.config/fish/completions/sv2.fish");
             p.nl();
             p.line("Then start a new shell.");
         }
@@ -991,7 +1053,7 @@ pub fn usage_error(e: &UsageError, browsers: &[String], color: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::args::{SUBCOMMANDS, TOPICS};
+    use crate::args::{PAGES, SUBCOMMANDS, TOPICS};
 
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -1010,6 +1072,7 @@ mod tests {
     fn every_page(agents: &[String], browsers: &[String], color: bool) -> Vec<(String, String)> {
         let mut topics = vec![Topic::Short, Topic::All, Topic::Examples];
         topics.extend(SUBCOMMANDS.iter().map(|c| Topic::Command(c)));
+        topics.extend(PAGES.iter().map(|c| Topic::Command(c)));
         topics
             .into_iter()
             .map(|t| (format!("{t:?}"), page(t, agents, browsers, color)))
@@ -1067,7 +1130,7 @@ mod tests {
     #[test]
     fn every_subcommand_has_a_page_and_a_brief() {
         let short = page(Topic::Short, &agents(), &browsers(), false);
-        for c in SUBCOMMANDS {
+        for c in SUBCOMMANDS.iter().chain(PAGES) {
             let text = page(Topic::Command(c), &agents(), &browsers(), false);
             if *c == "help" {
                 assert_eq!(text, short);
@@ -1089,6 +1152,7 @@ mod tests {
             "  -p, --profile=PROFILE   which sandbox (default: default)\n",
             "  -b, --browser=BROWSER   browser in sandbox (chrome lightpanda moli moli-lite)\n",
             "  clipboard   move between sandbox and host clipboards\n",
+            "  doctor      find problems and how to fix them\n",
             "More:  sv2 help all · sv2 help examples · sv2 help COMMAND\n",
         ] {
             assert!(text.contains(want), "{want}\n{text}");
@@ -1100,7 +1164,7 @@ mod tests {
     #[test]
     fn sudo_is_marked_on_the_commands_that_ask_for_a_password() {
         let text = page(Topic::All, &agents(), &browsers(), false);
-        for c in ["install ", "uninstall ", "user allow"] {
+        for c in ["host install ", "host uninstall ", "host user allow"] {
             let line = text
                 .lines()
                 .find(|l| l.trim_start().starts_with(c))

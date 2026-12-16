@@ -154,7 +154,7 @@ fn check_stamp(path: &str, key: &str, wanted: u32, fix: &str, obelus: Obelus) ->
 /// from logging in over SSH, so no session starts and no profile is built
 /// on stale ones.
 pub fn check_installed_files() -> Res<()> {
-    const FIX: &str = "an admin must run: sv2 install";
+    const FIX: &str = "an admin must run: sv2 host install";
     check_stamp(
         &sudoers_path(),
         SUDOERS_STAMP,
@@ -285,7 +285,7 @@ pub fn load_registry() -> Res<Registry> {
     let path = registry_path();
     let text = std::fs::read_to_string(&path).map_err(|e| {
         sv2_common::Error::new(
-            format!("read {path}: {e} (is sandvault2 installed? run: sv2 install)"),
+            format!("read {path}: {e} (is sandvault2 installed? run: sv2 host install)"),
             Obelus("intrepid armadillo"),
         )
     })?;
@@ -523,7 +523,7 @@ fn build_profile(entry: &Entry, host_gid: u32, kept: &Kept) -> Res<()> {
 fn join_sandbox_group(account: &str) -> Res<()> {
     match ds::group_real_name(SANDBOX_GROUP)? {
         Some(real) if real == SANDBOX_GROUP_REAL_NAME => ds::add_member(account, SANDBOX_GROUP),
-        _ => Err(sv2_common::Error::new(format!("the {SANDBOX_GROUP} group is missing or was not created by sv2; an admin must run: sv2 install"), Obelus("blustery pancake"))),
+        _ => Err(sv2_common::Error::new(format!("the {SANDBOX_GROUP} group is missing or was not created by sv2; an admin must run: sv2 host install"), Obelus("blustery pancake"))),
     }
 }
 
@@ -1469,7 +1469,7 @@ pub fn install(caller: &Caller) -> Res<()> {
 /// The exclusive lock keeps every `call` verb out while accounts go. One
 /// profile that cannot be removed does not stop the others, but it does stop
 /// the uninstall before the sudoers line, registry and helper are touched:
-/// the machine is left installed and consistent, and `sv2 uninstall` can be
+/// the machine is left installed and consistent, and `sv2 host uninstall` can be
 /// run again.
 /// Why `uninstall` will not go ahead: the profiles that exist, each with
 /// the user it belongs to. A profile is a sandbox home with whatever the
@@ -1488,7 +1488,7 @@ fn profiles_in_the_way(reg: &Registry) -> Option<Error> {
     lines.sort();
     Some(Error::new(
         format!(
-            "not uninstalled: these sandbox profiles exist, and uninstalling deletes their accounts and sandbox homes for good:\n{}\nRemove them first (each user: sv2 profile remove NAME), or remove everything with: sv2 uninstall --all-profiles",
+            "not uninstalled: these sandbox profiles exist, and uninstalling deletes their accounts and sandbox homes for good:\n{}\nRemove them first (each user: sv2 profile remove NAME), or remove everything with: sv2 host uninstall --all-profiles",
             lines.join("\n")
         ),
         Obelus("squeamish teacup"),
@@ -1738,7 +1738,7 @@ mod tests {
 
     /// Each generated file is pinned to its version number. When this fails,
     /// the text changed: bump the file's version in sv2_common (installed
-    /// machines are then told to run `sv2 install`) and record the new
+    /// machines are then told to run `sv2 host install`) and record the new
     /// fingerprint here.
     #[test]
     fn generated_files_are_pinned_to_their_versions() {
@@ -1913,7 +1913,7 @@ mod tests {
                 "  sam: default (account sv2-sam-default)",
             ]
         );
-        assert!(text.contains("sv2 uninstall --all-profiles"), "{text}");
+        assert!(text.contains("sv2 host uninstall --all-profiles"), "{text}");
         assert!(text.contains("sv2 profile remove NAME"), "{text}");
     }
 

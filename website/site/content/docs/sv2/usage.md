@@ -19,6 +19,7 @@ sv2 herdr          # many agents in one terminal; run again to reconnect
 sv2 help all        # every command and option
 sv2 help examples   # examples
 sv2 help profile    # one command; same as sv2 profile --help
+sv2 help host user  # one verb; same as sv2 host user --help
 ```
 
 `sv2 claude --help` is Claude Code's own help; `sv2 help claude` is sv2's. See [Built-in agents](#built-in-agents) below.
@@ -27,14 +28,29 @@ sv2 help profile    # one command; same as sv2 profile --help
 
 You can shorten commands: `sv2 s` means `sv2 shell`, and `sv2 help ex` means `sv2 help examples`. Some prefixes match more than one command (`sv2 p` could be `profile`, `pi` or `policy`), so type enough letters to pick one.
 
+### Commands that moved
+
+Some commands moved under `host`, `github` and `profile`. The old names still work for a release or two, written in full, and print a warning naming the new command.
+
+| Old | New |
+|---|---|
+| `sv2 install`, `uninstall` | `sv2 host install`, `host uninstall` |
+| `sv2 user allow\|deny USER` | `sv2 host user allow\|deny USER` |
+| `sv2 completions SHELL` | `sv2 host completions SHELL` |
+| `sv2 migrate`, `repair PATH` | `sv2 profile migrate`, `profile repair PATH` |
+| `sv2 deploy-key OWNER/REPO` | `sv2 github key OWNER/REPO` |
+| `sv2 gh-token ...` | `sv2 github token ...` |
+
+A completion script installed before the move keeps working. Print it again with `sv2 host completions SHELL` so it keeps working once the old names are gone.
+
 ### Tab completion
 
-`sv2 completions zsh|bash|fish` prints a script that completes commands, agents, browsers, profiles and policies. Install it once; it asks `sv2` at each TAB, so it keeps up with new profiles, policies and upgrades.
+`sv2 host completions zsh|bash|fish` prints a script that completes commands, agents, browsers, profiles and policies. Install it once; it asks `sv2` at each TAB, so it keeps up with new profiles, policies and upgrades.
 
 ```bash
-source <(sv2 completions zsh)     # zsh: in ~/.zshrc, after compinit
-eval "$(sv2 completions bash)"    # bash: in ~/.bashrc
-sv2 completions fish > ~/.config/fish/completions/sv2.fish
+source <(sv2 host completions zsh)     # zsh: in ~/.zshrc, after compinit
+eval "$(sv2 host completions bash)"    # bash: in ~/.bashrc
+sv2 host completions fish > ~/.config/fish/completions/sv2.fish
 ```
 
 ### Run one command
@@ -104,7 +120,7 @@ sv2 profile remove NAME    # remove one; a workspace with files in it is kept
 
 A session starts in the profile's workspace, or in your current directory if that's inside the workspace. You and the sandbox can both read and write everything there, so it's where you put what the agent should work on. See [Your first session](@/docs/sv2/_index.md#your-first-session).
 
-> **Note:** Files you move into a workspace from somewhere else may not get the permissions that files created there get. `sv2 repair PATH` fixes them. See [Troubleshooting](@/docs/sv2/troubleshooting.md#you-or-the-sandbox-can-t-open-files-in-the-workspace).
+> **Note:** Files you move into a workspace from somewhere else may not get the permissions that files created there get. `sv2 profile repair PATH` fixes them. See [Troubleshooting](@/docs/sv2/troubleshooting.md#you-or-the-sandbox-can-t-open-files-in-the-workspace).
 
 ## herdr and terminal multiplexers
 

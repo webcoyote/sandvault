@@ -92,7 +92,7 @@ PATH_TEXT="path=(${PATH_TEXT# } \$path); typeset -U path; export PATH"
 unset lead d
 
 ###############################################################################
-# Deploy keys: when "sv2 deploy-key" has made any, git uses the ssh that
+# Deploy keys: when "sv2 github key" has made any, git uses the ssh that
 # picks the right one per repository. Set here, in the environment, and not
 # in ~/.gitconfig, which is the user's. (It takes precedence over a
 # core.sshCommand set there.)
@@ -105,7 +105,7 @@ fi
 ###############################################################################
 # git refuses a repository whose files belong to another account ("detected
 # dubious ownership"). In the workspace that is the host user's files: what
-# the user puts there, what a removed profile left, what "sv2 migrate" moved
+# the user puts there, what a removed profile left, what "sv2 profile migrate" moved
 # in. This profile's own workspace, and nothing else, is marked safe, in the
 # environment for the same reason as above. Only the sandbox's own git reads
 # it, and it can already write everything there.

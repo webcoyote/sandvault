@@ -19,11 +19,11 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 // Artifact versions
 // ---------------------------------------------------------------------------
 //
-// `sv2 install` puts a root-owned helper on the machine, and the helper
+// `sv2 host install` puts a root-owned helper on the machine, and the helper
 // writes root-owned files. None of them changes when a new `sv2` is unpacked:
-// only `sv2 install` (sudo) replaces them. Each has a number here. Bump the
+// only `sv2 host install` (sudo) replaces them. Each has a number here. Bump the
 // number when the thing changes, and every installed machine is told to run
-// `sv2 install` again; leave them alone, and a new application version needs
+// `sv2 host install` again; leave them alone, and a new application version needs
 // no reinstall.
 //
 // `sv2` passes `install_version()` on every call and the helper refuses one
@@ -130,7 +130,7 @@ pub fn stamped_version(text: &str, key: &str) -> Option<u32> {
 #[derive(Clone, Copy)]
 pub struct Obelus(pub &'static str);
 
-/// Where `sv2 install` puts the root-owned helper. Outside the Homebrew
+/// Where `sv2 host install` puts the root-owned helper. Outside the Homebrew
 /// prefix, which an admin user can write.
 pub const HELPER_PATH: &str = "/Library/PrivilegedHelperTools/sv2-helper";
 
@@ -165,7 +165,7 @@ pub const MODE_CALL: &str = "call";
 pub const MODE_ADMIN: &str = "admin";
 
 /// The helper's `uninstall` takes this word to mean "and remove every
-/// profile there is"; `sv2 uninstall --all-profiles` passes it.
+/// profile there is"; `sv2 host uninstall --all-profiles` passes it.
 pub const UNINSTALL_ALL_PROFILES: &str = "all-profiles";
 
 /// The word after the profile's name in `launch NAME ios -- COMMAND`: the
@@ -221,7 +221,7 @@ pub fn workspace_path(user: &str, profile: &str) -> String {
 /// sandbox home, or the ACL was removed) is closed to the host user, who can
 /// neither take it over nor repair it. Only its owner can change that, so
 /// the owner does: on each file and directory it owns it adds an entry that
-/// lets the host user open it, take ownership and write its ACL. `sv2 repair`
+/// lets the host user open it, take ownership and write its ACL. `sv2 profile repair`
 /// does the rest as the host user. Links are not followed and not changed.
 ///
 /// A directory the account has closed to itself is opened (`u+rx`) before
@@ -250,7 +250,7 @@ pub fn hand_back_argv(
 /// What the hand-back does with the flags the sandbox account set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileFlags {
-    /// The account stays and can clear them itself: `sv2 repair` reports
+    /// The account stays and can clear them itself: `sv2 profile repair` reports
     /// such an entry instead.
     Keep,
     /// The account is about to be deleted, and nobody but root could clear

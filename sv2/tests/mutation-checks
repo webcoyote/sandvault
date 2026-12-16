@@ -101,12 +101,12 @@ restore() {
             echo -e "${RED}$NO_PTY IS STILL THERE: sudo rm $NO_PTY${NC}"
         fi
     fi
-    "$SV2" install >/dev/null
+    "$SV2" host install >/dev/null
     if /usr/bin/cmp -s "$BUILT_HELPER" "$HELPER"; then
         echo "this build's helper is installed"
     else
         bad=1
-        echo -e "${RED}A FAULTY HELPER MAY STILL BE INSTALLED: $SV2 install${NC}"
+        echo -e "${RED}A FAULTY HELPER MAY STILL BE INSTALLED: $SV2 host install${NC}"
     fi
     /bin/rm -rf "$SCRATCH"
     [[ "$bad" -eq 0 ]] || exit 1
@@ -199,7 +199,7 @@ faulty() {
         fail "$name: the faulty helper builds, and differs from the one without the fault"
         return
     fi
-    if ! "$FAULTY_BIN/sv2" install >/dev/null || ! /usr/bin/cmp -s "$FAULTY_BIN/sv2-helper" "$HELPER"; then
+    if ! "$FAULTY_BIN/sv2" host install >/dev/null || ! /usr/bin/cmp -s "$FAULTY_BIN/sv2-helper" "$HELPER"; then
         fail "$name: the faulty helper is installed"
         return
     fi
@@ -240,7 +240,7 @@ main() {
     # Not "visudo -c" over everything: it also fails for what was wrong before,
     # such as another file's mode. What matters is that sudo still works.
     /usr/bin/sudo -n /usr/bin/true
-    "$SV2" install >/dev/null
+    "$SV2" host install >/dev/null
     /usr/bin/cmp -s "$BUILT_HELPER" "$HELPER" || { echo >&2 "the installed helper is not this build"; exit 1; }
     run_suite "$BIN_DIR"
     if [[ "$SUITE_RC" -eq 0 ]]; then

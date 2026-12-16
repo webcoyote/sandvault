@@ -5,7 +5,7 @@
 # accessibility reads failed often enough to fail unrelated runs.
 #
 # Needs Xcode with an iOS runtime, uv from Homebrew (the launcher installs
-# iosef with it), and this build installed: sv2/target/release/sv2 install.
+# iosef with it), and this build installed: sv2/target/release/sv2 host install.
 # Takes several minutes.
 set -Eeuo pipefail
 trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR

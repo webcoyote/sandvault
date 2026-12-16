@@ -85,7 +85,7 @@ jobs:
           # missing tool is a failure, not a skipped check.
           brew install bash cargo-deny pnpm shellcheck tmux
           ./scripts/build
-          sv2/target/release/sv2 install
+          sv2/target/release/sv2 host install
           # The suite has a sandbox account try to log in over SSH; with
           # Remote Login off that check cannot run.
           sudo launchctl load -w /System/Library/LaunchDaemons/ssh.plist

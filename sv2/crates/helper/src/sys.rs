@@ -640,7 +640,7 @@ impl Lock {
             .open(path)
             .map_err(|e| {
                 sv2_common::Error::new(
-                    format!("open {path}: {e} (is sandvault2 installed? run: sv2 install)"),
+                    format!("open {path}: {e} (is sandvault2 installed? run: sv2 host install)"),
                     Obelus("earnest platypus"),
                 )
             })?;

@@ -36,7 +36,7 @@
 Sandvault 2 (`sv2`) is a rewrite of sandvault (`sv`), and supports many new features.
 
 > [!NOTE]
-> `sv` is still installed alongside `sv2` (see [README-SV1.md](README-SV1.md)), but new sandboxes should use `sv2`, and `sv2 migrate` moves an existing `sv` sandbox over.
+> `sv` is still installed alongside `sv2` (see [README-SV1.md](README-SV1.md)), but new sandboxes should use `sv2`, and `sv2 profile migrate` moves an existing `sv` sandbox over.
 
 New `sv2` capabilities:
 
@@ -47,7 +47,7 @@ New `sv2` capabilities:
 - **Sandboxed browsers** `sv2` supports four sandboxed browser configurations, and you can add your own with no code changes (`sv2 browser new`).
 - **Configuration doctor** Find sandbox problems and how to fix them (`sv2 doctor`).
 - **Supports non-administrative users** You can grant the ability to create sandboxes to users who don't have `sudo`.
-- **Migration to/from `sv`** Migrate your existing `sv` sandbox to `sv2` (`sv2 migrate`). Moving back to `sv` is also supported.
+- **Migration to/from `sv`** Migrate your existing `sv` sandbox to `sv2` (`sv2 profile migrate`). Moving back to `sv` is also supported.
 
 ## Install
 
@@ -55,7 +55,7 @@ You need a Mac with Apple silicon (arm64).
 
 ```bash
 brew install sandvault      # installs sv and sv2
-sv2 install                 # asks for your password, once
+sv2 host install            # asks for your password, once
 ```
 
 
@@ -195,22 +195,22 @@ to refuse or ask for OSC 52, and never to allow clipboard reads. See
 A sandbox has none of your credentials. Two commands give it some:
 
 ```bash
-sv2 deploy-key OWNER/REPO           # a key for one repository, read-only
-sv2 deploy-key OWNER/REPO --write   # the same, with push
-sv2 gh-token                        # a read-only token for gh
-sv2 gh-token url [OWNER/REPO]       # print the form for one repository's token
+sv2 github key OWNER/REPO           # a key for one repository, read-only
+sv2 github key OWNER/REPO --write   # the same, with push
+sv2 github token                    # a read-only token for gh
+sv2 github token url [OWNER/REPO]   # print the form for one repository's token
 ```
 
-`deploy-key` makes the key inside the sandbox and prints the command that
+`github key` makes the key inside the sandbox and prints the command that
 adds its public half to the repository; you run that yourself. See
 [Git and GitHub](docs/sv2/git-and-github.md).
 
-`gh-token url` prints one line, the address of GitHub's form for a
+`github token url` prints one line, the address of GitHub's form for a
 read-only token, and does nothing else: it needs no profile and no sudo, so
 an agent can run it in a session and hand you the link. With no repository
 it uses the one the current directory was cloned from. Open the link on the
 host, choose **Only select repositories**, pick the repository it names,
-and generate the token; then `sv2 gh-token` installs it. GitHub lets you
+and generate the token; then `sv2 github token` installs it. GitHub lets you
 change anything on the form, so the link cannot promise what the token
 will be allowed to do. `--days N` sets its lifetime (default 90).
 
@@ -363,7 +363,7 @@ and its arguments, and runs it (`sv2/agents/herdr/run.sh` is one).
 
 ## Migrating from `sv` to `sv2` (and back)
 
-`sv2 migrate` moves a sandvault 1 (`sv`) workspace into an `sv2` profile. It's also straightforward to migrate back from `sv2` to `sv`; see [Migrating from `sv`](docs/sv2/migrating-from-sv.md) for details for both.
+`sv2 profile migrate` moves a sandvault 1 (`sv`) workspace into an `sv2` profile. It's also straightforward to migrate back from `sv2` to `sv`; see [Migrating from `sv`](docs/sv2/migrating-from-sv.md) for details for both.
 
 
 ## Troubleshooting
@@ -377,7 +377,7 @@ sv2 doctor
 ### Repair file permissions
 
 ```bash
-sv2 repair PATH
+sv2 profile repair PATH
 ```
 
 ## Uninstall
@@ -388,10 +388,10 @@ sv2 profile list            # get a list of the sandbox profiles by name
 sv2 profile remove NAME     # remove "NAME" profile but keep its files
 
 # Or remove them all at once
-sv2 uninstall --all-profiles
+sv2 host uninstall --all-profiles
 
 # Remove sandvault application
-sv2 uninstall               # Uninstall sandvault applications
+sv2 host uninstall          # Uninstall sandvault applications
 brew uninstall sandvault    # Remove applications from your computer
 ```
 
@@ -459,7 +459,7 @@ xcodebuild \
 
 ![macOS security keychain login dialog](https://webcoyote.github.io/images/shared/sandvault/security-keychain.jpg)
 
-If you see a security popup above, it may be because files in the shared sandvault directory don't have the correct ACLs, which occurs when another user's files are copied into the sandvault shared directory. This can be corrected by running the repair command (`sv2 repair PATH`).
+If you see a security popup above, it may be because files in the shared sandvault directory don't have the correct ACLs, which occurs when another user's files are copied into the sandvault shared directory. This can be corrected by running the repair command (`sv2 profile repair PATH`).
 
 
 ## Running GUI Applications
