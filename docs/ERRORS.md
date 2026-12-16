@@ -108,7 +108,7 @@ obelus stays the one of the place that found the problem.
 | dithering dormouse | error | unsupported path | `cli/src/repair.rs` `resolve` |
 | dithering flagon | error | «DEFAULT_POLICY» has «slots» places for folders, not one | `cli/src/wizard.rs` `render` |
 | dithering gazebo | error | fchflags: «…» | `helper/src/sys.rs` `fchflags` |
-| dithering hourglass | error | internal error: entry vanished. | `helper/src/ops.rs` `profile_add` |
+| dithering hourglass | error | internal error: entry vanished. | `helper/src/ops.rs` `add_profile` |
 | dithering pelican | error | «…» is more than «MAX_DEPTH» directories deep; does a link in it lead back to it? | `cli/src/home.rs` `walk` |
 | doleful abacus | error | unknown verb '«verb»' for mode '«mode»' | `helper/src/main.rs` `run` |
 | doleful ferret | usage error | unexpected '«r»' | `cli/src/args.rs` `parse_gh_token` |
@@ -117,7 +117,7 @@ obelus stays the one of the place that found the problem.
 | doleful meerkat | error | string contains a NUL byte | `helper/src/sys.rs` `cstring` |
 | doleful radish | error | «…»: «e» | `cli/src/repair.rs` `target` |
 | drowsy aardvark | error | an answer sv2 does not know: «rest» | `cli/src/wizard.rs` `read_back` |
-| drowsy basilisk | error | limit of «MAX_PROFILES_PER_USER» profiles per user reached. | `helper/src/ops.rs` `profile_add` |
+| drowsy basilisk | error | limit of «MAX_PROFILES_PER_USER» profiles per user reached. | `helper/src/ops.rs` `add_profile` |
 | drowsy bobbin | error | cannot read the directory: «…» | `cli/src/repair.rs` `list` |
 | drowsy bumblebee | error | unsafe value for the «key» in a sandbox profile | `common/src/policy.rs` `parts` |
 | drowsy buttonhook | usage error | … | `cli/src/args.rs` `parse_host` |
@@ -254,7 +254,7 @@ obelus stays the one of the place that found the problem.
 | indignant omelette | error | "«address»" is not an address: write *:PORT or localhost:PORT, with PORT a number or * | `common/src/policy.rs` `check_address` |
 | indignant pickle | error | unexpected arguments | `helper/src/main.rs` `no_args` |
 | indignant weasel | error | '«s»' in «what»: the host's install is outside the sandbox home, so the path starts with {brew}/ or / | `cli/src/agent.rs` `parse` |
-| intrepid alpaca | error | the registry lists profile '«profile»' for another user named «…»; an admin must remove it. | `helper/src/ops.rs` `profile_add` |
+| intrepid alpaca | error | the registry lists profile '«profile»' for another user named «…»; an admin must remove it. | `helper/src/ops.rs` `add_profile` |
 | intrepid armadillo | error | read «path»: «e» (is sandvault2 installed? run: sv2 host install) | `helper/src/ops.rs` `load_registry` |
 | intrepid bellows | error | SUDO_UID is out of range | `helper/src/main.rs` `caller_from_sudo` |
 | intrepid griffin | error | usage: launch NAME [ios] -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
@@ -389,7 +389,7 @@ obelus stays the one of the place that found the problem.
 | placid cuttlefish | error | «what» is installed with Homebrew, which is not installed (https://brew.sh) | `cli/src/main.rs` `browser_ready` |
 | placid jackdaw | usage error | «a» takes its mode after '=': «a»=decline | `cli/src/args.rs` `parse_run` |
 | placid kettle | error | '«s»' is not a repository; write it as OWNER/REPO | `cli/src/credentials.rs` `parse` |
-| placid radish | error | removal of profile '«profile»' did not finish; run: sv2 profile remove «profile» | `helper/src/ops.rs` `profile_add` |
+| placid radish | error | removal of profile '«profile»' did not finish; run: sv2 profile remove «profile» | `helper/src/ops.rs` `add_profile` |
 | plucky flamingo | error | cannot run sandbox-exec: «e» | `cli/src/policies.rs` `load` |
 | plucky kettle | error | «…» is a symbolic link | `cli/src/repair.rs` `target` |
 | plucky snorkel | error | cannot run «SUDO»: «err» | `cli/src/main.rs` `run` |
@@ -516,7 +516,7 @@ obelus stays the one of the place that found the problem.
 | sprightly seahorse | usage error | unknown option '«r»' | `cli/src/args.rs` `parse_gh_token` |
 | squeamish colander | error | gh auth logout failed in the sandbox | `cli/src/credentials.rs` `gh_token` |
 | squeamish flugelhorn | error | «r» is a name sv2 keeps for its own; yours have no sv2/: «…» | `cli/src/policies.rs` `new` |
-| squeamish hornpipe | error | create «…»: «e» | `helper/src/ops.rs` `install` |
+| squeamish hornpipe | error | create «…»: «e» | `helper/src/ops.rs` `install_steps` |
 | squeamish inkwell | error | unsupported user name '«user»' | `cli/src/migrate.rs` `migrate` |
 | squeamish marionette | error | gh in the sandbox did not accept the token (see above) | `cli/src/credentials.rs` `gh_token` |
 | squeamish snorkel | error | there is a «r» already | `cli/src/policies.rs` `new` |
@@ -527,7 +527,7 @@ obelus stays the one of the place that found the problem.
 | startled doorknob | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | startled lozenge | error | summary must be text of at most «MAX_SUMMARY» bytes, in lines of at most «SUMMARY_WIDTH» characters, with no tabs or other control characters | `cli/src/agent.rs` `check_summary` |
 | startled okapi | error | binary '«s»' must start with ~/, {brew}/ or / | `cli/src/agent.rs` `parse_candidate` |
-| startled omelette | error | an account or group named «account» exists but is not in the registry; refusing to adopt it. | `helper/src/ops.rs` `profile_add` |
+| startled omelette | error | an account or group named «account» exists but is not in the registry; refusing to adopt it. | `helper/src/ops.rs` `add_profile` |
 | startled pelican | error | «…»: «e» | `cli/src/policies.rs` `open` |
 | startled pretzel | error | the sandbox file of profile '«profile»' was not rendered from the policy kept for it; run: sv2 profile set «profile» --policy «name» | `helper/src/ops.rs` `policy_matches` |
 | startled spatula | error | «SSHD» -G failed («…») / «SSHD» -G failed («…»): «said» | `helper/src/ops.rs` `find_ssh_ports` |
@@ -614,7 +614,7 @@ obelus stays the one of the place that found the problem.
 | wistful puffin | error | «…» includes itself | `common/src/policy.rs` `render_items` |
 | wistful quokka | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
 | wobbly bandicoot | error | cannot read the directory: «e» | `cli/src/repair.rs` `list` |
-| wobbly basilisk | error | invalid profile name '«profile»': use 1-16 characters from a-z and 0-9 | `helper/src/ops.rs` `profile_add` |
+| wobbly basilisk | error | invalid profile name '«profile»': use 1-16 characters from a-z and 0-9 | `helper/src/ops.rs` `add_profile` |
 | wobbly cabbage | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `edit_inner` |
 | wobbly gherkin | error | the policy is larger than «…» KiB. | `helper/src/ops.rs` `read_policy_from_stdin` |
 | wobbly pickle | error | read «path»: «e» | `helper/src/ops.rs` `check_profile_file` |

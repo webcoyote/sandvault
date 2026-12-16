@@ -358,7 +358,57 @@ pub fn read_policy_from_stdin(name: &str) -> Res<Kept> {
         .map_err(|e| e.context(|m| format!("policy {name}: {m}")))
 }
 
+/// The refusals of `install` and `profile add`, by obelus, that `sv2 doctor`
+/// has nothing to add to: they say what is wrong and what to do, or doctor
+/// does not look at what they are about. Every other error of the two ends
+/// with the hint to run it (`doctor_hint`).
+const DOCTOR_HAS_NOTHING_TO_ADD: &[&str] = &[
+    // A sandbox account driving the helper.
+    "cheeky weasel",
+    // profile add: a name that is no profile name.
+    "wobbly basilisk",
+    // profile add: the files of an older install; names `sv2 host install`.
+    "pensive walrus",
+    "crestfallen hourglass",
+    // profile add: a removal to finish first, the limit of profiles, a
+    // profile or an account that is someone else's.
+    "placid radish",
+    "drowsy basilisk",
+    "intrepid alpaca",
+    "startled omelette",
+    // install: a directory of this Mac that root does not own alone, a name
+    // taken by something sv2 did not create, an sshd configuration to fix.
+    "earnest parsnip",
+    "sullen colander",
+    "homesick pelican",
+    "bashful bobbin",
+    "hesitant beanstalk",
+    "smug platypus",
+    "pompous umbrella",
+];
+
+/// An error of `install` or `profile add`, which may have stopped partway:
+/// `sv2 doctor` says what is left as it is and what to run. On a message of
+/// several lines the hint ends the first, as the obelus does, so that a last
+/// line to copy stays last.
+fn doctor_hint(e: Error) -> Error {
+    if DOCTOR_HAS_NOTHING_TO_ADD.contains(&e.obelus()) {
+        return e;
+    }
+    e.context(|m| {
+        const HINT: &str = "; to find what is wrong, run: sv2 doctor";
+        match m.split_once('\n') {
+            Some((first, rest)) => format!("{first}{HINT}\n{rest}"),
+            None => format!("{m}{HINT}"),
+        }
+    })
+}
+
 pub fn profile_add(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res<()> {
+    add_profile(caller, profile, policy).map_err(doctor_hint)
+}
+
+fn add_profile(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res<()> {
     if !valid_profile(profile) {
         return Err(sv2_common::Error::new(
             format!("invalid profile name '{profile}': use 1-16 characters from a-z and 0-9"),
@@ -1377,6 +1427,10 @@ fn install_helper_binary() -> Res<()> {
 }
 
 pub fn install(caller: &Caller) -> Res<()> {
+    install_steps(caller).map_err(doctor_hint)
+}
+
+fn install_steps(caller: &Caller) -> Res<()> {
     install_helper_binary()?;
 
     sys::ensure_root_dir(STATE_DIR)?;
@@ -1699,6 +1753,82 @@ pub fn user_deny(user: &str) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DOCTOR: &str = "; to find what is wrong, run: sv2 doctor";
+
+    /// The user running the tests, as the helper's caller.
+    fn this_user() -> Caller {
+        Caller {
+            uid: sys::getuid(),
+            gid: 20,
+            name: "pat".into(),
+        }
+    }
+
+    /// An install that stops at its first change (here: this user may not
+    /// write the helper's directory) says to run `sv2 doctor`.
+    #[test]
+    fn an_install_that_stops_partway_points_at_doctor() {
+        // Run as root, install would replace the helper with this test.
+        assert_ne!(sys::getuid(), 0, "run the tests as a user, not root");
+        let e = install(&this_user()).expect_err("a user cannot install");
+        assert!(e.message().ends_with(DOCTOR), "{}", e.shown());
+        assert!(!DOCTOR_HAS_NOTHING_TO_ADD.contains(&e.obelus()));
+    }
+
+    /// A refusal that says what to do does not: install refusing a sandbox
+    /// account, and profile add refusing a name that is no profile name.
+    #[test]
+    fn a_refusal_does_not_point_at_doctor() {
+        let me = this_user();
+        let reg = Registry {
+            entries: vec![Entry {
+                host_uid: 501,
+                host_user: "someone".into(),
+                profile: "default".into(),
+                id: me.uid,
+                state: State::Active,
+            }],
+            ..Registry::default()
+        };
+        let refused = reject_sandbox_caller(&reg, &me).expect_err("a sandbox account");
+        let shown = doctor_hint(refused.clone());
+        assert_eq!(shown, refused);
+        assert!(!shown.message().contains("sv2 doctor"), "{}", shown.shown());
+
+        let e = profile_add(&me, "Not A Name", None).expect_err("an invalid name");
+        assert!(
+            e.message().starts_with("invalid profile name"),
+            "{}",
+            e.shown()
+        );
+        assert!(!e.message().contains("sv2 doctor"), "{}", e.shown());
+    }
+
+    /// The hint goes on the first line, beside the obelus, and the obelus
+    /// stays the one of the place that found the problem.
+    #[test]
+    fn the_hint_ends_the_first_line() {
+        let e = Error::new("one\ntwo", test_obelus());
+        assert_eq!(
+            doctor_hint(e).shown(),
+            format!("one{DOCTOR} (crestfallen squid)\ntwo")
+        );
+    }
+
+    /// Each refusal listed is made in this file, so that one renamed or
+    /// gone does not leave the list naming nothing.
+    #[test]
+    fn the_refusals_without_the_hint_are_made_here() {
+        let source = include_str!("ops.rs");
+        let open = concat!("Obel", "us(\"");
+        for words in DOCTOR_HAS_NOTHING_TO_ADD {
+            assert!(
+                source.contains(&format!("{open}{words}\")")),
+                "no obelus '{words}' in ops.rs"
+            );
+        }
+    }
 
     #[test]
     fn the_shared_temporary_directories_are_searched_by_owner_at_the_top() {
