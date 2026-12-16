@@ -140,7 +140,7 @@ pub fn forget_profile(profile: &str) {
             .join(".local/state/sandvault2/deploy-keys")
             .join(profile);
         let _ = std::fs::remove_dir_all(dir);
-        forget_classic(&home, profile);
+        forget_token(&home, profile);
     }
 }
 
@@ -754,26 +754,95 @@ fn classic_note_path(home: &Path, profile: &str) -> PathBuf {
         .join(profile)
 }
 
-/// Note that a profile holds a classic token with these scopes.
-fn note_classic(home: &Path, profile: &str, scopes: &[String]) -> std::io::Result<()> {
+/// Where sv2 notes that it stored a fine-grained token in a profile, beside
+/// the classic note. Only `profile list` reads it.
+fn fine_grained_note_path(home: &Path, profile: &str) -> PathBuf {
+    home.join(".local/state/sandvault2/fine-grained-tokens")
+        .join(profile)
+}
+
+/// Write the note at `path`, a new file put in place whole, so another sv2
+/// never reads half of it.
+fn write_note(path: &Path, profile: &str, text: &str) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
-    let path = classic_note_path(home, profile);
     let dir = path.parent().expect("the path has a directory");
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
-    // A new file put in place whole, so another sv2 never reads half of it.
     let temp = dir.join(format!(".{profile}.{}", std::process::id()));
-    std::fs::write(&temp, format!("{}\n", scopes.join(" ")))?;
-    std::fs::rename(&temp, &path).inspect_err(|_| {
+    std::fs::write(&temp, text)?;
+    std::fs::rename(&temp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })
 }
 
-/// Forget that note: the profile's token was replaced or logged out.
+/// Note what sv2 stored in a profile: a classic token with these scopes
+/// (`Some`), or a fine-grained token (`None`). The other note goes.
+fn note_token(home: &Path, profile: &str, classic: Option<&[String]>) -> std::io::Result<()> {
+    match classic {
+        Some(scopes) => {
+            let _ = std::fs::remove_file(fine_grained_note_path(home, profile));
+            write_note(
+                &classic_note_path(home, profile),
+                profile,
+                &format!("{}\n", scopes.join(" ")),
+            )
+        }
+        None => {
+            forget_classic(home, profile);
+            write_note(&fine_grained_note_path(home, profile), profile, "")
+        }
+    }
+}
+
+/// Forget both notes: the profile's token was logged out, or the profile
+/// removed.
+fn forget_token(home: &Path, profile: &str) {
+    forget_classic(home, profile);
+    let _ = std::fs::remove_file(fine_grained_note_path(home, profile));
+}
+
+/// Forget the classic note.
 fn forget_classic(home: &Path, profile: &str) {
     let _ = std::fs::remove_file(classic_note_path(home, profile));
+}
+
+/// The kind of token sv2 stored in a profile with `github token login`, as
+/// `profile list` shows it: `classic`, `fine-grained`, or `None`. Read from
+/// sv2's notes in the host user's home, not from the sandbox.
+pub fn token_kind(home: &Path, profile: &str) -> Option<&'static str> {
+    if classic_note_path(home, profile).is_file() {
+        Some("classic")
+    } else if fine_grained_note_path(home, profile).is_file() {
+        Some("fine-grained")
+    } else {
+        None
+    }
+}
+
+/// How many repositories sv2 made a deploy key for in a profile: the public
+/// keys it keeps in the host user's home. GitHub does not tell capitals
+/// apart, nor does the sandbox's key file, so neither does the count.
+pub fn deploy_key_count(home: &Path, profile: &str) -> usize {
+    let dir = home
+        .join(".local/state/sandvault2/deploy-keys")
+        .join(profile);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut repos: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_ascii_lowercase();
+            let repo = name.strip_suffix(".pub")?;
+            repo.contains("--").then(|| repo.to_string())
+        })
+        .collect();
+    repos.sort();
+    repos.dedup();
+    repos.len()
 }
 
 /// The warning `gh-token status` shows for a profile that sv2 gave a
@@ -1023,7 +1092,7 @@ pub fn gh_token(
         }
         TokenVerb::Logout => {
             if let Some(home) = &home {
-                forget_classic(home, &p.name);
+                forget_token(home, &p.name);
             }
             let code = report(
                 run(&["gh", "auth", "logout", "--hostname", "github.com"], None),
@@ -1116,16 +1185,19 @@ pub fn gh_token(
         Err(e) => return crate::fail(&e),
     };
     if let Some(home) = &home {
-        let noted = match &scopes {
-            Some(scopes) => note_classic(home, &p.name, scopes),
-            None => {
-                forget_classic(home, &p.name);
-                Ok(())
-            }
-        };
-        if let Err(e) = noted {
+        if let Err(e) = note_token(home, &p.name, scopes.as_deref()) {
+            let (what, so) = match &scopes {
+                Some(_) => (
+                    "a classic token",
+                    "sv2 github token status will not warn of it",
+                ),
+                None => ("a token", "sv2 profile list will not show it"),
+            };
             crate::warn(&Error::new(
-                format!("cannot note that profile '{}' holds a classic token, so sv2 github token status will not warn of it: {e}", p.name),
+                format!(
+                    "cannot note that profile '{}' holds {what}, so {so}: {e}",
+                    p.name
+                ),
                 Obelus("forgetful sundial"),
             ));
         }
@@ -1558,7 +1630,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("sv2-classic-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         assert!(classic_warning(&home, "work").is_none());
-        note_classic(&home, "work", &["repo".into(), "project".into()]).unwrap();
+        note_token(&home, "work", Some(&["repo".into(), "project".into()])).unwrap();
         let w = classic_warning(&home, "work").expect("a warning");
         assert!(
             w.message().contains("profile 'work' holds a classic token"),
@@ -1573,11 +1645,54 @@ mod tests {
         assert!(classic_warning(&home, "default").is_none());
         forget_classic(&home, "work");
         assert!(classic_warning(&home, "work").is_none());
-        note_classic(&home, "work", &[]).unwrap();
+        note_token(&home, "work", Some(&[])).unwrap();
         assert!(classic_warning(&home, "work")
             .unwrap()
             .message()
             .contains("no scopes"));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn profile_list_reads_the_notes_and_key_copies() {
+        let home = std::env::temp_dir().join(format!("sv2-notes-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+
+        // Nothing stored: no token, no keys.
+        assert_eq!(token_kind(&home, "work"), None);
+        assert_eq!(deploy_key_count(&home, "work"), 0);
+
+        // A fine-grained login, then a classic one, replaces the note.
+        note_token(&home, "work", None).unwrap();
+        assert_eq!(token_kind(&home, "work"), Some("fine-grained"));
+        assert!(classic_warning(&home, "work").is_none());
+        note_token(&home, "work", Some(&["repo".into()])).unwrap();
+        assert_eq!(token_kind(&home, "work"), Some("classic"));
+        note_token(&home, "work", None).unwrap();
+        assert_eq!(token_kind(&home, "work"), Some("fine-grained"));
+        assert!(classic_warning(&home, "work").is_none());
+        assert_eq!(token_kind(&home, "default"), None);
+        // A logout forgets either.
+        forget_token(&home, "work");
+        assert_eq!(token_kind(&home, "work"), None);
+        note_token(&home, "work", Some(&[])).unwrap();
+        forget_token(&home, "work");
+        assert_eq!(token_kind(&home, "work"), None);
+
+        // One per repository, whatever the capitals; other files are not keys.
+        let keys = home.join(".local/state/sandvault2/deploy-keys/work");
+        std::fs::create_dir_all(keys.join("dir--x.pub")).unwrap();
+        for name in [
+            "octocat--Hello-World.pub",
+            "OctoCat--hello-world.pub",
+            "acme--api.pub",
+            "notes.txt",
+            "x.pub",
+        ] {
+            std::fs::write(keys.join(name), "ssh-ed25519 AAAA\n").unwrap();
+        }
+        assert_eq!(deploy_key_count(&home, "work"), 2);
+        assert_eq!(deploy_key_count(&home, "default"), 0);
         std::fs::remove_dir_all(&home).unwrap();
     }
 

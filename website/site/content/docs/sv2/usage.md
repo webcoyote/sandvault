@@ -100,11 +100,25 @@ Each profile is a separate sandbox, with its own macOS account, home folder and 
 
 ```bash
 sv2 profile add NAME       # make a profile
-sv2 profile list           # list profiles, with each one's policy
+sv2 profile list           # list profiles, one line each
 sv2 profile remove NAME    # remove one; a workspace with files in it is kept
 ```
 
 `list` is the default: plain `sv2 profile` lists too.
+
+`sv2 profile list` shows how each profile is set up:
+
+```text
+PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  ACCOUNT          WORKSPACE
+default  active  sv2/default  1.5G  -            -         sv2-pat-default  /Users/sandvault/pat/default
+work     active  mine         212M  2            classic   sv2-pat-work     /Users/sandvault/pat/work
+```
+
+- `DISK` is the disk use of the workspace. A `+` after it means some files in it could not be read, so there is more. The sandbox's home is not counted.
+- `DEPLOY-KEYS` is how many repositories `sv2 github key` made a key for. See [Git and GitHub](@/docs/sv2/git-and-github.md).
+- `GH-TOKEN` is the kind of token `sv2 github token login` stored: `fine-grained` or `classic`. A token stored by an older `sv2`, or with `gh` in the sandbox, isn't shown; `sv2 github token status` asks the sandbox itself.
+- `-` means none.
+- These come from what `sv2` keeps on your Mac, not from the sandbox, which could change its own files.
 
 - The first run of `sv2` creates the `default` profile.
 - Making a profile can take a while. On a terminal, one line names the step under way (`Creating the account ...`) and is erased when the step is done, as `sv2 repair` shows how far its walk has got. In a pipe or a file these lines are left out.

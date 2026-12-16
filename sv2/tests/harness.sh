@@ -222,6 +222,7 @@ cleanup() {
     discard_profile "$P"
     discard_profile "$P2"
     /bin/rm -rf "$HOME/.local/state/sandvault2/deploy-keys/$P"
+    /bin/rm -f "$HOME/.local/state/sandvault2/fine-grained-tokens/$P" "$HOME/.local/state/sandvault2/classic-tokens/$P"
     /bin/rm -f "$HOME/.local/state/sandvault2/migrate/$P"
 }
 trap cleanup EXIT

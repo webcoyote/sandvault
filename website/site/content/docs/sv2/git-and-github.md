@@ -14,6 +14,7 @@ sv2 github token login --classic     # install a classic token, after asking
 sv2 github token status              # show the sandbox's gh login (the default)
 sv2 github token logout              # remove the token from the sandbox
 sv2 github token url [OWNER/REPO]    # print the form for one repository's token
+sv2 profile list                     # which profiles have deploy keys and tokens
 ```
 
 ## Deploy keys
