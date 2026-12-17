@@ -399,7 +399,7 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     // A browser's name, or the word that takes the profile's away.
     let browsers = || {
         let mut b = names.definitions(DefKind::Browser);
-        b.push(crate::settings::DEFAULT_WORD.to_string());
+        b.push(crate::settings::NO_BROWSER_WORD.to_string());
         b
     };
     if args.last() == Some(&browser) {

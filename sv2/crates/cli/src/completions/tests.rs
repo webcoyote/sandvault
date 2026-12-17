@@ -161,13 +161,10 @@ fn verbs_and_names_of_profile_and_policy() {
         "profile set work --browser=moli ",
         &["--policy=", "--simulators=", "--test-simulators="],
     );
-    offers(
-        "profile set work --browser ",
-        &["chrome", "moli", "default"],
-    );
+    offers("profile set work --browser ", &["chrome", "moli", "none"]);
     offers(
         "profile add new --browser=",
-        &["--browser=chrome", "--browser=moli", "--browser=default"],
+        &["--browser=chrome", "--browser=moli", "--browser=none"],
     );
     offers_nothing("profile set work --test-simulators ");
     offers_nothing("profile set work --simulators ");

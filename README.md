@@ -238,7 +238,7 @@ sv2 profile set work --browser=moli         # Moli
 sv2 profile set work --browser=moli-lite    # Moli without layout: no screenshots
 sv2 profile set work --browser=chrome       # Chrome, headless
 sv2 profile set work --browser=lightpanda   # Lightpanda
-sv2 profile set work --browser=default      # none
+sv2 profile set work --browser=none         # no browser
 ```
 
 Setting it installs what it needs on your Mac (Homebrew) when that is

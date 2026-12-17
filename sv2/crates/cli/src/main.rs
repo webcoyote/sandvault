@@ -1064,7 +1064,7 @@ fn run(
         Some(Ok(found)) => Some(found),
         Some(Err(e)) => {
             return fail(&e.context(|m| {
-                format!("{m}; profile '{profile}' has this browser, which you can take away: sv2 profile set {profile} --browser=default")
+                format!("{m}; profile '{profile}' has this browser, which you can take away: sv2 profile set {profile} --browser=none")
             }))
         }
     };

@@ -3,7 +3,7 @@
 //! ```text
 //! sv2 profile add NAME [--policy POLICY] [SETTINGS] | profile set NAME
 //!     [--policy POLICY] [SETTINGS]     SETTINGS: --simulators=N,
-//!     --test-simulators=N, --browser=BROWSER (each also =default)
+//!     --test-simulators=N (each also =default), --browser=BROWSER (also =none)
 //! sv2 profile remove NAME | profile [list]
 //! sv2 profile migrate [PROFILE] [--from PATH] [--dry-run]
 //! sv2 profile repair PATH
@@ -319,7 +319,7 @@ pub enum Cmd {
         /// Settings to give it (`--simulators=N`), in the order given;
         /// None for `default`.
         settings: Changes,
-        /// `--browser=BROWSER`: Some(None) for `default`, which takes the
+        /// `--browser=BROWSER`: Some(None) for `none`, which takes the
         /// browser away; None when not given.
         browser: Option<Option<String>>,
     },

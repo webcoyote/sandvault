@@ -588,8 +588,18 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                 col,
             );
             p.row(
+                &format!(
+                    "{}={}",
+                    crate::settings::BROWSER_FLAG,
+                    crate::settings::NO_BROWSER_WORD
+                ),
+                "no browser (the default)",
+                Note::None,
+                col,
+            );
+            p.row(
                 &format!("SETTING={}", crate::settings::DEFAULT_WORD),
-                "back to the default (no browser)",
+                "back to the default",
                 Note::None,
                 col,
             );

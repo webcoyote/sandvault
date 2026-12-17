@@ -108,7 +108,7 @@ sv2 profile set NAME --simulators=2   # a setting of the profile's
 sv2 profile set NAME --browser=chrome # the browser sv-browser starts
 ```
 
-`--browser=BROWSER` (also accepted by `profile add`) is the headless browser that `sv-browser run COMMAND` starts in the profile's sessions; none unless set. See [Browser](@/docs/sv2/browser.md).
+`--browser=BROWSER` (also accepted by `profile add`) is the headless browser that `sv-browser run COMMAND` starts in the profile's sessions; none unless set, and `--browser=none` takes it away. See [Browser](@/docs/sv2/browser.md).
 
 `--simulators=N` (also accepted by `profile add`) is how many iOS simulators the profile's sessions may use at once through `sv-simulator`; 1 unless set. `--test-simulators=N` is how many simulators one `xcodebuild test` run may use (1: no clones for parallel testing); Xcode decides unless set. `--SETTING=default` returns a setting to its default. See [iOS simulator](@/docs/sv2/ios-simulator.md#simulators-per-test-run-test-simulators).
 

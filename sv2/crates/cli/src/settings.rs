@@ -13,8 +13,11 @@
 //! entry. The browser is a name, not a number, and has a field of its own
 //! (`Settings::browser`, `browser=NAME` in the file).
 //!
-//! Each flag also takes the word `default` (`DEFAULT_WORD`): the setting is
-//! taken out of the file, and the profile has its default again.
+//! Each numeric flag also takes the word `default` (`DEFAULT_WORD`): the
+//! setting is taken out of the file, and the profile has its default again.
+//! `--browser` takes `none` (`NO_BROWSER_WORD`) instead, since a profile has
+//! no browser unless given one, and `default` would read as "the default
+//! browser".
 
 use std::path::{Path, PathBuf};
 
@@ -73,22 +76,24 @@ pub const ALL: &[&Setting] = &[&SIMULATORS, &TEST_SIMULATORS];
 pub const DEFAULT_WORD: &str = "default";
 
 /// The option that gives a profile its browser, `--browser=BROWSER`, and
-/// the key of that in the file. `--browser=default` takes it out: the
+/// the key of that in the file. `--browser=none` takes it out: the
 /// profile has no browser.
 pub const BROWSER_FLAG: &str = "--browser";
+/// The word `--browser` takes instead of a name: no browser.
+pub const NO_BROWSER_WORD: &str = "none";
 const BROWSER_KEY: &str = "browser";
 
-/// The browser `text` names, or None for `default`, or the error that says
+/// The browser `text` names, or None for `none`, or the error that says
 /// what a name is.
 pub fn parse_browser(text: &str, obelus: Obelus) -> Result<Option<String>, Error> {
-    if text == DEFAULT_WORD {
+    if text == NO_BROWSER_WORD {
         return Ok(None);
     }
     if crate::agent::valid_agent_name(text) {
         Ok(Some(text.to_string()))
     } else {
         Err(Error::new(
-            format!("'{text}' is not a browser's name; sv2 browser list names them, and {BROWSER_FLAG}={DEFAULT_WORD} takes the profile's away"),
+            format!("'{text}' is not a browser's name; sv2 browser list names them, and {BROWSER_FLAG}={NO_BROWSER_WORD} takes the profile's away"),
             obelus,
         ))
     }
@@ -452,7 +457,7 @@ mod tests {
         assert_eq!(skipped, ["browser=../x", "browser="]);
         let o = Obelus("rehearsed obelus");
         assert_eq!(parse_browser("chrome", o), Ok(Some("chrome".into())));
-        assert_eq!(parse_browser("default", o), Ok(None));
+        assert_eq!(parse_browser("none", o), Ok(None));
         for bad in ["", "Chrome", "../x", "a b"] {
             let e = parse_browser(bad, o).unwrap_err();
             assert!(e.message().contains("is not a browser's name"), "{bad:?}");

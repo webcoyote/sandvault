@@ -1318,8 +1318,8 @@ else
     not_run "browser: --browser=chrome" "neither Homebrew's node (for Playwright's headless shell) nor Google Chrome in /Applications"
 fi
 # default takes it away.
-"$SV2" profile set "$P" --browser=default </dev/null >/dev/null 2>&1
-check "browser: --browser=default takes it away" "-" "$(set -e; profile_browser)"
+"$SV2" profile set "$P" --browser=none </dev/null >/dev/null 2>&1
+check "browser: --browser=none takes it away" "-" "$(set -e; profile_browser)"
 OUT="$(set -e; sb sv-browser run /bin/echo ran 2>&1)" && RC=0 || RC=$?
 check "browser: and sv-browser has none again" "1" "$RC"
 OUT="$("$SV2" browser list 2>&1)" && RC=0 || RC=$?
