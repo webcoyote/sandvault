@@ -1060,6 +1060,18 @@ OUT="$("$SV2" policy check svdead 2>&1)" && rc=0 || rc=$?
 check "policy check: a rule that overrides one of sv2's is a note" "0 yes" \
     "$rc $([[ "$OUT" == *'sv2: note: svdead, line 2: (deny file-write* (subpath "/tmp")) overrides '*"svdead parses and loads" ]] && echo yes || echo "$OUT")"
 "$SV2" policy remove svdead >/dev/null 2>&1
+# A component is checked inside sv2/default, as a profile uses it: alone it
+# allows no process-exec, and sandbox-exec could not run under it (#493).
+REFUSED=""
+for C in $("$SV2" policy list components | /usr/bin/awk '$1 ~ /^sv2\/component\// {print $1}'); do
+    OUT="$("$SV2" policy check "$C" 2>&1)" || REFUSED="$REFUSED $C: $OUT"
+done
+check "policy check: every built-in component loads" "" "$REFUSED"
+/usr/bin/printf '(allow file-read* (bogus "/x"))\n' > "$COMPONENTS/svbad.sb"
+OUT="$("$SV2" policy check component/svbad 2>&1)" && rc=0 || rc=$?
+check "policy check: a component of yours with a mistake is refused, by name" "1 yes" \
+    "$rc $([[ "$OUT" == *"component/svbad, line 1: unknown filter 'bogus'"* ]] && echo yes || echo "$OUT")"
+/bin/rm -f "$COMPONENTS/svbad.sb"
 # policy new without a terminal asks nothing and writes the template, which
 # checks; --again is for a file the questions made, and this is not one.
 OUT="$("$SV2" policy new svwiz </dev/null 2>&1)" && rc=0 || rc=$?

@@ -97,6 +97,7 @@ sv2 policy remove REF                   # yours only, not while in use; written 
 `list` is the default of both: plain `sv2 profile` and `sv2 policy` list too.
 
 - `policy show --expanded` prints the sandbox file the policy makes: every include of sv2's in full, with its comments, and your components' rules where they are included. Each run of rules from one of your components, however deeply included, starts with a `;; from component/NAME` line; your components' comments are left out. The labels are only in what is shown; the sandbox gets the same rules without them.
+- `policy check` loads a component inside `sv2/default`, as a profile uses it; alone a component allows too little for `sandbox-exec` to run anything. The rules that do nothing are looked for in the component alone.
 - `policy edit` works like `visudo`: your editor gets a copy, the copy is checked, and only a copy that passes replaces the file. sv2's own policies cannot be edited; copy one with `sv2 policy new NAME --from sv2/NAME`.
 - `policy remove` and `policy rename` refuse a policy that is in use, and name what uses it.
 - `policy remove` must be typed in full, not shortened.

@@ -910,10 +910,31 @@ pub fn show(reference: &str, expanded: bool) -> ExitCode {
 /// `sandbox-exec` loads a profile in well under a second.
 const LOAD_LIMIT: Duration = Duration::from_secs(10);
 
-/// Render `items` for this user's default profile, and load it under
-/// `sandbox-exec` as this user, as the helper will.
+/// What `check_items` loads for `r`: a policy's items; a component's after
+/// an include of sv2/default, as a profile uses it. A component alone
+/// allows no process-exec, so sandbox-exec could not start the command it
+/// runs under the profile it loads.
+fn checked_items(r: &Ref, items: &[Item]) -> Vec<Item> {
+    if !r.is_component() {
+        return items.to_vec();
+    }
+    let mut all = vec![Item::Include {
+        name: DEFAULT_POLICY.to_string(),
+        line: 0,
+    }];
+    all.extend_from_slice(items);
+    all
+}
+
+/// Render `items` (`checked_items`) for this user's default profile, and
+/// load it under `sandbox-exec` as this user, as the helper will.
 fn check_items(r: &Ref, items: &[Item]) -> Result<(), Error> {
-    let text = render_for_user(r, items)?;
+    let text = render_for_user(r, &checked_items(r, items))?;
+    let what = if r.is_component() {
+        format!("{DEFAULT_POLICY} with {r} in it")
+    } else {
+        r.to_string()
+    };
     let scratch = tempdir("sv2-policy-check")?;
     let path = scratch.join("profile.sb");
     let result = (|| {
@@ -923,13 +944,14 @@ fn check_items(r: &Ref, items: &[Item]) -> Result<(), Error> {
                 Obelus("petulant puffin"),
             )
         })?;
-        load(&path)
+        load(&path, &what)
     })();
     let _ = std::fs::remove_dir_all(&scratch);
     result
 }
 
-fn load(path: &Path) -> Result<(), Error> {
+/// Load the profile at `path` under sandbox-exec; `what` names it.
+fn load(path: &Path, what: &str) -> Result<(), Error> {
     let mut child = Command::new("/usr/bin/sandbox-exec")
         .arg("-f")
         .arg(path)
@@ -958,7 +980,7 @@ fn load(path: &Path) -> Result<(), Error> {
                     Ok(())
                 } else {
                     Err(Error::new(
-                        format!("sandbox-exec does not load it: {}", err.trim()),
+                        format!("sandbox-exec does not load {what}: {}", err.trim()),
                         Obelus("hopeful cuttlefish"),
                     ))
                 };
@@ -971,7 +993,7 @@ fn load(path: &Path) -> Result<(), Error> {
                 let _ = child.wait();
                 return Err(Error::new(
                     format!(
-                        "sandbox-exec did not load it within {} seconds",
+                        "sandbox-exec did not load {what} within {} seconds",
                         LOAD_LIMIT.as_secs()
                     ),
                     Obelus("dawdling albatross"),
@@ -1010,8 +1032,9 @@ fn tempdir(prefix: &str) -> Result<PathBuf, Error> {
 }
 
 /// `sv2 policy check NAME`: a policy or a component. Parse it, replace the
-/// includes of yours, load it under sandbox-exec, and read it for rules
-/// that do nothing (`validated`), as for the default profile.
+/// includes of yours, load it under sandbox-exec (a component inside
+/// sv2/default, `checked_items`), and read it for rules that do nothing
+/// (`validated`), as for the default profile.
 pub fn check(reference: &str) -> ExitCode {
     let result = (|| -> Result<(), Error> {
         let r = parse_ref(reference)?;
