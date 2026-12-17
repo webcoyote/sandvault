@@ -11,7 +11,7 @@ sv2 -p ios claude
 
 The simulator comes with the profile's policy, not with a flag: every session of a profile on `sv2/default-ios` can run an iOS simulator **inside the sandbox account**, without a window, and run `xcodebuild test` against it, UI tests included. The agent drives it with `xcrun simctl` and `iosef`, like any other tool. Nothing of it runs as you.
 
-`sv2` makes no simulator when a session starts. The session creates one, boots it (30 to 90 seconds) and deletes it when it is done, or uses one that is already booted. The simulators belong to the profile: every session of it sees the same ones, and they outlive the session that made them. `sv2 herdr` works on such a profile, and its panes can use the simulator too.
+`sv2` makes no simulator when a session starts. A session gets one when it asks `sv-simulator`, which every session has on its `PATH`. The simulators belong to the profile's sandbox account: every session of the profile shares them, and they outlive the session that booted them. `sv2 herdr` works on such a profile, and its panes can use the simulator too.
 
 ## What the simulator policy grants
 
@@ -42,38 +42,63 @@ The simulator comes with the profile's policy, not with a flag: every session of
 - Xcode with an iOS simulator runtime. Without it a session of the profile still starts, with a warning.
 - `iosef`, which taps and reads the screen. It is installed in the sandbox home with `uv tool install iosef` the first time a session of the profile starts. `uv` comes from Homebrew, and `sv2` installs it when it is missing. Profiles on other policies get neither.
 
-## Using it
+## Sharing the simulators: `sv-simulator`
 
-An agent whose definition has a `system_prompt` (claude, pi, muse) is told how to use the simulator. For other agents, and for you in `sv2 -p ios shell`:
+A simulator serves one user at a time: a UI test taps through the app on the device's one screen, so two test runs on one device break each other, and each booted simulator takes about 2 GB of memory. So a profile has a number of slots, **one by default**, each with a device of its own, and `sv-simulator` hands them out:
 
 ```bash
-xcrun simctl list devices booted                           # one already booted?
-UDID=$(xcrun simctl create my-iphone com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
-    com.apple.CoreSimulator.SimRuntime.iOS-27-2)            # see: xcrun simctl list
-xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
-xcrun simctl install "$UDID" build/My.app
-xcrun simctl launch "$UDID" com.example.my
-iosef describe --device "$UDID"                            # what is on the screen
-iosef tap --device "$UDID" --name "Sign In"
-xcrun simctl io "$UDID" screenshot screen.png
-xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID" # when done
+sv-simulator run COMMAND [ARGS...]   # take a free slot, run COMMAND on its device
+sv-simulator device                  # boot a device and print its identifier
+sv-simulator status                  # the slots, their devices, what is booted
+sv-simulator stop                    # shut down every simulator not in use
 ```
 
-To run an app's tests, unit and UI, on that simulator:
+`sv-simulator run` takes a free slot, waiting while every one is taken, finds or creates the slot's device (the newest iPhone on the newest iOS runtime, named `sv-simulator-SLOT-RUNTIME`), boots it if it is not booted, and runs COMMAND with the device's identifier in `$SV_SIMULATOR_UDID`. The slot is free again when COMMAND ends, however it ends: the lock belongs to the `sv-simulator` process, and macOS lets go of it when the process exits, killed or not.
+
+With the default of one slot, two sessions that run tests at the same time run them one after the other on the same device. To let a profile use more devices at once:
 
 ```bash
-xcodebuild test -project My.xcodeproj -scheme My -destination "id=$UDID"
+sv2 profile set ios --simulators=2      # also: sv2 profile add NAME --simulators=N
+```
+
+Sessions started from then on have the new limit (from 1 to 16).
+
+- **The lock is advisory.** A command run without `sv-simulator` (`xcrun simctl boot`, `xcodebuild test` on a device of its own) skips the queue. The agent's prompt tells it to use `sv-simulator`; tell your own scripts. It bounds memory and keeps tests from colliding; it is not a security control.
+- **Devices are kept.** A slot's device is reused by the next run, booted or not, so only the first run waits for a boot (about a minute). When a newer iOS runtime is installed, the slot gets a device on it, and its old device is deleted.
+- **Simulators stay booted** until something stops them: `sv-simulator stop` in a session, or from the host `sv2 -p ios shell sv-simulator stop`. It leaves alone a simulator whose slot is in use. Nothing shuts them down when the last session of the profile ends: a session cannot see the others (the process list is closed to it), and a `herdr` server outlives the session that started it.
+- Accessibility is turned on in a device before its first boot, so `iosef describe` works the first time, without restarting a service of the simulator's.
+- Devices named `sv2-ios-PID`, which `sv2 --ios` made and left behind when a session was killed, are deleted the next time `sv-simulator` runs, unless their session still runs.
+- In a session of a profile without the simulator, `sv-simulator` says so, and which command gives the profile access.
+
+## Using it
+
+An agent whose definition has a `system_prompt` (claude, pi, muse) is told how to use the simulator through `sv-simulator`. For other agents, and for you in `sv2 -p ios shell`:
+
+```bash
+sv-simulator run sh -c '
+  xcrun simctl install "$SV_SIMULATOR_UDID" build/My.app
+  xcrun simctl launch "$SV_SIMULATOR_UDID" com.example.my
+  iosef describe --device "$SV_SIMULATOR_UDID"        # what is on the screen
+  iosef tap --device "$SV_SIMULATOR_UDID" --name "Sign In"
+  xcrun simctl io "$SV_SIMULATOR_UDID" screenshot screen.png'
+```
+
+To run an app's tests, unit and UI, on the slot's device:
+
+```bash
+sv-simulator run sh -c 'xcodebuild test -project My.xcodeproj -scheme My \
+    -destination "id=$SV_SIMULATOR_UDID"'
 ```
 
 ## Things to know
 
 - There is no window to watch. A screenshot saved in the workspace is how you see the screen.
 - `iosef view` does not work without a window; `simctl io ... screenshot` does.
-- A booted simulator takes about 2 GB of memory and a few hundred processes, and its files stay in the sandbox home until it is deleted. Several booted at once can run a Mac out of memory: share one between sessions.
-- A simulator a session did not delete stays until something deletes it: `xcrun simctl list devices` in a session of the profile shows them, and `xcrun simctl delete UDID` removes one.
+- A booted simulator takes about 2 GB of memory and a few hundred processes, and its files stay in the sandbox home until it is deleted. Several booted at once can run a Mac out of memory: keep the limit low.
+- A simulator a session made itself, without `sv-simulator`, stays until something deletes it: `xcrun simctl list devices` in a session of the profile shows them, and `xcrun simctl delete UDID` removes one.
 
 ## Upgrading from `--ios`
 
-`sv2 --ios` is gone: it fails, and names the command that gives the profile the simulator (`sv2 profile set NAME --policy sv2/default-ios`). `$SV_IOS_SIMULATOR_UDID` is no longer set.
+`sv2 --ios` is gone: it fails, and names the command that gives the profile the simulator (`sv2 profile set NAME --policy sv2/default-ios`). `$SV_IOS_SIMULATOR_UDID` is no longer set: `sv-simulator run` sets `$SV_SIMULATOR_UDID` for its command. The `sv2-ios-PID` devices `--ios` left behind are deleted by `sv-simulator`.
 
 `sv2/component/ios` is kept, and grants nothing. A policy of your own that includes it (one `sv2 policy new` made with "iOS simulator: yes") still loads, without the simulator; `sv2` and `sv2 doctor` say so, and what to change: include `sv2/component/simulator` in its place, then `sv2 profile set NAME --policy YOURS`.

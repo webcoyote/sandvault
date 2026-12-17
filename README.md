@@ -291,13 +291,41 @@ sv2 -p ios claude
 The simulator comes with the profile's policy, not with a flag: every
 session of a profile on `sv2/default-ios` can run an iOS simulator
 **inside the sandbox account**, without a window, and run `xcodebuild
-test` against it, UI tests included. The agent drives it with
-`xcrun simctl` and `iosef`, like any other tool. Nothing of it runs as you.
+test` against it, UI tests included. The agent gets a simulator through
+`sv-simulator` and drives it with `xcrun simctl` and `iosef`. Nothing of
+it runs as you.
 
-`sv2` makes no simulator when a session starts. The session creates one,
-boots it (30 to 90 seconds) and deletes it when it is done, or uses one
-that is already booted: the simulators belong to the profile, and every
-session of it, herdr's panes too, sees the same ones.
+`sv2` makes no simulator when a session starts. The simulators belong to
+the profile's sandbox account: every session of it, herdr's panes too,
+shares them, and they outlive the session that booted them.
+
+### Sharing them: `sv-simulator`
+
+A simulator serves one user at a time (a UI test taps through the app on
+the device's one screen), and each booted one takes about 2 GB of memory.
+So a profile has a number of slots, **one by default**, each with a device
+of its own, and `sv-simulator`, on every session's `PATH`, hands them out:
+
+```bash
+sv-simulator run COMMAND [ARGS...]   # take a free slot, run COMMAND on its device
+sv-simulator device                  # boot a device and print its identifier
+sv-simulator status                  # the slots, their devices, what is booted
+sv-simulator stop                    # shut down every simulator not in use
+sv2 profile set ios --simulators=2   # on the host: let the profile use two at once
+```
+
+`run` waits while every slot is taken, finds or creates the slot's device
+(the newest iPhone on the newest iOS runtime, with accessibility on before
+its first boot), boots it, and runs COMMAND with its identifier in
+`$SV_SIMULATOR_UDID`. The slot is free when COMMAND ends, killed or not.
+With one slot, two sessions' test runs go one after the other on the same
+device. The lock is advisory: a command run without `sv-simulator` skips
+the queue, so the agent's prompt tells it to use it; it bounds memory and
+is not a security control. Devices are kept and reused, and simulators stay
+booted until `sv-simulator stop` (from the host: `sv2 -p ios shell
+sv-simulator stop`). Devices named `sv2-ios-PID` that `--ios` left behind
+are deleted. In a session without the simulator, `sv-simulator` says why,
+and how to get it.
 
 ### What the simulator policy grants
 
@@ -339,25 +367,23 @@ the first time a session of the profile starts (`uv` comes from Homebrew,
 and `sv2` installs it when it is missing).
 
 An agent whose definition has a `system_prompt` (claude, pi, muse) is told
-how to use the simulator. For the others, and for you in `sv2 -p ios shell`:
+to use the simulator through `sv-simulator`. For the others, and for you in
+`sv2 -p ios shell`:
 
 ```bash
-xcrun simctl list devices booted                           # one already booted?
-UDID=$(xcrun simctl create my-iphone com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
-    com.apple.CoreSimulator.SimRuntime.iOS-27-2)            # see: xcrun simctl list
-xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
-xcrun simctl install "$UDID" build/My.app
-xcrun simctl launch "$UDID" com.example.my
-iosef describe --device "$UDID"                            # what is on the screen
-iosef tap --device "$UDID" --name "Sign In"
-xcrun simctl io "$UDID" screenshot screen.png
-xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID" # when done
+sv-simulator run sh -c '
+  xcrun simctl install "$SV_SIMULATOR_UDID" build/My.app
+  xcrun simctl launch "$SV_SIMULATOR_UDID" com.example.my
+  iosef describe --device "$SV_SIMULATOR_UDID"   # what is on the screen
+  iosef tap --device "$SV_SIMULATOR_UDID" --name "Sign In"
+  xcrun simctl io "$SV_SIMULATOR_UDID" screenshot screen.png'
+sv-simulator run sh -c 'xcodebuild test -scheme My -destination "id=$SV_SIMULATOR_UDID"'
 ```
 
 - There is no window to watch. A screenshot saved in the workspace is how
   you see the screen.
 - A booted simulator takes about 2 GB of memory and a few hundred
-  processes: share one between sessions rather than booting several.
+  processes: keep the profile's limit low.
 - `iosef view` does not work without a window; `simctl io ... screenshot`
   does.
 - `sv2 --ios` is gone: it fails, and names the command above. A policy of

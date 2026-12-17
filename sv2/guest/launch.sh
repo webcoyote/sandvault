@@ -37,8 +37,9 @@
 #          iosef KIND...: the profile's policy includes the iOS
 #          simulator's rule (sv2/component/simulator). Install iosef
 #          in the sandbox home if it is not there, and go on as KIND. No
-#          simulator is made: the session runs xcrun itself. After
-#          browser, when both are given.
+#          simulator is made here: the session gets one when it asks
+#          sv-simulator (below), within the profile's limit, which sv2
+#          gives in SV_SIMULATORS. After browser, when both are given.
 #
 # It must run on /bin/bash 3.2. ARGS are never parsed as shell text.
 set -euo pipefail
@@ -169,6 +170,29 @@ write_shim() {
     warn "could not write pbcopy and pbpaste in $SHIM_DIR"
 }
 
+# SV_SIMULATOR_HELPER: the text of guest/sv-simulator.zsh, which every
+# session is given, written as sv-simulator in SHIM_DIR the same way and for
+# the same reasons: so that a pane of herdr or tmux has it too. A session
+# whose profile has no simulator gets it as well, to say why.
+HELPER="${SV_SIMULATOR_HELPER:-}"
+unset SV_SIMULATOR_HELPER
+write_helper() {
+    local file="$SHIM_DIR/sv-simulator" tmp=""
+    if [[ -f "$file" && ! -L "$file" && -x "$file" \
+        && "$(/bin/cat "$file" 2>/dev/null)" == "$(printf '%s' "$HELPER")" ]]; then
+        return 0
+    fi
+    if /bin/mkdir -p "$SHIM_DIR" \
+        && tmp="$(/usr/bin/mktemp "$SHIM_DIR/.sv-simulator.XXXXXX")" \
+        && printf '%s' "$HELPER" > "$tmp" \
+        && /bin/chmod 755 "$tmp" \
+        && /bin/mv -f "$tmp" "$file"; then
+        return 0
+    fi
+    [[ -z "$tmp" ]] || /bin/rm -f "$tmp"
+    warn "could not write sv-simulator in $SHIM_DIR"
+}
+
 # SV_SEED_GITCONFIG: the host user's git identity, as a [user] section
 # that sv2 has already quoted. Written when this home has no git
 # configuration of its own, so that commits made here carry the user's
@@ -177,6 +201,7 @@ SEED_GITCONFIG="${SV_SEED_GITCONFIG:-}"
 unset SV_SEED_GITCONFIG
 if [[ "$KIND" != "unpack" && "$KIND" != "prune" ]]; then
     [[ -z "$SHIM" ]] || write_shim
+    [[ -z "$HELPER" ]] || write_helper
     # An empty one is enough to keep zsh from offering to write it.
     seed .zshrc <<'ZSHRC'
 ZSHRC

@@ -102,7 +102,10 @@ Each profile is a separate sandbox, with its own macOS account, home folder and 
 sv2 profile add NAME       # make a profile
 sv2 profile list           # list profiles, one line each
 sv2 profile remove NAME    # remove one; a workspace with files in it is kept
+sv2 profile set NAME --simulators=2   # a setting of the profile's
 ```
+
+`--simulators=N` (also accepted by `profile add`) is how many iOS simulators the profile's sessions may use at once through `sv-simulator`; 1 unless set. See [iOS simulator](@/docs/sv2/ios-simulator.md).
 
 `list` is the default: plain `sv2 profile` lists too.
 

@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-614 obelus.
+620 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -124,6 +124,7 @@ obelus stays the one of the place that found the problem.
 | drowsy buttonhook | usage error | … | `cli/src/args.rs` `parse_host` |
 | drowsy hornpipe | error | cannot render a sandbox profile for an invalid name | `helper/src/sandbox.rs` `render` |
 | drowsy sextant | usage error | sv2 host: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_host` |
+| dusty harpsichord | error | cannot read «…»: «e» | `cli/src/settings.rs` `load_from` |
 | earnest basilisk | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | earnest parsnip | error | «HELPER_DIR» is not a root-only directory. | `helper/src/ops.rs` `install_helper_binary` |
 | earnest platypus | error | open «path»: «e» (is sandvault2 installed? run: sv2 host install) | `helper/src/sys.rs` `acquire_within` |
@@ -146,7 +147,7 @@ obelus stays the one of the place that found the problem.
 | flustered foghorn | error | Homebrew could not install «name» («status»). Fix that«…» | `cli/src/main.rs` `ensure_installed` |
 | flustered locket | error | rmdir «name»: Operation not permitted | `helper/src/sys.rs` `rmdir_at` |
 | forbidden marmot | error | macOS refused to change the account: «PERMISSION», and it has been refused. Run 'tccutil reset SystemPolicySysAdminFiles' so that macOS asks again, run this command again, and answer "Allow". | `helper/src/ds.rs` `refused_message` |
-| forgetful sundial | warning | cannot note that profile '«…»' holds a classic token, so sv2 github token status will not warn of it: «e» | `cli/src/credentials.rs` `gh_token` |
+| forgetful sundial | warning | cannot note that profile '«…»' holds «what», so «so»: «e» | `cli/src/credentials.rs` `gh_token` |
 | forlorn abacus | usage error | --from needs a path | `cli/src/args.rs` `parse_migrate` |
 | forlorn flagon | error | includes "«inc»", which includes it back: «…» -> «inc» | `common/src/policy.rs` `expand_one` |
 | forlorn kumquat | error | «SSHD» -G failed («…») / «SSHD» -G failed («…»): «said» | `helper/src/ops.rs` `validate_sshd_dropin` |
@@ -154,6 +155,7 @@ obelus stays the one of the place that found the problem.
 | forlorn macaroon | error | a ) that closes nothing | `common/src/policy.rs` `form` |
 | forlorn parsnip | error | a file with no directory | `cli/src/policies.rs` `new_again` |
 | forlorn thimble | error | not an ordinary file of yours afterwards | `cli/src/repair.rs` `take_ownership` |
+| frazzled abacus | usage error | … | `cli/src/args.rs` `profile_options` |
 | frazzled barnacle | error | a file with no directory | `cli/src/policies.rs` `edit_inner` |
 | frazzled cuttlefish | error | sv2-helper not found beside «…» | `cli/src/main.rs` `bundled_helper` |
 | frazzled hornpipe | error | «program» «…» failed («…»): «…» | `helper/src/sys.rs` `run_ok` |
@@ -233,6 +235,7 @@ obelus stays the one of the place that found the problem.
 | hesitant dumpling | error | that is not a fine-grained GitHub token (they begin with github_pat_) | `cli/src/credentials.rs` `check_token` |
 | hesitant meerkat | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | hesitant unicycle | error | brew must name one formula or one cask | `cli/src/agent.rs` `parse` |
+| homeless tumbleweed | error | cannot find your home directory in the account record | `cli/src/settings.rs` `apply` |
 | homesick pelican | error | an account named «RESERVED_ACCOUNT» already exists, and sandvault2 did not create it. sandvault2 keeps its workspaces in «WORKSPACE_ROOT», which is that account's home folder. Rename or delete the account, then run the install again. | `helper/src/ops.rs` `reserve_workspace_name` |
 | hopeful caravel | error | '«both»' is in both no_inject and inject_last | `cli/src/agent.rs` `parse` |
 | hopeful cobbler | error | the sandbox could not keep the text in its clipboard («status», see above) | `cli/src/clipboard.rs` `paste` |
@@ -412,6 +415,7 @@ obelus stays the one of the place that found the problem.
 | puzzled omelette | error | system_prompt needs one of flag or config | `cli/src/agent.rs` `parse` |
 | puzzled parsnip | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | puzzled seahorse | error | cannot parse it: «…» | `cli/src/browser.rs` `parse` |
+| puzzled weathervane | error | «…»: '«line»' is not a setting this sv2 knows; left out | `cli/src/settings.rs` `load_from` |
 | quizzical aardvark | error | cannot run /usr/bin/pgrep: «e» | `cli/src/migrate.rs` `has_processes` |
 | quizzical dirigible | error | «WORKSPACE_ROOT»: «e» (is sandvault2 installed?) | `cli/src/migrate.rs` `migrate` |
 | quizzical gherkin | error | profile '«…»' has no sandbox account; create it with: sv2 profile add «…» | `cli/src/repair.rs` `run` |
@@ -541,6 +545,7 @@ obelus stays the one of the place that found the problem.
 | sullen colander | error | «SSHD_DROPIN_DIR» is not a root-only directory. | `helper/src/ops.rs` `install_sshd_dropin` |
 | sullen dormouse | error | no workspace for profile '«profile»'; create it with: sv2 profile add «profile» | `cli/src/repair.rs` `open_workspace` |
 | sullen griffin | error | unexpected ACL entry: «line» | `cli/src/repair.rs` `inherited_acl_text` |
+| tangled clothesline | error | cannot write «…»: «e» | `cli/src/settings.rs` `save_in` |
 | tangled spelunker | error | /usr/bin/find could not look through the source («status»). | `cli/src/migrate.rs` `foreign_directories` |
 | tardy ferret | error | «path»: «e» | `cli/src/repair.rs` `open_workspace` |
 | testy alpaca | error | «WORKSPACE_ROOT»: «e» (is sandvault2 installed?) | `cli/src/repair.rs` `open_workspace` |
@@ -583,6 +588,7 @@ obelus stays the one of the place that found the problem.
 | unruly snorkel | error | «…» is your home directory or holds it, not a sandvault 1 workspace. «…» | `cli/src/migrate.rs` `migrate` |
 | unruly squid | error | «ws_path»: «e» | `cli/src/repair.rs` `open_workspace` |
 | unsinkable gosling | error | processes of UID «id» are still running after «…» seconds of being killed; run the removal again. | `helper/src/ops.rs` `kill_sandbox_processes` |
+| vacant gazebo | error | no profile named '«name»'; create it with: sv2 profile add «name» | `cli/src/main.rs` `profile_settings` |
 | vanishing parsnip | error | Homebrew ran, but «name» is still not at «…». | `cli/src/main.rs` `ensure_installed` |
 | verbose crankshaft | error | cannot run sudo: «e» | `cli/src/clipboard.rs` `paste` |
 | verbose mongoose | error | who am I? | `cli/src/policies.rs` `vars_for` |

@@ -23,6 +23,7 @@ mod migrate;
 mod policies;
 mod repair;
 mod report;
+mod settings;
 mod shell;
 mod vartmp;
 mod wizard;
@@ -572,10 +573,38 @@ fn profile_remove(name: &str) -> ExitCode {
             repair::after_profile_remove(name);
             credentials::forget_profile(name);
             home::forget_profile(name);
+            settings::forget_profile(name);
             ExitCode::SUCCESS
         }
         Err(code) => code,
     }
+}
+
+/// `--simulators=N` and the other settings of `profile add` and `profile
+/// set`, for a profile that exists.
+fn profile_settings(name: &str, changes: &args::Changes) -> ExitCode {
+    if changes.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    let profiles = match list_profiles() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let Some(p) = profiles.iter().find(|p| p.name == name) else {
+        return fail(&Error::new(
+            format!("no profile named '{name}'; create it with: sv2 profile add {name}"),
+            Obelus("vacant gazebo"),
+        ));
+    };
+    if let Err(e) = settings::apply(name, changes) {
+        return fail(&e);
+    }
+    // The limit counts for nothing in a profile without the simulator.
+    let simulator = policies::kept_for(p).is_ok_and(|k| k.includes(IOS_SIMULATOR_COMPONENT));
+    if changes.iter().any(|(s, _)| *s == &settings::SIMULATORS) && !simulator {
+        eprintln!("sv2: the policy of profile '{name}' does not give it the iOS simulator, so the limit has no use until it does: sv2 profile set {name} --policy {DEFAULT_IOS_POLICY}");
+    }
+    ExitCode::SUCCESS
 }
 
 /// A command for one session in `p`: the launcher, asked to run `args` as a
@@ -850,7 +879,7 @@ fn ios_told_line(def: &agent::Definition, args: &[OsString]) -> String {
         return format!("{agent} is told in its system prompt how to use the simulator");
     }
     format!(
-        "{agent} is not told about the simulator ({}); it can use xcrun simctl and iosef",
+        "{agent} is not told about the simulator ({}); it can use sv-simulator, xcrun simctl and iosef",
         not_told_why(def, args)
     )
 }
@@ -1003,6 +1032,19 @@ fn run(
         .unwrap_or_default();
     if ios && std::env::var_os("SV_NO_IOSEF_INSTALL").is_some() {
         env.push("SV_NO_IOSEF_INSTALL=1".into());
+    }
+    // How many simulators sv-simulator may use at once, in every session of
+    // the profile. Only where the policy gives the simulator: without it,
+    // sv-simulator says why there is none.
+    if ios {
+        let limit = settings::load(profile).map_or_else(
+            |e| {
+                warn(&e.context(|m| format!("{m}; going on with the default")));
+                settings::SIMULATORS.default
+            },
+            |s| s.get(&settings::SIMULATORS),
+        );
+        env.push(shell::simulators_env(limit));
     }
     // What the definition sets for its agent, beside the terminal's.
     if let Some(def) = &def {
@@ -1187,7 +1229,11 @@ fn main() -> ExitCode {
         Cmd::UserDeny(user) => admin("user-deny", &[&user]),
         // After the helper has done its part, `sv2` itself (the host user,
         // not root) puts the files of a kept workspace right.
-        Cmd::ProfileAdd { name, policy } => {
+        Cmd::ProfileAdd {
+            name,
+            policy,
+            settings,
+        } => {
             let added = match &policy {
                 None => call("profile-add", &[&name]),
                 Some(policy) => policies::profile_add(&name, policy),
@@ -1195,12 +1241,26 @@ fn main() -> ExitCode {
             match added {
                 Ok(()) => {
                     repair::after_profile_add(&name);
-                    ExitCode::SUCCESS
+                    profile_settings(&name, &settings)
                 }
                 Err(code) => code,
             }
         }
-        Cmd::ProfileSet { name, policy } => policies::profile_set(&name, &policy),
+        Cmd::ProfileSet {
+            name,
+            policy,
+            settings,
+        } => {
+            // The policy first, so that what is said of the settings is
+            // said of the policy the profile has now.
+            if let Some(policy) = policy {
+                let code = policies::profile_set(&name, &policy);
+                if code != ExitCode::SUCCESS {
+                    return code;
+                }
+            }
+            profile_settings(&name, &settings)
+        }
         Cmd::PolicyList(what) => policies::list(what),
         Cmd::PolicyShow { name, expanded } => policies::show(&name, expanded),
         Cmd::PolicyCheck(name) => policies::check(&name),

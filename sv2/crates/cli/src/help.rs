@@ -564,13 +564,20 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             );
             p.heading("USAGE");
             p.usage("sv2 profile [list]");
-            p.usage("sv2 profile add NAME [--policy=POLICY]");
-            p.usage("sv2 profile set NAME --policy=POLICY");
+            p.usage("sv2 profile add NAME [--policy=POLICY] [--simulators=N]");
+            p.usage("sv2 profile set NAME [--policy=POLICY] [--simulators=N]");
             p.usage("sv2 profile remove NAME");
             p.usage("sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]");
             p.usage("sv2 profile repair PATH");
             p.nl();
             p.line("list is the default.");
+            p.heading("SETTINGS");
+            for s in crate::settings::ALL {
+                p.line(&format!(
+                    "{}=N  {} (default {})",
+                    s.flag, s.about, s.default
+                ));
+            }
             p.heading("EXAMPLE");
             p.row(
                 "sv2 profile add work",

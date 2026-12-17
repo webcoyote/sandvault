@@ -1,0 +1,297 @@
+//! A profile's settings: numbers the user gives a profile with
+//! `sv2 profile set NAME --FLAG=N` (or `profile add`), and that sessions of
+//! the profile are given.
+//!
+//! They are the host user's, kept in `~/.local/state/sandvault2/settings/
+//! PROFILE`, one `key=value` line each, written only for a value the user
+//! set. Nothing of the sandbox's is read or written for them, and none is a
+//! security control: a session is told them in its environment, and is
+//! free to ignore them.
+//!
+//! A setting is one entry of `ALL`; the parser, the completions, `help`
+//! and the file all read the list, so a second setting is one more entry.
+
+use std::path::{Path, PathBuf};
+
+use sv2_common::{Error, Obelus};
+
+/// One numeric setting of a profile.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Setting {
+    /// The option of `profile add` and `profile set`, `--simulators`.
+    pub flag: &'static str,
+    /// Its name in the file.
+    pub key: &'static str,
+    /// What a profile has until the user sets it.
+    pub default: u32,
+    pub min: u32,
+    pub max: u32,
+    /// For help, after the flag: what it sets, short.
+    pub about: &'static str,
+}
+
+/// How many simulators the sessions of a profile may use at once, through
+/// `sv-simulator` (guest/sv-simulator.zsh): one device for each. One by
+/// default: a booted simulator takes about 2 GB of memory, and a UI test
+/// needs the device's one screen to itself.
+pub const SIMULATORS: Setting = Setting {
+    flag: "--simulators",
+    key: "simulators",
+    default: 1,
+    min: 1,
+    max: 16,
+    about: "iOS simulators its sessions use at once",
+};
+
+/// Every setting, in the order help lists them.
+pub const ALL: &[&Setting] = &[&SIMULATORS];
+
+/// The setting whose flag is `flag`.
+pub fn by_flag(flag: &str) -> Option<&'static Setting> {
+    ALL.iter().copied().find(|s| s.flag == flag)
+}
+
+/// The value of `text` for `setting`, when it is a number in its range.
+pub fn value_of(setting: &Setting, text: &str) -> Option<u32> {
+    if text.starts_with('+') {
+        return None;
+    }
+    text.parse::<u32>()
+        .ok()
+        .filter(|n| (setting.min..=setting.max).contains(n))
+}
+
+/// The value of `text` for `setting`, or the error that says its range.
+pub fn parse_value(setting: &Setting, text: &str, obelus: Obelus) -> Result<u32, Error> {
+    match value_of(setting, text) {
+        Some(n) => Ok(n),
+        None => Err(Error::new(
+            format!(
+                "{} must be a number from {} to {}, not '{text}'",
+                setting.flag, setting.min, setting.max
+            ),
+            obelus,
+        )),
+    }
+}
+
+/// The settings a profile has: those the user set, each once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settings {
+    set: Vec<(&'static Setting, u32)>,
+}
+
+impl Settings {
+    /// Its value, or the default when the user has not set it.
+    pub fn get(&self, setting: &Setting) -> u32 {
+        self.set
+            .iter()
+            .find(|(s, _)| *s == setting)
+            .map_or(setting.default, |(_, v)| *v)
+    }
+
+    pub fn set(&mut self, setting: &'static Setting, value: u32) {
+        match self.set.iter_mut().find(|(s, _)| *s == setting) {
+            Some(entry) => entry.1 = value,
+            None => self.set.push((setting, value)),
+        }
+    }
+
+    /// What was set, in the order of `ALL`.
+    pub fn entries(&self) -> Vec<(&'static Setting, u32)> {
+        ALL.iter()
+            .filter_map(|s| self.set.iter().find(|(x, _)| x == s).copied())
+            .collect()
+    }
+
+    /// The file's text.
+    pub fn text(&self) -> String {
+        self.entries()
+            .iter()
+            .map(|(s, v)| format!("{}={v}\n", s.key))
+            .collect()
+    }
+
+    /// The file read back. A line that is not a known key with a value in
+    /// range is left out, said in `skipped`: a file of a later sv2 may have
+    /// settings this one does not know.
+    pub fn parse(text: &str) -> (Settings, Vec<String>) {
+        let mut out = Settings::default();
+        let mut skipped = Vec::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let parsed = line.split_once('=').and_then(|(key, value)| {
+                let s = ALL.iter().copied().find(|s| s.key == key.trim())?;
+                let v = value_of(s, value.trim())?;
+                Some((s, v))
+            });
+            match parsed {
+                Some((s, v)) => out.set(s, v),
+                None => skipped.push(line.to_string()),
+            }
+        }
+        (out, skipped)
+    }
+}
+
+/// Where the settings of `profile` are kept, under the host user's home.
+fn file_in(home: &Path, profile: &str) -> PathBuf {
+    home.join(".local/state/sandvault2/settings").join(profile)
+}
+
+/// The settings of `profile`: none set when there is no file.
+pub fn load_from(home: &Path, profile: &str) -> Result<Settings, Error> {
+    let path = file_in(home, profile);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let (settings, skipped) = Settings::parse(&text);
+            for line in skipped {
+                crate::warn(&Error::new(
+                    format!(
+                        "{}: '{line}' is not a setting this sv2 knows; left out",
+                        path.display()
+                    ),
+                    Obelus("puzzled weathervane"),
+                ));
+            }
+            Ok(settings)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(e) => Err(Error::new(
+            format!("cannot read {}: {e}", path.display()),
+            Obelus("dusty harpsichord"),
+        )),
+    }
+}
+
+/// Write the settings of `profile`: a temp file of a name of its own, then
+/// a rename, so that a session that starts meanwhile reads the old or the
+/// new, never half.
+pub fn save_in(home: &Path, profile: &str, settings: &Settings) -> Result<(), Error> {
+    let path = file_in(home, profile);
+    let dir = path.parent().unwrap_or(home);
+    let tmp = dir.join(format!(".{profile}.{}", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(&tmp, settings.text())?;
+        std::fs::rename(&tmp, &path)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        Error::new(
+            format!("cannot write {}: {e}", path.display()),
+            Obelus("tangled clothesline"),
+        )
+    })
+}
+
+/// The settings of the caller's `profile`.
+pub fn load(profile: &str) -> Result<Settings, Error> {
+    match crate::passwd_home() {
+        Some(home) => load_from(&home, profile),
+        None => Ok(Settings::default()),
+    }
+}
+
+/// For `sv2 profile remove`: its settings go with it.
+pub fn forget_profile(profile: &str) {
+    if !sv2_common::valid_profile(profile) {
+        return;
+    }
+    if let Some(home) = crate::passwd_home() {
+        let _ = std::fs::remove_file(file_in(&home, profile));
+    }
+}
+
+/// Set `changes` on the caller's `profile`, keeping what else it had, and
+/// say what it has now.
+pub fn apply(profile: &str, changes: &[(&'static Setting, u32)]) -> Result<(), Error> {
+    let home = crate::passwd_home().ok_or_else(|| {
+        Error::new(
+            "cannot find your home directory in the account record",
+            Obelus("homeless tumbleweed"),
+        )
+    })?;
+    let mut settings = load_from(&home, profile)?;
+    for (s, v) in changes {
+        settings.set(s, *v);
+    }
+    save_in(&home, profile, &settings)?;
+    for (s, v) in changes {
+        eprintln!(
+            "sv2: profile '{profile}' now has {}={v}: {}; sessions started from now on have it",
+            s.flag, s.about
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_values() {
+        let s = Settings::default();
+        assert_eq!(s.get(&SIMULATORS), 1);
+        assert_eq!(s.text(), "");
+        let mut s = s;
+        s.set(&SIMULATORS, 3);
+        s.set(&SIMULATORS, 2);
+        assert_eq!(s.get(&SIMULATORS), 2);
+        assert_eq!(s.text(), "simulators=2\n");
+    }
+
+    #[test]
+    fn values_are_checked() {
+        let ok = |t: &str| value_of(&SIMULATORS, t);
+        assert_eq!(ok("1"), Some(1));
+        assert_eq!(ok("16"), Some(16));
+        for bad in ["0", "17", "-1", "+2", "two", "", " 2", "2.0"] {
+            assert_eq!(ok(bad), None, "{bad:?}");
+        }
+        let e = parse_value(&SIMULATORS, "0", Obelus("tested obelus")).unwrap_err();
+        assert_eq!(
+            e.message(),
+            "--simulators must be a number from 1 to 16, not '0'"
+        );
+    }
+
+    #[test]
+    fn the_file_reads_back_and_skips_what_it_does_not_know() {
+        let (s, skipped) = Settings::parse("simulators=4\n");
+        assert_eq!(s.get(&SIMULATORS), 4);
+        assert!(skipped.is_empty());
+        let (s, skipped) = Settings::parse("later=2\n\nsimulators = 99\nsimulators=2\n");
+        assert_eq!(s.get(&SIMULATORS), 2);
+        assert_eq!(skipped, ["later=2", "simulators = 99"]);
+    }
+
+    #[test]
+    fn saved_and_loaded_in_a_home() {
+        let home = std::env::temp_dir().join(format!("sv2-settings-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        assert_eq!(load_from(&home, "work").unwrap(), Settings::default());
+        let mut s = Settings::default();
+        s.set(&SIMULATORS, 2);
+        save_in(&home, "work", &s).unwrap();
+        assert_eq!(load_from(&home, "work").unwrap().get(&SIMULATORS), 2);
+        assert_eq!(load_from(&home, "other").unwrap().get(&SIMULATORS), 1);
+        // No temp file is left beside it.
+        let names: Vec<_> = std::fs::read_dir(home.join(".local/state/sandvault2/settings"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["work"]);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn flags_are_found() {
+        assert_eq!(by_flag("--simulators"), Some(&SIMULATORS));
+        assert_eq!(by_flag("--policy"), None);
+        for s in ALL {
+            assert!(s.flag.starts_with("--") && s.min <= s.default && s.default <= s.max);
+        }
+    }
+}

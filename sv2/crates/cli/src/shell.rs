@@ -46,6 +46,24 @@ fn shim_env() -> OsString {
     OsString::from(format!("SV_CLIPBOARD_SHIM={CLIPBOARD_SHIM}"))
 }
 
+/// `sv-simulator`, which gives a session a simulator of the profile's
+/// within its limit. Every session is given its text, in
+/// `SV_SIMULATOR_HELPER`, and the launcher writes it onto `PATH` beside
+/// pbcopy; see both files.
+pub const SIMULATOR_HELPER: &str = include_str!("../../../guest/sv-simulator.zsh");
+
+/// `SV_SIMULATOR_HELPER=...`, for `/usr/bin/env`.
+fn helper_env() -> OsString {
+    OsString::from(format!("SV_SIMULATOR_HELPER={SIMULATOR_HELPER}"))
+}
+
+/// `SV_SIMULATORS=N`, for a session whose profile has the simulator: how
+/// many devices `sv-simulator` may use at once. Its absence tells
+/// `sv-simulator` that the session has no simulator.
+pub fn simulators_env(limit: u32) -> OsString {
+    OsString::from(format!("SV_SIMULATORS={limit}"))
+}
+
 /// What the launcher is asked to do. See the launcher for each.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind<'a> {
@@ -190,6 +208,7 @@ pub fn argv_with(
     let mut v: Vec<OsString> = vec!["/usr/bin/env".into()];
     v.extend(env.iter().cloned());
     v.push(shim_env());
+    v.push(helper_env());
     v.extend(["/bin/bash", "-c", LAUNCHER, "sv2-launch"].map(OsString::from));
     v.push(dir.to_owned());
     v.extend(browser.iter().cloned());
@@ -277,6 +296,7 @@ mod tests {
                 "/usr/bin/env",
                 "TERM=xterm",
                 &format!("SV_CLIPBOARD_SHIM={CLIPBOARD_SHIM}"),
+                &format!("SV_SIMULATOR_HELPER={SIMULATOR_HELPER}"),
                 "/bin/bash",
                 "-c",
                 LAUNCHER,
@@ -298,7 +318,7 @@ mod tests {
             &os(&["tmux"]),
         );
         assert_eq!(
-            b[7..],
+            b[8..],
             os(&["/ws", "browser", "x", "/x", "READY", "INSTALL", "START", "shell", "tmux"])
         );
         // The launcher travels on every command line, and sudo logs it.
@@ -312,6 +332,11 @@ mod tests {
         assert!(
             CLIPBOARD_SHIM.len() < 4 * 1024,
             "the clipboard shim has grown large"
+        );
+        // And of sv-simulator.
+        assert!(
+            SIMULATOR_HELPER.len() < 16 * 1024,
+            "sv-simulator has grown large"
         );
     }
 
@@ -1064,6 +1089,42 @@ mod tests {
         assert_eq!(which(&s).trim_end(), mine.to_str().unwrap());
     }
 
+    /// sv-simulator is on PATH in every session, put back when a session
+    /// changed it, and in a session that was not given SV_SIMULATORS says
+    /// that there is no simulator.
+    #[test]
+    fn sv_simulator_is_on_path_in_every_session() {
+        let s = Scratch::new("svsim");
+        let dir = s.home.join(".local/share/sandvault2/bin");
+        let which = s.stdout(&["/bin/sh", "-c", "command -v sv-simulator"]);
+        assert_eq!(which.trim_end(), dir.join("sv-simulator").to_str().unwrap());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sv-simulator")).unwrap(),
+            SIMULATOR_HELPER
+        );
+        std::fs::write(dir.join("sv-simulator"), "#!/bin/sh\necho changed\n").unwrap();
+        let v = argv(
+            &[OsString::from("SV_PROFILE=work")],
+            s.dir.as_os_str(),
+            &Kind::Shell,
+            &os(&["sv-simulator", "run", "/usr/bin/true"]),
+        );
+        let out = s.command(&v).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let err = text(&out.stderr);
+        assert!(
+            err.starts_with("Error: the iOS simulator is not available in this session"),
+            "{err}"
+        );
+        assert!(
+            err.contains("sv2 profile set work --policy sv2/default-ios"),
+            "{err}"
+        );
+        // Not left in the session's environment.
+        let env = s.stdout(&["/usr/bin/env"]);
+        assert!(!env.contains("SV_SIMULATOR_HELPER"), "{env}");
+    }
+
     /// What `sv2 clipboard` runs: the stand-in, given standard input or
     /// read from standard output, with no login shell whose startup files
     /// could print into it, and nothing else.
@@ -1622,7 +1683,7 @@ exec "$@"
             &os(&["x"]),
         );
         assert_eq!(
-            v[6..],
+            v[7..],
             os(&["/ws", "browser", "c", "", "R", "", "S", "iosef", "shell", "x"])
         );
         // The launcher wants a KIND after it, and no longer knows the word
@@ -1749,3 +1810,7 @@ echo "installer says hello" >&2
         assert_eq!(String::from_utf8_lossy(&out.stdout), "");
     }
 }
+
+#[cfg(test)]
+#[path = "shell/tests/sv_simulator.rs"]
+mod sv_simulator_tests;

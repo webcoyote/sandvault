@@ -4,7 +4,8 @@
 # installs and launches an app built here (tests/ios-probe), taps it with
 # iosef, and the app reports who it is and what it can reach; the host
 # looks at whose process the app is and at the directory it tried to write.
-# The session deletes the simulator: sv2 makes none and deletes none.
+# The session gets its simulator from sv-simulator, which keeps it for the
+# next session: sv2 makes none and deletes none.
 # Takes several minutes.
 #
 # Usage: ios DIR     (DIR holds the sv2 and sv2-helper to test)
@@ -68,28 +69,16 @@ bounded() { /usr/bin/perl -e 'alarm shift; exec @ARGV' "$@"; }
 
 out account "$(/usr/bin/id -un)"
 out env-udid "${SV_IOS_SIMULATOR_UDID-unset}"
-# sv2 makes no simulator: the session makes its own, as an agent would,
-# with the newest iOS runtime and the newest iPhone it takes.
-RUNTIME="$($S list runtimes 2>/dev/null \
-    | /usr/bin/sed -n 's/^iOS \([0-9]*\)\.\([0-9]*\).* - \(com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]*\)$/\1 \2 \3/p' \
-    | /usr/bin/sort -k1,1n -k2,2n | /usr/bin/tail -1 | /usr/bin/cut -d' ' -f3)"
-U=""
-while read -r _ kind; do
-    U="$(bounded 120 $S create "sv2-test-ios-$$" "$kind" "$RUNTIME" 2>/dev/null)" && break
-    U=""
-done < <($S list devicetypes 2>/dev/null \
-    | /usr/bin/sed -n 's/^iPhone \([0-9][0-9]*\).* (\(com\.apple\.CoreSimulator\.SimDeviceType\.[A-Za-z0-9-]*\))$/\1 \2/p' \
-    | /usr/bin/sort -k1,1nr -k2,2r)
-[[ "$U" =~ ^[0-9A-F-]{36}$ ]] && out udid yes || out udid "no: $RUNTIME $U"
-# Accessibility on before it boots, so that iosef's first describe does not
-# restart a service of the simulator's while an app installs.
-PREFS="$HOME/Library/Developer/CoreSimulator/Devices/$U/data/Library/Preferences"
-/bin/mkdir -p "$PREFS"
-for key in AccessibilityEnabled ApplicationAccessibilityEnabled; do
-    /usr/bin/defaults write "$PREFS/com.apple.Accessibility" "$key" -bool true
-done
-bounded 120 $S boot "$U" > /dev/null 2>&1
-bounded 400 $S bootstatus "$U" -b > /dev/null 2>&1 && out booted yes || out booted no
+out limit "${SV_SIMULATORS-unset}"
+# sv2 makes no simulator: the session asks sv-simulator, which the launcher
+# put on PATH, for the device of a slot of the profile's. It makes one on
+# the newest iOS runtime, with accessibility on, and boots it.
+H="$HOME/.local/share/sandvault2/bin/sv-simulator"
+U="$(bounded 600 "$H" device 2> "$D/device.log")"
+[[ "$U" =~ ^[0-9A-F-]{36}$ ]] && out udid yes || out udid "no: $(/usr/bin/tail -1 "$D/device.log")"
+$S list devices 2>/dev/null | /usr/bin/grep -q "($U) (Booted)" && out booted yes || out booted no
+# Asked again, the same device.
+[[ "$(bounded 120 "$H" device 2>/dev/null)" == "$U" ]] && out same yes || out same no
 bounded 120 $S install "$U" "$D/Probe.app" > "$D/install.log" 2>&1 && out install yes || out install "no: $(/usr/bin/tail -1 "$D/install.log")"
 # The simulator says it has booted before it can launch anything.
 deadline=$(($(/bin/date +%s) + 90))
@@ -122,9 +111,8 @@ fi
 echo "$U" > "$D/for-host"
 n=0
 until [[ -e "$D/host-done" || "$n" -ge 120 ]]; do /bin/sleep 1; n=$((n + 1)); done
-# Its own simulator, which nothing else deletes.
-bounded 120 $S shutdown "$U" > /dev/null 2>&1
-bounded 120 $S delete "$U" > /dev/null 2>&1 && out deleted yes || out deleted no
+# The device is kept for the next session; stop shuts it down.
+out stop "$(bounded 120 "$H" stop 2>/dev/null)"
 SESSION
 
     "$SV2" --profile "$P" shell /bin/bash "$d/session.sh" "$d" "$victim" "$HOME" \
@@ -145,15 +133,17 @@ SESSION
         check "ios: the app in the simulator runs as the sandbox account" "$ACCOUNT" \
             "$(/bin/ps -axww -o user=,command= | /usr/bin/awk '/Probe\.app\/Probe$/ {print $1}' | /usr/bin/sort -u)"
         check "ios: nothing of it is a simulator of the host user's" "" \
-            "$(/usr/bin/xcrun simctl list devices | /usr/bin/grep 'sv2-test-ios-' || true)"
+            "$(/usr/bin/xcrun simctl list devices | /usr/bin/grep -F "$(/bin/cat "$d/for-host")" || true)"
     fi
     : > "$d/host-done"
     wait "$sv2_pid" || true
 
     check "ios: the session is the sandbox account's" "$ACCOUNT" "$(set -e; result account)"
     check "ios: sv2 gives the session no simulator of its own" "unset" "$(set -e; result env-udid)"
-    check "ios: the session creates a simulator, with no flag" "yes" "$(set -e; result udid)"
+    check "ios: the session is told the profile's limit of simulators" "1" "$(set -e; result limit)"
+    check "ios: sv-simulator makes the session a simulator, with no flag" "yes" "$(set -e; result udid)"
     check "ios: the simulator boots, with no window" "yes" "$(set -e; result booted)"
+    check "ios: sv-simulator gives the same device again" "yes" "$(set -e; result same)"
     check "ios: install" "yes" "$(set -e; result install)"
     check "ios: launch" "yes" "$(set -e; result launch)"
     check "ios: a screenshot, as a PNG" "89504e470d0a1a0a" "$(set -e; result screenshot)"
@@ -171,18 +161,18 @@ SESSION
     check "ios: the app cannot list a directory of the host's" "no" "$(set -e; report list-victim)"
     check "ios: the app cannot write there (its word)" "no" "$(set -e; report write-victim)"
     check "ios: the app did not write there (the host's look)" "" "$(/bin/ls -A "$victim")"
-    # The session shut its simulator down and deleted it.
+    # sv-simulator stop shut it down; the device stays for the next session.
+    check "ios: sv-simulator stop shuts it down" "stopped 1 simulator; still booted: 0" "$(set -e; result stop)"
     n=0
     while /usr/bin/pgrep -u "$ACCOUNT" -f launchd_sim >/dev/null 2>&1 && [[ "$n" -lt 60 ]]; do
         /bin/sleep 1
         n=$((n + 1))
     done
-    check "ios: the session deleted its simulator" "yes" "$(set -e; result deleted)"
-    check "ios: the simulator is shut down when the session has ended" "" \
+    check "ios: the simulator is shut down" "" \
         "$(/usr/bin/pgrep -u "$ACCOUNT" -lf launchd_sim || true)"
-    # Only its own: CoreSimulator makes an account a set of devices of its
-    # own the first time it is asked.
-    check "ios: and deleted" "gone" \
+    # Kept: CoreSimulator makes an account a set of devices of its own the
+    # first time it is asked, and the next session reuses it.
+    check "ios: the device is kept for the next session" "there" \
         "$(set -e; sb /bin/sh -c 'test -e "$HOME/Library/Developer/CoreSimulator/Devices/$1" && echo there || echo gone' sh "$(/bin/cat "$d/for-host" 2>/dev/null || echo none)" 2>/dev/null)"
     # For a CI run to upload: what the session left, and what sv2 said. The
     # session's directory is the sandbox's to write, so only files of its
