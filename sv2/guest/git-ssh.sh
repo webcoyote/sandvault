@@ -8,6 +8,12 @@
 #
 #   ssh [options] git@github.com "git-upload-pack 'OWNER/REPO.git'"
 #
+# git-lfs does the same with its own commands, the path unquoted and the
+# operation after it:
+#
+#   ssh [options] git@github.com "git-lfs-transfer OWNER/REPO.git download"
+#   ssh git@github.com "git-lfs-authenticate OWNER/REPO.git upload"
+#
 # This script reads that, and when the sandbox has a key for exactly that
 # repository it offers that key and no other, and checks GitHub's host key
 # against the pinned one. For anything else (another repository, another
@@ -43,9 +49,13 @@ COMMAND="${*: -1}"
 REPO=""
 case "$HOST" in
     git@github.com | github.com)
-        # The service, a space, the path in single quotes. A path that
-        # begins with a slash is the ssh:// form of the address.
-        if [[ "$COMMAND" =~ ^git-(upload-pack|receive-pack|upload-archive)\ \'/?([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)\'$ ]]; then
+        # git: the service, a space, the path in single quotes. git-lfs:
+        # the service, the path unquoted, the operation. A path that begins
+        # with a slash is the ssh:// form of the address.
+        PATH_RE='/?([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)'
+        GIT_RE="^git-(upload-pack|receive-pack|upload-archive) '$PATH_RE'\$"
+        LFS_RE="^git-lfs-(authenticate|transfer) $PATH_RE (upload|download)\$"
+        if [[ "$COMMAND" =~ $GIT_RE || "$COMMAND" =~ $LFS_RE ]]; then
             OWNER="${BASH_REMATCH[2]}"
             NAME="${BASH_REMATCH[3]%.git}"
             # GitHub does not tell capitals apart; the key files are named

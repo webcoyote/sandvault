@@ -1393,6 +1393,13 @@ mod tests {
             "git-receive-pack 'acme/api.git'",
             "git-upload-pack '/acme/api.git'",
             "git-upload-pack 'Acme/API.git'",
+            // git-lfs 3.8, traced: the path unquoted, then the operation.
+            "git-lfs-transfer acme/api.git download",
+            "git-lfs-transfer acme/api.git upload",
+            "git-lfs-authenticate acme/api.git download",
+            "git-lfs-authenticate acme/api.git upload",
+            "git-lfs-authenticate /acme/api download",
+            "git-lfs-transfer /acme/api upload",
         ] {
             let words = wrapper_runs(&["-o", "SendEnv=GIT_PROTOCOL", "git@github.com", command]);
             assert!(uses_key(&words), "{command}: {words:?}");
@@ -1439,6 +1446,29 @@ mod tests {
         plain(&["git@github.com", "git-upload-pack '../acme/api.git'"]);
         plain(&["git@github.com", "git-upload-pack 'acme/api/x.git'"]);
         plain(&[]);
+        // git-lfs, for a repository without a key, another host, or not
+        // quite the form git-lfs sends.
+        plain(&[
+            "git@github.com",
+            "git-lfs-authenticate acme/api-docs.git download",
+        ]);
+        plain(&["git@github.com", "git-lfs-transfer other/api.git upload"]);
+        plain(&[
+            "git@gitlab.com",
+            "git-lfs-authenticate acme/api.git download",
+        ]);
+        plain(&["git@github.com", "git-lfs-authenticate acme/api.git"]);
+        plain(&["git@github.com", "git-lfs-authenticate acme/api.git delete"]);
+        plain(&[
+            "git@github.com",
+            "git-lfs-authenticate acme/api.git download; id",
+        ]);
+        plain(&[
+            "git@github.com",
+            "git-lfs-authenticate ../acme/api.git download",
+        ]);
+        plain(&["git@github.com", "git-lfs-locks acme/api.git download"]);
+        plain(&["git@github.com", "git-upload-pack acme/api.git"]);
     }
 
     #[test]
