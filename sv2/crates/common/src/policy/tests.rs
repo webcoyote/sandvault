@@ -574,8 +574,9 @@ fn default_ps_is_default_and_the_process_list() {
     assert_eq!(includes("sv2/default-ps"), expected);
 }
 
-/// sv2/default-ios is sv2/default and the iOS simulator's rule, which
-/// neither sv2/default nor sv2/default-ps has, in any session.
+/// sv2/default-ios is sv2/default, the iOS simulator's rule and what
+/// xcodebuild test needs, which neither sv2/default nor sv2/default-ps
+/// has, in any session.
 #[test]
 fn default_ios_is_default_and_the_simulator() {
     let includes = |reference: &str| -> Vec<String> {
@@ -590,6 +591,7 @@ fn default_ios_is_default_and_the_simulator() {
     };
     let mut expected = includes(DEFAULT_POLICY);
     expected.push(IOS_SIMULATOR_COMPONENT.to_string());
+    expected.push(XCODE_TESTS_COMPONENT.to_string());
     assert_eq!(includes(DEFAULT_IOS_POLICY), expected);
     let only = |reference: &str| Kept {
         name: reference.to_string(),
@@ -602,6 +604,7 @@ fn default_ios_is_default_and_the_simulator() {
     ] {
         let k = only(policy);
         assert_eq!(k.includes(IOS_SIMULATOR_COMPONENT), simulator, "{policy}");
+        assert_eq!(k.includes(XCODE_TESTS_COMPONENT), simulator, "{policy}");
         assert!(!k.includes(IOS_STUB_COMPONENT), "{policy}");
     }
 }
@@ -622,6 +625,48 @@ fn the_simulators_rule_is_ungated_and_the_stub_is_empty() {
     };
     assert!(rule.allow);
     assert_eq!(rule.operations, ["mach-lookup"]);
+}
+
+/// sv2/component/xcode-tests holds exactly the three rules TASK-0071
+/// measured xcodebuild test to need, and nothing wider.
+#[test]
+fn xcode_tests_has_the_three_rules() {
+    let rules: Vec<(Vec<String>, Vec<Filter>)> =
+        parse(builtin(XCODE_TESTS_COMPONENT).unwrap().text)
+            .unwrap()
+            .into_iter()
+            .map(|item| match item {
+                Item::Rule(r) if r.allow => (r.operations, r.filters),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+    let name = |n: &str| Filter::Name {
+        kind: "global-name",
+        name: n.to_string(),
+    };
+    assert_eq!(
+        rules,
+        [
+            (
+                vec!["mach-lookup".to_string()],
+                vec![name("com.apple.PowerManagement.control")]
+            ),
+            (
+                vec!["network-outbound".to_string()],
+                vec![Filter::Path {
+                    kind: "prefix",
+                    path: "/private/var/tmp/com.apple.launchd.".to_string()
+                }]
+            ),
+            (
+                vec!["mach-lookup".to_string()],
+                vec![
+                    name("com.apple.dt.instruments.dtarbiter.xpc"),
+                    name("com.apple.dt.instruments.dtsecurity.xpc")
+                ]
+            ),
+        ]
+    );
 }
 
 /// The probe names in tests/profile-probes.sh: the first argument of each

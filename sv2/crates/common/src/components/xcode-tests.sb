@@ -1,0 +1,51 @@
+;; xcode-tests: xcodebuild test against the simulator
+;;
+;; Not in sv2/default: sv2/default-ios includes it after
+;; sv2/component/simulator. With both, xcodebuild test of an app with a
+;; unit test and a UI test passes against a simulator in a session: 152 s,
+;; measured in TASK-0071 on 2026-12-15 (macOS 27.2, Xcode 27.2, iOS 27.2
+;; runtime). Without any one of the three rules it fails, each time as
+;; said at the rule. com.apple.logd and com.apple.sysmond were not needed.
+
+;; powerd. Before any test, a unit test alone too, xcodebuild takes an
+;; assertion that keeps the Mac from idle sleep, and stops when it cannot:
+;; "Failed to prevent system sleep during UI testing. Error code:
+;; -536870199". Probe "keep the Mac awake (xcode-tests)", caffeinate -i:
+;; without the rule "Failed to create PreventUserIdleSystemSleep
+;; assertion" and exit 1. Grants: a session can keep this Mac from idle
+;; sleep for as long as it holds an assertion (caffeinate, pmset
+;; noidle); probe "the Mac may sleep without the xcode-tests component"
+;; is the other half.
+(allow mach-lookup
+    (global-name "com.apple.PowerManagement.control"))
+
+;; testmanagerd's socket. xcodebuild talks to the test runner through
+;; /private/var/tmp/com.apple.launchd.<random>/com.apple.testmanagerd.unix-domain.socket;
+;; without the rule "Failed to connect to unix domain socket at path ...:
+;; 1 Operation not permitted" for each test bundle. Probe "connect to a
+;; launchd socket directory's socket (xcode-tests)": without it,
+;; "Operation not permitted". The directory's name is random and a rule
+;; cannot name one segment of a path (TASK-0090), so the rule grants every
+;; socket in every launchd socket directory there: testmanagerd's, its
+;; remote-automation socket, webinspectord_sim's. Each directory is mode
+;; 700 and its account's own, so in practice the sandbox account's. Not
+;; the rest of /private/var/tmp, the simulators' syslogsock among them.
+;; Probe "launchd's socket directories are closed without the xcode-tests
+;; component" is the other half.
+(allow network-outbound
+    (prefix "/private/var/tmp/com.apple.launchd."))
+
+;; Xcode's service hub. xcodebuild starts DTServiceHub (in Xcode's
+;; DVTInstrumentsFoundation.framework) as its child, so inside this
+;; profile; the hub registers with the arbiter and asks the security
+;; service to bless the simulator's hub. Without them "DTServiceHubClient
+;; failed to bless service hub for simulator ..." and, 13 minutes later,
+;; "The test runner hung before establishing connection." Probe "look up
+;; Xcode's service hub services (xcode-tests)": without the rule the
+;; lookup is refused (1100). Grants: two XPC services of Xcode's, which
+;; run outside this profile; what the security service checks of its
+;; caller was not measured. Probe "Xcode's service hub services are
+;; closed without the xcode-tests component" is the other half.
+(allow mach-lookup
+    (global-name "com.apple.dt.instruments.dtarbiter.xpc")
+    (global-name "com.apple.dt.instruments.dtsecurity.xpc"))

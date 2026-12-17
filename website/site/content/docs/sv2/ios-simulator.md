@@ -1,6 +1,6 @@
 +++
 title = "iOS simulator"
-description = "Give an sv2 profile a headless iOS simulator with the sv2/default-ios policy, and understand what it grants."
+description = "Give an sv2 profile a headless iOS simulator and xcodebuild test with the sv2/default-ios policy, and understand what it grants."
 weight = 80
 +++
 
@@ -9,7 +9,7 @@ sv2 profile set ios --policy sv2/default-ios
 sv2 -p ios claude
 ```
 
-The simulator comes with the profile's policy, not with a flag: every session of a profile on `sv2/default-ios` can run an iOS simulator **inside the sandbox account**, without a window. The agent drives it with `xcrun simctl` and `iosef`, like any other tool. Nothing of it runs as you.
+The simulator comes with the profile's policy, not with a flag: every session of a profile on `sv2/default-ios` can run an iOS simulator **inside the sandbox account**, without a window, and run `xcodebuild test` against it, UI tests included. The agent drives it with `xcrun simctl` and `iosef`, like any other tool. Nothing of it runs as you.
 
 `sv2` makes no simulator when a session starts. The session creates one, boots it (30 to 90 seconds) and deletes it when it is done, or uses one that is already booted. The simulators belong to the profile: every session of it sees the same ones, and they outlive the session that made them. `sv2 herdr` works on such a profile, and its panes can use the simulator too.
 
@@ -25,7 +25,17 @@ The simulator comes with the profile's policy, not with a flag: every session of
 
 `sv2 profile set` says this when you give a profile the simulator, and every session of the profile says it again before it starts.
 
-`sv2/default-ios` is `sv2/default` with the component `sv2/component/simulator`. A policy of your own gets the simulator by including that component. See [Policies](@/docs/sv2/policies.md).
+### What `xcodebuild test` adds
+
+`xcodebuild test` needs three more rules, in the component `sv2/component/xcode-tests`. Without any one of them it fails. Each opens something to every session of the profile:
+
+- **It can keep the Mac awake.** xcodebuild holds a "prevent idle sleep" assertion while tests run, and stops with "Failed to prevent system sleep during UI testing" when it can't, unit tests too. So can any program in the session (`caffeinate`), for as long as it runs.
+- **It can connect to launchd's socket directories in `/private/var/tmp`.** xcodebuild reaches the test runner through testmanagerd's socket there, in a directory with a random name, so the rule opens every `/private/var/tmp/com.apple.launchd.*` directory: testmanagerd's sockets and the simulator's web inspector's. Each of these directories belongs to one account and only it can open it, so in practice they are the sandbox account's own. The rest of `/private/var/tmp` stays closed.
+- **It can reach Xcode's service hub.** xcodebuild starts Xcode's DTServiceHub, which asks two of Xcode's own services (`com.apple.dt.instruments.dtarbiter.xpc` and `com.apple.dt.instruments.dtsecurity.xpc`) to let it talk to the simulator. Without them the tests hang until xcodebuild gives up ("The test runner hung before establishing connection").
+
+`sv2/default` and `sv2/default-ps` have none of the three.
+
+`sv2/default-ios` is `sv2/default` with the components `sv2/component/simulator` and `sv2/component/xcode-tests`. A policy of your own gets the simulator by including the first, and `xcodebuild test` by including both. See [Policies](@/docs/sv2/policies.md).
 
 ## Requirements
 
@@ -47,6 +57,12 @@ iosef describe --device "$UDID"                            # what is on the scre
 iosef tap --device "$UDID" --name "Sign In"
 xcrun simctl io "$UDID" screenshot screen.png
 xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID" # when done
+```
+
+To run an app's tests, unit and UI, on that simulator:
+
+```bash
+xcodebuild test -project My.xcodeproj -scheme My -destination "id=$UDID"
 ```
 
 ## Things to know

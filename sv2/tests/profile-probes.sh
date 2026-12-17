@@ -328,3 +328,44 @@ if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
 else
     echo "skip simulator: no Xcode (simctl)"
 fi
+
+# --- xcodebuild test (component sv2/component/xcode-tests: only under a policy that includes it, such as sv2/default-ios)
+# SV_PROBE_IOS is 1 for sv2/default-ios, which includes it after the
+# simulator's component. None of these needs Xcode or a simulator.
+# A socket in one of launchd's socket directories in /private/var/tmp, where
+# testmanagerd's is: SV_PROBE_LAUNCHD_SOCKET (the helper's unit test makes
+# one), or one of this account's. Only a refusal by the sandbox (EPERM)
+# counts as refused: one nobody listens on is reached all the same.
+LAUNCHD_SOCKET="${SV_PROBE_LAUNCHD_SOCKET:-$(/usr/bin/find /private/var/tmp -maxdepth 2 -path '/private/var/tmp/com.apple.launchd.*/*' -type s -user "$(/usr/bin/id -u)" 2>/dev/null | /usr/bin/head -1)}"
+LAUNCHD_CONNECT='import errno, socket, sys
+try:
+    socket.socket(socket.AF_UNIX).connect(sys.argv[1])
+except OSError as e:
+    sys.exit("refused: " + e.strerror if e.errno == errno.EPERM else 0)'
+# bootstrap_look_up: 1100 (BOOTSTRAP_NOT_PRIVILEGED) is the sandbox's
+# refusal; a service that is not running answers 1102, which was allowed.
+LOOKUP='import ctypes, sys
+libc = ctypes.CDLL(None)
+port = ctypes.c_uint(0)
+for name in sys.argv[1:]:
+    kr = libc.bootstrap_look_up(ctypes.c_uint.in_dll(libc, "bootstrap_port"), name.encode(), ctypes.byref(port))
+    if kr == 1100:
+        sys.exit("refused: " + name)'
+HUB=(com.apple.dt.instruments.dtarbiter.xpc com.apple.dt.instruments.dtsecurity.xpc)
+if [[ "${SV_PROBE_IOS:-0}" == "1" ]]; then
+    allowed "keep the Mac awake (xcode-tests)" /usr/bin/caffeinate -i -t 1
+    if [[ -n "$LAUNCHD_SOCKET" ]]; then
+        allowed "connect to a launchd socket directory's socket (xcode-tests)" /usr/bin/python3 -I -c "$LAUNCHD_CONNECT" "$LAUNCHD_SOCKET"
+    else
+        echo "skip connect to a launchd socket directory's socket (xcode-tests): this account has no socket in /private/var/tmp/com.apple.launchd.*"
+    fi
+    allowed "look up Xcode's service hub services (xcode-tests)" /usr/bin/python3 -I -c "$LOOKUP" "${HUB[@]}"
+else
+    denied "the Mac may sleep without the xcode-tests component" /usr/bin/caffeinate -i -t 1
+    if [[ -n "$LAUNCHD_SOCKET" ]]; then
+        denied "launchd's socket directories are closed without the xcode-tests component" /usr/bin/python3 -I -c "$LAUNCHD_CONNECT" "$LAUNCHD_SOCKET"
+    else
+        echo "skip launchd's socket directories are closed without the xcode-tests component: this account has no socket in /private/var/tmp/com.apple.launchd.*"
+    fi
+    denied "Xcode's service hub services are closed without the xcode-tests component" /usr/bin/python3 -I -c "$LOOKUP" "${HUB[@]}"
+fi

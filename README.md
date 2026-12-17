@@ -290,7 +290,8 @@ sv2 -p ios claude
 
 The simulator comes with the profile's policy, not with a flag: every
 session of a profile on `sv2/default-ios` can run an iOS simulator
-**inside the sandbox account**, without a window. The agent drives it with
+**inside the sandbox account**, without a window, and run `xcodebuild
+test` against it, UI tests included. The agent drives it with
 `xcrun simctl` and `iosef`, like any other tool. Nothing of it runs as you.
 
 `sv2` makes no simulator when a session starts. The session creates one,
@@ -318,8 +319,17 @@ session of it, herdr's panes too, sees the same ones.
   an ordinary process of whoever runs the simulator. That is why the
   simulator runs in the sandbox account and not in yours.
 
-`sv2/default-ios` is `sv2/default` with `sv2/component/simulator`; a
-policy of your own gets the simulator by including that component.
+`xcodebuild test` needs three more rules, in `sv2/component/xcode-tests`,
+and each opens something to every session of the profile: it can keep the
+Mac awake (a "prevent idle sleep" assertion), connect to launchd's socket
+directories in `/private/var/tmp` (testmanagerd's is one; each belongs to
+one account), and reach two of Xcode's own services, which let Xcode's
+DTServiceHub talk to the simulator. `sv2/default` and `sv2/default-ps`
+have none of them.
+
+`sv2/default-ios` is `sv2/default` with `sv2/component/simulator` and
+`sv2/component/xcode-tests`; a policy of your own gets the simulator by
+including the first, and `xcodebuild test` by including both.
 
 ### Using it
 

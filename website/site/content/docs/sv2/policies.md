@@ -55,7 +55,7 @@ A new profile has the policy `sv2/default`. Under it, a sandbox:
 - writes its home, its workspace and its temporary directories;
 - has the network, except this Mac's SSH port;
 - can't run `ps`, `pgrep` or `pkill`, which show every user's command lines. The policy `sv2/default-ps` is `sv2/default` with those allowed: see [Process list](@/docs/sv2/process-list.md);
-- can't reach the iOS simulator. The policy `sv2/default-ios` is `sv2/default` with `sv2/component/simulator`, which gives every session of the profile the simulator, whose apps run outside the sandbox profile: see [iOS simulator](@/docs/sv2/ios-simulator.md).
+- can't reach the iOS simulator or run `xcodebuild test`. The policy `sv2/default-ios` is `sv2/default` with `sv2/component/simulator`, which gives every session of the profile the simulator, whose apps run outside the sandbox profile, and `sv2/component/xcode-tests`, which lets `xcodebuild test` run against it: a session can then keep the Mac awake, connect to launchd's socket directories in `/private/var/tmp` and reach Xcode's service hub. See [iOS simulator](@/docs/sv2/ios-simulator.md).
 
 `sv2/default` includes `sv2/component/core`, `sv2/component/basic-read`, `sv2/component/network` and others. Use `sv2 policy list` to see them all.
 

@@ -355,7 +355,7 @@ mod tests {
             home: at("home"),
         };
         // sv2/default, then the built-in policies that add ps, pgrep and
-        // pkill, and the iOS simulator.
+        // pkill, and the iOS simulator and xcodebuild test.
         let with_list = kept("sv2/default-ps", "(include \"sv2/default-ps\")\n");
         assert!(with_list.includes("sv2/component/process-list"));
         assert!(!Kept::default_policy().includes("sv2/component/process-list"));
@@ -371,6 +371,25 @@ mod tests {
                 .expect("the scratch paths do not fit in a profile");
             std::fs::write(root.join(file), text).unwrap();
         }
+        // A socket in a directory named like launchd's socket directories,
+        // where testmanagerd's is: sv2/component/xcode-tests opens them
+        // and nothing else does. Someone listens, so a connection the
+        // profile allows succeeds.
+        // Removed when the test ends, a failed one too.
+        struct Removed(std::path::PathBuf);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let launchd_dir = Removed(std::path::PathBuf::from(format!(
+            "/private/var/tmp/com.apple.launchd.sv2-probe-{}",
+            std::process::id()
+        )));
+        let _ = std::fs::remove_dir_all(&launchd_dir.0);
+        std::fs::create_dir(&launchd_dir.0).unwrap();
+        let launchd_socket = launchd_dir.0.join("probe.socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&launchd_socket).unwrap();
         let user = std::env::var("USER").unwrap_or_else(|_| "nobody".into());
         for file in ["profile.sb", "process-list.sb", "simulator.sb"] {
             let ios = file == "simulator.sb";
@@ -399,6 +418,7 @@ mod tests {
                     "SV_PROBE_SIMULATOR",
                     std::env::var("SV_PROBE_SIMULATOR").unwrap_or_default(),
                 )
+                .env("SV_PROBE_LAUNCHD_SOCKET", &launchd_socket)
                 .current_dir(root.join("ws/user/work"))
                 .output()
                 .unwrap();

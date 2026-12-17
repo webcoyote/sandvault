@@ -30,11 +30,15 @@ pub const DEFAULT_POLICY: &str = "sv2/default";
 /// The built-in component that holds the iOS simulator's rule: a session of
 /// a profile whose policy includes it gets the simulator's tools.
 pub const IOS_SIMULATOR_COMPONENT: &str = "sv2/component/simulator";
+/// What `xcodebuild test` needs beyond the simulator: the sleep assertion,
+/// testmanagerd's socket and Xcode's service hub. sv2/default-ios includes
+/// it; sv2/default does not.
+pub const XCODE_TESTS_COMPONENT: &str = "sv2/component/xcode-tests";
 /// The component that held that rule while `sv2 run --ios` asked for it per
 /// session; now it grants nothing, so that a policy of the user's that
 /// includes it still loads (`policies::drift` says what to change).
 pub const IOS_STUB_COMPONENT: &str = "sv2/component/ios";
-/// sv2/default with the simulator.
+/// sv2/default with the simulator and what `xcodebuild test` needs.
 pub const DEFAULT_IOS_POLICY: &str = "sv2/default-ios";
 /// The component with ps, pgrep and pkill, which `sv2/default` leaves out.
 pub const PROCESS_LIST_COMPONENT: &str = "sv2/component/process-list";
@@ -230,6 +234,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin!(component "chromium"),
     builtin!(component "chrome"),
     builtin!(component "simulator"),
+    builtin!(component "xcode-tests"),
     builtin!(component "ios"),
     builtin!(component "process-list"),
 ];
