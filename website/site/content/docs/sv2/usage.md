@@ -88,6 +88,8 @@ sv2 -b=lightpanda claude   # with a headless browser in the sandbox
 
 Put options **before** the agent's name. Everything after the name goes to the agent unchanged.
 
+`-p` can also go before a command that takes a profile: `sv2 -p work github token` is `sv2 github token -p work`. Give the profile once, before the command or after it. The other options are for running an agent, and a command that doesn't take an option refuses it.
+
 The iOS simulator is not an option: it comes with a profile's policy, in every session of the profile (`sv2 profile set ios --policy sv2/default-ios`). `--ios` fails, and names that command. See [iOS simulator](@/docs/sv2/ios-simulator.md).
 
 ### Homebrew or native install

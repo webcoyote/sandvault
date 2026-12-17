@@ -337,7 +337,10 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
     p.heading("BROWSERS");
     p.names(browsers);
 
-    p.heading_noted("OPTIONS", "(before AGENT)");
+    p.heading_noted(
+        "OPTIONS",
+        "(before AGENT; -p also before a command that takes it)",
+    );
     common_options(p, &[]);
     other_options(p);
     p.row(

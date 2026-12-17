@@ -159,7 +159,7 @@ pub fn add_key_command(repo: &Repo, key_file: &str, title: &str, write: bool) ->
 }
 
 /// One word, quoted for a shell if it needs it.
-pub(crate) fn shell_word(w: &str) -> String {
+fn shell_word(w: &str) -> String {
     let plain = !w.is_empty()
         && w.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/._-=:@".contains(&b));

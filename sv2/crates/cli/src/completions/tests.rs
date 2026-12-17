@@ -75,11 +75,15 @@ fn options_before_the_agent() {
     }
     // --ios is gone: a profile's policy gives the simulator.
     assert!(!options.iter().any(|w| w == "--ios"));
-    // After an option no command can follow, as in args::parse.
-    offers("--native ", &["shell", "claude", "codex"]);
+    // After options, the commands that take them, as in args::parse.
+    offers("--native ", &["run", "shell", "claude", "codex"]);
+    offers("-p work --native ", &["run", "shell", "claude", "codex"]);
     offers("-p ", &["default", "work"]);
     offers("--profile ", &["default", "work"]);
-    offers("-p work ", &["shell", "claude", "codex"]);
+    let with_profile = &["run", "clipboard", "github", "shell", "claude", "codex"];
+    offers("-p work ", with_profile);
+    offers("--profile=work ", with_profile);
+    offers("-p=work --profile work ", with_profile);
     offers("--profile=", &["--profile=default", "--profile=work"]);
     offers("-p=w", &["-p=default", "-p=work"]);
     offers("--browser=", &["--browser=chrome", "--browser=moli"]);
@@ -92,6 +96,17 @@ fn options_before_the_agent() {
         panic!("not words")
     };
     assert!(!after_run.iter().any(|w| w == "--version"));
+}
+
+#[test]
+fn a_command_after_options_completes_as_without_them() {
+    offers("-p work github ", GITHUB_VERBS);
+    offers("-p work gi ", GITHUB_VERBS);
+    assert_eq!(at("-p work github key "), at("github key "));
+    assert_eq!(at("-p work github token --"), at("github token --"));
+    assert_eq!(at("--profile=work clipboard "), at("clipboard "));
+    offers("-p work run ", &["shell", "claude", "codex"]);
+    offers("-p work run -p ", &["default", "work"]);
 }
 
 #[test]

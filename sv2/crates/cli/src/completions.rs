@@ -179,11 +179,13 @@ const RUN_OPTIONS: &[&str] = &[
 /// What fits at `current`, after `before` (the words after `sv2`).
 pub fn complete(before: &[String], current: &str, names: &dyn Names) -> Reply {
     let before = without_color(before);
-    // Nothing yet, or options first: the shorthand `sv2 [OPTIONS] AGENT`,
-    // where no command can follow (as in `args::parse`).
-    if before.first().is_none_or(|w| w.starts_with('-')) {
+    // Options first, as before an agent or a command (`args::parse`): what
+    // follows them is completed as if they were not there.
+    let i = options_end(&before);
+    if i == before.len() {
         return run(&before, current, names, true);
     }
+    let before = &before[i..];
     let agents = names.agents();
     let mut all: Vec<&str> = SUBCOMMANDS.to_vec();
     all.extend(agents.iter().map(String::as_str));
@@ -250,8 +252,21 @@ fn without_color(before: &[String]) -> Vec<String> {
     kept
 }
 
+/// Where the options at the start of `words` end: each word starting with
+/// '-', and the value after `-p` or `--profile`.
+fn options_end(words: &[String]) -> usize {
+    let mut i = 0;
+    while let Some(w) = words.get(i) {
+        if !w.starts_with('-') {
+            break;
+        }
+        i += if w == "-p" || w == "--profile" { 2 } else { 1 };
+    }
+    i.min(words.len())
+}
+
 /// `[OPTIONS] AGENT [ARGS...]` with `given` typed, after `sv2 run` or
-/// (`bare`) after `sv2`.
+/// (`bare`) after `sv2`, where a command may come after the options too.
 fn run(given: &[String], current: &str, names: &dyn Names, bare: bool) -> Reply {
     let mut i = 0;
     while let Some(w) = given.get(i) {
@@ -294,6 +309,16 @@ fn run(given: &[String], current: &str, names: &dyn Names, bare: bool) -> Reply 
     let mut list = Vec::new();
     if first {
         list.extend(SUBCOMMANDS.iter().map(|c| (*c).to_string()));
+    } else if bare {
+        // The commands that take the options given (`Options::check`).
+        let profile_only = given.iter().enumerate().all(|(i, w)| {
+            let value = i > 0 && matches!(given[i - 1].as_str(), "-p" | "--profile");
+            value || w == "-p" || w == "--profile" || valued(w, PROFILE_FLAGS).is_some()
+        });
+        list.push("run".to_string());
+        if profile_only {
+            list.extend(["clipboard", "github"].map(str::to_string));
+        }
     }
     list.extend(names.agents());
     Reply::Words(list)
