@@ -21,10 +21,12 @@ Definitions live in `~/.config/sandvault2/browsers/NAME/` and take precedence ov
 |---|---|
 | `description` | One line for `sv2 browser list`. Required. |
 | `summary` | A few lines and the homepage's address, for `sv2 browser describe`. Required. |
-| `[install.host]` | A Homebrew package `sv2` installs on your Mac, as you, when it is missing (as for Lightpanda). `optional = true` when the browser has another way without it (as for Chrome's node). |
-| `[install.guest]` | A script run in the sandbox before every session with the browser, which returns at once when there is nothing to do (Moli's installer, Chrome's headless shell). |
-| `[run]` | `start`: a script that runs in the sandbox and `exec`s the browser, listening on 127.0.0.1 on a port of its choosing, with `TMPDIR` the session's own. `ready`: what the browser writes to its log when it listens, with `{port}` standing for the port. `told`: a line for the agent. |
+| `[install.host]` | A Homebrew package `sv2` installs on your Mac, as you, when it is missing, as a profile is given the browser and as a session of it starts (as for Lightpanda). `optional = true` when the browser has another way without it (as for Chrome's node). |
+| `[install.guest]` | A script run in the sandbox before each start of the browser by `sv-browser run`, one at a time, which returns at once when there is nothing to do (Moli's installer, Chrome's headless shell). |
+| `[run]` | `start`: a script that runs in the sandbox and `exec`s the browser, listening on 127.0.0.1 on a port of its choosing, with `TMPDIR` a directory of its own that is removed when it stops. `ready`: what the browser writes to its log when it listens, with `{port}` standing for the port. `told`: a line for the agent. |
 
 Both scripts get the program of the host's install, or nothing, as `$1`.
+
+Give a profile your browser with `sv2 profile set PROFILE --browser=mine`; in its sessions, `sv-browser run COMMAND` starts it. See [Browser](@/docs/sv2/browser.md).
 
 > **Note:** `sv2` refuses a definition kept where a sandbox could change it.

@@ -163,13 +163,11 @@ fn resolve<'a>(word: &str, names: &[&'a str]) -> Option<&'a str> {
 }
 
 const PROFILE_FLAGS: &[&str] = &["--profile=", "-p="];
-const BROWSER_FLAGS: &[&str] = &["--browser=", "-b="];
 const COLOR_FLAG: &str = "--color=";
 
 /// The options of `sv2 run` and the shorthand, as offered.
 const RUN_OPTIONS: &[&str] = &[
     "--profile=",
-    "--browser=",
     "--native",
     "--pbcopy=decline",
     "--color=",
@@ -289,9 +287,6 @@ fn run(given: &[String], current: &str, names: &dyn Names, bare: bool) -> Reply 
     if let Some(flag) = valued(current, PROFILE_FLAGS) {
         return after(flag, names.profiles());
     }
-    if let Some(flag) = valued(current, BROWSER_FLAGS) {
-        return after(flag, names.definitions(DefKind::Browser));
-    }
     if current.starts_with(COLOR_FLAG) {
         return after(
             COLOR_FLAG,
@@ -390,8 +385,10 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
         "repair" => return nothing(),
         _ => {}
     }
+    let browser = crate::settings::BROWSER_FLAG;
     let mut flags = vec!["--policy"];
     flags.extend(crate::settings::ALL.iter().map(|s| s.flag));
+    flags.push(browser);
     let args = split(&rest[1..], &flags);
     if args.last() == Some(&"--policy") {
         return Reply::Words(names.policies(Which::Settable));
@@ -399,10 +396,22 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     if current.starts_with("--policy=") {
         return after("--policy=", names.policies(Which::Settable));
     }
+    // A browser's name, or the word that takes the profile's away.
+    let browsers = || {
+        let mut b = names.definitions(DefKind::Browser);
+        b.push(crate::settings::NO_BROWSER_WORD.to_string());
+        b
+    };
+    if args.last() == Some(&browser) {
+        return Reply::Words(browsers());
+    }
+    if current.starts_with(&format!("{browser}=")) {
+        return after(&format!("{browser}="), browsers());
+    }
     match (verb, args.len()) {
         ("set" | "remove", 0) => Reply::Words(names.profiles()),
         // After the name and each option with its value: the options not
-        // given yet. A setting's value is a number, which is not offered.
+        // given yet. A number is not offered.
         ("add" | "set", n) if n % 2 == 1 => Reply::Words(
             flags
                 .iter()

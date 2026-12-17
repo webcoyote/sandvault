@@ -263,19 +263,22 @@ struct ProfileDetails {
     deploy_keys: usize,
     /// `classic` or `fine-grained`: what `github token login` stored.
     gh_token: Option<&'static str>,
+    /// The browser `profile set --browser` gave it.
+    browser: Option<String>,
 }
 
 /// The table `profile list` prints, one line per profile. Each column is as
 /// wide as its longest cell, with two spaces between columns; the last is
 /// not padded.
 fn format_profile_table(profiles: &[(ProfileLine, ProfileDetails)]) -> String {
-    const HEADINGS: [&str; 8] = [
+    const HEADINGS: [&str; 9] = [
         "PROFILE",
         "STATE",
         "POLICY",
         "DISK",
         "DEPLOY-KEYS",
         "GH-TOKEN",
+        "BROWSER",
         "ACCOUNT",
         "WORKSPACE",
     ];
@@ -292,6 +295,7 @@ fn format_profile_table(profiles: &[(ProfileLine, ProfileDetails)]) -> String {
             d.disk.clone(),
             keys,
             d.gh_token.unwrap_or("-").to_string(),
+            d.browser.clone().unwrap_or_else(|| "-".into()),
             p.account.clone(),
             p.workspace.clone(),
         ]);
@@ -462,17 +466,21 @@ fn profile_list() -> ExitCode {
                 .into_iter()
                 .zip(disk)
                 .map(|(p, disk)| {
-                    let (deploy_keys, gh_token) = match &home {
+                    let (deploy_keys, gh_token, browser) = match &home {
                         Some(home) => (
                             credentials::deploy_key_count(home, &p.name),
                             credentials::token_kind(home, &p.name),
+                            settings::load_from(home, &p.name)
+                                .ok()
+                                .and_then(|s| s.browser),
                         ),
-                        None => (0, None),
+                        None => (0, None, None),
                     };
                     let d = ProfileDetails {
                         disk,
                         deploy_keys,
                         gh_token,
+                        browser,
                     };
                     (p, d)
                 })
@@ -581,9 +589,13 @@ fn profile_remove(name: &str) -> ExitCode {
 }
 
 /// `--simulators=N` and the other settings of `profile add` and `profile
-/// set`, for a profile that exists.
-fn profile_settings(name: &str, changes: &args::Changes) -> ExitCode {
-    if changes.is_empty() {
+/// set`, and `--browser=BROWSER`, for a profile that exists.
+fn profile_settings(
+    name: &str,
+    changes: &args::Changes,
+    browser: Option<&Option<String>>,
+) -> ExitCode {
+    if changes.is_empty() && browser.is_none() {
         return ExitCode::SUCCESS;
     }
     let profiles = match list_profiles() {
@@ -596,7 +608,15 @@ fn profile_settings(name: &str, changes: &args::Changes) -> ExitCode {
             Obelus("vacant gazebo"),
         ));
     };
-    if let Err(e) = settings::apply(name, changes) {
+    // The browser is installed on this Mac now, as -b did before a
+    // session, so that the first sv-browser run does not wait for it; and
+    // a name that is no browser is not kept.
+    if let Some(Some(b)) = browser {
+        if let Err(e) = browser_ready(b, agent::brew_prefix()) {
+            return fail(&e);
+        }
+    }
+    if let Err(e) = settings::apply(name, changes, browser) {
         return fail(&e);
     }
     // The limits count for nothing in a profile without the simulator.
@@ -629,8 +649,8 @@ fn launcher_command(p: &ProfileLine, kind: &shell::Kind, args: &[OsString]) -> C
     cmd
 }
 
-/// Install a Homebrew package for a browser or for the iOS simulator, as an agent's
-/// is installed: from `/`, and with nothing on standard output, which is
+/// Install a Homebrew package for a browser or for the iOS simulator, as
+/// an agent's is installed: from `/`, and with nothing on standard output, which is
 /// the session's.
 fn brew_install(brew: &str, what: &str, package: &agent::Brew) -> Result<(), Error> {
     let argv = agent::brew_install_argv(brew, package);
@@ -661,9 +681,10 @@ fn brew_install(brew: &str, what: &str, package: &agent::Brew) -> Result<(), Err
 
 /// The browser definition `name`, and the program of its host install (or
 /// nothing, when it has none). That install is made with Homebrew when it
-/// is missing, as an agent's is, before any profile is made. When the
-/// definition says it is optional, a failure is said and is not the end,
-/// and under SV_NO_BROWSER_INSTALL it is not tried.
+/// is missing, as an agent's is: when a profile is given the browser, and
+/// again before each of its sessions, if it has gone. When the definition
+/// says it is optional, a failure is said and is not the end, and under
+/// SV_NO_BROWSER_INSTALL it is not tried.
 fn browser_ready(name: &str, brew: Option<&str>) -> Result<(browser::Browser, String), Error> {
     let sources = agent::Sources::locate(agent::DefKind::Browser);
     let b = browser::load(&sources, name).map_err(|e| {
@@ -848,7 +869,9 @@ fn browser_new(sources: &agent::Sources, name: &str, from: Option<&str>) -> Exit
     };
     println!("{}", dir.join("browser.toml").display());
     match from {
-        None => eprintln!("sv2: edit it and its start.sh, then run: sv2 -b={name} AGENT"),
+        None => eprintln!(
+            "sv2: edit it and its start.sh, then give it to a profile: sv2 profile set PROFILE --browser={name}"
+        ),
         Some(other) => {
             eprintln!("sv2: a copy of {other}; it is used in place of any built-in {name}")
         }
@@ -856,17 +879,17 @@ fn browser_new(sources: &agent::Sources, name: &str, from: Option<&str>) -> Exit
     ExitCode::SUCCESS
 }
 
-/// For the banner: whether the agent is told about the session's browser,
-/// and when it is not, why, and where the user will find it.
+/// For the banner: whether the agent is told about the profile's browser,
+/// and when it is not, why, and how the user starts it.
 fn told_line(def: &agent::Definition, args: &[OsString], name: &str) -> String {
     let agent = &def.name;
     if def.prompt_for(args).is_some() {
         return format!(
-            "{agent} is told in its system prompt that {name} is at $SV_BROWSER_ENDPOINT"
+            "{agent} is told in its system prompt to start {name} with sv-browser run COMMAND"
         );
     }
     let why = not_told_why(def, args);
-    format!("{agent} is not told about {name} ({why}); it is at $SV_BROWSER_ENDPOINT")
+    format!("{agent} is not told about {name} ({why}); sv-browser run COMMAND starts it for COMMAND, at $SV_BROWSER_ENDPOINT")
 }
 
 /// Why an agent that gets no text for its system prompt gets none.
@@ -902,6 +925,39 @@ fn ios_trust_line(policy: &str, account: &str) -> String {
 /// the option goes (decided with Patrick, 2026-12-16).
 fn ios_option_gone(profile: &str) -> Error {
     Error::new(format!("--ios is gone: the iOS simulator now comes with a profile's policy, in every session of the profile. To give profile '{profile}' the simulator, run: sv2 profile set {profile} --policy {DEFAULT_IOS_POLICY}"), Obelus("bewildered periscope"))
+}
+
+/// uv, with which the launcher installs iosef in the sandbox home, for a
+/// profile with the simulator: installed with Homebrew (`install`) when it
+/// is missing. What goes wrong is for a warning, as the session starts
+/// anyway: without Homebrew there is no uv, and the session has no iosef
+/// unless one was installed before.
+fn uv_ready(
+    brew: Option<&str>,
+    install: impl FnOnce(&str, &str, &agent::Brew) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let Some(brew) = brew else {
+        return Err(Error::new("uv, with which a session installs iosef, is installed with Homebrew, which is not installed (https://brew.sh); so iosef cannot be installed in the sandbox home, and a session without it cannot tap or read the simulator's screen", Obelus("stranded tapir")));
+    };
+    if is_program(&format!("{brew}/bin/uv")) {
+        return Ok(());
+    }
+    let uv = agent::Brew::Formula("uv".into());
+    install(brew, "uv (which installs iosef)", &uv)
+        .map_err(|e| e.context(|m| format!("{m}; going on without it")))
+}
+
+/// `sv2 run -b=NAME`, which the profile's browser replaced: refused, with
+/// the command that gives a profile the browser. For a release or two,
+/// then the option goes (decided with Patrick, 2026-12-17). `name` is what
+/// followed `=`, which may be no browser's name, or nothing.
+fn browser_option_gone(profile: &str, name: &str) -> Error {
+    let name = if agent::valid_agent_name(name) {
+        name
+    } else {
+        "BROWSER"
+    };
+    Error::new(format!("-b and --browser are gone: a profile now has a browser, which a command of any of its sessions starts for itself with sv-browser run COMMAND. To give profile '{profile}' the browser, run: sv2 profile set {profile} --browser={name}"), Obelus("flabbergasted toucan"))
 }
 
 /// Whether Xcode's simctl is there: the session would find out later, and
@@ -947,6 +1003,9 @@ fn run(
     if ios {
         return fail(&ios_option_gone(profile));
     }
+    if let Some(name) = browser {
+        return fail(&browser_option_gone(profile, &name));
+    }
     // Read the definition first: a name that cannot be run should not
     // create a profile on the way to saying so.
     let def = if agent == SHELL {
@@ -972,14 +1031,6 @@ fn run(
     // without being asked: there is no other install to choose.
     let native = def.as_ref().map_or(native, |d| d.uses_own_install(native));
 
-    // Before the profile, like the definition: a browser that is not there
-    // should not create one either.
-    let browser = match browser.map(|b| browser_ready(&b, agent::brew_prefix())) {
-        None => None,
-        Some(Ok(found)) => Some(found),
-        Some(Err(e)) => return fail(&e),
-    };
-
     let p = match ensure_profile(profile) {
         Ok(p) => p,
         Err(code) => return code,
@@ -996,6 +1047,27 @@ fn run(
         .filter(|k| k.includes(IOS_SIMULATOR_COMPONENT))
         .map(|k| k.name);
     let ios = ios_policy.is_some();
+    // The profile's settings: its browser, and the simulators' limits.
+    let set = settings::load(profile).unwrap_or_else(|e| {
+        warn(&e.context(|m| format!("{m}; going on with the defaults")));
+        settings::Settings::default()
+    });
+    // The profile's browser is checked, and installed on this Mac if it
+    // has gone, as -b did: sv-browser should not find out later, and less
+    // clearly. Its definition goes to the session, for sv-browser.
+    let browser = match set
+        .browser
+        .as_deref()
+        .map(|b| browser_ready(b, agent::brew_prefix()))
+    {
+        None => None,
+        Some(Ok(found)) => Some(found),
+        Some(Err(e)) => {
+            return fail(&e.context(|m| {
+                format!("{m}; profile '{profile}' has this browser, which you can take away: sv2 profile set {profile} --browser=none")
+            }))
+        }
+    };
     // Xcode has to be there, and uv, with which the launcher installs
     // iosef in the sandbox home, is installed like node. Without them the
     // session still starts: not every session of the profile is for iOS.
@@ -1003,14 +1075,9 @@ fn run(
         match check_simctl(profile) {
             Err(e) => warn(&e),
             Ok(()) => {
-                if let Some(brew) = agent::brew_prefix() {
-                    if !is_program(&format!("{brew}/bin/uv"))
-                        && std::env::var_os("SV_NO_IOSEF_INSTALL").is_none()
-                    {
-                        let uv = agent::Brew::Formula("uv".into());
-                        if let Err(e) = brew_install(brew, "uv (which installs iosef)", &uv) {
-                            warn(&e.context(|m| format!("{m}; going on without it")));
-                        }
+                if std::env::var_os("SV_NO_IOSEF_INSTALL").is_none() {
+                    if let Err(e) = uv_ready(agent::brew_prefix(), brew_install) {
+                        warn(&e);
                     }
                 }
             }
@@ -1027,14 +1094,15 @@ fn run(
     if pbcopy_decline {
         env.push("SV_PBCOPY_DECLINE=1".into());
     }
-    // For tests: a browser's install script then does not run.
-    if browser.is_some() && std::env::var_os("SV_NO_BROWSER_INSTALL").is_some() {
-        env.push("SV_NO_BROWSER_INSTALL=1".into());
-    }
-    let browser_words: Vec<OsString> = browser
+    // What sv-browser needs to start the profile's browser. For tests: a
+    // browser's install script then does not run.
+    let mut browser_env: Vec<OsString> = browser
         .as_ref()
-        .map(|(b, program)| b.launch_words(program))
+        .map(|(b, program)| b.session_env(program))
         .unwrap_or_default();
+    if browser.is_some() && std::env::var_os("SV_NO_BROWSER_INSTALL").is_some() {
+        browser_env.push("SV_NO_BROWSER_INSTALL=1".into());
+    }
     if ios && std::env::var_os("SV_NO_IOSEF_INSTALL").is_some() {
         env.push("SV_NO_IOSEF_INSTALL=1".into());
     }
@@ -1042,10 +1110,6 @@ fn run(
     // the profile. Only where the policy gives the simulator: without it,
     // sv-simulator says why there is none.
     if ios {
-        let set = settings::load(profile).unwrap_or_else(|e| {
-            warn(&e.context(|m| format!("{m}; going on with the defaults")));
-            settings::Settings::default()
-        });
         // SIMULATORS has a default, so this is always there.
         if let Some(limit) = set.get(&settings::SIMULATORS) {
             env.push(shell::simulators_env(limit));
@@ -1068,17 +1132,13 @@ fn run(
         // one before it that unpacks the user's configuration.
         let (browser, ios) = match kind {
             shell::Kind::Unpack(_) => (&[][..], false),
-            _ => (&browser_words[..], ios),
+            _ => (&browser_env[..], ios),
         };
+        let env: Vec<OsString> = env.iter().chain(browser).cloned().collect();
         let mut cmd = call_command("launch");
-        cmd.arg(profile).arg("--").args(shell::argv_with(
-            &env,
-            OsStr::new(&dir),
-            browser,
-            ios,
-            kind,
-            args,
-        ));
+        cmd.arg(profile)
+            .arg("--")
+            .args(shell::argv_with(&env, OsStr::new(&dir), ios, kind, args));
         cmd
     };
     // Before the session, in sessions of their own: the user's files, for
@@ -1090,6 +1150,12 @@ fn run(
         .as_deref()
         .map(|policy| ios_trust_line(policy, &p.account));
     let Some(def) = def else {
+        if let Some((b, _)) = &browser {
+            eprintln!(
+                "sv2: sv-browser run COMMAND starts {} for COMMAND, at $SV_BROWSER_ENDPOINT",
+                b.name
+            );
+        }
         if let Some(line) = &ios_trust {
             eprintln!("sv2: {line}");
         }
@@ -1242,7 +1308,15 @@ fn main() -> ExitCode {
             name,
             policy,
             settings,
+            browser,
         } => {
+            // A browser that cannot be had should not leave a profile
+            // made on the way to saying so.
+            if let Some(Some(b)) = &browser {
+                if let Err(e) = browser_ready(b, agent::brew_prefix()) {
+                    return fail(&e);
+                }
+            }
             let added = match &policy {
                 None => call("profile-add", &[&name]),
                 Some(policy) => policies::profile_add(&name, policy),
@@ -1250,7 +1324,7 @@ fn main() -> ExitCode {
             match added {
                 Ok(()) => {
                     repair::after_profile_add(&name);
-                    profile_settings(&name, &settings)
+                    profile_settings(&name, &settings, browser.as_ref())
                 }
                 Err(code) => code,
             }
@@ -1259,6 +1333,7 @@ fn main() -> ExitCode {
             name,
             policy,
             settings,
+            browser,
         } => {
             // The policy first, so that what is said of the settings is
             // said of the policy the profile has now.
@@ -1268,7 +1343,7 @@ fn main() -> ExitCode {
                     return code;
                 }
             }
-            profile_settings(&name, &settings)
+            profile_settings(&name, &settings, browser.as_ref())
         }
         Cmd::PolicyList(what) => policies::list(what),
         Cmd::PolicyShow { name, expanded } => policies::show(&name, expanded),
@@ -1460,6 +1535,67 @@ mod tests {
         assert!(line.contains("(sv2-pat-work), but outside the sandbox-exec profile"));
     }
 
+    /// Without Homebrew a profile with the simulator gets no uv, and so no
+    /// iosef: that is said, as a warning, and no install is tried.
+    #[test]
+    fn without_homebrew_uv_is_a_warning() {
+        let e = uv_ready(None, |_, _, _| panic!("no Homebrew to install with")).unwrap_err();
+        assert_eq!(e.obelus(), "stranded tapir");
+        assert!(
+            e.message().starts_with("uv, with which a session installs iosef, is installed with Homebrew, which is not installed"),
+            "{}",
+            e.message()
+        );
+        assert!(e.message().contains("iosef cannot be installed"));
+    }
+
+    /// With Homebrew and no uv, uv is installed; a failed install is a
+    /// warning that says the session goes on.
+    #[test]
+    fn a_missing_uv_is_installed_with_homebrew() {
+        // A prefix with no bin/uv.
+        let prefix = "/nonexistent/sv2-test-homebrew";
+        let mut asked = None;
+        uv_ready(Some(prefix), |b, _, p| {
+            asked = Some((b.to_string(), p.clone()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            asked,
+            Some((prefix.to_string(), agent::Brew::Formula("uv".into())))
+        );
+        let e = uv_ready(Some(prefix), |_, _, _| {
+            Err(test_error("Homebrew could not install uv"))
+        })
+        .unwrap_err();
+        assert!(
+            e.message().ends_with("; going on without it"),
+            "{}",
+            e.message()
+        );
+    }
+
+    /// -b and --browser are refused, with the command that gives the
+    /// profile the browser that was named, or a stand-in for one.
+    #[test]
+    fn the_browser_option_names_the_profile_command() {
+        let e = browser_option_gone("work", "moli");
+        assert!(e.message().starts_with("-b and --browser are gone"));
+        assert!(e.message().contains("sv-browser run COMMAND"));
+        assert!(
+            e.message()
+                .ends_with("run: sv2 profile set work --browser=moli"),
+            "{}",
+            e.message()
+        );
+        for odd in ["", "../x", "a b"] {
+            assert!(browser_option_gone("p", odd)
+                .message()
+                .ends_with("sv2 profile set p --browser=BROWSER"));
+        }
+    }
+
     fn builtin(name: &str) -> agent::Definition {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../agents")
@@ -1507,8 +1643,8 @@ mod tests {
         v.iter().map(OsString::from).collect()
     }
 
-    /// The agent is told what a browser option started, how to reach it
-    /// and that it must attach; without one it is told nothing.
+    /// The agent is told how to start the profile's browser and reach
+    /// it; without one it is told nothing.
     #[test]
     fn the_agent_is_told_about_its_browser() {
         let (chrome, lightpanda, moli) = (
@@ -1519,18 +1655,22 @@ mod tests {
         for b in [&chrome, &lightpanda, &moli] {
             let t = b.told();
             assert!(t.contains("$SV_BROWSER_ENDPOINT"), "{t}");
+            assert!(t.contains("sv-browser run COMMAND"), "{t}");
             assert!(t.contains("Do not launch a browser"), "{t}");
-            assert!(t.contains("browser.disconnect()"), "{t}");
             // No line of the text could be taken for an option.
             assert!(!t.starts_with('-'), "{t}");
         }
         assert!(chrome.told().contains("last page"));
         assert!(!lightpanda.told().contains("last page"));
-        assert!(lightpanda.told().contains("sv2 -b=chrome"));
-        assert!(moli.told().contains("sv2 -b=chrome"));
+        assert!(lightpanda.told().contains("--browser=chrome"));
+        assert!(moli.told().contains("--browser=chrome"));
         let lite = builtin_browser("moli-lite").told();
         assert!(lite.contains("screenshots fail"), "{lite}");
-        assert!(lite.contains("sv2 -b=moli"), "{lite}");
+        assert!(lite.contains("--browser=moli`"), "{lite}");
+        for b in ["chrome", "lightpanda", "moli", "moli-lite"] {
+            let t = builtin_browser(b).told();
+            assert!(!t.contains("-b="), "{b}: {t}");
+        }
 
         let claude = builtin("claude");
         let told = lightpanda.told();
@@ -1555,7 +1695,7 @@ mod tests {
             "{value}"
         );
         assert!(!value.contains('\n'), "{value}");
-        // Without a browser option run() has no text, and nothing is added.
+        // Without a browser run() has no text, and nothing is added.
         assert_eq!(
             claude.final_args(&os(&["-p", "hi"]), None),
             os(&["--dangerously-skip-permissions", "-p", "hi"])
@@ -1563,25 +1703,25 @@ mod tests {
     }
 
     /// The banner says whether the agent was told, and when it was not,
-    /// why and where the browser is.
+    /// why and how the browser is started.
     #[test]
     fn the_banner_says_whether_the_agent_was_told() {
         let b = "chrome";
         assert_eq!(
             told_line(&builtin("claude"), &os(&["-p", "x"]), b),
-            "claude is told in its system prompt that chrome is at $SV_BROWSER_ENDPOINT"
+            "claude is told in its system prompt to start chrome with sv-browser run COMMAND"
         );
         assert_eq!(
             told_line(&builtin("codex"), &[], b),
-            "codex is not told about chrome (its definition has no system_prompt); it is at $SV_BROWSER_ENDPOINT"
+            "codex is not told about chrome (its definition has no system_prompt); sv-browser run COMMAND starts it for COMMAND, at $SV_BROWSER_ENDPOINT"
         );
         assert_eq!(
             told_line(&builtin("muse"), &os(&["exec", "hi"]), b),
-            "muse is not told about chrome ('exec' takes no system prompt); it is at $SV_BROWSER_ENDPOINT"
+            "muse is not told about chrome ('exec' takes no system prompt); sv-browser run COMMAND starts it for COMMAND, at $SV_BROWSER_ENDPOINT"
         );
         assert_eq!(
             told_line(&builtin("codex"), &os(&["exec"]), b),
-            "codex is not told about chrome (its definition has no system_prompt); it is at $SV_BROWSER_ENDPOINT"
+            "codex is not told about chrome (its definition has no system_prompt); sv-browser run COMMAND starts it for COMMAND, at $SV_BROWSER_ENDPOINT"
         );
     }
 
@@ -1629,6 +1769,7 @@ mod tests {
                 disk: "1.5G".into(),
                 deploy_keys: keys,
                 gh_token: token,
+                browser: (keys > 0).then(|| "moli-lite".into()),
             },
         )
     }
@@ -1638,8 +1779,8 @@ mod tests {
         // Without a deploy key or a gh token.
         assert_eq!(
             format_profile_table(&[row("default", "active", 0, None)]),
-            "PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  ACCOUNT          WORKSPACE\n\
-             default  active  sv2/default  1.5G  -            -         sv2-pat-default  /Users/sandvault/pat/default\n"
+            "PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  BROWSER  ACCOUNT          WORKSPACE\n\
+             default  active  sv2/default  1.5G  -            -         -        sv2-pat-default  /Users/sandvault/pat/default\n"
         );
         // With them; a cell longer than its heading widens the column for
         // every row.
@@ -1648,9 +1789,9 @@ mod tests {
                 row("a", "active", 2, Some("classic")),
                 row("abcdefghijklmnop", "removing", 1, Some("fine-grained")),
             ]),
-            "PROFILE           STATE     POLICY       DISK  DEPLOY-KEYS  GH-TOKEN      ACCOUNT                   WORKSPACE\n\
-             a                 active    sv2/default  1.5G  2            classic       sv2-pat-a                 /Users/sandvault/pat/a\n\
-             abcdefghijklmnop  removing  sv2/default  1.5G  1            fine-grained  sv2-pat-abcdefghijklmnop  /Users/sandvault/pat/abcdefghijklmnop\n"
+            "PROFILE           STATE     POLICY       DISK  DEPLOY-KEYS  GH-TOKEN      BROWSER    ACCOUNT                   WORKSPACE\n\
+             a                 active    sv2/default  1.5G  2            classic       moli-lite  sv2-pat-a                 /Users/sandvault/pat/a\n\
+             abcdefghijklmnop  removing  sv2/default  1.5G  1            fine-grained  moli-lite  sv2-pat-abcdefghijklmnop  /Users/sandvault/pat/abcdefghijklmnop\n"
         );
     }
 

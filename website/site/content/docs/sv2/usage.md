@@ -75,14 +75,12 @@ sv2 shell < setup.sh                # run a host script in the sandbox
 ```bash
 sv2 --native claude        # the agent's own install, in the sandbox home
 sv2 -p work claude         # in the profile "work"
-sv2 -b=lightpanda claude   # with a headless browser in the sandbox
 ```
 
 | Option | What it does |
 |---|---|
 | `-p NAME`, `-p=NAME`, `--profile=NAME` | Use the profile `NAME` instead of `default`. |
 | `--native` | Install the agent with its own installer, inside the sandbox home, instead of with Homebrew on your Mac. Refused for `shell`, which has nothing to install. |
-| `-b=NAME`, `--browser=NAME` | Start a headless browser inside the sandbox for the session. See [Browser](@/docs/sv2/browser.md). |
 | `-D`, `--pbcopy=decline` | Make `pbcopy` in the session fail, so programs that fall back to OSC 52 copy to your clipboard. See [Clipboard](@/docs/sv2/clipboard.md#programs-that-fall-back-to-osc-52). |
 | `--color=auto`, `--color=always`, `--color=never` | Color is used on a terminal only (`auto`). Put this before the command to change that. `NO_COLOR=1` (no color) and `CLICOLOR_FORCE=1` (color in a pipe too) in the environment do the same. |
 
@@ -91,6 +89,8 @@ Put options **before** the agent's name. Everything after the name goes to the a
 `-p` can also go before a command that takes a profile: `sv2 -p work github token` is `sv2 github token -p work`. Give the profile once, before the command or after it. The other options are for running an agent, and a command that doesn't take an option refuses it.
 
 The iOS simulator is not an option: it comes with a profile's policy, in every session of the profile (`sv2 profile set ios --policy sv2/default-ios`). `--ios` fails, and names that command. See [iOS simulator](@/docs/sv2/ios-simulator.md).
+
+Nor is a headless browser: it is a profile's setting (`sv2 profile set work --browser=chrome`), and a command in any session of the profile starts one for itself with `sv-browser run COMMAND`. `-b=NAME` and `--browser=NAME` fail, and name that command. See [Browser](@/docs/sv2/browser.md).
 
 ### Homebrew or native install
 
@@ -105,7 +105,10 @@ sv2 profile add NAME       # make a profile
 sv2 profile list           # list profiles, one line each
 sv2 profile remove NAME    # remove one; a workspace with files in it is kept
 sv2 profile set NAME --simulators=2   # a setting of the profile's
+sv2 profile set NAME --browser=chrome # the browser sv-browser starts
 ```
+
+`--browser=BROWSER` (also accepted by `profile add`) is the headless browser that `sv-browser run COMMAND` starts in the profile's sessions; none unless set, and `--browser=none` takes it away. See [Browser](@/docs/sv2/browser.md).
 
 `--simulators=N` (also accepted by `profile add`) is how many iOS simulators the profile's sessions may use at once through `sv-simulator`; 1 unless set. `--test-simulators=N` is how many simulators one `xcodebuild test` run may use (1: no clones for parallel testing); Xcode decides unless set. `--SETTING=default` returns a setting to its default. See [iOS simulator](@/docs/sv2/ios-simulator.md#simulators-per-test-run-test-simulators).
 
@@ -114,14 +117,15 @@ sv2 profile set NAME --simulators=2   # a setting of the profile's
 `sv2 profile list` shows how each profile is set up:
 
 ```text
-PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  ACCOUNT          WORKSPACE
-default  active  sv2/default  1.5G  -            -         sv2-pat-default  /Users/sandvault/pat/default
-work     active  mine         212M  2            classic   sv2-pat-work     /Users/sandvault/pat/work
+PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  BROWSER  ACCOUNT          WORKSPACE
+default  active  sv2/default  1.5G  -            -         -        sv2-pat-default  /Users/sandvault/pat/default
+work     active  mine         212M  2            classic   chrome   sv2-pat-work     /Users/sandvault/pat/work
 ```
 
 - `DISK` is the disk use of the workspace. A `+` after it means some files in it could not be read, so there is more. The sandbox's home is not counted.
 - `DEPLOY-KEYS` is how many repositories `sv2 github key` made a key for. See [Git and GitHub](@/docs/sv2/git-and-github.md).
 - `GH-TOKEN` is the kind of token `sv2 github token login` stored: `fine-grained` or `classic`. A token stored by an older `sv2`, or with `gh` in the sandbox, isn't shown; `sv2 github token status` asks the sandbox itself.
+- `BROWSER` is the browser `sv2 profile set --browser` gave it.
 - `-` means none.
 - These come from what `sv2` keeps on your Mac, not from the sandbox, which could change its own files.
 
@@ -148,7 +152,7 @@ A session starts in the profile's workspace, or in your current directory if tha
 
 `sv2 herdr` runs [herdr](https://herdr.dev), which shows many coding agents side by side in one terminal. herdr's server and its panes keep running in the sandbox after you exit, and running `sv2 herdr` again reconnects to them.
 
-Because the panes keep running after the session ends, `sv2 herdr` doesn't accept a browser (`-b`): it stops when the session ends, and the panes would still point at it. The iOS simulator is not tied to a session: on a profile whose policy has it (`sv2/default-ios`), herdr's panes can use it. `sv2 herdr` always makes `pbcopy` fail (as `-D` does), so herdr's mouse selections reach your clipboard through OSC 52.
+Its panes have what every session of the profile has: on a profile with a browser, `sv-browser run COMMAND` in a pane starts one for COMMAND (the browser the profile had when herdr's server started); on a profile whose policy has the iOS simulator (`sv2/default-ios`), the panes can use it. `sv2 herdr` always makes `pbcopy` fail (as `-D` does), so herdr's mouse selections reach your clipboard through OSC 52.
 
 tmux and screen work too, in either place:
 

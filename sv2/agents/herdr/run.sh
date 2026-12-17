@@ -2,20 +2,13 @@
 # herdr's wrapper: runs inside the sandbox, as the sandbox user, in place of
 # herdr. $1 is the herdr that sv2 found; the rest are its arguments.
 #
-# The server herdr starts outlives this session, and its panes keep the
-# environment of the session that started it. A browser of sv2's is
-# stopped when its session ends, so a pane would be left with an
-# SV_BROWSER_ENDPOINT where nothing listens (and a session that only
-# attaches gives its browser to no pane). v1 refused --chrome with herdr
-# for the same reason. Run an agent with a browser in a session of its own.
+# Nothing of the session is refused: the iOS simulator comes with the
+# profile's policy, and a browser with the profile's settings, started by
+# sv-browser for one command of a pane, so every pane has them as every
+# session of the profile does, and none of it belongs to this session.
+# (sv2 refused herdr with -b, whose browser stopped when the session that
+# started it ended, while herdr's server and its panes went on.)
 set -euo pipefail
-if [[ -n "${SV_BROWSER_ENDPOINT:-}" ]]; then
-    echo >&2 "sv2: herdr cannot run with a browser (-b): its server outlives this session, and its panes would keep the address of a browser that stops when the session ends. Run herdr without one, and an agent that needs a browser in a session of its own (sv2 -b=lightpanda claude)."
-    exit 2
-fi
-# The iOS simulator is not refused: it comes with the profile's policy,
-# so every pane has it as every session of the profile does, and no
-# simulator belongs to this session.
 # herdr copies a selection, and the OSC 52 of programs in its panes, by
 # running pbcopy, and writes OSC 52 to the outer terminal itself only when
 # pbcopy fails. With SV_PBCOPY_DECLINE the stand-in pbcopy fails, so herdr's

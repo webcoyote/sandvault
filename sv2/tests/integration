@@ -1202,69 +1202,126 @@ check "agent: the exit status is the agent's" "7" \
 # browsers
 ###############################################################################
 section "browsers"
-# -b=NAME, for each built-in browser definition: the launcher starts the
-# browser in the sandbox, the session finds it at SV_BROWSER_ENDPOINT, and
-# nothing of it is left when the session has ended. (That Chrome loads a
-# page under the profile is the probe "Google Chrome with a debugging port
-# loads a page", above.)
-browser_session() { # NAME WORD: a session with that browser, asked what answers at the endpoint
-    local name="$1" word="$2" answer errors n=0
+# A profile's browser (sv2 profile set NAME --browser=BROWSER) is started by
+# sv-browser run COMMAND, in a session, for COMMAND alone: COMMAND finds it
+# at SV_BROWSER_ENDPOINT, two commands get two browsers, and nothing of it
+# is left when COMMAND has ended, however it ended. No browser starts with
+# a session. (That Chrome loads a page under the profile is the probe
+# "Google Chrome with a debugging port loads a page", above.)
+# -b is gone, and says what replaced it, before anything runs.
+OUT="$("$SV2" --profile "$P" -b=moli shell /bin/echo ran 2>&1)" && RC=0 || RC=$?
+check "browser: -b=NAME fails, naming sv2 profile set --browser" "1 yes" \
+    "$RC $([[ "$OUT" == *"-b and --browser are gone"*"sv2 profile set $P --browser=moli ("*")" && "$OUT" != *ran* ]] && echo yes || echo "$OUT")"
+# shellcheck disable=SC2016 # expanded in the session
+BROWSER_PS='sv2-browser|lightpanda serve|moli serve|chrome-headless-shell|Google Chrome'
+browser_ps() { /usr/bin/pgrep -u "$ACCOUNT" -lf "$BROWSER_PS" || true; }
+# shellcheck disable=SC2016 # expanded in the session
+browser_dirs() { sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-browser.* "${TMPDIR:-/tmp}"/moli-storage-* 2>/dev/null' 2>/dev/null || true; }
+# Without a browser, sv-browser says how to give the profile one, and runs
+# nothing.
+OUT="$(set -e; sb sv-browser run /bin/echo ran 2>&1)" && RC=0 || RC=$?
+check "browser: sv-browser in a profile without one fails, naming sv2 profile set --browser" "1 yes" \
+    "$RC $([[ "$OUT" == *"profile '$P' has no browser"*"sv2 profile set $P --browser=BROWSER"* && "$OUT" != *$'\n'ran* ]] && echo yes || echo "$OUT")"
+OUT="$("$SV2" profile set "$P" --browser=no-such-browser </dev/null 2>&1)" && RC=0 || RC=$?
+if [[ "$RC" != 0 && "$OUT" == *"unknown browser 'no-such-browser'"*"chrome, lightpanda, moli"* ]]; then
+    pass "browser: an unknown browser is refused, and the browsers are named"
+else
+    fail "browser: an unknown browser is refused, and the browsers are named" "$RC: $OUT"
+fi
+profile_browser() { "$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $7}'; }
+check "browser: and the profile keeps none" "-" "$(set -e; profile_browser)"
+
+browser_profile() { # NAME WORD: the profile given the browser NAME, whose /json/version says WORD
+    local name="$1" word="$2" answer errors n=0 out
     errors="$SCRATCH/browser-errors"
+    out="$("$SV2" profile set "$P" --browser="$name" </dev/null 2>&1)" && n=0 || n=$?
+    check "browser: profile set --browser=$name" "0 yes" \
+        "$n $([[ "$out" == *"profile '$P' now has --browser=$name"* ]] && echo yes || echo "$out")"
+    check "browser: profile list shows $name" "$name" "$(set -e; profile_browser)"
     # shellcheck disable=SC2016 # expanded in the session
-    answer="$("$SV2" --profile "$P" -b="$name" shell /bin/sh -c '/usr/bin/curl -s -m 10 "$SV_BROWSER_ENDPOINT/json/version"' 2>"$errors" || true)"
+    check "browser: a session has $name to start, and no browser of its own" "unset|$name" \
+        "$(set -e; sb /bin/sh -c 'printf "%s|%s" "${SV_BROWSER_ENDPOINT-unset}" "${SV_BROWSER-}"' 2>/dev/null)"
+    # shellcheck disable=SC2016 # expanded in the session
+    answer="$(set -e; sb sv-browser run /bin/sh -c '/usr/bin/curl -s -m 10 "$SV_BROWSER_ENDPOINT/json/version"' 2>"$errors" || true)"
     if [[ "$answer" == *"$word"* ]]; then
-        pass "browser: -b=$name answers at SV_BROWSER_ENDPOINT in its session"
+        pass "browser: sv-browser run gives the command $name at SV_BROWSER_ENDPOINT"
     else
-        # What sv2 and the launcher said: why the browser did not start.
-        fail "browser: -b=$name answers at SV_BROWSER_ENDPOINT in its session" \
+        # What sv2 and sv-browser said: why the browser did not start.
+        fail "browser: sv-browser run gives the command $name at SV_BROWSER_ENDPOINT" \
             "answer [$answer]; said: $(/usr/bin/tail -5 "$errors")"
     fi
     /bin/rm -f "$errors"
-    # The launcher's watcher looks once a second.
-    while /usr/bin/pgrep -u "$ACCOUNT" -f "sv2-browser|lightpanda serve|moli serve" >/dev/null 2>&1 && [[ "$n" -lt 50 ]]; do
-        /bin/sleep 0.2
-        n=$((n + 1))
-    done
-    check "browser: -b=$name is gone when its session has ended" "" \
-        "$(/usr/bin/pgrep -u "$ACCOUNT" -lf "sv2-browser|lightpanda serve|moli serve" || true)"
-    # The watcher deletes the directory after the browser has stopped, and
-    # tries again for up to 5 seconds: a profile of Chrome's takes a while.
-    # shellcheck disable=SC2016 # expanded in the session
-    left() { sb /bin/sh -c 'ls -d "${TMPDIR:-/tmp}"/sv2-browser.* "${TMPDIR:-/tmp}"/moli-storage-* 2>/dev/null' || true; }
+    # Gone once sv-browser has ended: the browser was stopped and waited
+    # for, and its directory removed, before it returned. (A process of
+    # Chrome's own may take a moment more to see its parent go.)
+    check "browser: $name leaves nothing in TMPDIR when its command has ended" "" "$(set -e; browser_dirs)"
     n=0
-    while [[ -n "$(set -e; left)" && "$n" -lt 40 ]]; do
+    while [[ -n "$(set -e; browser_ps)" && "$n" -lt 10 ]]; do
         /bin/sleep 0.2
         n=$((n + 1))
     done
-    check "browser: -b=$name leaves nothing in TMPDIR" "" "$(set -e; left)"
+    check "browser: $name is gone when its command has ended" "" "$(set -e; browser_ps)"
+    # Two commands at once: two browsers, on two ports.
+    # shellcheck disable=SC2016 # expanded in the session
+    out="$(set -e; sb /bin/sh -c 'r() { sv-browser run /bin/sh -c "/usr/bin/curl -s -m 10 \"\$SV_BROWSER_ENDPOINT/json/version\" | /usr/bin/grep -q \"$1\" && echo \"\$SV_BROWSER_ENDPOINT\"; /bin/sleep 2"; }; r "$1" & r "$1"; wait' sh "$word" 2>/dev/null || true)"
+    local lines
+    lines="$(printf '%s\n' "$out" | /usr/bin/grep -c '^http://127.0.0.1:' || true)"
+    check "browser: two commands at once get two $name browsers on two ports" "2 2" \
+        "$lines $(printf '%s\n' "$out" | /usr/bin/sort -u | /usr/bin/grep -c '^http://127.0.0.1:' || true)"
+    # A command that is killed leaves nothing either.
+    # shellcheck disable=SC2016 # expanded in the session
+    sb sv-browser run /bin/sh -c 'kill -9 $$' >/dev/null 2>&1 || true
+    check "browser: $name leaves nothing when its command is killed" "" "$(set -e; browser_dirs)"
+    n=0
+    while [[ -n "$(set -e; browser_ps)" && "$n" -lt 10 ]]; do
+        /bin/sleep 0.2
+        n=$((n + 1))
+    done
+    check "browser: and is gone" "" "$(set -e; browser_ps)"
 }
+# Moli is installed in the sandbox home by its definition's install
+# script, with curl, at the first sv-browser run: that install is part of
+# what is tested, so it is allowed here.
+unset SV_NO_BROWSER_INSTALL
+browser_profile moli Moli-Version
+# A login zsh the launcher did not start (a pane of herdr or tmux) has
+# sv-browser too, and the profile's browser.
+# shellcheck disable=SC2016 # expanded in the session
+OUT="$(set -e; sb /bin/zsh -lc 'sv-browser run /bin/sh -c "/usr/bin/curl -s -m 10 \"\$SV_BROWSER_ENDPOINT/json/version\""' 2>&1 || true)"
+check "browser: sv-browser works in a later login shell, as in a pane of herdr" "yes" \
+    "$([[ "$OUT" == *Moli-Version* ]] && echo yes || echo "$OUT")"
+browser_profile moli-lite Moli-Version
+export SV_NO_BROWSER_INSTALL=1
 LIGHTPANDA=""
 for BREW in /opt/homebrew /usr/local; do
     [[ -x "$BREW/bin/brew" && -x "$BREW/bin/lightpanda" ]] && LIGHTPANDA="$BREW/bin/lightpanda" && break
 done
 if [[ -n "$LIGHTPANDA" ]]; then
-    browser_session lightpanda Lightpanda
+    browser_profile lightpanda Lightpanda
 else
-    not_run "browser: -b=lightpanda" "Lightpanda is not installed"
+    not_run "browser: --browser=lightpanda" "Lightpanda is not installed"
 fi
-# Moli is installed in the sandbox home by its definition's install
-# script, with curl: that install is part of what is tested, so it is
-# allowed for this session.
-unset SV_NO_BROWSER_INSTALL
-browser_session moli Moli-Version
-browser_session moli-lite Moli-Version
-export SV_NO_BROWSER_INSTALL=1
-if [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
-    browser_session chrome Chrome
+# Chrome: Playwright's headless shell, which its install script puts in
+# the sandbox home with Homebrew's npx (downloaded, so allowed only here),
+# or Google Chrome.
+NPX=""
+for BREW in /opt/homebrew /usr/local; do
+    [[ -x "$BREW/bin/brew" && -x "$BREW/bin/npx" ]] && NPX="$BREW/bin/npx" && break
+done
+if [[ -n "$NPX" ]]; then
+    unset SV_NO_BROWSER_INSTALL
+    browser_profile chrome HeadlessChrome
+    export SV_NO_BROWSER_INSTALL=1
+elif [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
+    browser_profile chrome Chrome
 else
-    not_run "browser: -b=chrome" "no Google Chrome in /Applications"
+    not_run "browser: --browser=chrome" "neither Homebrew's node (for Playwright's headless shell) nor Google Chrome in /Applications"
 fi
-OUT="$("$SV2" --profile "$P" -b=moli --browser=lightpanda shell /usr/bin/true 2>&1)" && RC=0 || RC=$?
-if [[ "$RC" != 0 && "$OUT" == *"moli and lightpanda are two browsers"* ]]; then
-    pass "browser: two browsers at once are refused"
-else
-    fail "browser: two browsers at once are refused" "$RC: $OUT"
-fi
+# default takes it away.
+"$SV2" profile set "$P" --browser=none </dev/null >/dev/null 2>&1
+check "browser: --browser=none takes it away" "-" "$(set -e; profile_browser)"
+OUT="$(set -e; sb sv-browser run /bin/echo ran 2>&1)" && RC=0 || RC=$?
+check "browser: and sv-browser has none again" "1" "$RC"
 OUT="$("$SV2" browser list 2>&1)" && RC=0 || RC=$?
 # A checkout in a workspace gets its built-ins as copies (see
 # scripts/sv2-dev-copy-definitions), which the list calls so.
@@ -1283,12 +1340,7 @@ else
 fi
 OUT="$("$SV2" browser describe no-such-browser 2>&1)" && RC=0 || RC=$?
 check "browser describe: an unknown browser is an error" "1: Error: unknown browser 'no-such-browser' (cranky bandicoot)" "$RC: $OUT"
-OUT="$("$SV2" --profile "$P" -b=no-such-browser shell /usr/bin/true 2>&1)" && RC=0 || RC=$?
-if [[ "$RC" != 0 && "$OUT" == *"unknown browser 'no-such-browser'"*"chrome, lightpanda, moli"* ]]; then
-    pass "browser: an unknown browser is refused, and the browsers are named"
-else
-    fail "browser: an unknown browser is refused, and the browsers are named" "$RC: $OUT"
-fi
+
 ###############################################################################
 # credentials
 ###############################################################################

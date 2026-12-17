@@ -103,7 +103,7 @@ $ sv2 herdr
 tab = "browser"
 title = "Test web apps in a headless browser"
 text = """
-The browser runs inside the sandbox for as long as the session lasts.
+Each command gets a browser of its own, inside the sandbox, for as long as it runs.
 Pages it loads can reach only what the agent can reach. Use any
 Chrome DevTools Protocol library like Playwright, Puppeteer, or your own
 custom code to automate the browser.
@@ -113,13 +113,14 @@ links = [
   { text = "Custom browsers", url = "/docs/sv2/custom-browsers/" },
 ]
 code = """
-# start an agent with a headless browser in the sandbox
-$ sv2 -b=lightpanda claude
-$ sv2 -b=moli claude
-$ sv2 -b=chrome claude
+# give a sandbox a headless browser
+$ sv2 profile set work --browser=chrome
+$ sv2 -p work claude
+# in the sandbox: a browser for one command
+$ sv-browser run node test.js
 """
 snippet = { lang = "javascript", code = """
-// inside the session: Playwright in Node.js, for example
+// in test.js: Playwright in Node.js, for example
 const browser = await chromium.connectOverCDP(
   process.env.SV_BROWSER_ENDPOINT)
 """ }

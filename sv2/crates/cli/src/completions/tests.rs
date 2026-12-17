@@ -70,11 +70,14 @@ fn options_before_the_agent() {
     let Reply::Words(options) = at("-") else {
         panic!("not words")
     };
-    for o in ["--profile=", "--browser=", "--native", "--version"] {
+    for o in ["--profile=", "--native", "--version"] {
         assert!(options.iter().any(|w| w == o), "{o}");
     }
-    // --ios is gone: a profile's policy gives the simulator.
-    assert!(!options.iter().any(|w| w == "--ios"));
+    // --ios and -b are gone: a profile's policy gives the simulator, and
+    // its settings the browser.
+    for gone in ["--ios", "--browser=", "-b="] {
+        assert!(!options.iter().any(|w| w == gone), "{gone}");
+    }
     // After options, the commands that take them, as in args::parse.
     offers("--native ", &["run", "shell", "claude", "codex"]);
     offers("-p work --native ", &["run", "shell", "claude", "codex"]);
@@ -86,8 +89,6 @@ fn options_before_the_agent() {
     offers("-p=work --profile work ", with_profile);
     offers("--profile=", &["--profile=default", "--profile=work"]);
     offers("-p=w", &["-p=default", "-p=work"]);
-    offers("--browser=", &["--browser=chrome", "--browser=moli"]);
-    offers("-b=", &["-b=chrome", "-b=moli"]);
     offers(
         "--color=",
         &["--color=auto", "--color=always", "--color=never"],
@@ -137,19 +138,33 @@ fn verbs_and_names_of_profile_and_policy() {
     offers_nothing("profile add ");
     offers(
         "profile add new ",
-        &["--policy=", "--simulators=", "--test-simulators="],
+        &[
+            "--policy=",
+            "--simulators=",
+            "--test-simulators=",
+            "--browser=",
+        ],
     );
     offers(
         "profile set work --policy=mine ",
-        &["--simulators=", "--test-simulators="],
+        &["--simulators=", "--test-simulators=", "--browser="],
     );
     offers(
         "profile set work --simulators 2 ",
-        &["--policy=", "--test-simulators="],
+        &["--policy=", "--test-simulators=", "--browser="],
     );
     offers(
         "profile set work --test-simulators=default --simulators=2 ",
-        &["--policy="],
+        &["--policy=", "--browser="],
+    );
+    offers(
+        "profile set work --browser=moli ",
+        &["--policy=", "--simulators=", "--test-simulators="],
+    );
+    offers("profile set work --browser ", &["chrome", "moli", "none"]);
+    offers(
+        "profile add new --browser=",
+        &["--browser=chrome", "--browser=moli", "--browser=none"],
     );
     offers_nothing("profile set work --test-simulators ");
     offers_nothing("profile set work --simulators ");

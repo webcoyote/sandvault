@@ -23,7 +23,7 @@ use sv2_common::Obelus;
 pub const ASKED: &[(&str, &str, &str)] = &[
     ("network", "Network", "IP networking and host names"),
     ("chromium", "Chromium", "Playwright's headless Chromium"),
-    ("chrome", "Google Chrome", "for sv2 -b=chrome"),
+    ("chrome", "Google Chrome", "for --browser=chrome"),
 ];
 
 /// Keys the wizard asked once and no longer does, whose answers files it

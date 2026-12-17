@@ -2129,59 +2129,48 @@ no_inject = ["update"]
         );
     }
 
-    /// herdr's wrapper: a session with a browser is refused, because the
-    /// server it starts outlives the browser; otherwise herdr runs with its
-    /// arguments as given.
+    /// herdr's wrapper runs herdr with its arguments as given, whatever
+    /// the session has: a browser of the profile's, or the simulator.
     #[test]
-    fn herdrs_wrapper_refuses_a_session_with_a_browser() {
+    fn herdrs_wrapper_runs_herdr_with_what_the_session_has() {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agents/herdr/run.sh");
         let text = std::fs::read_to_string(script).unwrap();
-        let run = |endpoint: Option<&str>| {
+        let run = |env: &[(&str, &str)], args: &[&str]| {
             let mut c = std::process::Command::new("/bin/bash");
-            c.args([
-                "-c",
-                &text,
-                "sv2-wrapper-herdr",
-                "/bin/echo",
-                "a b",
-                "--session",
-            ])
-            .env_remove("SV_BROWSER_ENDPOINT");
-            if let Some(e) = endpoint {
-                c.env("SV_BROWSER_ENDPOINT", e);
+            c.args(["-c", &text, "sv2-wrapper-herdr"])
+                .args(args)
+                .env_remove("SV_PBCOPY_DECLINE");
+            for (k, v) in env {
+                c.env(k, v);
             }
             c.output().unwrap()
         };
-        let out = run(None);
+        let out = run(&[], &["/bin/echo", "a b", "--session"]);
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout), "a b --session\n");
         // herdr, its server and its panes get SV_PBCOPY_DECLINE, so its
         // copies reach the host clipboard through OSC 52 (#445).
-        let out = std::process::Command::new("/bin/bash")
-            .args(["-c", &text, "sv2-wrapper-herdr", "/usr/bin/printenv"])
-            .arg("SV_PBCOPY_DECLINE")
-            .env_remove("SV_PBCOPY_DECLINE")
-            .env_remove("SV_BROWSER_ENDPOINT")
-            .output()
-            .unwrap();
+        let out = run(&[], &["/usr/bin/printenv", "SV_PBCOPY_DECLINE"]);
         assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
-        let out = run(Some("http://127.0.0.1:9222"));
-        assert_eq!(out.status.code(), Some(2));
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("sv2 -b=lightpanda claude"));
-        // The simulator comes with the profile's policy, not with the
-        // session: herdr runs, and the variable of --ios means nothing.
-        let out = std::process::Command::new("/bin/bash")
-            .args(["-c", &text, "sv2-wrapper-herdr", "/bin/echo", "a b"])
-            .env_remove("SV_BROWSER_ENDPOINT")
-            .env(
-                "SV_IOS_SIMULATOR_UDID",
-                "AAAAAAAA-0000-4000-8000-00000000ABCD",
-            )
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "a b\n");
+        // A profile's browser, and even an endpoint, reach its panes as
+        // they are: sv-browser in a pane starts the browser.
+        let out = run(
+            &[
+                ("SV_BROWSER", "moli"),
+                ("SV_BROWSER_ENDPOINT", "http://127.0.0.1:9222"),
+                (
+                    "SV_IOS_SIMULATOR_UDID",
+                    "AAAAAAAA-0000-4000-8000-00000000ABCD",
+                ),
+            ],
+            &["/usr/bin/printenv", "SV_BROWSER"],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "moli\n");
     }
 
     /// The two installs are separate lists, and a run reads one of them.

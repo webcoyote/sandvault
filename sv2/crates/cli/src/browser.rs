@@ -1,4 +1,5 @@
-//! Browser definitions: what `NAME` in `sv2 --browser=NAME` stands for.
+//! Browser definitions: what `NAME` in `sv2 profile set PROFILE
+//! --browser=NAME` stands for.
 //!
 //! A definition is a directory holding `browser.toml` and the shell
 //! scripts it names, which run inside the sandbox:
@@ -24,13 +25,15 @@
 //! `Browser`): the user's `~/.config/sandvault2/browsers/`, then the
 //! built-ins, and one a sandbox could change is refused.
 //!
-//! The launcher does what all browsers share: it runs `install.sh`
-//! (every session, unless `SV_NO_BROWSER_INSTALL` is set: the script
-//! returns at once when there is nothing to do), then starts `start.sh`
-//! with a `TMPDIR` of the session's own, its standard output and error in
-//! a log, waits for `ready` to appear in that log, and stops the process
-//! and removes the `TMPDIR` when the session ends. So `start.sh` must
-//! `exec` the browser, listening on 127.0.0.1 on a port of its choosing.
+//! `sv-browser run COMMAND` (guest/sv-browser.zsh) does what all browsers
+//! share, in the session, for one command: it runs `install.sh` (unless
+//! `SV_NO_BROWSER_INSTALL` is set: the script returns at once when there is
+//! nothing to do), then starts `start.sh` with a `TMPDIR` of its own, its
+//! standard output and error in a log, waits for `ready` to appear in that
+//! log, and stops the process and removes the `TMPDIR` when the command
+//! ends. So `start.sh` must `exec` the browser, listening on 127.0.0.1 on
+//! a port of its choosing. sv2 gives the session the definition in its
+//! environment (`Browser::session_env`).
 
 use std::path::{Path, PathBuf};
 
@@ -283,20 +286,20 @@ impl Browser {
         )
     }
 
-    /// The words that tell the launcher to start it: `browser NAME
-    /// PROGRAM READY INSTALL START`. `program` is the host's install, or
-    /// empty.
-    pub fn launch_words(&self, program: &str) -> Vec<std::ffi::OsString> {
+    /// What a session of a profile with this browser is given, for
+    /// `sv-browser` (guest/sv-browser.zsh) to start it: `NAME=VALUE`, for
+    /// `/usr/bin/env`. `program` is the host's install, or empty.
+    pub fn session_env(&self, program: &str) -> Vec<std::ffi::OsString> {
         [
-            "browser",
-            &self.name,
-            program,
-            &self.ready_sed(),
-            self.install.as_deref().unwrap_or(""),
-            &self.start,
+            ("SV_BROWSER", self.name.as_str()),
+            ("SV_BROWSER_PROGRAM", program),
+            ("SV_BROWSER_READY", &self.ready_sed()),
+            ("SV_BROWSER_INSTALL", self.install.as_deref().unwrap_or("")),
+            ("SV_BROWSER_START", &self.start),
         ]
-        .map(std::ffi::OsString::from)
-        .to_vec()
+        .iter()
+        .map(|(k, v)| std::ffi::OsString::from(format!("{k}={v}")))
+        .collect()
     }
 
     /// Where the host's install leaves the program, in order. Those below

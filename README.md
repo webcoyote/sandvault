@@ -76,9 +76,9 @@ sv2 shell                   # create a shell in the default sandbox
 sv2 shell ls -la            # one command, then back
 echo pwd | sv2 shell        # send commands via stdin
 
-# Run with sandboxed browser
-sv2 --browser=chrome claude
-sv2 -b=lightpanda claude
+# Give a sandbox a headless browser, which a command starts for itself
+sv2 profile set work --browser=chrome
+sv2 -p work shell sv-browser run node test.js
 
 # Run with a sandboxed iOS simulator: a profile whose policy allows it
 sv2 profile set ios --policy sv2/default-ios
@@ -231,20 +231,41 @@ will be allowed to do. `--days N` sets its lifetime (default 90).
 
 ## A browser in the sandbox
 
+A profile has a headless browser when you give it one:
+
 ```bash
-sv2 -b=lightpanda claude    # Lightpanda
-sv2 -b=moli claude          # Moli
-sv2 -b=moli-lite claude     # Moli without layout: no screenshots
-sv2 -b=chrome claude        # Chrome, headless
+sv2 profile set work --browser=moli         # Moli
+sv2 profile set work --browser=moli-lite    # Moli without layout: no screenshots
+sv2 profile set work --browser=chrome       # Chrome, headless
+sv2 profile set work --browser=lightpanda   # Lightpanda
+sv2 profile set work --browser=none         # no browser
 ```
 
-The browser runs inside the sandbox, as the sandbox account, for as long as
-the session does. A page it loads reaches what the agent reaches and nothing
-else. The session finds it at `$SV_BROWSER_ENDPOINT`
+Setting it installs what it needs on your Mac (Homebrew) when that is
+missing, and `sv2 profile list` shows it. No browser starts with a session.
+A command in a session of the profile that needs one runs through
+`sv-browser`:
+
+```bash
+sv-browser run node scrape.js
+```
+
+`sv-browser run COMMAND` starts a browser for COMMAND alone, with a fresh
+profile, and gives COMMAND where it listens in `$SV_BROWSER_ENDPOINT`
 (`http://127.0.0.1:PORT`), which Playwright's `connectOverCDP` and
-Puppeteer's `connect` take. It has a temporary directory of the session's
-own for its profile, cookies and caches, which is removed when the session
-ends.
+Puppeteer's `connect` take. When COMMAND ends (or is killed, or
+`sv-browser` gets a signal) the browser is stopped and its temporary
+directory, with its profile, cookies and caches, removed. So two commands
+never share cookies, tabs or logins, and nothing is left running.
+`sv-browser` is on the `PATH` of every session and of the panes of
+`sv2 herdr`. An agent with a system prompt (claude, pi, muse) is told to
+use it.
+
+The browser runs inside the sandbox, as the sandbox account. A page it
+loads reaches what the agent reaches and nothing else.
+
+`-b=NAME` and `--browser=NAME` on a session are gone: they fail, naming
+`sv2 profile set PROFILE --browser=NAME`.
 
 ### Your own browsers
 
@@ -268,12 +289,12 @@ repository). The template shows every key:
 - `[install.host]`: a Homebrew package `sv2` installs on your Mac, as you,
   when it is missing (Lightpanda). `optional = true` when the browser has
   another way without it (Chrome's node).
-- `[install.guest]`: a script run in the sandbox before every session with
-  the browser, which returns at once when there is nothing to do (Moli's
-  curl, Chrome's headless shell).
+- `[install.guest]`: a script run in the sandbox before each start of the
+  browser by `sv-browser run`, one at a time, which returns at once when
+  there is nothing to do (Moli's curl, Chrome's headless shell).
 - `[run]`: `start`, a script that runs in the sandbox and `exec`s the
   browser, listening on 127.0.0.1 on a port of its choosing, with `TMPDIR`
-  the session's own; `ready`, what the browser writes to its log when it
+  a directory of its own, removed when it stops; `ready`, what the browser writes to its log when it
   listens, `{port}` standing for the port; and `told`, a line for the
   agent.
 
@@ -369,7 +390,8 @@ including the first, and `xcodebuild test` by including both.
 You need Xcode with an iOS simulator runtime. `iosef`, which taps and reads
 the screen, is installed in the sandbox home with `uv tool install iosef`
 the first time a session of the profile starts (`uv` comes from Homebrew,
-and `sv2` installs it when it is missing).
+and `sv2` installs it when it is missing; without Homebrew a session starts
+with a warning, and without `iosef`).
 
 An agent whose definition has a `system_prompt` (claude, pi, muse) is told
 to use the simulator through `sv-simulator`. For the others, and for you in

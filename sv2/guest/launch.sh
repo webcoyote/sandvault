@@ -29,11 +29,6 @@
 #          clipboard NAME: the clipboard stand-in (guest/pbcopy.sh), run as
 #          NAME, pbcopy or pbpaste, with no login shell. For "sv2 clipboard
 #          copy" and "paste".
-#          browser NAME PROGRAM READY INSTALL START KIND...: start the
-#          browser of the definition NAME in the sandbox (see
-#          start_browser), put where it listens in SV_BROWSER_ENDPOINT, and
-#          go on as KIND. The browser is stopped, and its directory
-#          removed, when the session's process ends.
 #          iosef KIND...: the profile's policy includes the iOS
 #          simulator's rule (sv2/component/simulator). Install iosef
 #          in the sandbox home if it is not there, and go on as KIND. No
@@ -41,7 +36,11 @@
 #          sv-simulator (below), within the profile's limit, which sv2
 #          gives in SV_SIMULATORS. Also sets or deletes Xcode's limit of
 #          simulators per test run (SV_TEST_SIMULATORS; see
-#          test_simulators). After browser, when both are given.
+#          test_simulators).
+#
+# No browser is started here: a command of the session gets one of its own
+# from sv-browser (guest/sv-browser.zsh), written onto PATH below, with the
+# definition of the profile's browser that sv2 gives in SV_BROWSER*.
 #
 # It must run on /bin/bash 3.2. ARGS are never parsed as shell text.
 set -euo pipefail
@@ -64,7 +63,7 @@ shift 2
 # The directories that lead it are listed once, here, and used twice:
 #
 #   PATH       for this script and what it runs with no login zsh: the
-#              installers of agents and browsers, a browser's start script.
+#              installers of agents, iosef's.
 #   PATH_TEXT  the same order as zsh text, for every login zsh: see "PATH in
 #              a login zsh" below.
 ###############################################################################
@@ -172,27 +171,31 @@ write_shim() {
     warn "could not write pbcopy and pbpaste in $SHIM_DIR"
 }
 
-# SV_SIMULATOR_HELPER: the text of guest/sv-simulator.zsh, which every
-# session is given, written as sv-simulator in SHIM_DIR the same way and for
-# the same reasons: so that a pane of herdr or tmux has it too. A session
-# whose profile has no simulator gets it as well, to say why.
-HELPER="${SV_SIMULATOR_HELPER:-}"
-unset SV_SIMULATOR_HELPER
+# SV_SIMULATOR_HELPER and SV_BROWSER_HELPER: the texts of
+# guest/sv-simulator.zsh and guest/sv-browser.zsh, which every session is
+# given, written as sv-simulator and sv-browser in SHIM_DIR the same way and
+# for the same reasons: so that a pane of herdr or tmux has them too. A
+# session whose profile has no simulator, or no browser, gets them as well,
+# to say why.
+SIMULATOR_HELPER="${SV_SIMULATOR_HELPER:-}"
+BROWSER_HELPER="${SV_BROWSER_HELPER:-}"
+unset SV_SIMULATOR_HELPER SV_BROWSER_HELPER
+# write_helper NAME TEXT
 write_helper() {
-    local file="$SHIM_DIR/sv-simulator" tmp=""
+    local file="$SHIM_DIR/$1" text="$2" tmp=""
     if [[ -f "$file" && ! -L "$file" && -x "$file" \
-        && "$(/bin/cat "$file" 2>/dev/null)" == "$(printf '%s' "$HELPER")" ]]; then
+        && "$(/bin/cat "$file" 2>/dev/null)" == "$(printf '%s' "$text")" ]]; then
         return 0
     fi
     if /bin/mkdir -p "$SHIM_DIR" \
-        && tmp="$(/usr/bin/mktemp "$SHIM_DIR/.sv-simulator.XXXXXX")" \
-        && printf '%s' "$HELPER" > "$tmp" \
+        && tmp="$(/usr/bin/mktemp "$SHIM_DIR/.$1.XXXXXX")" \
+        && printf '%s' "$text" > "$tmp" \
         && /bin/chmod 755 "$tmp" \
         && /bin/mv -f "$tmp" "$file"; then
         return 0
     fi
     [[ -z "$tmp" ]] || /bin/rm -f "$tmp"
-    warn "could not write sv-simulator in $SHIM_DIR"
+    warn "could not write $1 in $SHIM_DIR"
 }
 
 # SV_SEED_GITCONFIG: the host user's git identity, as a [user] section
@@ -203,7 +206,8 @@ SEED_GITCONFIG="${SV_SEED_GITCONFIG:-}"
 unset SV_SEED_GITCONFIG
 if [[ "$KIND" != "unpack" && "$KIND" != "prune" ]]; then
     [[ -z "$SHIM" ]] || write_shim
-    [[ -z "$HELPER" ]] || write_helper
+    [[ -z "$SIMULATOR_HELPER" ]] || write_helper sv-simulator "$SIMULATOR_HELPER"
+    [[ -z "$BROWSER_HELPER" ]] || write_helper sv-browser "$BROWSER_HELPER"
     # An empty one is enough to keep zsh from offering to write it.
     seed .zshrc <<'ZSHRC'
 ZSHRC
@@ -346,80 +350,6 @@ find_program() {
 }
 
 ###############################################################################
-# Browser
-###############################################################################
-# start_browser NAME PROGRAM READY INSTALL START: start the browser of the
-# definition NAME and export SV_BROWSER_ENDPOINT. INSTALL, the text of its
-# install script (or nothing), runs first unless SV_NO_BROWSER_INSTALL is
-# set; what it says goes to the terminal. START, the text of its start
-# script, runs in the background with a TMPDIR of its own and its output in
-# a log, and execs the browser. READY is a sed expression that prints the
-# port from that log. Both scripts get PROGRAM, the host's install (or
-# nothing), as $1. It all runs as the sandbox user under the sandbox
-# profile, so a page the browser loads reaches what the session reaches.
-start_browser() {
-    local name="$1" program="$2" ready="$3" install="$4" start="$5"
-    local dir log pid port="" tries=0
-    if [[ -n "$install" && -z "${SV_NO_BROWSER_INSTALL:-}" ]]; then
-        /bin/bash -c "$install" "sv2-$name-install" "$program" < /dev/null >&2 \
-            || warn "the install script of the browser $name failed"
-    fi
-    dir="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/sv2-browser.XXXXXX")"
-    log="$dir/log"
-    /bin/mkdir "$dir/tmp"
-    TMPDIR="$dir/tmp/" /bin/bash -c "$start" "sv2-$name-start" "$program" \
-        > "$log" 2>&1 < /dev/null &
-    pid=$!
-    # Not a job of this shell: bash would report its death in its own words.
-    disown "$pid"
-    # Up to 15 seconds for it to say where it listens.
-    while [[ "$tries" -lt 150 ]]; do
-        port="$(/usr/bin/sed -n "$ready" "$log" 2>/dev/null | /usr/bin/head -1)"
-        if [[ -n "$port" ]] || ! kill -0 "$pid" 2>/dev/null; then
-            break
-        fi
-        /bin/sleep 0.1
-        tries=$((tries + 1))
-    done
-    if [[ ! "$port" =~ ^[0-9]{1,5}$ ]]; then
-        kill "$pid" 2>/dev/null || true
-        if [[ -s "$log" ]]; then
-            warn "the browser $name did not start; the last it said:"
-            /usr/bin/tail -5 "$log" >&2 || true
-        else
-            warn "the browser $name did not start, and said nothing"
-        fi
-        /bin/rm -rf "$dir"
-        exit 1
-    fi
-    # The session's program replaces this shell and keeps its process ID, so
-    # a trap set here would never run. Something else has to see it end.
-    # A browser writes to its directory as it stops (Chrome, its profile),
-    # so the directory goes once it has stopped, and again if it comes back.
-    (
-        trap '' HUP
-        while kill -0 "$$" 2>/dev/null; do /bin/sleep 1; done
-        # set -e holds here too: a browser that has gone already is no
-        # reason to keep its directory.
-        kill "$pid" 2>/dev/null || true
-        tries=0
-        while kill -0 "$pid" 2>/dev/null && [[ "$tries" -lt 100 ]]; do
-            /bin/sleep 0.1
-            tries=$((tries + 1))
-        done
-        kill -9 "$pid" 2>/dev/null || true
-        for tries in 1 2 3 4 5 6 7 8 9 10; do
-            /bin/rm -rf "$dir"
-            /bin/sleep 0.5
-            [[ -e "$dir" ]] || break
-        done
-    ) > /dev/null 2>&1 < /dev/null &
-    SV_BROWSER_ENDPOINT="http://127.0.0.1:$port"
-    export SV_BROWSER_ENDPOINT
-    warn "$name listens at $SV_BROWSER_ENDPOINT for this session"
-}
-
-###############################################################################
 # iOS simulator
 ###############################################################################
 # install_iosef: iosef taps and reads the screen. Once for a sandbox home,
@@ -494,16 +424,6 @@ prune_dir() {
 ###############################################################################
 # The helper has already put the session in the workspace or the home.
 cd -- "$DIR" 2>/dev/null || true
-
-if [[ "$KIND" == "browser" ]]; then
-    if [[ $# -lt 6 ]]; then
-        warn "launcher: browser needs NAME PROGRAM READY INSTALL START KIND"
-        exit 2
-    fi
-    start_browser "$1" "$2" "$3" "$4" "$5"
-    KIND="$6"
-    shift 6
-fi
 
 if [[ "$KIND" == "iosef" ]]; then
     if [[ $# -lt 1 ]]; then
