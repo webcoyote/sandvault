@@ -1,6 +1,6 @@
 +++
 title = "Usage"
-description = "Run shells and AI agents in sv2 sandboxes: options, profiles, workspaces, herdr and the built-in agents."
+description = "Run shells and AI agents in sv2 sandboxes: options, profiles, workspaces, herdr, Orca and the built-in agents."
 weight = 20
 +++
 
@@ -11,6 +11,7 @@ sv2 shell          # a shell in the default sandbox
 sv2 claude         # Claude Code; installed with Homebrew if it's missing
 sv2 agy            # Google Antigravity
 sv2 herdr          # many agents in one terminal; run again to reconnect
+sv2 orca           # a server the Orca desktop app pairs with
 ```
 
 `sv2 --help` shows how to run an agent, the agents it knows and the commands used most. For more:
@@ -153,6 +154,39 @@ tmux and screen work too, in either place:
 - **On the host:** run `sv2` inside a host tmux pane. Nothing special is needed.
 - **Inside the sandbox:** run `sv2 run shell tmux new -A -s main`, detach, and reattach later with the same command. The tmux server runs as the sandbox account, under the `sandbox-exec` profile.
 
+## Orca
+
+`sv2 orca` runs the server of [Orca](https://orca.dev), an app for running coding agents across terminals and worktrees, in the sandbox. The Orca app on your Mac pairs with it, and every terminal and agent you open from the app then runs as the sandbox account.
+
+Orca is a desktop app, installed on your Mac, not in the sandbox. If it isn't in `/Applications`, `sv2 orca` installs it with Homebrew. Orca's Homebrew package comes from Orca's own tap, which Homebrew may ask you to add first:
+
+```bash
+brew tap stablyai/orca && brew install --cask orca
+```
+
+Or download it from [orca.dev](https://orca.dev).
+
+To pair:
+
+1. Run `sv2 orca`. It prints a pairing link and keeps running; ctrl+c stops it.
+2. In the Orca app, open **Settings > Remote Orca Servers > Add Server** and paste the link.
+
+The app keeps the pairing: when you run `sv2 orca` again, after a restart too, it reconnects by itself. To pair another app while the server runs, run `sv2 orca pair`.
+
+- **It listens on this Mac only** (127.0.0.1). The pairing link gives full control of the sandbox account, so treat it as a password. To reach the server from another machine, give an address yourself: `sv2 orca serve --bind ADDRESS`.
+- **Its terminals keep running** after the server stops, and are there again when it starts. For the same reason as herdr, `sv2 orca` doesn't accept a browser (`-b`).
+- **The server's log** goes to a file in the sandbox's home, `~/.orca/logs/`, and `sv2 orca` shows the end of it when the server stops with an error. `sv2 orca serve --json` shows Orca's own output instead.
+- **Orca's own browser** doesn't start in the sandbox, and `sv2 orca status` reports Orca as degraded for that reason. Agents work without it.
+- **Orca's worktrees** are in the sandbox's home (`~/orca/workspaces/`), not in the workspace, unless you choose another place in the app.
+
+Orca keeps the lock files of its port scanner in `/private/var/tmp/orca-port-scan-UID`. `sv2/default` doesn't allow writing there, so the profile's policy needs one more rule. Put it in a component of your own, `~/.config/sandvault2/components/orca.sb`:
+
+```scheme
+(allow file-write* (prefix "/private/var/tmp/orca-port-scan-"))
+```
+
+Then add `(include "component/orca")` to your policy and apply it. See [Policies](@/docs/sv2/policies.md).
+
 ## Built-in agents
 
 | Name | Description |
@@ -164,6 +198,7 @@ tmux and screen work too, in either place:
 | `herdr` | herdr: a terminal multiplexer for coding agents |
 | `muse` | Meta's Muse Code |
 | `opencode` | opencode, an open-source coding agent |
+| `orca` | Orca: a remote server for the Orca desktop app. See [Orca](#orca). |
 | `pi` | pi, a minimal coding agent |
 
 `shell` is built in too. For more about any agent, including its homepage:
