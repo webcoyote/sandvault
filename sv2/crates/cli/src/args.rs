@@ -555,7 +555,9 @@ pub fn resolve<'a>(word: &str, names: &[&'a str]) -> Result<Option<&'a str>, Err
 }
 
 /// `[OPTIONS] NAME [ARGS...]`, for both `sv2 run` and the shorthand.
-fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
+/// `shorthand` is true when nothing came before the options: then a
+/// command in place of the agent was most likely written in the wrong order.
+fn parse_run(args: &[OsString], agents: &[&str], shorthand: bool) -> Result<Cmd, UsageError> {
     let run = |error: Error| UsageError::of("run", error);
     let mut profile = DEFAULT_PROFILE.to_string();
     let mut native = false;
@@ -659,6 +661,10 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
     let agent = match resolve(&agent, agents)? {
         Some(name) if valid_agent_name(name) => name.to_string(),
         _ => {
+            if let (true, Ok(Some(command))) = (shorthand, resolve(&agent, SUBCOMMANDS)) {
+                let (options, rest) = (&args[..i], &args[i + 1..]);
+                return Err(misplaced_command(&agent, command, options, rest, &profile));
+            }
             return Err(UsageError::unknown(
                 Error::new(
                     format!("unknown agent '{agent}'"),
@@ -666,7 +672,7 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                 ),
                 &agent,
                 agents,
-            ))
+            ));
         }
     };
     // `shell` is part of sv2: there is nothing to install.
@@ -685,6 +691,51 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         agent,
         args: args[i + 1..].to_vec(),
     })
+}
+
+/// Commands that read `-p NAME` among their own words.
+const TAKES_PROFILE: &[&str] = &["github", "clipboard"];
+
+/// `sv2 -p work github token`: options first make the line the run
+/// shorthand, so `word` (which stands for `command`) was read as an agent.
+/// The error names the command and shows the line in the order it reads:
+/// `sv2 github token -p work`. Options the command does not take are left
+/// out of that line rather than shown somewhere they would fail.
+fn misplaced_command(
+    word: &str,
+    command: &'static str,
+    options: &[OsString],
+    rest: &[OsString],
+    profile: &str,
+) -> UsageError {
+    let words = |w: &[OsString]| -> Vec<String> {
+        w.iter()
+            .map(|a| crate::credentials::shell_word(&a.to_string_lossy()))
+            .collect()
+    };
+    let mut line = vec!["sv2".to_string(), command.to_string()];
+    if command == "run" {
+        // Every option that made this the shorthand is one of run's.
+        line.extend(words(options));
+        line.extend(words(rest));
+    } else {
+        line.extend(words(rest));
+        if TAKES_PROFILE.contains(&command) && profile != DEFAULT_PROFILE {
+            line.extend(["-p".to_string(), profile.to_string()]);
+        }
+    }
+    let what = if word == command {
+        format!("'{word}' is a command, not an agent")
+    } else {
+        format!("'{word}' is short for the command '{command}', not an agent")
+    };
+    UsageError::of(
+        command,
+        Error::new(
+            format!("{what}: write it first, as in: {}", line.join(" ")),
+            Obelus("backwards palanquin"),
+        ),
+    )
 }
 
 /// The words of a command that takes options anywhere: `-p NAME`,
@@ -1180,7 +1231,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         "-h" | "--help" => return Ok(Cmd::Help(Topic::Short)),
         "-V" | "--version" => return Ok(Cmd::Version),
         // Shorthand: `sv2 --profile work shell`.
-        s if s.starts_with('-') => return parse_run(args, agents),
+        s if s.starts_with('-') => return parse_run(args, agents, true),
         _ => {}
     }
     // Subcommands come first in the list, so one always wins over an agent
@@ -1349,7 +1400,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                 )),
             }
         }
-        "run" => parse_run(rest, agents),
+        "run" => parse_run(rest, agents, false),
         "clipboard" => parse_clipboard(rest),
         "agent" | "browser" => {
             let (kind, command) = if name == "agent" {
@@ -1381,7 +1432,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         }
         // Shorthand: `sv2 shell`. `parse_run` reads the same word again and,
         // among agents alone, finds the same one.
-        _ => parse_run(args, agents),
+        _ => parse_run(args, agents, false),
     }
 }
 
@@ -2586,6 +2637,59 @@ mod tests {
         // -b without '=' names both spellings and the browsers.
         let b = e(&["-b", "chrome", "shell"]);
         assert!(b.browsers && !b.more && b.usage.len() == 2, "{b:?}");
+    }
+
+    /// Options first make the line the run shorthand; a command where the
+    /// agent goes was written in the wrong order, and the error shows the
+    /// right one.
+    #[test]
+    fn a_command_after_leading_options_shows_the_right_order() {
+        let e = |v: &[&str]| parse(&os(v), &["shell", "claude"]).unwrap_err();
+        let err = e(&["-p", "iostest", "github", "token"]);
+        assert_eq!(
+            text(&err),
+            "'github' is a command, not an agent: write it first, as in: \
+             sv2 github token -p iostest"
+        );
+        assert_eq!((err.command, err.more), (Some("github"), true));
+        assert_eq!(err.suggestion, None);
+        // A prefix of the command, the long option, and the words after it.
+        assert_eq!(
+            text(&e(&["--profile=work", "cli", "paste", "--force"])),
+            "'cli' is short for the command 'clipboard', not an agent: \
+             write it first, as in: sv2 clipboard paste --force -p work"
+        );
+        assert_eq!(
+            text(&e(&["-p", "work", "github", "key", "a/b", "--write"])),
+            "'github' is a command, not an agent: write it first, as in: \
+             sv2 github key a/b --write -p work"
+        );
+        // Run takes the options before its agent.
+        assert_eq!(
+            text(&e(&["-p", "work", "--native", "run", "claude", "x y"])),
+            "'run' is a command, not an agent: write it first, as in: \
+             sv2 run -p work --native claude 'x y'"
+        );
+        // A command that takes no profile is shown without one.
+        assert_eq!(
+            text(&e(&["-p", "work", "doctor"])),
+            "'doctor' is a command, not an agent: write it first, as in: sv2 doctor"
+        );
+        // An unknown agent is still one, with the nearest agent.
+        let unknown = e(&["-p", "work", "shelx"]);
+        assert_eq!(text(&unknown), "unknown agent 'shelx'");
+        assert_eq!(unknown.suggestion.as_deref(), Some("shell"));
+        // After `run` only an agent can follow, as before.
+        assert_eq!(
+            text(&e(&["run", "-p", "work", "github"])),
+            "unknown agent 'github'"
+        );
+        // An agent is run as before, also one named like a command.
+        assert_eq!(p(&["-p", "work", "shell"]), Ok(run("work", &[])));
+        assert_eq!(
+            parse(&os(&["-p", "default", "github"]), &["github"]),
+            Ok(run_agent("github"))
+        );
     }
 
     #[test]

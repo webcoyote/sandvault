@@ -10,13 +10,14 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-620 obelus.
+624 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
 | amiable doorknob | warning | macOS will stop «name» as it starts ("Killed: 9"): Homebrew downloaded «…» and Apple has not notarized it. If you trust it, approve it yourself: xattr -d com.apple.quarantine '«…»' | `cli/src/main.rs` `ensure_installed` |
 | amiable hedgehog | error | brew must name one formula or one cask | `cli/src/browser.rs` `parse` |
 | amiable rutabaga | error | «…» failed («…»): «…» | `helper/src/ds.rs` `try_write` |
+| backwards palanquin | usage error | «what»: write it first, as in: «…» | `cli/src/args.rs` `misplaced_command` |
 | bashful bobbin | error | a group named «ALLOWED_GROUP» already exists ('«real»') and was not created by sv2; refusing to use it. | `helper/src/ops.rs` `ensure_allowed_group` |
 | bashful cormorant | error | told must be plain text, on one line | `cli/src/browser.rs` `parse` |
 | bashful crankshaft | error | cannot run «program»: «e» | `helper/src/sys.rs` `run` |
@@ -24,6 +25,7 @@ obelus stays the one of the place that found the problem.
 | bashful harmonium | usage error | --classic is for login, which must be typed: sv2 github token login --classic | `cli/src/args.rs` `parse_gh_token` |
 | bashful pretzel | error | cannot create «…»: «e» | `cli/src/report.rs` `open` |
 | bashful scallop | error | there is no such policy | `common/src/policy.rs` `expand_one` |
+| bashful sextant | error | dup: «…» | `helper/src/sys.rs` `names_in` |
 | bashful thimble | error | «ACCEPT_KEY» names what it accepts: «…» | `common/src/policy.rs` `accepts` |
 | befuddled accordion | usage error | no completions for the shell '«word»': there are «…» | `cli/src/args.rs` `parse_completions` |
 | befuddled camshaft | error | cannot run «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
@@ -563,6 +565,7 @@ obelus stays the one of the place that found the problem.
 | tipsy doorknob | usage error | «b» and «wanted» are two browsers: use one | `cli/src/args.rs` `parse_run` |
 | tipsy muffin | error | clipboard «w»: the answer is none, to-host or both-ways | `cli/src/wizard.rs` `read_back` |
 | tipsy sprocket | error | «reference» is a component, not a policy: a profile with it alone could not run anything. Give the profile a policy («…»), or include «reference» in one of your own | `common/src/policy.rs` `check_settable` |
+| tottering samovar | warning | kept «path»: removing the profile left «left» in it | `helper/src/ops.rs` `report_kept_user_dirs` |
 | tousled compass | error | no profile named '«profile»'; run: sv2 profile add «profile» | `helper/src/launch.rs` `stage1` |
 | tousled ottoman | error | cannot run «…»: «e» | `cli/src/main.rs` `ensure_installed` |
 | tousled wheelbarrow | error | it is written for schema «…», and this sv2 reads schema «SCHEMA» | `cli/src/agent.rs` `parse` |
@@ -616,6 +619,7 @@ obelus stays the one of the place that found the problem.
 | wistful flamingo | usage error | no help for '«word»' | `cli/src/args.rs` `parse_help` |
 | wistful meerkat | error | registry line «lineno»: host uid equals sandbox id | `helper/src/registry.rs` `parse` |
 | wistful nutmeg | usage error | an argument is not valid UTF-8 | `cli/src/args.rs` `parse` |
+| wistful pinwheel | error | fdopendir: «…» | `helper/src/sys.rs` `names_in` |
 | wistful platypus | error | line «start»: a string is not closed with " | `common/src/shadow.rs` `quoted` |
 | wistful puffin | error | «…» includes itself | `common/src/policy.rs` `render_items` |
 | wistful quokka | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
