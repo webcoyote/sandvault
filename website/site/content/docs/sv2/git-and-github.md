@@ -47,7 +47,7 @@ An `https://` address never uses a deploy key.
 - `sv2` keeps its own copy of the public key on the host, in `~/.local/state/sandvault2/deploy-keys/PROFILE/`, and the command it prints adds that copy, which the sandbox cannot change.
 - The repository in the command is the one you typed. The sandbox is never asked which repository the key is for.
 - In the sandbox, everything is in `~/.ssh/sv2-deploy-keys/`: the key pairs (named `owner--repo` in lower case), GitHub's pinned host key, and an `ssh` program that git uses.
-- Each session gets `GIT_SSH_COMMAND` pointing at that program. When git connects to a repository the sandbox has a key for, it uses that key and no other, and says `sv2: using the deploy key for acme/api`. For anything else, it runs plain `ssh`.
+- Each session gets `GIT_SSH_COMMAND` pointing at that program. When git connects to a repository the sandbox has a key for, it uses that key and no other, and says `sv2: using the deploy key for acme/api`. Git LFS goes through the same program and gets the same key. For anything else, it runs plain `ssh`.
 
 Nothing is written to the sandbox's `~/.gitconfig` or `~/.ssh/config`, and your own git and SSH configuration on the host are never touched.
 

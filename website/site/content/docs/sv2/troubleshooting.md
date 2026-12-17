@@ -84,6 +84,7 @@ The usual causes:
 - A session was already running when you made your first key. Start a new session.
 - The repository's address starts with `https://`. Use `git@github.com:OWNER/REPO.git` instead.
 - You didn't run the `gh repo deploy-key add ...` command that `sv2 github key` printed.
+- Git LFS files fail with `batch request: ... Permission denied (publickey)`. Git LFS uses the repository's key too, but a sandbox whose keys were all made by an older `sv2` has a key-choosing program that doesn't know LFS. Update `sv2` and run `sv2 github key OWNER/REPO` again. That keeps the key and updates the program in the sandbox that picks it, so you don't add the key to GitHub again. A key made without `--write` can download LFS files but not upload them.
 
 To see what's happening, run these inside the sandbox:
 
@@ -91,6 +92,7 @@ To see what's happening, run these inside the sandbox:
 echo "$GIT_SSH_COMMAND"                  # should name .../sv2-deploy-keys/ssh
 ls ~/.ssh/sv2-deploy-keys                # the key for owner--repo, in lower case
 GIT_TRACE=1 git ls-remote git@github.com:OWNER/REPO.git
+GIT_TRACE=1 git lfs pull                 # for LFS files
 ```
 
 See also [Git and GitHub](@/docs/sv2/git-and-github.md).

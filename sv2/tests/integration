@@ -1326,6 +1326,8 @@ chosen() { sb /bin/sh -c 'SV_DEPLOY_KEY_DRY_RUN=1 "$GIT_SSH_COMMAND" git@github.
 check "deploy-key: the key is offered for its repository" "1" "$(set -e; chosen "git-upload-pack 'sv2-test-owner/sv2-test-repo.git'")"
 check "deploy-key: and not for a repository whose name begins the same" "0" \
     "$(set -e; chosen "git-upload-pack 'sv2-test-owner/sv2-test-repo-docs.git'")"
+check "deploy-key: and to git-lfs for its repository" "1" \
+    "$(set -e; chosen "git-lfs-authenticate sv2-test-owner/sv2-test-repo.git download")"
 OUT="$("$SV2" github key --profile "$P" sv2-test-owner/sv2-test-repo --write 2>&1)"
 if [[ "$OUT" == *"--allow-write"* && "$OUT" == *"WRITE"* ]]; then
     pass "deploy-key: --write asks for write access, and says so"
