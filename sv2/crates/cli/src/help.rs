@@ -256,24 +256,13 @@ fn synopsis(s: &str) -> Vec<(Piece, &str)> {
 }
 
 /// The options of `sv2 run` (and the shorthand) that most people use.
-fn common_options(p: &mut Page, browsers: &[String]) {
+fn common_options(p: &mut Page) {
     p.row(
         "-p, --profile=PROFILE",
         "which sandbox",
         Note::Dim("(default: default)"),
         COL,
     );
-    // The browsers in brackets while they fit; else where to find them.
-    let listed = format!("({})", browsers.join(" "));
-    let fits = 2 + COL + width("browser in sandbox ") + width(&listed) <= WIDTH;
-    let note = if browsers.is_empty() {
-        Note::None
-    } else if fits {
-        Note::Dim(&listed)
-    } else {
-        Note::Dim("(sv2 browser list)")
-    };
-    p.row("-b, --browser=BROWSER", "browser in sandbox", note, COL);
 }
 
 /// The options of `sv2 run` that fewer people need.
@@ -295,14 +284,14 @@ fn other_options(p: &mut Page) {
 /// Where the description of an option starts.
 const COL: usize = 24;
 
-fn short(p: &mut Page, agents: &[String], browsers: &[String]) {
+fn short(p: &mut Page, agents: &[String]) {
     p.title();
     p.heading("USAGE");
     p.usage("sv2 [OPTIONS] AGENT [ARGS...]");
     p.heading("AGENTS");
     p.names(agents);
     p.heading_noted("OPTIONS", "(before AGENT; ARGS are passed to the agent)");
-    common_options(p, browsers);
+    common_options(p);
     p.heading("MANAGE");
     let col = 12;
     p.row(
@@ -341,7 +330,7 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         "OPTIONS",
         "(before AGENT; -p also before a command that takes it)",
     );
-    common_options(p, &[]);
+    common_options(p);
     other_options(p);
     p.row(
         "    --color=WHEN",
@@ -481,7 +470,11 @@ fn examples(p: &mut Page) {
         "run a host script in the sandbox",
     );
     p.heading("GIVE IT MORE");
-    ex(p, "sv2 -b=lightpanda claude", "with a headless browser");
+    ex(
+        p,
+        "sv2 profile set work --browser=chrome",
+        "give a sandbox a headless browser",
+    );
     ex(
         p,
         "sv2 profile set ios --policy=sv2/default-ios",
@@ -542,14 +535,14 @@ pub fn brief(command: &str) -> &'static [&'static str] {
 
 /// `sv2 help COMMAND [VERB]`. Every name in `SUBCOMMANDS` and `PAGES` has
 /// a page; `help` itself is the short one.
-fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
+fn command(p: &mut Page, name: &str, agents: &[String]) {
     match name {
         "run" => {
             p.command_title("run", "run an agent in a sandbox");
             p.heading("USAGE");
             p.usage("sv2 [run] [OPTIONS] AGENT [ARGS...]");
             p.heading("OPTIONS");
-            common_options(p, browsers);
+            common_options(p);
             other_options(p);
             p.heading("AGENTS");
             p.names(agents);
@@ -567,8 +560,8 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             );
             p.heading("USAGE");
             p.usage("sv2 profile [list]");
-            p.usage("sv2 profile add NAME [--policy=POLICY] [SETTING=N]...");
-            p.usage("sv2 profile set NAME [--policy=POLICY] [SETTING=N]...");
+            p.usage("sv2 profile add NAME [--policy=POLICY] [SETTING]...");
+            p.usage("sv2 profile set NAME [--policy=POLICY] [SETTING]...");
             p.usage("sv2 profile remove NAME");
             p.usage("sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]");
             p.usage("sv2 profile repair PATH");
@@ -589,8 +582,14 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
                 );
             }
             p.row(
+                &format!("{}=BROWSER", crate::settings::BROWSER_FLAG),
+                "headless browser for sv-browser run",
+                Note::Dim("(sv2 browser list)"),
+                col,
+            );
+            p.row(
                 &format!("SETTING={}", crate::settings::DEFAULT_WORD),
-                "back to the default",
+                "back to the default (no browser)",
                 Note::None,
                 col,
             );
@@ -857,6 +856,10 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
                 "Yours live in ~/.config/sandvault2/{name}s/NAME/{file}"
             ));
             p.line("and take precedence over the built-ins of the same name.");
+            if name == "browser" {
+                p.line("Give a profile one with: sv2 profile set PROFILE --browser=NAME");
+                p.line("and in its sessions run: sv-browser run COMMAND");
+            }
         }
         "host" => {
             p.command_title("host", "set up sv2 on this Mac");
@@ -969,7 +972,7 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             p.nl();
             p.line("Then start a new shell.");
         }
-        _ => short(p, agents, browsers),
+        _ => short(p, agents),
     }
 }
 
@@ -977,10 +980,10 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
 pub fn page(topic: Topic, agents: &[String], browsers: &[String], color: bool) -> String {
     let mut p = Page::new(color);
     match topic {
-        Topic::Short => short(&mut p, agents, browsers),
+        Topic::Short => short(&mut p, agents),
         Topic::All => all(&mut p, agents, browsers),
         Topic::Examples => examples(&mut p),
-        Topic::Command(name) => command(&mut p, name, agents, browsers),
+        Topic::Command(name) => command(&mut p, name, agents),
     }
     p.text
 }
@@ -1189,7 +1192,6 @@ mod tests {
             "  sv2 [OPTIONS] AGENT [ARGS...]\n",
             "  shell  agy  claude  codex  gemini  herdr  muse  opencode  pi\n",
             "  -p, --profile=PROFILE   which sandbox (default: default)\n",
-            "  -b, --browser=BROWSER   browser in sandbox (chrome lightpanda moli moli-lite)\n",
             "  clipboard   move between sandbox and host clipboards\n",
             "  doctor      find problems and how to fix them\n",
             "More:  sv2 help all · sv2 help examples · sv2 help COMMAND\n",
@@ -1218,12 +1220,24 @@ mod tests {
     }
 
     #[test]
-    fn a_long_list_of_browsers_is_not_written_out() {
-        let many: Vec<String> = (0..10).map(|i| format!("browser{i}")).collect();
-        let text = page(Topic::Short, &agents(), &many, false);
+    fn the_profile_page_has_the_browser_and_the_short_one_no_b() {
+        let text = page(Topic::Command("profile"), &agents(), &browsers(), false);
         assert!(
-            text.contains("browser in sandbox (sv2 browser list)"),
+            text.contains(
+                "  --browser=BROWSER     headless browser for sv-browser run (sv2 browser list)\n"
+            ),
             "{text}"
+        );
+        // -b is gone from the short page.
+        let short = page(Topic::Short, &agents(), &browsers(), false);
+        assert!(
+            !short.contains("-b,") && !short.contains("--browser=BROWSER"),
+            "{short}"
+        );
+        let examples = page(Topic::Examples, &agents(), &browsers(), false);
+        assert!(
+            examples.contains("sv2 profile set work --browser=chrome"),
+            "{examples}"
         );
     }
 

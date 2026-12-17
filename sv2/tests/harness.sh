@@ -58,7 +58,8 @@ fi
 # suite (~/.config/sandvault2/home and .../root): a .gitconfig or a .zshrc of theirs
 # would decide what the checks see.
 export SV_NO_SYNC=1
-# Nor a browser downloaded into it: -b=chrome is tested with Google Chrome.
+# Nor a browser downloaded into it, unless a check allows it: the browser
+# chrome is tested with what is already there.
 export SV_NO_BROWSER_INSTALL=1
 # Absolute: some checks run sv2 from another directory.
 BIN_DIR="$(cd "$BIN_DIR" && pwd)"

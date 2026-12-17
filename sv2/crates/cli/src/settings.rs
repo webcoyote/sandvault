@@ -1,6 +1,6 @@
 //! A profile's settings: numbers the user gives a profile with
-//! `sv2 profile set NAME --FLAG=N` (or `profile add`), and that sessions of
-//! the profile are given.
+//! `sv2 profile set NAME --FLAG=N` (or `profile add`), and its browser
+//! (`--browser=BROWSER`), which sessions of the profile are given.
 //!
 //! They are the host user's, kept in `~/.local/state/sandvault2/settings/
 //! PROFILE`, one `key=value` line each, written only for a value the user
@@ -8,8 +8,10 @@
 //! security control: a session is told them in its environment, and is
 //! free to ignore them.
 //!
-//! A setting is one entry of `ALL`; the parser, the completions, `help`
-//! and the file all read the list, so a second setting is one more entry.
+//! A numeric setting is one entry of `ALL`; the parser, the completions,
+//! `help` and the file all read the list, so a second setting is one more
+//! entry. The browser is a name, not a number, and has a field of its own
+//! (`Settings::browser`, `browser=NAME` in the file).
 //!
 //! Each flag also takes the word `default` (`DEFAULT_WORD`): the setting is
 //! taken out of the file, and the profile has its default again.
@@ -70,6 +72,28 @@ pub const ALL: &[&Setting] = &[&SIMULATORS, &TEST_SIMULATORS];
 /// The word a flag takes instead of a number: back to the default.
 pub const DEFAULT_WORD: &str = "default";
 
+/// The option that gives a profile its browser, `--browser=BROWSER`, and
+/// the key of that in the file. `--browser=default` takes it out: the
+/// profile has no browser.
+pub const BROWSER_FLAG: &str = "--browser";
+const BROWSER_KEY: &str = "browser";
+
+/// The browser `text` names, or None for `default`, or the error that says
+/// what a name is.
+pub fn parse_browser(text: &str, obelus: Obelus) -> Result<Option<String>, Error> {
+    if text == DEFAULT_WORD {
+        return Ok(None);
+    }
+    if crate::agent::valid_agent_name(text) {
+        Ok(Some(text.to_string()))
+    } else {
+        Err(Error::new(
+            format!("'{text}' is not a browser's name; sv2 browser list names them, and {BROWSER_FLAG}={DEFAULT_WORD} takes the profile's away"),
+            obelus,
+        ))
+    }
+}
+
 /// The setting whose flag is `flag`.
 pub fn by_flag(flag: &str) -> Option<&'static Setting> {
     ALL.iter().copied().find(|s| s.flag == flag)
@@ -107,6 +131,9 @@ pub fn parse_value(setting: &Setting, text: &str, obelus: Obelus) -> Result<Opti
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     set: Vec<(&'static Setting, u32)>,
+    /// The browser `sv-browser` starts in its sessions; none unless the
+    /// user set one.
+    pub browser: Option<String>,
 }
 
 impl Settings {
@@ -139,10 +166,15 @@ impl Settings {
 
     /// The file's text.
     pub fn text(&self) -> String {
-        self.entries()
+        let mut text: String = self
+            .entries()
             .iter()
             .map(|(s, v)| format!("{}={v}\n", s.key))
-            .collect()
+            .collect();
+        if let Some(b) = &self.browser {
+            text.push_str(&format!("{BROWSER_KEY}={b}\n"));
+        }
+        text
     }
 
     /// The file read back. A line that is not a known key with a value in
@@ -152,6 +184,14 @@ impl Settings {
         let mut out = Settings::default();
         let mut skipped = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if let Some((BROWSER_KEY, value)) =
+                line.split_once('=').map(|(k, v)| (k.trim(), v.trim()))
+            {
+                if crate::agent::valid_agent_name(value) {
+                    out.browser = Some(value.to_string());
+                    continue;
+                }
+            }
             let parsed = line.split_once('=').and_then(|(key, value)| {
                 let s = ALL.iter().copied().find(|s| s.key == key.trim())?;
                 let v = value_of(s, value.trim())?;
@@ -235,9 +275,14 @@ pub fn forget_profile(profile: &str) {
     }
 }
 
-/// Set `changes` on the caller's `profile`, keeping what else it had, and
-/// say what it has now. None takes a setting out.
-pub fn apply(profile: &str, changes: &[(&'static Setting, Option<u32>)]) -> Result<(), Error> {
+/// Set `changes` and `browser` (None: leave it; Some(None): take it out)
+/// on the caller's `profile`, keeping what else it had, and say what it has
+/// now. None takes a setting out.
+pub fn apply(
+    profile: &str,
+    changes: &[(&'static Setting, Option<u32>)],
+    browser: Option<&Option<String>>,
+) -> Result<(), Error> {
     let home = crate::passwd_home().ok_or_else(|| {
         Error::new(
             "cannot find your home directory in the account record",
@@ -248,11 +293,28 @@ pub fn apply(profile: &str, changes: &[(&'static Setting, Option<u32>)]) -> Resu
     for (s, v) in changes {
         settings.set(s, *v);
     }
+    if let Some(b) = browser {
+        settings.browser.clone_from(b);
+    }
     save_in(&home, profile, &settings)?;
     for (s, v) in changes {
         eprintln!("sv2: profile '{profile}' now has {}", described(s, *v));
     }
+    if let Some(b) = browser {
+        eprintln!(
+            "sv2: profile '{profile}' now has {}",
+            described_browser(b.as_deref())
+        );
+    }
     Ok(())
+}
+
+/// What `apply` says of the browser being `name`.
+fn described_browser(name: Option<&str>) -> String {
+    match name {
+        Some(b) => format!("{BROWSER_FLAG}={b}: in sessions started from now on, sv-browser run COMMAND starts {b} for COMMAND"),
+        None => format!("no {BROWSER_FLAG}: sessions started from now on have no browser"),
+    }
 }
 
 /// What `apply` says of a setting being `value`.
@@ -372,6 +434,37 @@ mod tests {
             .collect();
         assert_eq!(names, ["work"]);
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn the_browser_is_kept_by_name() {
+        let mut s = Settings::default();
+        assert_eq!(s.browser, None);
+        s.set(&SIMULATORS, Some(2));
+        s.browser = Some("moli-lite".into());
+        assert_eq!(s.text(), "simulators=2\nbrowser=moli-lite\n");
+        let (back, skipped) = Settings::parse(&s.text());
+        assert_eq!(back, s);
+        assert!(skipped.is_empty());
+        // A name that is not one is not read.
+        let (back, skipped) = Settings::parse("browser=../x\nbrowser=\n");
+        assert_eq!(back.browser, None);
+        assert_eq!(skipped, ["browser=../x", "browser="]);
+        let o = Obelus("rehearsed obelus");
+        assert_eq!(parse_browser("chrome", o), Ok(Some("chrome".into())));
+        assert_eq!(parse_browser("default", o), Ok(None));
+        for bad in ["", "Chrome", "../x", "a b"] {
+            let e = parse_browser(bad, o).unwrap_err();
+            assert!(e.message().contains("is not a browser's name"), "{bad:?}");
+        }
+        assert_eq!(
+            described_browser(Some("chrome")),
+            "--browser=chrome: in sessions started from now on, sv-browser run COMMAND starts chrome for COMMAND"
+        );
+        assert_eq!(
+            described_browser(None),
+            "no --browser: sessions started from now on have no browser"
+        );
     }
 
     #[test]

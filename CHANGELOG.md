@@ -15,6 +15,12 @@ Releases before 1.44.0 are sv only.
 
 ### sv2
 
+#### Added
+- Add `sv2 profile set NAME --browser=BROWSER` (also `sv2 profile add`), which gives a profile a headless browser, and `sv-browser`, on the `PATH` of every session and of herdr's panes, which starts it: `sv-browser run COMMAND` starts a browser for COMMAND alone, with a fresh profile, gives COMMAND its address in `$SV_BROWSER_ENDPOINT`, and stops it and removes its directory when COMMAND ends, is killed, or `sv-browser` gets a signal. Each command has its own browser, so agents share no cookies, tabs or logins, and nothing is left running. Setting it installs what the browser needs on your Mac, as `-b` did; `--browser=default` takes it away; `sv2 profile list` shows it. An agent with a system prompt is told to use `sv-browser run`. `sv2 herdr` no longer refuses a profile with a browser: its panes can start one. See [Browser](https://sandvault.codeofhonor.com/docs/sv2/browser/)
+
+#### Changed
+- **`sv2 -b=NAME` and `--browser=NAME` fail**, naming `sv2 profile set PROFILE --browser=NAME`, and go in a later release. No browser starts when a session starts
+
 #### Fixed
 - A session of a profile with the iOS simulator on a Mac without Homebrew warns that `uv`, and so `iosef`, cannot be installed, and starts. Before, it said nothing, and `iosef` was missing. The docs say what works without Homebrew: see [Without Homebrew](https://sandvault.codeofhonor.com/docs/sv2/troubleshooting/#without-homebrew)
 

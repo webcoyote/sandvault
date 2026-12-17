@@ -19,4 +19,4 @@ binary = ["{brew}/bin/lightpanda"]
 [run]
 start = "start.sh"
 ready = '"server running" address=127.0.0.1:{port}'
-told = "It is Lightpanda, whose CDP support is narrower than Chrome's. If a script fails for want of a feature, ask the user to start the session with `sv2 -b=chrome` in place of `-b=lightpanda`."
+told = "It is Lightpanda, whose CDP support is narrower than Chrome's. If a script fails for want of a feature, ask the user to give the profile another browser, as in `sv2 profile set PROFILE --browser=chrome`, and to start a new session."

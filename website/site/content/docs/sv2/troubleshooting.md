@@ -82,14 +82,14 @@ What works:
 - Sandboxes, profiles, policies and sessions, `sv2 shell`, and everything `sv2 host install` sets up.
 - An agent run with [`--native`](@/docs/sv2/usage.md#homebrew-or-native-install), which installs it with its own installer in the sandbox home. `gemini` always does. The installers of `codex`, `gemini` and `pi` use `npm`: they need Node.js installed on your Mac some other way, in `/usr/local/bin` (as the installer from nodejs.org does).
 - The browsers `moli` and `moli-lite`, which install themselves in the sandbox home.
-- The browser `chrome`, with a warning when a session starts with it (`-b=chrome`): without Homebrew's node it can't install Playwright's headless shell, so it uses Google Chrome from `/Applications`, if it's there.
+- The browser `chrome`, with a warning when it's given to a profile or a session starts: without Homebrew's node it can't install Playwright's headless shell, so it uses Google Chrome from `/Applications`, if it's there.
 - The iOS simulator, with a warning as each session starts: see below.
 - A session's `PATH`: it has your sandbox's own folders, `/usr/local/bin` and the system's, and no Homebrew folders.
 
 What fails:
 
 - An agent run without `--native` that isn't installed yet: `NAME is not installed and Homebrew was not found. Install Homebrew (https://brew.sh), or use its own install in the sandbox: sv2 run --native NAME`.
-- The browser `lightpanda`: `sv2 -b=lightpanda` fails, because Lightpanda is installed with Homebrew.
+- The browser `lightpanda`: `sv2 profile set PROFILE --browser=lightpanda` fails, because Lightpanda is installed with Homebrew.
 - `iosef`, which taps and reads the simulator's screen: it's installed in the sandbox home with `uv`, which comes from Homebrew. A session of a profile with the simulator still starts, with the warning `uv, with which a session installs iosef, is installed with Homebrew, which is not installed`. `simctl`, `xcodebuild` and `sv-simulator` still work.
 
 What to do: [install Homebrew](https://brew.sh), then run `sv2` again; it installs what is missing. Or, to do without it, run agents with `--native` and pick a browser other than `lightpanda`.

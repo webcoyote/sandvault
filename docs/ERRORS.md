@@ -142,6 +142,7 @@ obelus stays the one of the place that found the problem.
 | fickle ferret | error | read «…»: «e» | `helper/src/ops.rs` `install_helper_binary` |
 | fickle inkwell | error | '«op»' is not an operation | `common/src/policy.rs` `check_operation` |
 | fidgety ombudsman | usage error | «flag» gives the profile again: it was given before sv2 «command»; give it once | `cli/src/args.rs` `take_profile` |
+| flabbergasted toucan | error | -b and --browser are gone: a profile now has a browser, which a command of any of its sessions starts for itself with sv-browser run COMMAND. To give profile '«profile»' the browser, run: sv2 profile set «profile» --browser=«name» | `cli/src/main.rs` `browser_option_gone` |
 | flustered barnacle | error | "«s»" does not name a policy or component: write «REF_FORMS», NAME being 1-32 characters from a-z, 0-9 and - | `common/src/policy.rs` `form` |
 | flustered dormouse | error | no unprivileged account named «LOAD_TEST_ACCOUNT» to test the profile as. | `helper/src/ops.rs` `validate_sandbox_profile` |
 | flustered earwig | error | --again makes again a policy of yours that sv2 policy new made; «r» is not one | `cli/src/policies.rs` `new_again` |
@@ -216,7 +217,7 @@ obelus stays the one of the place that found the problem.
 | haphazard anvil | error | the sandbox's clipboard is empty; your clipboard was not changed | `cli/src/clipboard.rs` `check_copied` |
 | haphazard canoe | error | «user» is the account that keeps the name of «WORKSPACE_ROOT» taken; nobody uses it. | `helper/src/ops.rs` `check_allowable_user` |
 | haphazard ferret | error | a string may not contain a control character | `common/src/policy.rs` `tokenize` |
-| haphazard seahorse | usage error | «a» takes its browser after '=': «a»=BROWSER | `cli/src/args.rs` `read_options` |
+| haphazard seahorse | usage error | «a» is gone: a profile now has a browser, which a command of any of its sessions starts for itself with sv-browser run COMMAND | `cli/src/args.rs` `read_options` |
 | haphazard squid | error | this directory is not a checkout of a GitHub repository; name one: sv2 github token url OWNER/REPO | `cli/src/main.rs` `main` |
 | hapless earwig | usage error | unknown option '«w»' | `cli/src/args.rs` `parse_deploy_key` |
 | hapless flagon | error | cannot run sudo: «e» | `cli/src/credentials.rs` `gh_token` |
@@ -340,6 +341,7 @@ obelus stays the one of the place that found the problem.
 | mournful gazebo | usage error | an argument is not valid UTF-8 | `cli/src/args.rs` `parse` |
 | mournful nutmeg | error | registry line «lineno»: duplicate next-id | `helper/src/registry.rs` `parse` |
 | mournful seahorse | error | «…»: «e» | `cli/src/home.rs` `source` |
+| muddled spyglass | usage error | … | `cli/src/args.rs` `profile_options` |
 | muffled bagpipe | error | GitHub did not say what the token's scopes are | `cli/src/credentials.rs` `parse_scopes` |
 | nervous bagpipe | error | processes of the sandvault 1 account «account» are running; run sv2 profile migrate in a terminal and it asks to stop them, or stop them yourself: «by_hand» | `cli/src/migrate.rs` `stop_v1` |
 | nervous croquet | error | cannot run «SUDO»: «e» | `cli/src/main.rs` `list_profiles` |
@@ -565,7 +567,6 @@ obelus stays the one of the place that found the problem.
 | timid pangolin | error | expected NAME POLICY | `helper/src/main.rs` `run` |
 | timid umbrella | error | cannot find the current directory | `cli/src/migrate.rs` `source_path` |
 | tipsy bandicoot | error | «…»: «e» | `cli/src/home.rs` `walk` |
-| tipsy doorknob | usage error | «b» and «wanted» are two browsers: use one | `cli/src/args.rs` `read_options` |
 | tipsy muffin | error | clipboard «w»: the answer is none, to-host or both-ways | `cli/src/wizard.rs` `read_back` |
 | tipsy sprocket | error | «reference» is a component, not a policy: a profile with it alone could not run anything. Give the profile a policy («…»), or include «reference» in one of your own | `common/src/policy.rs` `check_settable` |
 | tottering samovar | warning | kept «path»: removing the profile left «left» in it | `helper/src/ops.rs` `report_kept_user_dirs` |
@@ -577,7 +578,6 @@ obelus stays the one of the place that found the problem.
 | twitchy hedgehog | error | «…»: «e» | `cli/src/home.rs` `source` |
 | twitchy nutmeg | error | sudo did not end cleanly: «e» | `cli/src/clipboard.rs` `paste` |
 | twitchy pickle | error | registry line «lineno»: unrecognized record | `helper/src/registry.rs` `parse` |
-| twitchy seahorse | usage error | '«wanted»' is not a browser's name | `cli/src/args.rs` `read_options` |
 | twitchy weasel | error | a modifier such as (with no-sandbox) is not part of a policy | `common/src/policy.rs` `filter` |
 | twitchy wombat | error | «kind» needs a name | `common/src/policy.rs` `filter` |
 | unclaimed haversack | error | «…» does not belong to you (UID «…»). If it is your sandvault 1 workspace, run 'sv --fix-permissions' first. | `cli/src/migrate.rs` `open_source` |

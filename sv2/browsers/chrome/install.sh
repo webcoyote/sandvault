@@ -19,5 +19,5 @@ compgen -G "$SHELLS" > /dev/null && exit 0
 if [[ -x "$CHROME" ]]; then
     echo "sv2: using Google Chrome, which in a sandbox ends when a page's window closes (the last page of a browser context). The build without that limit is Playwright's headless shell, which could not be installed"
 else
-    echo "sv2: -b=chrome needs Playwright's headless shell, which could not be installed (it takes Homebrew's node), or Google Chrome in /Applications; neither is there"
+    echo "sv2: the browser chrome needs Playwright's headless shell, which could not be installed (it takes Homebrew's node), or Google Chrome in /Applications; neither is there"
 fi

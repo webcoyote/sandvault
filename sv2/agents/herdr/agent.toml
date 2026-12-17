@@ -15,9 +15,9 @@ summary = '''
 herdr runs many coding agents side by side. They keep running in a
 small server, herdr-core, so closing or updating herdr does not stop
 them, and it shows whether each is working, done or waiting for you.
-Its server outlives the sv2 session, so sv2 refuses herdr with a
-browser (-b), which stops when the session ends. On a profile whose
-policy gives the iOS simulator (sv2/default-ios), its panes can use it.
+Its panes have what every session of the profile has: the iOS
+simulator on a profile whose policy gives it (sv2/default-ios), and
+sv-browser on a profile with a browser (profile set --browser).
 
 https://herdr.dev
 '''
@@ -31,5 +31,5 @@ script = "install.sh"
 binary = ["~/.local/bin/herdr"]
 
 [run]
-# Refuses a session that has a browser; see the script.
+# Copies through OSC 52 when pbcopy declines; see the script.
 wrapper = "run.sh"

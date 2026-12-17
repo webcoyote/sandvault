@@ -1,7 +1,9 @@
 //! Command-line parsing.
 //!
 //! ```text
-//! sv2 profile add NAME [--policy POLICY] | profile set NAME --policy POLICY
+//! sv2 profile add NAME [--policy POLICY] [SETTINGS] | profile set NAME
+//!     [--policy POLICY] [SETTINGS]     SETTINGS: --simulators=N,
+//!     --test-simulators=N, --browser=BROWSER (each also =default)
 //! sv2 profile remove NAME | profile [list]
 //! sv2 profile migrate [PROFILE] [--from PATH] [--dry-run]
 //! sv2 profile repair PATH
@@ -11,9 +13,9 @@
 //! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile=NAME (-p=NAME, or
 //!                                    with a space), --native,
-//!                                    --browser=NAME (-b=NAME),
-//!                                    --pbcopy=decline (-D); --ios is
-//!                                    parsed so that `run` can refuse it
+//!                                    --pbcopy=decline (-D); --ios and
+//!                                    --browser (-b) are parsed so that
+//!                                    `run` can refuse them
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
 //! sv2 [--help | help [all | examples | COMMAND [VERB] | AGENT]]
 //! sv2 COMMAND [VERB] --help
@@ -317,12 +319,16 @@ pub enum Cmd {
         /// Settings to give it (`--simulators=N`), in the order given;
         /// None for `default`.
         settings: Changes,
+        /// `--browser=BROWSER`: Some(None) for `default`, which takes the
+        /// browser away; None when not given.
+        browser: Option<Option<String>>,
     },
-    /// At least one of the two.
+    /// At least one of the three.
     ProfileSet {
         name: String,
         policy: Option<String>,
         settings: Changes,
+        browser: Option<Option<String>>,
     },
     ProfileRemove(String),
     ProfileList,
@@ -352,8 +358,9 @@ pub enum Cmd {
         profile: String,
         /// Install the agent with its own installer, inside the sandbox.
         native: bool,
-        /// Start the browser of this definition in the sandbox for the
-        /// session. Its name, checked for form only.
+        /// `-b=NAME` or `--browser=NAME`, which a profile's browser
+        /// replaced: parsed so that `run` refuses it with the command that
+        /// sets the profile's browser. What follows `=`, or empty.
         browser: Option<String>,
         /// `--ios`, which a profile's policy replaced: parsed so that
         /// `run` refuses it with the command that gives the simulator.
@@ -494,18 +501,29 @@ fn split_equals<'a>(
 /// Settings given on a command line, each with its value.
 pub type Changes = Vec<(&'static settings::Setting, Option<u32>)>;
 
+/// What `profile add` and `profile set` are given after the name.
+type ProfileOptions = (Option<String>, Changes, Option<Option<String>>);
+
 /// The options of `profile add` and `profile set` after the name:
-/// `--policy NAME` and each setting's flag with a number, each at most once.
-/// None for anything else; an error for a setting's value out of range.
-fn profile_options(words: &[&str]) -> Result<Option<(Option<String>, Changes)>, UsageError> {
+/// `--policy NAME`, `--browser NAME` and each setting's flag with a number,
+/// each at most once. None for anything else; an error for a setting's
+/// value out of range or a browser's name that is not one.
+fn profile_options(words: &[&str]) -> Result<Option<ProfileOptions>, UsageError> {
     let mut policy = None;
     let mut changes: Changes = Vec::new();
+    let mut browser = None;
     for pair in words.chunks(2) {
         let [flag, value] = pair else {
             return Ok(None);
         };
         if *flag == "--policy" && policy.is_none() {
             policy = Some((*value).to_string());
+            continue;
+        }
+        if *flag == settings::BROWSER_FLAG && browser.is_none() {
+            let b = settings::parse_browser(value, Obelus("muddled spyglass"))
+                .map_err(|e| UsageError::of("profile", e))?;
+            browser = Some(b);
             continue;
         }
         match settings::by_flag(flag) {
@@ -517,7 +535,7 @@ fn profile_options(words: &[&str]) -> Result<Option<(Option<String>, Changes)>, 
             _ => return Ok(None),
         }
     }
-    Ok(Some((policy, changes)))
+    Ok(Some((policy, changes, browser)))
 }
 
 pub const USER_VERBS: &[&str] = &["allow", "deny"];
@@ -684,14 +702,15 @@ fn read_options(args: &[OsString], before: Options) -> Result<(Options, usize), 
         if a == "--native" {
             o.native = true;
         } else if a == "--browser" || a == "-b" {
-            // Only with "=": a bare -b is kept free to mean a default
-            // browser one day, which "-b NAME" would make ambiguous.
+            // Gone, as -b=NAME is (see main.rs), which `run` says with the
+            // profile. Bare, the next word would be read as the agent, so
+            // it is said here, with the browsers there are.
             return Err(UsageError {
-                usage: vec!["sv2 -b=BROWSER AGENT", "sv2 --browser=BROWSER AGENT"],
+                usage: vec!["sv2 profile set PROFILE --browser=BROWSER"],
                 browsers: true,
                 more: false,
                 ..run(Error::new(
-                    format!("{a} takes its browser after '=': {a}=BROWSER"),
+                    format!("{a} is gone: a profile now has a browser, which a command of any of its sessions starts for itself with sv-browser run COMMAND"),
                     Obelus("haphazard seahorse"),
                 ))
             });
@@ -699,22 +718,7 @@ fn read_options(args: &[OsString], before: Options) -> Result<(Options, usize), 
             .strip_prefix("--browser=")
             .or_else(|| a.strip_prefix("-b="))
         {
-            let wanted = wanted.to_string();
-            if !valid_agent_name(&wanted) {
-                return Err(Error::new(
-                    format!("'{wanted}' is not a browser's name"),
-                    Obelus("twitchy seahorse"),
-                )
-                .into());
-            }
-            if let Some(b) = o.browser.as_ref().filter(|b| **b != wanted) {
-                return Err(Error::new(
-                    format!("{b} and {wanted} are two browsers: use one"),
-                    Obelus("tipsy doorknob"),
-                )
-                .into());
-            }
-            o.browser = Some(wanted);
+            o.browser = Some(wanted.to_string());
         } else if a == "--ios" {
             o.ios = true;
         } else if a == "--pbcopy=decline" || a == "-D" {
@@ -1396,28 +1400,34 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             let words = words.ok_or_else(|| {
                 Error::new("an argument is not valid UTF-8", Obelus("wistful nutmeg"))
             })?;
-            let mut flags = vec!["--policy"];
+            let mut flags = vec!["--policy", settings::BROWSER_FLAG];
             flags.extend(settings::ALL.iter().map(|s| s.flag));
             let after = split_equals("profile", words.get(1..).unwrap_or(&[]), &flags)?;
             let verb = verb(PROFILE_VERBS)?;
             let options = match (verb, &after[..]) {
                 (Some("add" | "set"), [name, rest @ ..]) => profile_options(rest)?
-                    .filter(|o| verb == Some("add") || o.0.is_some() || !o.1.is_empty())
-                    .map(|(policy, settings)| ((*name).to_string(), policy, settings)),
+                    .filter(|o| {
+                        verb == Some("add") || o.0.is_some() || !o.1.is_empty() || o.2.is_some()
+                    })
+                    .map(|(policy, settings, browser)| {
+                        ((*name).to_string(), policy, settings, browser)
+                    }),
                 _ => None,
             };
             match (verb, options) {
                 // Bare, it only looks: `sv2 profile` lists.
                 _ if rest.is_empty() => Ok(Cmd::ProfileList),
-                (Some("add"), Some((name, policy, settings))) => Ok(Cmd::ProfileAdd {
+                (Some("add"), Some((name, policy, settings, browser))) => Ok(Cmd::ProfileAdd {
                     name,
                     policy,
                     settings,
+                    browser,
                 }),
-                (Some("set"), Some((name, policy, settings))) => Ok(Cmd::ProfileSet {
+                (Some("set"), Some((name, policy, settings, browser))) => Ok(Cmd::ProfileSet {
                     name,
                     policy,
                     settings,
+                    browser,
                 }),
                 (Some("remove"), _) => exactly_one(
                     &rest[1..],
@@ -1592,7 +1602,8 @@ mod tests {
             Ok(Cmd::ProfileAdd {
                 name: "work".into(),
                 policy: None,
-                settings: vec![]
+                settings: vec![],
+                browser: None,
             })
         );
         assert_eq!(
@@ -1618,7 +1629,8 @@ mod tests {
             Ok(Cmd::ProfileAdd {
                 name: "work".into(),
                 policy: Some("offline".into()),
-                settings: vec![]
+                settings: vec![],
+                browser: None,
             })
         );
         assert_eq!(
@@ -1626,7 +1638,8 @@ mod tests {
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
                 policy: Some("mine".into()),
-                settings: vec![]
+                settings: vec![],
+                browser: None,
             })
         );
         for bad in [
@@ -1649,7 +1662,8 @@ mod tests {
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
                 policy: None,
-                settings: vec![(sims, Some(2))]
+                settings: vec![(sims, Some(2))],
+                browser: None,
             })
         );
         assert_eq!(
@@ -1664,7 +1678,8 @@ mod tests {
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
                 policy: Some("mine".into()),
-                settings: vec![(sims, Some(3))]
+                settings: vec![(sims, Some(3))],
+                browser: None,
             })
         );
         assert_eq!(
@@ -1679,7 +1694,8 @@ mod tests {
             Ok(Cmd::ProfileAdd {
                 name: "work".into(),
                 policy: Some("mine".into()),
-                settings: vec![(sims, Some(1))]
+                settings: vec![(sims, Some(1))],
+                browser: None,
             })
         );
         // Out of range: said with the range.
@@ -1695,7 +1711,8 @@ mod tests {
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
                 policy: None,
-                settings: vec![(tests, Some(1))]
+                settings: vec![(tests, Some(1))],
+                browser: None,
             })
         );
         assert_eq!(
@@ -1710,7 +1727,8 @@ mod tests {
             Ok(Cmd::ProfileAdd {
                 name: "work".into(),
                 policy: None,
-                settings: vec![(tests, None), (sims, Some(2))]
+                settings: vec![(tests, None), (sims, Some(2))],
+                browser: None,
             })
         );
         for bad in [
@@ -2191,6 +2209,9 @@ mod tests {
         assert_eq!(p(&["--profile=work", "shell"]), Ok(run("work", &[])));
     }
 
+    /// -b=NAME and --browser=NAME are parsed, whatever follows `=`, so
+    /// that `run` refuses them naming the profile; bare, they are refused
+    /// here.
     #[test]
     fn a_browser_is_an_option_before_the_agent() {
         let with = |browser: &str| Cmd::Run {
@@ -2202,38 +2223,24 @@ mod tests {
             agent: "shell".into(),
             args: vec![],
         };
-        // Two forms, both with "=". Which names are browsers is the
-        // definitions' to say, later; here only the form is checked.
         assert_eq!(p(&["-b=moli", "shell"]), Ok(with("moli")));
         assert_eq!(
             p(&["run", "--browser=lightpanda", "s"]),
             Ok(with("lightpanda"))
         );
-        assert_eq!(p(&["--browser=x-1", "shell"]), Ok(with("x-1")));
-        // The same one twice is still one.
-        assert_eq!(
-            p(&["-b=chrome", "--browser=chrome", "shell"]),
-            Ok(with("chrome"))
-        );
-        assert_eq!(
-            p(&["-b=moli", "-b=chrome", "shell"]),
-            Err("moli and chrome are two browsers: use one".into())
-        );
-        // Never the name in the next word: a bare -b is kept free for a
-        // default browser, so it is an error now, and takes no next word.
-        assert_eq!(
-            p(&["-b", "chrome", "shell"]),
-            Err("-b takes its browser after '=': -b=BROWSER".into())
-        );
-        assert_eq!(
-            p(&["--browser", "shell"]),
-            Err("--browser takes its browser after '=': --browser=BROWSER".into())
-        );
-        assert!(p(&["-b"]).is_err());
-        assert!(p(&["shell", "-b"]).is_ok());
-        for bad in ["-b=", "--browser=", "-b=Chrome", "-b=../x", "--browser=a b"] {
-            assert!(p(&[bad, "shell"]).is_err(), "{bad}");
+        assert_eq!(p(&["-b=moli", "-b=chrome", "shell"]), Ok(with("chrome")));
+        for odd in ["", "Chrome", "../x", "a b"] {
+            assert_eq!(p(&[&format!("-b={odd}"), "shell"]), Ok(with(odd)));
         }
+        // Bare, it does not take the next word.
+        for bare in ["-b", "--browser"] {
+            let e = p(&[bare, "chrome", "shell"]).unwrap_err();
+            assert!(
+                e.starts_with(&format!("{bare} is gone: a profile now has a browser")),
+                "{e}"
+            );
+        }
+        assert!(p(&["shell", "-b"]).is_ok());
         // The old options are gone.
         for gone in [
             "--chrome",
@@ -2439,7 +2446,8 @@ mod tests {
             Ok(Cmd::ProfileAdd {
                 name: "work".into(),
                 policy: None,
-                settings: vec![]
+                settings: vec![],
+                browser: None,
             })
         );
         assert_eq!(p(&["pr", "l"]), Ok(Cmd::ProfileList));
@@ -2713,9 +2721,10 @@ mod tests {
         let agent = e(&["run", "shelx"]);
         assert_eq!(text(&agent), "unknown agent 'shelx'");
         assert_eq!(agent.suggestion.as_deref(), Some("shell"));
-        // -b without '=' names both spellings and the browsers.
+        // -b without '=' names the command that sets a browser, and the
+        // browsers.
         let b = e(&["-b", "chrome", "shell"]);
-        assert!(b.browsers && !b.more && b.usage.len() == 2, "{b:?}");
+        assert!(b.browsers && !b.more && b.usage.len() == 1, "{b:?}");
     }
 
     /// The options of `run` may come before a command too; it takes those
@@ -2909,7 +2918,8 @@ mod tests {
                 Ok(Cmd::ProfileAdd {
                     name: "work".into(),
                     policy: Some("mine".into()),
-                    settings: vec![]
+                    settings: vec![],
+                    browser: None,
                 }),
                 "{v:?}"
             );
@@ -2919,7 +2929,8 @@ mod tests {
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
                 policy: Some("mine".into()),
-                settings: vec![]
+                settings: vec![],
+                browser: None,
             })
         );
         assert_eq!(
@@ -3173,8 +3184,7 @@ mod tests {
             &["-p"],
             &["-p=Bad", "shell"],
             &["-b", "chrome", "shell"],
-            &["-b=Bad!", "shell"],
-            &["-b=moli", "-b=chrome", "shell"],
+            &["profile", "set", "work", "--browser=Bad!"],
             &["--pbcopy", "shell"],
             &["--pbcopy=copy", "shell"],
             &["--native", "shell"],
