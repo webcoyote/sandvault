@@ -1685,11 +1685,14 @@ sb /bin/sh -c 'mkdir -p ~/deep/tree && echo x > ~/deep/tree/file && chflags uchg
 # own directory under /private/var/folders (its TMPDIR is in it).
 sb /bin/sh -c 'd=/private/tmp/sv2-left.$$; mkdir -p "$d/in" && echo x > "$d/in/file" && chflags uchg "$d/in/file" && chmod 000 "$d/in"'
 # How many entries the account owns where temporary files go.
-temporaries() {
+temporaries_left() {
     {
         /usr/bin/find /private/tmp /private/var/tmp -mindepth 1 -maxdepth 1 -user "$SB_UID"
         /usr/bin/find /private/var/folders -mindepth 2 -maxdepth 2 -user "$SB_UID"
-    } 2>/dev/null | /usr/bin/wc -l | /usr/bin/tr -d ' '
+    } 2>/dev/null
+}
+temporaries() {
+    temporaries_left | /usr/bin/wc -l | /usr/bin/tr -d ' '
 }
 if [[ "$(set -e; temporaries)" -ge 2 ]]; then
     pass "before remove: the account has temporary files"
@@ -1730,7 +1733,27 @@ fi
 if /usr/bin/pgrep -u "$SB_UID" >/dev/null; then fail "remove: kills the account's processes"; else pass "remove: kills the account's processes"; fi
 if account_exists; then fail "remove: account deleted"; else pass "remove: account deleted"; fi
 if [[ -e "/Users/$ACCOUNT" ]]; then fail "remove: home deleted"; else pass "remove: home deleted"; fi
-check "remove: the account's temporary files are deleted" "0" "$(set -e; temporaries)"
+# Nothing of the account's may stay in /private/tmp or /private/var/tmp. Its
+# directory under /private/var/folders may, when macOS protects it from
+# everybody (System Integrity Protection marks every account's directory
+# there on macOS 27), and what is left in it is protected too (a
+# LaunchServices data vault, trustd's directory): the helper looks, as
+# root, and says so. Anything else it warns about, and this fails, saying
+# what is left.
+LEFT="$(set -e; temporaries_left || true)"
+UNEXPLAINED=""
+while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    if [[ "$path" == /private/var/folders/* && "$OUT" == *"kept $path: macOS protects"* ]]; then
+        continue
+    fi
+    UNEXPLAINED+="$(/bin/ls -ldnO "$path" "$path"/* 2>&1)"$'\n'
+done <<<"$LEFT"
+if [[ -z "$UNEXPLAINED" ]]; then
+    pass "remove: the account's temporary files are deleted, but what macOS protects"
+else
+    fail "remove: the account's temporary files are deleted, but what macOS protects" "$UNEXPLAINED"
+fi
 if [[ -e "$SB" ]]; then fail "remove: sandbox profile deleted"; else pass "remove: sandbox profile deleted"; fi
 # The shared group lists members by name; a stale entry would outlive the
 # account. (With no member left the group has no such attribute, and

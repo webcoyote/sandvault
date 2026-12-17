@@ -26,6 +26,9 @@ Releases before 1.44.0 are sv only.
 - `sv2/component/ios` grants nothing. A policy of your own that includes it (`sv2 policy new` with "iOS simulator: yes") still loads, without the simulator; `sv2` and `sv2 doctor` say what to change. `sv2 policy new` no longer asks about the simulator
 - Run `sv2 host install` after upgrading: the helper and the sandbox profiles changed
 
+#### Fixed
+- `sv2 profile remove` says when the account's directory under `/private/var/folders` stays because macOS protects it from everybody, root included (System Integrity Protection marks every account's directory there), with what is left in it that macOS protects too (a LaunchServices data vault, trustd's directory), and warns when anything else is left there
+
 ## [1.49.0] - 2026-12-14
 
 ### sv 1.49.0

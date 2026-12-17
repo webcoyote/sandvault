@@ -1025,9 +1025,12 @@ fn user_dirs_of(id: u32) -> Vec<(std::os::fd::OwnedFd, String, String)> {
 /// until `chmod` has opened the directory, and then stops `rm`), so the
 /// clearing pass is repeated, at most `TEMPORARIES_PASSES` times.
 ///
-/// Nothing depends on the outcome, and nothing is reported: what cannot be
-/// removed (macOS protects some cache directories even from their owner)
-/// stays, as all of it did before.
+/// Nothing depends on the outcome: what cannot be removed (macOS protects
+/// some cache directories even from their owner) stays, as all of it did
+/// before. On macOS 27 that includes the account's directory under
+/// /private/var/folders itself, and its 0 and X, which System Integrity
+/// Protection marks; only emptying it succeeds. `report_kept_user_dirs`
+/// says what stays.
 fn remove_temporaries(id: u32) {
     for _ in 0..TEMPORARIES_PASSES {
         let mut cleared = false;
@@ -1053,6 +1056,79 @@ fn remove_temporaries(id: u32) {
             if remove_user_dir(dir, name, id) {
                 break;
             }
+        }
+    }
+}
+
+/// Say what is left of the account's directory under /private/var/folders
+/// once it has been emptied, and whether it is only what macOS keeps from
+/// everybody (`sys::protected_at`). Measured on 2026-12-16 (macOS 27):
+/// every account's directory there, and the 0 and X in it, carry
+/// `com.apple.rootless`, so no account's directory can be removed while
+/// System Integrity Protection is on, and an account that used
+/// LaunchServices and TLS also keeps `0/com.apple.LaunchServices.dv`,
+/// `T/com.apple.trustd` and `T/TemporaryItems`. That is said as a line of
+/// information. Anything else left in it is a warning: the removal should
+/// have emptied it.
+///
+/// Root reads only names and attributes, from handles opened without
+/// following a link, one level into each part: a protected entry covers
+/// what is in it, and an entry that is not is reported whatever it holds.
+/// Every process of the account is dead, so nothing changes underneath.
+fn report_kept_user_dirs(id: u32) {
+    for (dir, group, name) in &user_dirs_of(id) {
+        let path = format!("{USER_DIRS_ROOT}/{group}/{name}");
+        let Ok(own) = sys::open_dir_at(dir, name) else {
+            continue;
+        };
+        let (mut protected, mut unprotected) = (Vec::new(), Vec::new());
+        let mut sort = |parent: &std::os::fd::OwnedFd, entry: &str, shown: String| {
+            if sys::protected_at(parent, entry) {
+                protected.push(shown);
+            } else {
+                unprotected.push(shown);
+            }
+        };
+        for entry in sys::names_in(&own).unwrap_or_default() {
+            // Only the parts macOS makes are looked into, and only when
+            // they are not protected themselves.
+            let part = (USER_DIR_PARTS.contains(&entry.as_str())
+                && !sys::protected_at(&own, &entry))
+            .then(|| sys::open_dir_at(&own, &entry).ok())
+            .flatten();
+            let Some(part) = part else {
+                sort(&own, &entry, entry.clone());
+                continue;
+            };
+            for inner in sys::names_in(&part).unwrap_or_default() {
+                sort(&part, &inner, format!("{entry}/{inner}"));
+            }
+        }
+        let itself = sys::protected_at(dir, name);
+        if !unprotected.is_empty() || (!itself && protected.is_empty()) {
+            // Something macOS does not protect, or a directory nothing keeps
+            // that should have gone, empty.
+            let left = if unprotected.is_empty() {
+                "nothing".to_string()
+            } else {
+                unprotected.join(", ")
+            };
+            crate::warn(&sv2_common::Error::new(
+                format!("kept {path}: removing the profile left {left} in it"),
+                Obelus("tottering samovar"),
+            ));
+        } else if protected.is_empty() {
+            say!("kept {path}: macOS protects it");
+        } else if itself {
+            say!(
+                "kept {path}: macOS protects it and what is left in it ({})",
+                protected.join(", ")
+            );
+        } else {
+            say!(
+                "kept {path}: macOS protects what is left in it ({})",
+                protected.join(", ")
+            );
         }
     }
 }
@@ -1103,6 +1179,7 @@ fn remove_entry(reg: &mut Registry, host_uid: u32, profile: &str) -> Res<()> {
     remove_temporaries(entry.id);
     // Emptying them ran tools as the sandbox UID; leave nothing of it.
     kill_sandbox_processes(entry.id)?;
+    report_kept_user_dirs(entry.id);
 
     // The user's files are never deleted: only an empty workspace goes.
     let ws_path = workspace_path(&entry.host_user, &entry.profile);
