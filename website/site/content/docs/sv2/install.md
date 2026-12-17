@@ -7,7 +7,7 @@ weight = 10
 ## Requirements
 
 - A Mac with Apple silicon.
-- Homebrew. It installs `sv2` and, unless you use [`--native`](@/docs/sv2/usage.md#options), the agents that have a Homebrew package. `sv2` doesn't install Homebrew for you.
+- Homebrew. It installs `sv2` and, unless you use [`--native`](@/docs/sv2/usage.md#options), the agents that have a Homebrew package. `sv2` doesn't install Homebrew for you. See [Without Homebrew](@/docs/sv2/troubleshooting.md#without-homebrew) for what works without it.
 
 ## Install
 

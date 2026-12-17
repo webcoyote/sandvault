@@ -904,6 +904,26 @@ fn ios_option_gone(profile: &str) -> Error {
     Error::new(format!("--ios is gone: the iOS simulator now comes with a profile's policy, in every session of the profile. To give profile '{profile}' the simulator, run: sv2 profile set {profile} --policy {DEFAULT_IOS_POLICY}"), Obelus("bewildered periscope"))
 }
 
+/// uv, with which the launcher installs iosef in the sandbox home, for a
+/// profile with the simulator: installed with Homebrew (`install`) when it
+/// is missing. What goes wrong is for a warning, as the session starts
+/// anyway: without Homebrew there is no uv, and the session has no iosef
+/// unless one was installed before.
+fn uv_ready(
+    brew: Option<&str>,
+    install: impl FnOnce(&str, &str, &agent::Brew) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let Some(brew) = brew else {
+        return Err(Error::new("uv, with which a session installs iosef, is installed with Homebrew, which is not installed (https://brew.sh); so iosef cannot be installed in the sandbox home, and a session without it cannot tap or read the simulator's screen", Obelus("stranded tapir")));
+    };
+    if is_program(&format!("{brew}/bin/uv")) {
+        return Ok(());
+    }
+    let uv = agent::Brew::Formula("uv".into());
+    install(brew, "uv (which installs iosef)", &uv)
+        .map_err(|e| e.context(|m| format!("{m}; going on without it")))
+}
+
 /// Whether Xcode's simctl is there: the session would find out later, and
 /// less clearly.
 fn check_simctl(profile: &str) -> Result<(), Error> {
@@ -1003,14 +1023,9 @@ fn run(
         match check_simctl(profile) {
             Err(e) => warn(&e),
             Ok(()) => {
-                if let Some(brew) = agent::brew_prefix() {
-                    if !is_program(&format!("{brew}/bin/uv"))
-                        && std::env::var_os("SV_NO_IOSEF_INSTALL").is_none()
-                    {
-                        let uv = agent::Brew::Formula("uv".into());
-                        if let Err(e) = brew_install(brew, "uv (which installs iosef)", &uv) {
-                            warn(&e.context(|m| format!("{m}; going on without it")));
-                        }
+                if std::env::var_os("SV_NO_IOSEF_INSTALL").is_none() {
+                    if let Err(e) = uv_ready(agent::brew_prefix(), brew_install) {
+                        warn(&e);
                     }
                 }
             }
@@ -1458,6 +1473,47 @@ mod tests {
         let line = ios_trust_line("sv2/default-ios", "sv2-pat-work");
         assert!(line.starts_with("policy sv2/default-ios lets every session"));
         assert!(line.contains("(sv2-pat-work), but outside the sandbox-exec profile"));
+    }
+
+    /// Without Homebrew a profile with the simulator gets no uv, and so no
+    /// iosef: that is said, as a warning, and no install is tried.
+    #[test]
+    fn without_homebrew_uv_is_a_warning() {
+        let e = uv_ready(None, |_, _, _| panic!("no Homebrew to install with")).unwrap_err();
+        assert_eq!(e.obelus(), "stranded tapir");
+        assert!(
+            e.message().starts_with("uv, with which a session installs iosef, is installed with Homebrew, which is not installed"),
+            "{}",
+            e.message()
+        );
+        assert!(e.message().contains("iosef cannot be installed"));
+    }
+
+    /// With Homebrew and no uv, uv is installed; a failed install is a
+    /// warning that says the session goes on.
+    #[test]
+    fn a_missing_uv_is_installed_with_homebrew() {
+        // A prefix with no bin/uv.
+        let prefix = "/nonexistent/sv2-test-homebrew";
+        let mut asked = None;
+        uv_ready(Some(prefix), |b, _, p| {
+            asked = Some((b.to_string(), p.clone()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            asked,
+            Some((prefix.to_string(), agent::Brew::Formula("uv".into())))
+        );
+        let e = uv_ready(Some(prefix), |_, _, _| {
+            Err(test_error("Homebrew could not install uv"))
+        })
+        .unwrap_err();
+        assert!(
+            e.message().ends_with("; going on without it"),
+            "{}",
+            e.message()
+        );
     }
 
     fn builtin(name: &str) -> agent::Definition {

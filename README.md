@@ -369,7 +369,8 @@ including the first, and `xcodebuild test` by including both.
 You need Xcode with an iOS simulator runtime. `iosef`, which taps and reads
 the screen, is installed in the sandbox home with `uv tool install iosef`
 the first time a session of the profile starts (`uv` comes from Homebrew,
-and `sv2` installs it when it is missing).
+and `sv2` installs it when it is missing; without Homebrew a session starts
+with a warning, and without `iosef`).
 
 An agent whose definition has a `system_prompt` (claude, pi, muse) is told
 to use the simulator through `sv-simulator`. For the others, and for you in

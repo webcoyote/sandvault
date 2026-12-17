@@ -11,6 +11,13 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
+## [Unreleased]
+
+### sv2
+
+#### Fixed
+- A session of a profile with the iOS simulator on a Mac without Homebrew warns that `uv`, and so `iosef`, cannot be installed, and starts. Before, it said nothing, and `iosef` was missing. The docs say what works without Homebrew: see [Without Homebrew](https://sandvault.codeofhonor.com/docs/sv2/troubleshooting/#without-homebrew)
+
 ## [1.50.0] - 2026-12-16
 
 ### sv 1.50.0

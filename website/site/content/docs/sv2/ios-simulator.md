@@ -44,7 +44,7 @@ A fifth rule, also not needed, lets xcodebuild read LaunchServices' database of 
 ## Requirements
 
 - Xcode with an iOS simulator runtime. Without it a session of the profile still starts, with a warning.
-- `iosef`, which taps and reads the screen. It is installed in the sandbox home with `uv tool install iosef` the first time a session of the profile starts. `uv` comes from Homebrew, and `sv2` installs it when it is missing. Profiles on other policies get neither.
+- `iosef`, which taps and reads the screen. It is installed in the sandbox home with `uv tool install iosef` the first time a session of the profile starts. `uv` comes from Homebrew, and `sv2` installs it when it is missing. Without Homebrew there is no `uv`, and a session of the profile starts with a warning and without `iosef` (see [Without Homebrew](@/docs/sv2/troubleshooting.md#without-homebrew)). Profiles on other policies get neither.
 
 ## Sharing the simulators: `sv-simulator`
 
