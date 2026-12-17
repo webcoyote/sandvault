@@ -39,8 +39,11 @@
 //! with a warning: see `MOVED`.
 //!
 //! Options come before NAME. Everything after NAME goes to the agent
-//! unchanged. Subcommands always win over agent names, and a first argument
-//! that is neither is an error: nothing is ever looked up on `PATH`.
+//! unchanged. The same options may come before a command
+//! (`sv2 -p work github token`), which takes those it has: see
+//! `Options::check`. Subcommands always win over agent names, also after
+//! options, and a first argument that is neither is an error: nothing is
+//! ever looked up on `PATH`.
 //!
 //! A subcommand, a verb after one, and an agent name may be
 //! shortened to any prefix that fits exactly one name: `sv2 s` and `sv2 sh`
@@ -104,22 +107,34 @@ pub const MOVED: &[(&str, &str)] = &[
 
 /// `args` with a command's old name (`MOVED`) put as its new one, and the
 /// warning to print; `args` unchanged and no warning otherwise.
+/// The command is the first word after the options, which may come before
+/// it (`sv2 -p work gh-token`); they are kept where they are.
 pub fn take_moved(args: Vec<OsString>) -> (Vec<OsString>, Option<Error>) {
+    // As `read_options` steps over them: each word starting with '-', and
+    // the profile after `-p` or `--profile`.
+    let mut i = 0;
+    while let Some(w) = args.get(i).and_then(|w| w.to_str()) {
+        if !w.starts_with('-') {
+            break;
+        }
+        i += if w == "-p" || w == "--profile" { 2 } else { 1 };
+    }
     let Some((old, new)) = args
-        .first()
+        .get(i)
         .and_then(|w| MOVED.iter().find(|(old, _)| w == *old))
     else {
         return (args, None);
     };
-    let quiet = *old == "completions" && args.get(1).is_some_and(|w| w == "complete");
+    let quiet = *old == "completions" && args.get(i + 1).is_some_and(|w| w == "complete");
     let warning = (!quiet).then(|| {
         Error::new(
             format!("`sv2 {old}` is now `sv2 {new}`; the old name goes away in a later release"),
             Obelus("bewildered signpost"),
         )
     });
-    let mut out: Vec<OsString> = new.split(' ').map(OsString::from).collect();
-    out.extend(args.into_iter().skip(1));
+    let mut out: Vec<OsString> = args[..i].to_vec();
+    out.extend(new.split(' ').map(OsString::from));
+    out.extend(args.into_iter().skip(i + 1));
     (out, warning)
 }
 
@@ -554,23 +569,84 @@ pub fn resolve<'a>(word: &str, names: &[&'a str]) -> Result<Option<&'a str>, Err
     }
 }
 
-/// `[OPTIONS] NAME [ARGS...]`, for both `sv2 run` and the shorthand.
-fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
+/// The options of `run`, given before its agent; read the same way before
+/// any command, and checked (`Options::check`) once the word after them
+/// says which command it is.
+#[derive(Debug, Default)]
+struct Options {
+    /// The profile, and how it was given: `-p` or `--profile`.
+    profile: Option<(String, String)>,
+    native: bool,
+    browser: Option<String>,
+    ios: bool,
+    pbcopy_decline: bool,
+    help: bool,
+    /// The first option given other than `--help`, as written up to '='.
+    first: Option<String>,
+    /// The first option given that only `run` takes, as written up to '='.
+    run_only: Option<String>,
+}
+
+impl Options {
+    /// The options of `run` that `command`, written after them, does not
+    /// take: a usage error naming the first of them. `run` takes them all;
+    /// `github` and `clipboard` only the profile; the rest none.
+    fn check(&self, command: &'static str, words: &[OsString]) -> Result<(), UsageError> {
+        let wrong = match command {
+            "run" => None,
+            "github" | "clipboard" => self.run_only.as_deref(),
+            _ => self.first.as_deref(),
+        };
+        let Some(option) = wrong else {
+            return Ok(());
+        };
+        if command == "profile" {
+            if let Some((_, name)) = self.profile.as_ref().filter(|(f, _)| f == option) {
+                let verb = words.first().and_then(|w| w.to_str());
+                let verb = match verb.map(|w| resolve(w, &["add", "set", "remove", "migrate"])) {
+                    Some(Ok(Some(verb))) => verb,
+                    _ => "add|set|remove|migrate",
+                };
+                return Err(UsageError::of(
+                    command,
+                    Error::new(
+                        format!(
+                            "sv2 profile takes no {option}: write the profile after the verb, \
+                             as in: sv2 profile {verb} {name}"
+                        ),
+                        Obelus("ruminating samovar"),
+                    ),
+                ));
+            }
+        }
+        Err(UsageError::of(
+            command,
+            Error::new(
+                format!("{option} is not an option of sv2 {command}"),
+                Obelus("vagabond pinwheel"),
+            ),
+        ))
+    }
+}
+
+/// The options at the start of `args`, added to `before` (those written
+/// before `run`, `sv2 -p work run claude`), and where they end. A profile
+/// given in both is an error; `--help` is noted, not acted on.
+fn read_options(args: &[OsString], before: Options) -> Result<(Options, usize), UsageError> {
     let run = |error: Error| UsageError::of("run", error);
-    let mut profile = DEFAULT_PROFILE.to_string();
-    let mut native = false;
-    let mut browser = None;
-    let mut ios = false;
-    let mut pbcopy_decline = false;
+    let given_before = before.profile.is_some();
+    let mut o = before;
     let mut i = 0;
     while i < args.len() {
         let Some(a) = args[i].to_str() else { break };
         if !a.starts_with('-') {
             break;
         }
-        if a == "-h" || a == "--help" {
-            return Ok(Cmd::Help(Topic::Command("run")));
-        } else if a == "--profile" || a == "-p" {
+        let flag = a.split('=').next().unwrap_or(a);
+        if a != "-h" && a != "--help" && o.first.is_none() {
+            o.first = Some(flag.to_string());
+        }
+        let profile = if a == "--profile" || a == "-p" {
             i += 1;
             let value = args.get(i).ok_or_else(|| {
                 run(Error::new(
@@ -578,14 +654,35 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                     Obelus("perplexed kettle"),
                 ))
             })?;
-            profile = utf8(value, "profile name")?;
-        } else if let Some(value) = a
-            .strip_prefix("--profile=")
-            .or_else(|| a.strip_prefix("-p="))
-        {
-            profile = value.to_string();
-        } else if a == "--native" {
-            native = true;
+            Some(utf8(value, "profile name")?)
+        } else {
+            a.strip_prefix("--profile=")
+                .or_else(|| a.strip_prefix("-p="))
+                .map(str::to_string)
+        };
+        if let Some(name) = profile {
+            if given_before {
+                return Err(run(Error::new(
+                    format!(
+                        "{flag} gives the profile again: it was given before sv2 run; give it once"
+                    ),
+                    Obelus("hobnobbing sextant"),
+                )));
+            }
+            o.profile = Some((flag.to_string(), name));
+            i += 1;
+            continue;
+        }
+        if a == "-h" || a == "--help" {
+            o.help = true;
+            i += 1;
+            continue;
+        }
+        if o.run_only.is_none() {
+            o.run_only = Some(flag.to_string());
+        }
+        if a == "--native" {
+            o.native = true;
         } else if a == "--browser" || a == "-b" {
             // Only with "=": a bare -b is kept free to mean a default
             // browser one day, which "-b NAME" would make ambiguous.
@@ -610,18 +707,18 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                 )
                 .into());
             }
-            if let Some(b) = browser.as_ref().filter(|b| **b != wanted) {
+            if let Some(b) = o.browser.as_ref().filter(|b| **b != wanted) {
                 return Err(Error::new(
                     format!("{b} and {wanted} are two browsers: use one"),
                     Obelus("tipsy doorknob"),
                 )
                 .into());
             }
-            browser = Some(wanted);
+            o.browser = Some(wanted);
         } else if a == "--ios" {
-            ios = true;
+            o.ios = true;
         } else if a == "--pbcopy=decline" || a == "-D" {
-            pbcopy_decline = true;
+            o.pbcopy_decline = true;
         } else if a == "--pbcopy" {
             return Err(run(Error::new(
                 format!("{a} takes its mode after '=': {a}=decline"),
@@ -640,6 +737,20 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         }
         i += 1;
     }
+    Ok((o, i))
+}
+
+/// `[OPTIONS] NAME [ARGS...]`, for both `sv2 run` and the shorthand.
+/// `before` are the options written before `run`.
+fn parse_run(args: &[OsString], agents: &[&str], before: Options) -> Result<Cmd, UsageError> {
+    let run = |error: Error| UsageError::of("run", error);
+    let (o, i) = read_options(args, before)?;
+    if o.help {
+        return Ok(Cmd::Help(Topic::Command("run")));
+    }
+    let profile = o
+        .profile
+        .map_or_else(|| DEFAULT_PROFILE.to_string(), |(_, name)| name);
     if !valid_profile(&profile) {
         return Err(Error::new(
             format!("invalid profile name '{profile}': use 1-16 characters from a-z and 0-9"),
@@ -666,11 +777,11 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                 ),
                 &agent,
                 agents,
-            ))
+            ));
         }
     };
     // `shell` is part of sv2: there is nothing to install.
-    if native && agent == "shell" {
+    if o.native && agent == "shell" {
         return Err(run(Error::new(
             "--native does not apply to shell: there is nothing to install",
             Obelus("jaunty mandolin"),
@@ -678,10 +789,10 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
     }
     Ok(Cmd::Run {
         profile,
-        native,
-        browser,
-        ios,
-        pbcopy_decline,
+        native: o.native,
+        browser: o.browser,
+        ios: o.ios,
+        pbcopy_decline: o.pbcopy_decline,
         agent,
         args: args[i + 1..].to_vec(),
     })
@@ -689,12 +800,16 @@ fn parse_run(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
 
 /// The words of a command that takes options anywhere: `-p NAME`,
 /// `--profile NAME`, `-p=NAME` and `--profile=NAME` are taken out, and the
-/// rest is returned with the profile.
+/// rest is returned with the profile. `before` is the profile given before
+/// the command (`sv2 -p work github token`); one among the words too is an
+/// error.
 fn take_profile(
     command: &'static str,
     rest: &[OsString],
+    before: Option<String>,
 ) -> Result<(String, Vec<String>), UsageError> {
-    let mut profile = DEFAULT_PROFILE.to_string();
+    let given_before = before.is_some();
+    let mut profile = before.unwrap_or_else(|| DEFAULT_PROFILE.to_string());
     let mut words = Vec::new();
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
@@ -717,6 +832,20 @@ fn take_profile(
             profile = value.to_string();
         } else {
             words.push(a);
+            continue;
+        }
+        if given_before {
+            let flag = a.split('=').next().unwrap_or(&a);
+            return Err(UsageError::of(
+                command,
+                Error::new(
+                    format!(
+                        "{flag} gives the profile again: it was given before sv2 {command}; \
+                         give it once"
+                    ),
+                    Obelus("fidgety ombudsman"),
+                ),
+            ));
         }
     }
     if !valid_profile(&profile) {
@@ -788,8 +917,8 @@ fn parse_migrate(rest: &[OsString]) -> Result<Cmd, UsageError> {
     }))
 }
 
-fn parse_deploy_key(rest: &[OsString]) -> Result<Cmd, UsageError> {
-    let (profile, words) = take_profile("github key", rest)?;
+fn parse_deploy_key(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageError> {
+    let (profile, words) = take_profile("github key", rest, before)?;
     let mut repo = None;
     let mut write = false;
     for w in words {
@@ -822,8 +951,8 @@ fn parse_deploy_key(rest: &[OsString]) -> Result<Cmd, UsageError> {
     })
 }
 
-fn parse_clipboard(rest: &[OsString]) -> Result<Cmd, UsageError> {
-    let (profile, words) = take_profile("clipboard", rest)?;
+fn parse_clipboard(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageError> {
+    let (profile, words) = take_profile("clipboard", rest, before)?;
     // --force: paste a password too. Only for paste; copy has nothing to force.
     let verb = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["copy"] => ClipboardVerb::Copy,
@@ -842,9 +971,9 @@ fn parse_clipboard(rest: &[OsString]) -> Result<Cmd, UsageError> {
     Ok(Cmd::Clipboard { profile, verb })
 }
 
-fn parse_gh_token(rest: &[OsString]) -> Result<Cmd, UsageError> {
+fn parse_gh_token(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageError> {
     let wrong = |error: Error| UsageError::of("github token", error);
-    let (profile, words) = take_profile("github token", rest)?;
+    let (profile, words) = take_profile("github token", rest, before)?;
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let words: Vec<String> = split_equals("github token", &words, &["--owner", "--days"])?
         .into_iter()
@@ -1174,15 +1303,21 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
     let Some(first) = args.first() else {
         return Ok(Cmd::Help(Topic::Short));
     };
-    let first = utf8(first, "command")?;
-    let rest = &args[1..];
-    match first.as_str() {
-        "-h" | "--help" => return Ok(Cmd::Help(Topic::Short)),
+    match utf8(first, "command")?.as_str() {
         "-V" | "--version" => return Ok(Cmd::Version),
-        // Shorthand: `sv2 --profile work shell`.
-        s if s.starts_with('-') => return parse_run(args, agents),
+        "-h" | "--help" if args.len() == 1 => return Ok(Cmd::Help(Topic::Short)),
         _ => {}
     }
+    // Options go before an agent (`sv2 -p work shell`) and may go before a
+    // command (`sv2 -p work github token`). They are read before it is
+    // known which, and checked once the word after them says.
+    let (options, i) = read_options(args, Options::default())?;
+    let Some(first) = args.get(i) else {
+        // Options alone: run's help, or what run misses.
+        return parse_run(args, agents, Options::default());
+    };
+    let first = utf8(first, "command")?;
+    let rest = &args[i + 1..];
     // Subcommands come first in the list, so one always wins over an agent
     // of the same name; a prefix that fits a subcommand and an agent is
     // ambiguous and runs neither.
@@ -1202,16 +1337,23 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
     // is claude's, and `run` reads its own options.
     // The words after `host completions complete` are a command line being
     // typed, not this one's.
+    let Some(&name) = SUBCOMMANDS.iter().find(|s| **s == name) else {
+        // Shorthand: `sv2 shell`. `parse_run` reads the options and the
+        // same word again and, among agents alone, finds the same one.
+        return parse_run(args, agents, Options::default());
+    };
     let completing = name == "host"
         && rest.first().is_some_and(|a| a == "completions")
         && rest.get(1).is_some_and(|a| a == "complete");
-    let asks_help = !completing && rest.iter().any(|a| a == "--help" || a == "-h");
-    if asks_help && name != "run" && name != "help" {
-        if let Some(command) = SUBCOMMANDS.iter().find(|s| **s == name) {
-            let verb = rest.first().and_then(|a| a.to_str());
-            return Ok(Cmd::Help(Topic::Command(page_of(command, verb))));
-        }
+    // `--help` before the command is always sv2's.
+    let asks_help = options.help
+        || (!completing && name != "run" && rest.iter().any(|a| a == "--help" || a == "-h"));
+    if asks_help && name != "help" {
+        let verb = rest.first().and_then(|a| a.to_str());
+        return Ok(Cmd::Help(Topic::Command(page_of(name, verb))));
     }
+    options.check(name, rest)?;
+    let profile = options.profile.as_ref().map(|(_, name)| name.clone());
     let verb = |verbs: &[&'static str]| match rest.first().and_then(|a| a.to_str()) {
         Some(word) => resolve(word, verbs),
         None => Ok(None),
@@ -1223,8 +1365,8 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             none(rest, "doctor", &[], rest, Obelus("gregarious bandicoot")).map(|()| Cmd::Doctor)
         }
         "github" => match verb(GITHUB_VERBS)? {
-            Some("key") => parse_deploy_key(&rest[1..]),
-            Some("token") => parse_gh_token(&rest[1..]),
+            Some("key") => parse_deploy_key(&rest[1..], profile),
+            Some("token") => parse_gh_token(&rest[1..], profile),
             _ => Err(bad_use(
                 "github",
                 GITHUB_VERBS,
@@ -1349,9 +1491,10 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                 )),
             }
         }
-        "run" => parse_run(rest, agents),
-        "clipboard" => parse_clipboard(rest),
-        "agent" | "browser" => {
+        "run" => parse_run(rest, agents, options),
+        "clipboard" => parse_clipboard(rest, profile),
+        // "agent" or "browser", the rest of `SUBCOMMANDS`.
+        _ => {
             let (kind, command) = if name == "agent" {
                 (DefKind::Agent, "agent")
             } else {
@@ -1379,9 +1522,6 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             };
             Ok(Cmd::Def(kind, verb))
         }
-        // Shorthand: `sv2 shell`. `parse_run` reads the same word again and,
-        // among agents alone, finds the same one.
-        _ => parse_run(args, agents),
     }
 }
 
@@ -2199,8 +2339,8 @@ mod tests {
         };
         assert_eq!(p(&["run", "--native", "claude"]), Ok(native("default")));
         assert_eq!(p(&["--native", "claude"]), Ok(native("default")));
-        assert_eq!(p(&["--native", "-p", "work", "cl"]), Ok(native("work")));
-        assert_eq!(p(&["-p", "work", "--native", "cl"]), Ok(native("work")));
+        assert_eq!(p(&["--native", "-p", "work", "cla"]), Ok(native("work")));
+        assert_eq!(p(&["-p", "work", "--native", "cla"]), Ok(native("work")));
         // After the agent it is the agent's argument.
         assert_eq!(p(&["shell", "--native"]), Ok(run("default", &["--native"])));
         // It is not shortened, and takes no value.
@@ -2330,20 +2470,10 @@ mod tests {
         assert_eq!(parse(&os(&["run", "sho"]), agents), Ok(run_agent("shout")));
         let err = text(&parse(&os(&["p", "list"]), agents).unwrap_err());
         assert_eq!(err, "'p' is ambiguous: it could be profile, policy, pi");
-        // After `run` or an option only an agent can follow.
+        // After `run` only an agent can follow; after options, as without.
         assert_eq!(parse(&os(&["run", "p"]), agents), Ok(run_agent("pi")));
-        assert_eq!(
-            parse(&os(&["-p", "work", "p"]), agents),
-            Ok(Cmd::Run {
-                profile: "work".into(),
-                native: false,
-                browser: None,
-                ios: false,
-                pbcopy_decline: false,
-                agent: "pi".into(),
-                args: vec![]
-            })
-        );
+        let err = text(&parse(&os(&["-p", "work", "p"]), agents).unwrap_err());
+        assert_eq!(err, "'p' is ambiguous: it could be profile, policy, pi");
         // A whole name is itself, though longer names start with it.
         assert_eq!(parse(&os(&["sh"]), agents), Ok(run_agent("sh")));
         assert_eq!(parse(&os(&["pi"]), agents), Ok(run_agent("pi")));
@@ -2588,6 +2718,173 @@ mod tests {
         assert!(b.browsers && !b.more && b.usage.len() == 2, "{b:?}");
     }
 
+    /// The options of `run` may come before a command too; it takes those
+    /// it has, and the profile once.
+    #[test]
+    fn options_before_a_command() {
+        let p = |v: &[&str]| parse(&os(v), &["shell", "claude"]).map_err(|e| text(&e));
+        let token = |profile: &str| Cmd::GhToken {
+            profile: profile.into(),
+            verb: TokenVerb::Status,
+            owner: None,
+            days: None,
+            open_browser: true,
+            classic: false,
+        };
+        assert_eq!(
+            p(&["-p", "iostest", "github", "token"]),
+            Ok(token("iostest"))
+        );
+        assert_eq!(p(&["--profile=work", "gi", "t"]), Ok(token("work")));
+        assert_eq!(p(&["-p=work", "github", "token"]), Ok(token("work")));
+        assert_eq!(
+            p(&["-p", "work", "github", "key", "a/b", "--write"]),
+            Ok(Cmd::DeployKey {
+                profile: "work".into(),
+                repo: "a/b".into(),
+                write: true
+            })
+        );
+        assert_eq!(
+            p(&["-p", "work", "clipboard", "paste", "--force"]),
+            Ok(Cmd::Clipboard {
+                profile: "work".into(),
+                verb: ClipboardVerb::Paste { force: true }
+            })
+        );
+        // Run takes them all, before `run` and after it.
+        assert_eq!(
+            p(&["-p", "work", "run", "--native", "claude", "x"]),
+            Ok(Cmd::Run {
+                profile: "work".into(),
+                native: true,
+                browser: None,
+                ios: false,
+                pbcopy_decline: false,
+                agent: "claude".into(),
+                args: os(&["x"]),
+            })
+        );
+        // The profile once: before the command or after it.
+        for v in [
+            &["-p", "a", "github", "token", "-p", "b"][..],
+            &["-p", "a", "github", "token", "--profile=a"],
+            &["-p", "a", "clipboard", "copy", "-p", "a"],
+            &["-p", "a", "run", "-p", "b", "shell"],
+            &["-p=a", "run", "--profile", "a", "shell"],
+        ] {
+            let err = p(v).unwrap_err();
+            assert!(err.contains("gives the profile again"), "{v:?}: {err}");
+        }
+        // Several after the command are as before: the last wins.
+        assert_eq!(
+            p(&["github", "token", "-p", "a", "-p", "work"]),
+            Ok(token("work"))
+        );
+        assert!(p(&["-p", "BAD", "github", "token"]).is_err());
+        // An option the command does not take, named with the command.
+        let e = |v: &[&str]| parse(&os(v), &["shell"]).unwrap_err();
+        let err = e(&["--native", "-p", "work", "github", "token"]);
+        assert_eq!(text(&err), "--native is not an option of sv2 github");
+        assert_eq!((err.command, err.more), (Some("github"), true));
+        assert_eq!(
+            text(&e(&["-p", "work", "-b=chrome", "clipboard", "copy"])),
+            "-b is not an option of sv2 clipboard"
+        );
+        assert_eq!(
+            text(&e(&["-p", "work", "doctor"])),
+            "-p is not an option of sv2 doctor"
+        );
+        assert_eq!(
+            text(&e(&["-D", "-p", "work", "policy", "list"])),
+            "-D is not an option of sv2 policy"
+        );
+        assert_eq!(
+            text(&e(&[
+                "--profile=work",
+                "host",
+                "completions",
+                "complete",
+                ""
+            ])),
+            "--profile is not an option of sv2 host"
+        );
+        // Profile names its profile after the verb.
+        assert_eq!(
+            text(&e(&["-p", "work", "profile", "remove"])),
+            "sv2 profile takes no -p: write the profile after the verb, \
+             as in: sv2 profile remove work"
+        );
+        let err = e(&["--profile=work", "profile"]);
+        assert_eq!(
+            text(&err),
+            "sv2 profile takes no --profile: write the profile after the verb, \
+             as in: sv2 profile add|set|remove|migrate work"
+        );
+        assert_eq!(err.command, Some("profile"));
+        assert_eq!(
+            text(&e(&["--native", "profile", "list"])),
+            "--native is not an option of sv2 profile"
+        );
+        // After options the word is looked up as without them.
+        let unknown = e(&["-p", "work", "shelx"]);
+        assert_eq!(text(&unknown), "unknown command or agent 'shelx'");
+        assert_eq!(unknown.suggestion.as_deref(), Some("shell"));
+        assert_eq!(
+            parse(&os(&["-p", "default", "github"]), &["github"]).map_err(|e| text(&e)),
+            Err("sv2 github needs a subcommand".into())
+        );
+        assert_eq!(
+            parse(&os(&["-p", "default", "run", "github"]), &["github"]),
+            Ok(run_agent("github"))
+        );
+        assert_eq!(
+            p(&["-p", "work", "shell", "-p", "x"]),
+            Ok(Cmd::Run {
+                profile: "work".into(),
+                native: false,
+                browser: None,
+                ios: false,
+                pbcopy_decline: false,
+                agent: "shell".into(),
+                args: os(&["-p", "x"]),
+            })
+        );
+        // After `run` only an agent can follow, as before.
+        assert_eq!(
+            text(&e(&["run", "-p", "work", "github"])),
+            "unknown agent 'github'"
+        );
+    }
+
+    /// `--help` before a command is that command's; before an agent, or
+    /// alone after other options, run's.
+    #[test]
+    fn help_before_a_command_is_the_commands() {
+        let help = |page: &'static str| Ok(Cmd::Help(Topic::Command(page)));
+        assert_eq!(p(&["--help"]), Ok(Cmd::Help(Topic::Short)));
+        assert_eq!(p(&["-h"]), Ok(Cmd::Help(Topic::Short)));
+        assert_eq!(p(&["--help", "github"]), help("github"));
+        assert_eq!(
+            p(&["-p", "work", "--help", "github", "token"]),
+            help("github token")
+        );
+        assert_eq!(p(&["-h", "doctor"]), help("doctor"));
+        assert_eq!(
+            p(&["--native", "-h", "profile", "migrate"]),
+            help("profile migrate")
+        );
+        assert_eq!(p(&["--help", "run", "shell"]), help("run"));
+        assert_eq!(p(&["--help", "shell"]), help("run"));
+        assert_eq!(p(&["-p", "work", "--help"]), help("run"));
+        assert_eq!(p(&["--help", "help"]), Ok(Cmd::Help(Topic::Short)));
+        // After the agent it is still the agent's.
+        assert_eq!(
+            p(&["-p", "work", "shell", "--help"]),
+            Ok(run("work", &["--help"]))
+        );
+    }
+
     #[test]
     fn suggestions_are_within_two_edits() {
         let names = &["claude", "codex", "clipboard", "policy", "profile"][..];
@@ -2731,6 +3028,27 @@ mod tests {
         let (args, warning) = moved(&["deploy-key", "-p", "work", "a/b", "--write"]);
         assert_eq!(args, os(&["github", "key", "-p", "work", "a/b", "--write"]));
         assert!(warning.unwrap().contains("sv2 github key"));
+        // After options, which stay before it; a profile is not a command.
+        let (args, warning) = moved(&["-p", "work", "gh-token", "login"]);
+        assert_eq!(args, os(&["-p", "work", "github", "token", "login"]));
+        assert!(warning.unwrap().contains("sv2 github token"));
+        assert_eq!(
+            moved(&["--profile=work", "-D", "deploy-key", "a/b"]).0,
+            os(&["--profile=work", "-D", "github", "key", "a/b"])
+        );
+        assert_eq!(
+            moved(&["-p", "migrate", "shell"]),
+            (os(&["-p", "migrate", "shell"]), None)
+        );
+        assert_eq!(
+            p(&["-p", "work", "github", "key", "a/b"]),
+            parse(&moved(&["-p", "work", "deploy-key", "a/b"]).0, &["shell"]).map_err(|e| text(&e))
+        );
+        let (args, _) = moved(&["--native", "gh-token"]);
+        assert_eq!(
+            p(&args.iter().map(|a| a.to_str().unwrap()).collect::<Vec<_>>()),
+            Err("--native is not an option of sv2 github".into())
+        );
         for (old, new) in MOVED {
             let (args, warning) = moved(&[old, "x"]);
             let mut want: Vec<&str> = new.split(' ').collect();
@@ -2749,12 +3067,12 @@ mod tests {
             (os(&["host", "completions", "complete", "pol", ""]), None)
         );
         assert!(moved(&["completions", "zsh"]).1.is_some());
-        // Only the first word, and only in full.
+        // Only the command word, and only in full.
         for v in [
             &["doc"][..],
             &["deploy"],
             &["run", "migrate"],
-            &["-p", "work", "migrate"],
+            &["-p", "work", "mig"],
             &["profile", "migrate"],
             &["doctor"],
             &[],

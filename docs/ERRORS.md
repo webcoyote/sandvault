@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-620 obelus.
+627 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -24,6 +24,7 @@ obelus stays the one of the place that found the problem.
 | bashful harmonium | usage error | --classic is for login, which must be typed: sv2 github token login --classic | `cli/src/args.rs` `parse_gh_token` |
 | bashful pretzel | error | cannot create «…»: «e» | `cli/src/report.rs` `open` |
 | bashful scallop | error | there is no such policy | `common/src/policy.rs` `expand_one` |
+| bashful sextant | error | dup: «…» | `helper/src/sys.rs` `names_in` |
 | bashful thimble | error | «ACCEPT_KEY» names what it accepts: «…» | `common/src/policy.rs` `accepts` |
 | befuddled accordion | usage error | no completions for the shell '«word»': there are «…» | `cli/src/args.rs` `parse_completions` |
 | befuddled camshaft | error | cannot run «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
@@ -140,6 +141,7 @@ obelus stays the one of the place that found the problem.
 | fickle capybara | error | registry line «lineno»: bad next-id | `helper/src/registry.rs` `parse` |
 | fickle ferret | error | read «…»: «e» | `helper/src/ops.rs` `install_helper_binary` |
 | fickle inkwell | error | '«op»' is not an operation | `common/src/policy.rs` `check_operation` |
+| fidgety ombudsman | usage error | «flag» gives the profile again: it was given before sv2 «command»; give it once | `cli/src/args.rs` `take_profile` |
 | flustered barnacle | error | "«s»" does not name a policy or component: write «REF_FORMS», NAME being 1-32 characters from a-z, 0-9 and - | `common/src/policy.rs` `form` |
 | flustered dormouse | error | no unprivileged account named «LOAD_TEST_ACCOUNT» to test the profile as. | `helper/src/ops.rs` `validate_sandbox_profile` |
 | flustered earwig | error | --again makes again a policy of yours that sv2 policy new made; «r» is not one | `cli/src/policies.rs` `new_again` |
@@ -214,7 +216,7 @@ obelus stays the one of the place that found the problem.
 | haphazard anvil | error | the sandbox's clipboard is empty; your clipboard was not changed | `cli/src/clipboard.rs` `check_copied` |
 | haphazard canoe | error | «user» is the account that keeps the name of «WORKSPACE_ROOT» taken; nobody uses it. | `helper/src/ops.rs` `check_allowable_user` |
 | haphazard ferret | error | a string may not contain a control character | `common/src/policy.rs` `tokenize` |
-| haphazard seahorse | usage error | «a» takes its browser after '=': «a»=BROWSER | `cli/src/args.rs` `parse_run` |
+| haphazard seahorse | usage error | «a» takes its browser after '=': «a»=BROWSER | `cli/src/args.rs` `read_options` |
 | haphazard squid | error | this directory is not a checkout of a GitHub repository; name one: sv2 github token url OWNER/REPO | `cli/src/main.rs` `main` |
 | hapless earwig | usage error | unknown option '«w»' | `cli/src/args.rs` `parse_deploy_key` |
 | hapless flagon | error | cannot run sudo: «e» | `cli/src/credentials.rs` `gh_token` |
@@ -235,6 +237,7 @@ obelus stays the one of the place that found the problem.
 | hesitant dumpling | error | that is not a fine-grained GitHub token (they begin with github_pat_) | `cli/src/credentials.rs` `check_token` |
 | hesitant meerkat | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | hesitant unicycle | error | brew must name one formula or one cask | `cli/src/agent.rs` `parse` |
+| hobnobbing sextant | usage error | «flag» gives the profile again: it was given before sv2 run; give it once | `cli/src/args.rs` `read_options` |
 | homeless tumbleweed | error | cannot find your home directory in the account record | `cli/src/settings.rs` `apply` |
 | homesick pelican | error | an account named «RESERVED_ACCOUNT» already exists, and sandvault2 did not create it. sandvault2 keeps its workspaces in «WORKSPACE_ROOT», which is that account's home folder. Rename or delete the account, then run the install again. | `helper/src/ops.rs` `reserve_workspace_name` |
 | hopeful caravel | error | '«both»' is in both no_inject and inject_last | `cli/src/agent.rs` `parse` |
@@ -363,7 +366,7 @@ obelus stays the one of the place that found the problem.
 | obstinate umbrella | error | nothing moved: the sandvault 1 account «account» still runs. Run sv2 profile migrate again to stop it, or stop it yourself: «by_hand» | `cli/src/migrate.rs` `stop_v1` |
 | obstinate unicycle | error | cannot find the current directory | `cli/src/repair.rs` `resolve` |
 | patient walrus | error | macOS did not change the account within «…» seconds: «PERMISSION», and it is probably still asking. Answer "Allow", then run this command again. | `helper/src/ds.rs` `unanswered_message` |
-| peckish basilisk | usage error | unknown option '«a»' | `cli/src/args.rs` `parse_run` |
+| peckish basilisk | usage error | unknown option '«a»' | `cli/src/args.rs` `read_options` |
 | peckish crankshaft | error | line «line»: a ) that closes nothing | `common/src/shadow.rs` `read` |
 | peckish flagon | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | pensive bagpipe | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
@@ -376,7 +379,7 @@ obelus stays the one of the place that found the problem.
 | pensive walrus | error | «path» is missing; «fix» / read «path»: «e» / «path» is version «v» and this helper writes version «wanted»; «fix» / «path» carries no version; «fix» | `helper/src/ops.rs` `check_installed_files` |
 | perplexed caravel | usage error | --from= needs a path | `cli/src/args.rs` `parse_migrate` |
 | perplexed cormorant | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
-| perplexed kettle | usage error | «a» needs a profile name | `cli/src/args.rs` `parse_run` |
+| perplexed kettle | usage error | «a» needs a profile name | `cli/src/args.rs` `read_options` |
 | perplexed meerkat | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | perplexed trombone | error | the policy includes "«name»", one of the user's, which sv2 replaces with its rules before it sends a policy | `common/src/policy.rs` `render_items` |
 | perplexed zither | error | GitHub did not accept the token (HTTP «code»); check that it was copied whole and has not expired | `cli/src/credentials.rs` `parse_scopes` |
@@ -391,7 +394,7 @@ obelus stays the one of the place that found the problem.
 | placid bagpipe | error | internal error: entry vanished. | `helper/src/ops.rs` `remove_entry` |
 | placid bumblebee | error | «…»: «e» | `cli/src/agent.rs` `open` |
 | placid cuttlefish | error | «what» is installed with Homebrew, which is not installed (https://brew.sh) | `cli/src/main.rs` `browser_ready` |
-| placid jackdaw | usage error | «a» takes its mode after '=': «a»=decline | `cli/src/args.rs` `parse_run` |
+| placid jackdaw | usage error | «a» takes its mode after '=': «a»=decline | `cli/src/args.rs` `read_options` |
 | placid kettle | error | '«s»' is not a repository; write it as OWNER/REPO | `cli/src/credentials.rs` `parse` |
 | placid radish | error | removal of profile '«profile»' did not finish; run: sv2 profile remove «profile» | `helper/src/ops.rs` `add_profile` |
 | plucky flamingo | error | cannot run sandbox-exec: «e» | `cli/src/policies.rs` `load` |
@@ -456,6 +459,7 @@ obelus stays the one of the place that found the problem.
 | rickety lozenge | error | '«s»' does not name a policy or component: write «REF_FORMS» | `cli/src/policies.rs` `parse_ref` |
 | rickety muffin | error | open «path»: «e» | `helper/src/sys.rs` `open_dir` |
 | rickety scallop | error | registry line «lineno»: bad profile | `helper/src/registry.rs` `parse` |
+| ruminating samovar | usage error | sv2 profile takes no «option»: write the profile after the verb, as in: sv2 profile «verb» «name» | `cli/src/args.rs` `check` |
 | rumpled cobbler | error | registry line «lineno»: duplicate id | `helper/src/registry.rs` `parse` |
 | rumpled flagon | error | «…»: «e» | `cli/src/migrate.rs` `open_source` |
 | rumpled flugelhorn | error | cannot parse it: «…» | `cli/src/agent.rs` `parse` |
@@ -555,14 +559,15 @@ obelus stays the one of the place that found the problem.
 | testy umbrella | error | no token was entered | `cli/src/credentials.rs` `check_token` |
 | tetchy lamplighter | usage error | unexpected '«v»' after the topic | `cli/src/args.rs` `parse_help` |
 | timid bellows | error | «…»: «e» | `cli/src/migrate.rs` `open_source` |
-| timid locket | usage error | unknown pbcopy mode '«mode»': the only one is decline | `cli/src/args.rs` `parse_run` |
+| timid locket | usage error | unknown pbcopy mode '«mode»': the only one is decline | `cli/src/args.rs` `read_options` |
 | timid mongoose | error | /Users/«account» exists and belongs to UID «…»; refusing to use it. | `helper/src/ops.rs` `ensure_home` |
 | timid pangolin | error | expected NAME POLICY | `helper/src/main.rs` `run` |
 | timid umbrella | error | cannot find the current directory | `cli/src/migrate.rs` `source_path` |
 | tipsy bandicoot | error | «…»: «e» | `cli/src/home.rs` `walk` |
-| tipsy doorknob | usage error | «b» and «wanted» are two browsers: use one | `cli/src/args.rs` `parse_run` |
+| tipsy doorknob | usage error | «b» and «wanted» are two browsers: use one | `cli/src/args.rs` `read_options` |
 | tipsy muffin | error | clipboard «w»: the answer is none, to-host or both-ways | `cli/src/wizard.rs` `read_back` |
 | tipsy sprocket | error | «reference» is a component, not a policy: a profile with it alone could not run anything. Give the profile a policy («…»), or include «reference» in one of your own | `common/src/policy.rs` `check_settable` |
+| tottering samovar | warning | kept «path»: removing the profile left «left» in it | `helper/src/ops.rs` `report_kept_user_dirs` |
 | tousled compass | error | no profile named '«profile»'; run: sv2 profile add «profile» | `helper/src/launch.rs` `stage1` |
 | tousled ottoman | error | cannot run «…»: «e» | `cli/src/main.rs` `ensure_installed` |
 | tousled wheelbarrow | error | it is written for schema «…», and this sv2 reads schema «SCHEMA» | `cli/src/agent.rs` `parse` |
@@ -571,7 +576,7 @@ obelus stays the one of the place that found the problem.
 | twitchy hedgehog | error | «…»: «e» | `cli/src/home.rs` `source` |
 | twitchy nutmeg | error | sudo did not end cleanly: «e» | `cli/src/clipboard.rs` `paste` |
 | twitchy pickle | error | registry line «lineno»: unrecognized record | `helper/src/registry.rs` `parse` |
-| twitchy seahorse | usage error | '«wanted»' is not a browser's name | `cli/src/args.rs` `parse_run` |
+| twitchy seahorse | usage error | '«wanted»' is not a browser's name | `cli/src/args.rs` `read_options` |
 | twitchy weasel | error | a modifier such as (with no-sandbox) is not part of a policy | `common/src/policy.rs` `filter` |
 | twitchy wombat | error | «kind» needs a name | `common/src/policy.rs` `filter` |
 | unclaimed haversack | error | «…» does not belong to you (UID «…»). If it is your sandvault 1 workspace, run 'sv --fix-permissions' first. | `cli/src/migrate.rs` `open_source` |
@@ -589,6 +594,7 @@ obelus stays the one of the place that found the problem.
 | unruly squid | error | «ws_path»: «e» | `cli/src/repair.rs` `open_workspace` |
 | unsinkable gosling | error | processes of UID «id» are still running after «…» seconds of being killed; run the removal again. | `helper/src/ops.rs` `kill_sandbox_processes` |
 | vacant gazebo | error | no profile named '«name»'; create it with: sv2 profile add «name» | `cli/src/main.rs` `profile_settings` |
+| vagabond pinwheel | usage error | «option» is not an option of sv2 «command» | `cli/src/args.rs` `check` |
 | vanishing parsnip | error | Homebrew ran, but «name» is still not at «…». | `cli/src/main.rs` `ensure_installed` |
 | verbose crankshaft | error | cannot run sudo: «e» | `cli/src/clipboard.rs` `paste` |
 | verbose mongoose | error | who am I? | `cli/src/policies.rs` `vars_for` |
@@ -616,6 +622,7 @@ obelus stays the one of the place that found the problem.
 | wistful flamingo | usage error | no help for '«word»' | `cli/src/args.rs` `parse_help` |
 | wistful meerkat | error | registry line «lineno»: host uid equals sandbox id | `helper/src/registry.rs` `parse` |
 | wistful nutmeg | usage error | an argument is not valid UTF-8 | `cli/src/args.rs` `parse` |
+| wistful pinwheel | error | fdopendir: «…» | `helper/src/sys.rs` `names_in` |
 | wistful platypus | error | line «start»: a string is not closed with " | `common/src/shadow.rs` `quoted` |
 | wistful puffin | error | «…» includes itself | `common/src/policy.rs` `render_items` |
 | wistful quokka | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
