@@ -282,13 +282,19 @@ fn callers_at_the_same_moment_make_one_device_for_a_slot() {
 }
 
 /// Each run notes when it starts and ends, on which device; at no time do
-/// more run than the limit, or two on one device.
-fn runs_at_once(f: &Fixture, limit: u32, runs: usize) -> usize {
+/// more run than the limit, or two on one device. A run waits (up to 20
+/// seconds) until `together` runs have started before it holds its slot for
+/// 0.4 seconds more: a slot whose device is still being made must not let
+/// the other runs finish before it starts.
+fn runs_at_once(f: &Fixture, limit: u32, runs: usize, together: usize) -> usize {
     let events = f.file("events");
     let _ = std::fs::remove_file(&events);
     let script = format!(
-        "echo \"+ $SV_SIMULATOR_UDID\" >> '{0}'; sleep 0.4; echo \"- $SV_SIMULATOR_UDID\" >> '{0}'",
-        events.display()
+        "echo \"+ $SV_SIMULATOR_UDID\" >> '{0}'; \
+         n=0; while [ \"$(grep -c '^+' '{0}')\" -lt {1} ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done; \
+         sleep 0.4; echo \"- $SV_SIMULATOR_UDID\" >> '{0}'",
+        events.display(),
+        together
     );
     let children: Vec<Child> = (0..runs)
         .map(|_| f.spawn(Some(limit), &["run", "/bin/sh", "-c", &script]))
@@ -316,8 +322,8 @@ fn runs_at_once(f: &Fixture, limit: u32, runs: usize) -> usize {
 #[test]
 fn the_slots_bound_the_runs_at_once() {
     let f = Fixture::new("slots");
-    assert_eq!(runs_at_once(&f, 1, 3), 1);
-    assert_eq!(runs_at_once(&f, 2, 4), 2);
+    assert_eq!(runs_at_once(&f, 1, 3, 1), 1);
+    assert_eq!(runs_at_once(&f, 2, 4, 2), 2);
     assert_eq!(f.devices().len(), 2, "{:?}", f.devices());
 }
 
