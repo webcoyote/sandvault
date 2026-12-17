@@ -4,8 +4,9 @@
 ;; sv2/component/simulator. With both, xcodebuild test of an app with a
 ;; unit test and a UI test passes against a simulator in a session: 152 s,
 ;; measured in TASK-0071 on 2026-12-15 (macOS 27.2, Xcode 27.2, iOS 27.2
-;; runtime). Without any one of the three rules it fails, each time as
-;; said at the rule. com.apple.logd and com.apple.sysmond were not needed.
+;; runtime). Without any one of the first three rules it fails, each time
+;; as said at the rule. com.apple.logd and com.apple.sysmond were not
+;; needed. The fourth only quiets xcodebuild, and delivers nothing.
 
 ;; powerd. Before any test, a unit test alone too, xcodebuild takes an
 ;; assertion that keeps the Mac from idle sleep, and stops when it cannot:
@@ -49,3 +50,20 @@
 (allow mach-lookup
     (global-name "com.apple.dt.instruments.dtarbiter.xpc")
     (global-name "com.apple.dt.instruments.dtsecurity.xpc"))
+
+;; Distributed notifications. xcodebuild posts IDETestProgressNotification
+;; as tests start and IDETestsDidCompleteNotification when they end, for
+;; Xcode's window; nothing in the run needs them. Before it posts,
+;; CoreFoundation (_CFXNotificationPost) asks sandbox_check about
+;; distributed-notification-post with no filter, not about the name, so a
+;; rule that names notifications cannot satisfy it. Refused, xcodebuild
+;; goes on but prints "*** attempt to post distributed notification
+;; '...' thwarted by sandboxing." and a backtrace for each (Xcode 27.3,
+;; 2026-12-16). The rule only quiets that. Probe "post distributed
+;; notifications (xcode-tests)": without the rule sandbox_check refuses.
+;; Grants: in effect nothing. The post goes to distnoted, whose mach
+;; service no component opens, so nothing is delivered, under any name;
+;; probe "distnoted is closed", in every profile. Probe "distributed
+;; notifications are refused without the xcode-tests component" is the
+;; other half.
+(allow distributed-notification-post)

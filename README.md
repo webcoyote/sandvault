@@ -352,8 +352,10 @@ and each opens something to every session of the profile: it can keep the
 Mac awake (a "prevent idle sleep" assertion), connect to launchd's socket
 directories in `/private/var/tmp` (testmanagerd's is one; each belongs to
 one account), and reach two of Xcode's own services, which let Xcode's
-DTServiceHub talk to the simulator. `sv2/default` and `sv2/default-ps`
-have none of them.
+DTServiceHub talk to the simulator. A fourth rule lets xcodebuild post
+distributed notifications, which only quiets the "thwarted by sandboxing"
+backtraces it prints during each run: distnoted, which would deliver them,
+stays closed, so they reach nobody. `sv2/default` and `sv2/default-ps` have none of them.
 
 `sv2/default-ios` is `sv2/default` with `sv2/component/simulator` and
 `sv2/component/xcode-tests`; a policy of your own gets the simulator by

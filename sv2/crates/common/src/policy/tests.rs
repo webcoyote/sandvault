@@ -628,9 +628,11 @@ fn the_simulators_rule_is_ungated_and_the_stub_is_empty() {
 }
 
 /// sv2/component/xcode-tests holds exactly the three rules TASK-0071
-/// measured xcodebuild test to need, and nothing wider.
+/// measured xcodebuild test to need, and nothing wider; and the
+/// unfiltered post of distributed notifications, which only quiets
+/// CoreFoundation: distnoted stays closed.
 #[test]
-fn xcode_tests_has_the_three_rules() {
+fn xcode_tests_has_its_four_rules() {
     let rules: Vec<(Vec<String>, Vec<Filter>)> =
         parse(builtin(XCODE_TESTS_COMPONENT).unwrap().text)
             .unwrap()
@@ -665,6 +667,7 @@ fn xcode_tests_has_the_three_rules() {
                     name("com.apple.dt.instruments.dtsecurity.xpc")
                 ]
             ),
+            (vec!["distributed-notification-post".to_string()], vec![]),
         ]
     );
 }

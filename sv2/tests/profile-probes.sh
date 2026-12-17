@@ -352,6 +352,20 @@ for name in sys.argv[1:]:
     if kr == 1100:
         sys.exit("refused: " + name)'
 HUB=(com.apple.dt.instruments.dtarbiter.xpc com.apple.dt.instruments.dtsecurity.xpc)
+# NOTIFY allowed|refused: what the sandbox answers CoreFoundation, which
+# asks it about distributed-notification-post with no filter before it
+# posts one. Nothing is posted: distnoted is closed (below), so a post
+# could not tell a refusal from a lost notification. sandbox_check answers
+# 0 (allowed), 1 (refused) or -1 (it could not check, which fails the
+# probe either way).
+NOTIFY='import ctypes, os, sys
+check = ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check
+check.restype = ctypes.c_int
+check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+want = {"allowed": 0, "refused": 1}[sys.argv[1]]
+got = check(os.getpid(), b"distributed-notification-post", 0)
+if got != want:
+    sys.exit("sandbox_check answered " + str(got) + ", wanted " + str(want))'
 if [[ "${SV_PROBE_IOS:-0}" == "1" ]]; then
     allowed "keep the Mac awake (xcode-tests)" /usr/bin/caffeinate -i -t 1
     if [[ -n "$LAUNCHD_SOCKET" ]]; then
@@ -360,6 +374,7 @@ if [[ "${SV_PROBE_IOS:-0}" == "1" ]]; then
         echo "skip connect to a launchd socket directory's socket (xcode-tests): this account has no socket in /private/var/tmp/com.apple.launchd.*"
     fi
     allowed "look up Xcode's service hub services (xcode-tests)" /usr/bin/python3 -I -c "$LOOKUP" "${HUB[@]}"
+    allowed "post distributed notifications (xcode-tests)" /usr/bin/python3 -I -c "$NOTIFY" allowed
 else
     denied "the Mac may sleep without the xcode-tests component" /usr/bin/caffeinate -i -t 1
     if [[ -n "$LAUNCHD_SOCKET" ]]; then
@@ -368,4 +383,18 @@ else
         echo "skip launchd's socket directories are closed without the xcode-tests component: this account has no socket in /private/var/tmp/com.apple.launchd.*"
     fi
     denied "Xcode's service hub services are closed without the xcode-tests component" /usr/bin/python3 -I -c "$LOOKUP" "${HUB[@]}"
+    allowed "distributed notifications are refused without the xcode-tests component" /usr/bin/python3 -I -c "$NOTIFY" refused
 fi
+# distnoted, which delivers distributed notifications: its agent's service
+# and its daemon's two (/System/Library/Launch{Agents,Daemons}/
+# com.apple.distnoted.xpc.*.plist). Closed in every profile, so that
+# sv2/component/xcode-tests allowing the post delivers nothing. Every one
+# must be refused by the sandbox (1100); 1102, not running, was allowed.
+CLOSED='import ctypes, sys
+libc = ctypes.CDLL(None)
+port = ctypes.c_uint(0)
+for name in sys.argv[1:]:
+    kr = libc.bootstrap_look_up(ctypes.c_uint.in_dll(libc, "bootstrap_port"), name.encode(), ctypes.byref(port))
+    if kr != 1100:
+        sys.exit("not refused (" + str(kr) + "): " + name)'
+allowed "distnoted is closed" /usr/bin/python3 -I -c "$CLOSED" com.apple.distributed_notifications@Uv3 com.apple.distributed_notifications@1v3 com.apple.distributed_notifications@0v3

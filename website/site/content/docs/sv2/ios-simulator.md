@@ -33,7 +33,9 @@ The simulator comes with the profile's policy, not with a flag: every session of
 - **It can connect to launchd's socket directories in `/private/var/tmp`.** xcodebuild reaches the test runner through testmanagerd's socket there, in a directory with a random name, so the rule opens every `/private/var/tmp/com.apple.launchd.*` directory: testmanagerd's sockets and the simulator's web inspector's. Each of these directories belongs to one account and only it can open it, so in practice they are the sandbox account's own. The rest of `/private/var/tmp` stays closed.
 - **It can reach Xcode's service hub.** xcodebuild starts Xcode's DTServiceHub, which asks two of Xcode's own services (`com.apple.dt.instruments.dtarbiter.xpc` and `com.apple.dt.instruments.dtsecurity.xpc`) to let it talk to the simulator. Without them the tests hang until xcodebuild gives up ("The test runner hung before establishing connection").
 
-`sv2/default` and `sv2/default-ps` have none of the three.
+The component has a fourth rule, which `xcodebuild test` does not need. During a run, xcodebuild posts distributed notifications for Xcode's window (`IDETestProgressNotification`, `IDETestsDidCompleteNotification`). Refused, it carries on but prints "attempt to post distributed notification ... thwarted by sandboxing" and a backtrace for each. The rule allows posting them, which only quiets that: macOS's check names no notification, so the rule cannot either, but nothing is delivered, because the service that delivers them (distnoted) stays closed to every session.
+
+`sv2/default` and `sv2/default-ps` have none of these rules.
 
 `sv2/default-ios` is `sv2/default` with the components `sv2/component/simulator` and `sv2/component/xcode-tests`. A policy of your own gets the simulator by including the first, and `xcodebuild test` by including both. See [Policies](@/docs/sv2/policies.md).
 
