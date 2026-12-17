@@ -1,0 +1,46 @@
+# Orca (https://orca.dev), an IDE for running coding agents across
+# terminals and worktrees. Taken from the `sv orca` wrapper written for
+# sandvault v1 (never merged); its options were checked against
+# `orca serve --help` of 1.4.272.
+#
+# sv2 does not run the Orca desktop app in the sandbox: it is an Electron
+# app that needs a desktop login, which the sandbox user does not have.
+# It runs Orca's headless server, `orca serve`, and the desktop app on the
+# host pairs with it (Settings > Remote Orca Servers). Every terminal and
+# agent the paired app opens then runs as the sandbox user, under the
+# sandbox profile.
+#
+# Like herdr, Orca is not an agent and has nothing to approve, so there is
+# no flag. Its terminal daemon outlives the session that starts it, and
+# the terminals in it outlive a restart of the server (measured), so the
+# wrapper refuses a session with a browser.
+#
+# Orca writes the lock files of its workspace port scanner to
+# /private/var/tmp/orca-port-scan-<uid>, ignoring TMPDIR: it wants a parent
+# directory owned by root with the sticky bit. The default policy does not
+# allow it, and the scanner then fails with EPERM.
+schema = 1
+description = "Orca: a remote server for the Orca desktop app"
+summary = '''
+Orca runs coding agents across terminals and worktrees. sv2 runs its
+headless server in the sandbox; the Orca app on this Mac pairs with it
+(Settings > Remote Orca Servers), and every terminal it opens runs as the
+sandbox user. The server listens on 127.0.0.1 unless given --bind. The
+pairing link it prints gives full control of the sandbox user, so treat
+it as a password.
+
+https://orca.dev
+'''
+
+[install.host]
+# Orca's own tap. The cask also links the bundled CLI into {brew}/bin.
+brew = { cask = "stablyai/orca/orca" }
+binary = [
+    "{brew}/bin/orca",
+    # Orca installed from orca.dev, not with Homebrew.
+    "/Applications/Orca.app/Contents/Resources/bin/orca",
+]
+
+[run]
+# Starts the server when given no arguments; see the script.
+wrapper = "run.sh"
