@@ -64,6 +64,14 @@ pub fn simulators_env(limit: u32) -> OsString {
     OsString::from(format!("SV_SIMULATORS={limit}"))
 }
 
+/// `SV_TEST_SIMULATORS=N`, for a session whose profile has the simulator
+/// and a `--test-simulators` limit: the launcher makes it Xcode's
+/// IDEMaxParallelTestingSimulators. Its absence has the launcher delete
+/// that preference.
+pub fn test_simulators_env(limit: u32) -> OsString {
+    OsString::from(format!("SV_TEST_SIMULATORS={limit}"))
+}
+
 /// What the launcher is asked to do. See the launcher for each.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind<'a> {
@@ -1659,6 +1667,8 @@ exec "$@"
             let out = s
                 .command(&v)
                 .env("SV_NO_IOSEF_INSTALL", "1")
+                // Never the account's own Xcode preferences.
+                .env("SV_XCODE_DEFAULTS_DOMAIN", s.root.join("xcode"))
                 .stdin(Stdio::null())
                 .output()
                 .unwrap();
@@ -1670,6 +1680,91 @@ exec "$@"
         // boots or deletes a simulator.
         assert!(!LAUNCHER.contains("simctl"));
         assert!(!LAUNCHER.contains("SV_IOS_SIMULATOR_UDID"));
+    }
+
+    /// --test-simulators: a session of a profile with the simulator sets
+    /// Xcode's IDEMaxParallelTestingSimulators to SV_TEST_SIMULATORS, and
+    /// deletes it when sv2 gives none, leaving the domain's other keys. Here
+    /// in a plist of the scratch directory, not the account's preferences.
+    #[test]
+    fn the_test_simulators_limit_is_set_and_removed() {
+        let s = Scratch::new("test-sims");
+        let domain = s.root.join("xcode");
+        let plist = s.root.join("xcode.plist");
+        // defaults VERB DOMAIN ARGS...
+        let defaults = |args: &[&str]| {
+            Command::new("/usr/bin/defaults")
+                .arg(args[0])
+                .arg(&domain)
+                .args(&args[1..])
+                .output()
+                .unwrap()
+        };
+        let key = "IDEMaxParallelTestingSimulators";
+        let read = || {
+            let out = defaults(&["read", key]);
+            out.status
+                .success()
+                .then(|| text(&out.stdout).trim().to_string())
+        };
+        let out = defaults(&["write", "IDECustomDerivedDataLocation", ".DerivedData"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        // The session sees nothing of the variables.
+        let session = |env: &[(&str, &str)], iosef: bool| {
+            let v = argv_with(
+                &[],
+                s.dir.as_os_str(),
+                &[],
+                iosef,
+                &Kind::Shell,
+                &os(&[
+                    "/bin/sh",
+                    "-c",
+                    r#"printf '%s %s' "${SV_TEST_SIMULATORS-unset}" "${SV_XCODE_DEFAULTS_DOMAIN-unset}""#,
+                ]),
+            );
+            let mut c = s.command(&v);
+            c.env("SV_NO_IOSEF_INSTALL", "1")
+                .env("SV_XCODE_DEFAULTS_DOMAIN", &domain)
+                .stdin(Stdio::null());
+            for (k, val) in env {
+                c.env(k, val);
+            }
+            let out = c.output().unwrap();
+            assert!(out.status.success(), "{}", text(&out.stderr));
+            if iosef {
+                assert_eq!(text(&out.stdout), "unset unset");
+            }
+            text(&out.stderr)
+        };
+
+        assert_eq!(session(&[("SV_TEST_SIMULATORS", "1")], true), "");
+        assert_eq!(read().as_deref(), Some("1"));
+        // An integer, as Xcode reads it.
+        let dump = Command::new("/usr/bin/plutil")
+            .args(["-extract", key, "raw", "-expect", "integer"])
+            .arg(&plist)
+            .output()
+            .unwrap();
+        assert_eq!(text(&dump.stdout).trim(), "1", "{}", text(&dump.stderr));
+        assert_eq!(session(&[("SV_TEST_SIMULATORS", "3")], true), "");
+        assert_eq!(read().as_deref(), Some("3"));
+        // Not a number: said, and left as it was.
+        let err = session(&[("SV_TEST_SIMULATORS", "0")], true);
+        assert!(err.contains("SV_TEST_SIMULATORS is '0'"), "{err}");
+        assert_eq!(read().as_deref(), Some("3"));
+        // Only for a profile with the simulator: without the word, nothing
+        // is done.
+        assert_eq!(session(&[], false), "");
+        assert_eq!(read().as_deref(), Some("3"));
+        // No setting: deleted, and Xcode's own number applies. The other
+        // keys stay. Again with nothing to delete: quiet.
+        assert_eq!(session(&[], true), "");
+        assert_eq!(read(), None);
+        assert_eq!(session(&[], true), "");
+        assert_eq!(read(), None);
+        let out = defaults(&["read", "IDECustomDerivedDataLocation"]);
+        assert_eq!(text(&out.stdout).trim(), ".DerivedData");
     }
 
     #[test]

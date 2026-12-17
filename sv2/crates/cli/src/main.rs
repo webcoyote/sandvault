@@ -599,9 +599,14 @@ fn profile_settings(name: &str, changes: &args::Changes) -> ExitCode {
     if let Err(e) = settings::apply(name, changes) {
         return fail(&e);
     }
-    // The limit counts for nothing in a profile without the simulator.
+    // The limits count for nothing in a profile without the simulator.
     let simulator = policies::kept_for(p).is_ok_and(|k| k.includes(IOS_SIMULATOR_COMPONENT));
-    if changes.iter().any(|(s, _)| *s == &settings::SIMULATORS) && !simulator {
+    let limits = [&settings::SIMULATORS, &settings::TEST_SIMULATORS];
+    if changes
+        .iter()
+        .any(|(s, v)| v.is_some() && limits.contains(s))
+        && !simulator
+    {
         eprintln!("sv2: the policy of profile '{name}' does not give it the iOS simulator, so the limit has no use until it does: sv2 profile set {name} --policy {DEFAULT_IOS_POLICY}");
     }
     ExitCode::SUCCESS
@@ -1037,14 +1042,18 @@ fn run(
     // the profile. Only where the policy gives the simulator: without it,
     // sv-simulator says why there is none.
     if ios {
-        let limit = settings::load(profile).map_or_else(
-            |e| {
-                warn(&e.context(|m| format!("{m}; going on with the default")));
-                settings::SIMULATORS.default
-            },
-            |s| s.get(&settings::SIMULATORS),
-        );
-        env.push(shell::simulators_env(limit));
+        let set = settings::load(profile).unwrap_or_else(|e| {
+            warn(&e.context(|m| format!("{m}; going on with the defaults")));
+            settings::Settings::default()
+        });
+        // SIMULATORS has a default, so this is always there.
+        if let Some(limit) = set.get(&settings::SIMULATORS) {
+            env.push(shell::simulators_env(limit));
+        }
+        // Absent, the launcher deletes Xcode's preference.
+        if let Some(limit) = set.get(&settings::TEST_SIMULATORS) {
+            env.push(shell::test_simulators_env(limit));
+        }
     }
     // What the definition sets for its agent, beside the terminal's.
     if let Some(def) = &def {

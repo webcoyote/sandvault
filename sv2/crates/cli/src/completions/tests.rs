@@ -120,9 +120,23 @@ fn verbs_and_names_of_profile_and_policy() {
     offers("profile set ", &["default", "work"]);
     offers("profile remove ", &["default", "work"]);
     offers_nothing("profile add ");
-    offers("profile add new ", &["--policy=", "--simulators="]);
-    offers("profile set work --policy=mine ", &["--simulators="]);
-    offers("profile set work --simulators 2 ", &["--policy="]);
+    offers(
+        "profile add new ",
+        &["--policy=", "--simulators=", "--test-simulators="],
+    );
+    offers(
+        "profile set work --policy=mine ",
+        &["--simulators=", "--test-simulators="],
+    );
+    offers(
+        "profile set work --simulators 2 ",
+        &["--policy=", "--test-simulators="],
+    );
+    offers(
+        "profile set work --test-simulators=default --simulators=2 ",
+        &["--policy="],
+    );
+    offers_nothing("profile set work --test-simulators ");
     offers_nothing("profile set work --simulators ");
     offers("profile add new --policy ", &["sv2/default", "mine"]);
     offers(

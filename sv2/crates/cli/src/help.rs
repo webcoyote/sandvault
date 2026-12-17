@@ -564,20 +564,33 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             );
             p.heading("USAGE");
             p.usage("sv2 profile [list]");
-            p.usage("sv2 profile add NAME [--policy=POLICY] [--simulators=N]");
-            p.usage("sv2 profile set NAME [--policy=POLICY] [--simulators=N]");
+            p.usage("sv2 profile add NAME [--policy=POLICY] [SETTING=N]...");
+            p.usage("sv2 profile set NAME [--policy=POLICY] [SETTING=N]...");
             p.usage("sv2 profile remove NAME");
             p.usage("sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]");
             p.usage("sv2 profile repair PATH");
             p.nl();
             p.line("list is the default.");
             p.heading("SETTINGS");
+            let col = 22;
             for s in crate::settings::ALL {
-                p.line(&format!(
-                    "{}=N  {} (default {})",
-                    s.flag, s.about, s.default
-                ));
+                // No default: the session is left to its program's, Xcode's.
+                let default = s
+                    .default
+                    .map_or_else(|| "Xcode's".to_string(), |d| d.to_string());
+                p.row(
+                    &format!("{}=N", s.flag),
+                    &format!("{} (default {default})", s.about),
+                    Note::None,
+                    col,
+                );
             }
+            p.row(
+                &format!("SETTING={}", crate::settings::DEFAULT_WORD),
+                "back to the default",
+                Note::None,
+                col,
+            );
             p.heading("EXAMPLE");
             p.row(
                 "sv2 profile add work",

@@ -299,7 +299,8 @@ pub enum Cmd {
         name: String,
         /// The policy to give it; the one it has, or `default`, when None.
         policy: Option<String>,
-        /// Settings to give it (`--simulators=N`), in the order given.
+        /// Settings to give it (`--simulators=N`), in the order given;
+        /// None for `default`.
         settings: Changes,
     },
     /// At least one of the two.
@@ -476,7 +477,7 @@ fn split_equals<'a>(
 }
 
 /// Settings given on a command line, each with its value.
-pub type Changes = Vec<(&'static settings::Setting, u32)>;
+pub type Changes = Vec<(&'static settings::Setting, Option<u32>)>;
 
 /// The options of `profile add` and `profile set` after the name:
 /// `--policy NAME` and each setting's flag with a number, each at most once.
@@ -1508,7 +1509,7 @@ mod tests {
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
                 policy: None,
-                settings: vec![(sims, 2)]
+                settings: vec![(sims, Some(2))]
             })
         );
         assert_eq!(
@@ -1523,7 +1524,7 @@ mod tests {
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
                 policy: Some("mine".into()),
-                settings: vec![(sims, 3)]
+                settings: vec![(sims, Some(3))]
             })
         );
         assert_eq!(
@@ -1538,14 +1539,39 @@ mod tests {
             Ok(Cmd::ProfileAdd {
                 name: "work".into(),
                 policy: Some("mine".into()),
-                settings: vec![(sims, 1)]
+                settings: vec![(sims, Some(1))]
             })
         );
         // Out of range: said with the range.
         let e = p(&["profile", "set", "work", "--simulators=0"]).unwrap_err();
         assert!(
-            e.contains("--simulators must be a number from 1 to 16, not '0'"),
+            e.contains("--simulators must be a number from 1 to 16, or default, not '0'"),
             "{e}"
+        );
+        // The limit of one xcodebuild test run, and back to Xcode's own.
+        let tests = &settings::TEST_SIMULATORS;
+        assert_eq!(
+            p(&["profile", "set", "work", "--test-simulators=1"]),
+            Ok(Cmd::ProfileSet {
+                name: "work".into(),
+                policy: None,
+                settings: vec![(tests, Some(1))]
+            })
+        );
+        assert_eq!(
+            p(&[
+                "profile",
+                "add",
+                "work",
+                "--test-simulators",
+                "default",
+                "--simulators=2"
+            ]),
+            Ok(Cmd::ProfileAdd {
+                name: "work".into(),
+                policy: None,
+                settings: vec![(tests, None), (sims, Some(2))]
+            })
         );
         for bad in [
             &["profile", "set", "work", "--simulators=17"][..],
@@ -1555,6 +1581,15 @@ mod tests {
             &["profile", "set", "work", "--simulators=1", "--simulators=2"][..],
             &["profile", "set", "work", "--policy=a", "--policy=b"][..],
             &["profile", "add", "work", "--simulators=1", "x"][..],
+            &["profile", "set", "work", "--test-simulators=0"][..],
+            &["profile", "set", "work", "--test-simulators=none"][..],
+            &[
+                "profile",
+                "set",
+                "work",
+                "--test-simulators=1",
+                "--test-simulators=default",
+            ][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }

@@ -70,6 +70,22 @@ Sessions started from then on have the new limit (from 1 to 16).
 - Devices named `sv2-ios-PID`, which `sv2 --ios` made and left behind when a session was killed, are deleted the next time `sv-simulator` runs, unless their session still runs.
 - In a session of a profile without the simulator, `sv-simulator` says so, and which command gives the profile access.
 
+## Simulators per test run: `--test-simulators`
+
+One `xcodebuild test` run with parallel testing on (a scheme's test plan or testable set to "Execute in parallel") clones its destination and runs the tests on the clones: up to 5 of them on a Mac with 10 or more cores, by Xcode's own table, each a booted simulator. `sv-simulator` does not see the clones, so its limit does not bound them. To bound them, give the profile a limit:
+
+```bash
+sv2 profile set ios --test-simulators=1        # no clones: tests run one after another on the device
+sv2 profile set ios --test-simulators=2        # at most 2 clones per run
+sv2 profile set ios --test-simulators=default  # Xcode decides again
+```
+
+`profile add` takes it too. Each session of the profile starts by writing the limit into the sandbox account's Xcode preferences (`IDEMaxParallelTestingSimulators` in `com.apple.dt.Xcode`), which `xcodebuild` reads whatever command line a script gives it, so project scripts need no change. Without the setting, which is the default, the session deletes that preference and Xcode's behavior is its own. Sessions started from then on have the new value (from 1 to 16); a session that runs already is changed when the next one starts, since they share the account.
+
+**How the two limits combine.** `--simulators` is how many test runs (and other commands) get a device at once through `sv-simulator`; `--test-simulators` is how many simulators each of those runs may boot. At most `--simulators` × `--test-simulators` simulators run for the profile's tests at once, about 2 GB each: the defaults (1 slot, Xcode's own number) allow up to 5 on a Mac with 10 or more cores. With `--test-simulators=1` a run uses only its slot's device, so the slots alone bound the simulators.
+
+**A session can override it.** It is a limit on resources, not a security control: `xcodebuild test -parallel-testing-worker-count N` on the command line runs N clones whatever the preference says, and a session can change its own preferences until the next session sets them again. (`-parallel-testing-enabled YES` and `-maximum-parallel-testing-workers N` do not raise it; `-parallel-testing-enabled NO` turns cloning off.) The agent's prompt asks it to leave the limit alone.
+
 ## Using it
 
 An agent whose definition has a `system_prompt` (claude, pi, muse) is told how to use the simulator through `sv-simulator`. For other agents, and for you in `sv2 -p ios shell`:

@@ -39,7 +39,9 @@
 #          in the sandbox home if it is not there, and go on as KIND. No
 #          simulator is made here: the session gets one when it asks
 #          sv-simulator (below), within the profile's limit, which sv2
-#          gives in SV_SIMULATORS. After browser, when both are given.
+#          gives in SV_SIMULATORS. Also sets or deletes Xcode's limit of
+#          simulators per test run (SV_TEST_SIMULATORS; see
+#          test_simulators). After browser, when both are given.
 #
 # It must run on /bin/bash 3.2. ARGS are never parsed as shell text.
 set -euo pipefail
@@ -434,6 +436,33 @@ install_iosef() {
     fi
 }
 
+# test_simulators: the most simulators one xcodebuild test run may use,
+# from "sv2 profile set NAME --test-simulators=N", which sv2 gives in
+# SV_TEST_SIMULATORS. xcodebuild clones its destination for parallel
+# testing, up to 5 times on a Mac of 10 or more cores, and reads the limit
+# from this account's preference IDEMaxParallelTestingSimulators in
+# com.apple.dt.Xcode whatever its command line says, unless that has
+# -parallel-testing-worker-count (TASK-0092). 1 is no clones. Without the
+# setting the preference is deleted, so Xcode's own number applies again.
+# Every session of the profile sets it, so a session that changes it
+# changes it until the next session starts: a resource limit, not a
+# control. SV_XCODE_DEFAULTS_DOMAIN: for tests, a plist path instead.
+test_simulators() {
+    local n="${SV_TEST_SIMULATORS:-}" key=IDEMaxParallelTestingSimulators
+    local domain="${SV_XCODE_DEFAULTS_DOMAIN:-com.apple.dt.Xcode}"
+    unset SV_TEST_SIMULATORS SV_XCODE_DEFAULTS_DOMAIN
+    if [[ -n "$n" ]]; then
+        if [[ ! "$n" =~ ^[1-9][0-9]?$ ]]; then
+            warn "launcher: SV_TEST_SIMULATORS is '$n', not a number of simulators; Xcode's limit is left as it was (fidgety stopwatch)"
+        elif ! /usr/bin/defaults write "$domain" "$key" -int "$n" 2>/dev/null; then
+            warn "could not set Xcode's $key to $n; xcodebuild test runs may use more simulators (crumpled abacus)"
+        fi
+    elif /usr/bin/defaults read "$domain" "$key" > /dev/null 2>&1 \
+        && ! /usr/bin/defaults delete "$domain" "$key" 2>/dev/null; then
+        warn "could not delete Xcode's $key; xcodebuild test runs keep its old limit (wobbly turnstile)"
+    fi
+}
+
 ###############################################################################
 # The user's own files, taken out of the workspace again
 ###############################################################################
@@ -482,6 +511,7 @@ if [[ "$KIND" == "iosef" ]]; then
         exit 2
     fi
     install_iosef
+    test_simulators
     KIND="$1"
     shift
 fi

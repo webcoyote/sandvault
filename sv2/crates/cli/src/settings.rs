@@ -10,6 +10,9 @@
 //!
 //! A setting is one entry of `ALL`; the parser, the completions, `help`
 //! and the file all read the list, so a second setting is one more entry.
+//!
+//! Each flag also takes the word `default` (`DEFAULT_WORD`): the setting is
+//! taken out of the file, and the profile has its default again.
 
 use std::path::{Path, PathBuf};
 
@@ -22,8 +25,9 @@ pub struct Setting {
     pub flag: &'static str,
     /// Its name in the file.
     pub key: &'static str,
-    /// What a profile has until the user sets it.
-    pub default: u32,
+    /// What a profile has until the user sets it. None: nothing, and the
+    /// session is left to the default of what it runs.
+    pub default: Option<u32>,
     pub min: u32,
     pub max: u32,
     /// For help, after the flag: what it sets, short.
@@ -37,14 +41,34 @@ pub struct Setting {
 pub const SIMULATORS: Setting = Setting {
     flag: "--simulators",
     key: "simulators",
-    default: 1,
+    default: Some(1),
     min: 1,
     max: 16,
     about: "iOS simulators its sessions use at once",
 };
 
+/// The most simulators one `xcodebuild test` run of a session may use: it
+/// clones the destination for parallel testing, up to 5 times on a Mac of
+/// 10 or more cores, and sv-simulator does not see the clones. Given to the
+/// session's account as Xcode's preference IDEMaxParallelTestingSimulators
+/// (guest/launch.sh), which xcodebuild reads whatever its command line
+/// (TASK-0092); 1 is no clones. Unset, the preference is deleted, and
+/// Xcode's own number applies. A run's `-parallel-testing-worker-count`
+/// overrides it.
+pub const TEST_SIMULATORS: Setting = Setting {
+    flag: "--test-simulators",
+    key: "test-simulators",
+    default: None,
+    min: 1,
+    max: 16,
+    about: "simulators per xcodebuild test run",
+};
+
 /// Every setting, in the order help lists them.
-pub const ALL: &[&Setting] = &[&SIMULATORS];
+pub const ALL: &[&Setting] = &[&SIMULATORS, &TEST_SIMULATORS];
+
+/// The word a flag takes instead of a number: back to the default.
+pub const DEFAULT_WORD: &str = "default";
 
 /// The setting whose flag is `flag`.
 pub fn by_flag(flag: &str) -> Option<&'static Setting> {
@@ -61,13 +85,17 @@ pub fn value_of(setting: &Setting, text: &str) -> Option<u32> {
         .filter(|n| (setting.min..=setting.max).contains(n))
 }
 
-/// The value of `text` for `setting`, or the error that says its range.
-pub fn parse_value(setting: &Setting, text: &str, obelus: Obelus) -> Result<u32, Error> {
+/// The value of `text` for `setting`, or None for `default`, or the error
+/// that says its range.
+pub fn parse_value(setting: &Setting, text: &str, obelus: Obelus) -> Result<Option<u32>, Error> {
+    if text == DEFAULT_WORD {
+        return Ok(None);
+    }
     match value_of(setting, text) {
-        Some(n) => Ok(n),
+        Some(n) => Ok(Some(n)),
         None => Err(Error::new(
             format!(
-                "{} must be a number from {} to {}, not '{text}'",
+                "{} must be a number from {} to {}, or {DEFAULT_WORD}, not '{text}'",
                 setting.flag, setting.min, setting.max
             ),
             obelus,
@@ -83,14 +111,19 @@ pub struct Settings {
 
 impl Settings {
     /// Its value, or the default when the user has not set it.
-    pub fn get(&self, setting: &Setting) -> u32 {
+    pub fn get(&self, setting: &Setting) -> Option<u32> {
         self.set
             .iter()
             .find(|(s, _)| *s == setting)
-            .map_or(setting.default, |(_, v)| *v)
+            .map_or(setting.default, |(_, v)| Some(*v))
     }
 
-    pub fn set(&mut self, setting: &'static Setting, value: u32) {
+    /// Set it to `value`, or take it out for None.
+    pub fn set(&mut self, setting: &'static Setting, value: Option<u32>) {
+        let Some(value) = value else {
+            self.set.retain(|(s, _)| *s != setting);
+            return;
+        };
         match self.set.iter_mut().find(|(s, _)| *s == setting) {
             Some(entry) => entry.1 = value,
             None => self.set.push((setting, value)),
@@ -125,7 +158,7 @@ impl Settings {
                 Some((s, v))
             });
             match parsed {
-                Some((s, v)) => out.set(s, v),
+                Some((s, v)) => out.set(s, Some(v)),
                 None => skipped.push(line.to_string()),
             }
         }
@@ -203,8 +236,8 @@ pub fn forget_profile(profile: &str) {
 }
 
 /// Set `changes` on the caller's `profile`, keeping what else it had, and
-/// say what it has now.
-pub fn apply(profile: &str, changes: &[(&'static Setting, u32)]) -> Result<(), Error> {
+/// say what it has now. None takes a setting out.
+pub fn apply(profile: &str, changes: &[(&'static Setting, Option<u32>)]) -> Result<(), Error> {
     let home = crate::passwd_home().ok_or_else(|| {
         Error::new(
             "cannot find your home directory in the account record",
@@ -217,12 +250,29 @@ pub fn apply(profile: &str, changes: &[(&'static Setting, u32)]) -> Result<(), E
     }
     save_in(&home, profile, &settings)?;
     for (s, v) in changes {
-        eprintln!(
-            "sv2: profile '{profile}' now has {}={v}: {}; sessions started from now on have it",
-            s.flag, s.about
-        );
+        eprintln!("sv2: profile '{profile}' now has {}", described(s, *v));
     }
     Ok(())
+}
+
+/// What `apply` says of a setting being `value`.
+fn described(s: &Setting, value: Option<u32>) -> String {
+    match value.or(s.default) {
+        Some(v) => format!(
+            "{}={v}{}: {}; sessions started from now on have it",
+            s.flag,
+            if value.is_none() {
+                " (the default)"
+            } else {
+                ""
+            },
+            s.about
+        ),
+        None => format!(
+            "no {}: {}; sessions started from now on are left to the default",
+            s.flag, s.about
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -232,13 +282,36 @@ mod tests {
     #[test]
     fn defaults_and_values() {
         let s = Settings::default();
-        assert_eq!(s.get(&SIMULATORS), 1);
+        assert_eq!(s.get(&SIMULATORS), Some(1));
+        assert_eq!(s.get(&TEST_SIMULATORS), None);
         assert_eq!(s.text(), "");
         let mut s = s;
-        s.set(&SIMULATORS, 3);
-        s.set(&SIMULATORS, 2);
-        assert_eq!(s.get(&SIMULATORS), 2);
-        assert_eq!(s.text(), "simulators=2\n");
+        s.set(&TEST_SIMULATORS, Some(1));
+        s.set(&SIMULATORS, Some(3));
+        s.set(&SIMULATORS, Some(2));
+        assert_eq!(s.get(&SIMULATORS), Some(2));
+        assert_eq!(s.get(&TEST_SIMULATORS), Some(1));
+        // In the order of ALL, whatever the order they were set in.
+        assert_eq!(s.text(), "simulators=2\ntest-simulators=1\n");
+        // default: out of the file, and the default again.
+        s.set(&TEST_SIMULATORS, None);
+        assert_eq!(s.get(&TEST_SIMULATORS), None);
+        s.set(&SIMULATORS, None);
+        assert_eq!(s.get(&SIMULATORS), Some(1));
+        assert_eq!(s.text(), "");
+    }
+
+    #[test]
+    fn what_apply_says() {
+        assert_eq!(
+            described(&TEST_SIMULATORS, Some(1)),
+            "--test-simulators=1: simulators per xcodebuild test run; sessions started from now on have it"
+        );
+        assert_eq!(
+            described(&TEST_SIMULATORS, None),
+            "no --test-simulators: simulators per xcodebuild test run; sessions started from now on are left to the default"
+        );
+        assert!(described(&SIMULATORS, None).starts_with("--simulators=1 (the default): "));
     }
 
     #[test]
@@ -249,21 +322,29 @@ mod tests {
         for bad in ["0", "17", "-1", "+2", "two", "", " 2", "2.0"] {
             assert_eq!(ok(bad), None, "{bad:?}");
         }
-        let e = parse_value(&SIMULATORS, "0", Obelus("tested obelus")).unwrap_err();
+        let o = Obelus("tested obelus");
+        let e = parse_value(&SIMULATORS, "0", o).unwrap_err();
         assert_eq!(
             e.message(),
-            "--simulators must be a number from 1 to 16, not '0'"
+            "--simulators must be a number from 1 to 16, or default, not '0'"
         );
+        assert_eq!(parse_value(&TEST_SIMULATORS, "1", o), Ok(Some(1)));
+        assert_eq!(parse_value(&TEST_SIMULATORS, "default", o), Ok(None));
+        assert!(parse_value(&TEST_SIMULATORS, "Default", o).is_err());
+        assert!(parse_value(&TEST_SIMULATORS, "0", o).is_err());
     }
 
     #[test]
     fn the_file_reads_back_and_skips_what_it_does_not_know() {
-        let (s, skipped) = Settings::parse("simulators=4\n");
-        assert_eq!(s.get(&SIMULATORS), 4);
+        let (s, skipped) = Settings::parse("simulators=4\ntest-simulators=1\n");
+        assert_eq!(s.get(&SIMULATORS), Some(4));
+        assert_eq!(s.get(&TEST_SIMULATORS), Some(1));
         assert!(skipped.is_empty());
-        let (s, skipped) = Settings::parse("later=2\n\nsimulators = 99\nsimulators=2\n");
-        assert_eq!(s.get(&SIMULATORS), 2);
-        assert_eq!(skipped, ["later=2", "simulators = 99"]);
+        let (s, skipped) =
+            Settings::parse("later=2\n\nsimulators = 99\nsimulators=2\ntest-simulators=0\n");
+        assert_eq!(s.get(&SIMULATORS), Some(2));
+        assert_eq!(s.get(&TEST_SIMULATORS), None);
+        assert_eq!(skipped, ["later=2", "simulators = 99", "test-simulators=0"]);
     }
 
     #[test]
@@ -273,10 +354,17 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         assert_eq!(load_from(&home, "work").unwrap(), Settings::default());
         let mut s = Settings::default();
-        s.set(&SIMULATORS, 2);
+        s.set(&SIMULATORS, Some(2));
+        s.set(&TEST_SIMULATORS, Some(1));
         save_in(&home, "work", &s).unwrap();
-        assert_eq!(load_from(&home, "work").unwrap().get(&SIMULATORS), 2);
-        assert_eq!(load_from(&home, "other").unwrap().get(&SIMULATORS), 1);
+        assert_eq!(load_from(&home, "work").unwrap(), s);
+        assert_eq!(load_from(&home, "other").unwrap().get(&SIMULATORS), Some(1));
+        // Taken out again: the file no longer has it.
+        s.set(&TEST_SIMULATORS, None);
+        save_in(&home, "work", &s).unwrap();
+        let back = load_from(&home, "work").unwrap();
+        assert_eq!(back.get(&TEST_SIMULATORS), None);
+        assert_eq!(back.get(&SIMULATORS), Some(2));
         // No temp file is left beside it.
         let names: Vec<_> = std::fs::read_dir(home.join(".local/state/sandvault2/settings"))
             .unwrap()
@@ -289,9 +377,11 @@ mod tests {
     #[test]
     fn flags_are_found() {
         assert_eq!(by_flag("--simulators"), Some(&SIMULATORS));
+        assert_eq!(by_flag("--test-simulators"), Some(&TEST_SIMULATORS));
         assert_eq!(by_flag("--policy"), None);
         for s in ALL {
-            assert!(s.flag.starts_with("--") && s.min <= s.default && s.default <= s.max);
+            assert!(s.flag.starts_with("--") && s.min <= s.max);
+            assert!(s.default.is_none_or(|d| s.min <= d && d <= s.max));
         }
     }
 }

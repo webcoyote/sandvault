@@ -19,6 +19,11 @@ build-and-test, install-and-check or UI test as one such command, e.g.:
     sv-simulator run sh -c 'xcodebuild test -scheme App \
       -destination "platform=iOS Simulator,id=$SV_SIMULATOR_UDID"'
 
+An `xcodebuild test` run may clone the device for parallel testing, up to
+the profile's limit of simulators per run, which `sv2` sets in Xcode's
+preferences; do not raise it with `-parallel-testing-worker-count` or by
+changing those preferences.
+
 `sv-simulator device` prints the identifier of a booted device without
 keeping it for you, for a quick look; `sv-simulator status` shows what is
 in use and booted; `sv-simulator stop` shuts down what is not in use. A
