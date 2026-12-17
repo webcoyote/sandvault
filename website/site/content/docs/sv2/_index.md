@@ -19,7 +19,7 @@ cd /Users/sandvault/$USER/default   # sv2 starts only in the workspace
 sv2 claude                          # run Claude Code in the default sandbox
 ```
 
-`$USER` is your macOS username. A session writes the directory you start it in, and below; see [What a session writes](@/docs/sv2/usage.md#what-a-session-writes). See [Usage](@/docs/sv2/usage.md) for everything else.
+`$USER` is your macOS username. A session writes the git repository you start it in, or else the directory and below; see [What a session writes](@/docs/sv2/usage.md#what-a-session-writes). See [Usage](@/docs/sv2/usage.md) for everything else.
 
 ## Your first session
 
@@ -46,7 +46,7 @@ The agent works in the **workspace**, a folder that you and the sandbox can both
 
    For a public repository, the `https://` address works too.
 
-4. **Start the agent in the project's folder.** A session starts in your current directory, and writes only there and below, so the agent can't change your other projects by mistake:
+4. **Start the agent in the project's folder.** A session starts in your current directory, and writes only the repository it is in, so the agent can't change your other projects by mistake:
 
    ```bash
    cd REPO

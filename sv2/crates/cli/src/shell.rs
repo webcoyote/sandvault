@@ -17,7 +17,7 @@
 //! session to change for the next.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sv2_common::{valid_write_dir, Error, Obelus, MAX_WRITE_DIRS};
 
@@ -184,19 +184,22 @@ pub struct Start {
     /// The host's current directory, inside the workspace.
     pub dir: String,
     /// The directories the session may write, for the helper's `write`
-    /// words: `dir`, then each of `--allow-write`. None: the whole
-    /// workspace (`--write-workspace`).
+    /// words: the repository `dir` is in (or `dir` itself), then each of
+    /// `--write-dir` and `--write-repo`. None: the whole workspace
+    /// (`--write-workspace`).
     pub writes: Vec<String>,
 }
 
 /// A session starts in the host's current directory, which must be inside
 /// the workspace (comparing path components, so `/Users/sandvault/pat/work2`
-/// is not inside `.../work`), and writes there and below, and in each
-/// directory of `--allow-write`, which must be inside the workspace too.
+/// is not inside `.../work`). It writes the git repository that directory
+/// is in (see `repo_dirs`), or the directory and below when it is in no
+/// repository; and each directory of `--write-dir` and repository of
+/// `--write-repo`. Every one must be inside the workspace.
 ///
-/// A path of `--allow-write` is taken from `cwd` when it is relative, and
-/// its links are followed: the sandbox compares the path it finally names.
-/// Only names are looked up, no file is opened.
+/// A path of `--write-dir` or `--write-repo` is taken from `cwd` when it
+/// is relative, and its links are followed: the sandbox compares the path
+/// it finally names.
 pub fn start(
     cwd: Option<&Path>,
     profile: &str,
@@ -215,38 +218,197 @@ pub fn start(
             Obelus("stranded ferryman"),
         ));
     };
-    let mut dirs = vec![dir.to_string()];
-    for path in &writes.allow {
-        let shown = Path::new(path).display();
-        let resolved = cwd.join(path).canonicalize().map_err(|e| {
-            Error::new(
-                format!("--allow-write {shown}: {e}"),
-                Obelus("misplaced lantern"),
-            )
+    // A directory the session may write, which must be in the workspace.
+    let inside = |path: PathBuf| -> Result<String, PathBuf> {
+        match path.to_str().filter(|d| valid_write_dir(d, workspace)) {
+            Some(d) => Ok(d.to_string()),
+            None => Err(path),
+        }
+    };
+    let outside = |path: &Path| {
+        format!("{} is not in the workspace of profile '{profile}' ({workspace}), and a session writes only in its workspace", path.display())
+    };
+    let mut dirs = Vec::new();
+    // --write-workspace writes all of it: the repository does not matter.
+    if !writes.workspace {
+        let repo = repo_dirs(cwd, workspace).map_err(|e| {
+            e.context(|m| format!("{m}. A session writes the git repository it starts in; fix the repository, or run sv2 with --write-workspace"))
         })?;
-        let Some(resolved) = resolved.to_str().filter(|d| valid_write_dir(d, workspace)) else {
-            return Err(Error::new(
-                format!("--allow-write {shown}: {} is not in the workspace of profile '{profile}' ({workspace}), and a session writes only in its workspace. Name a directory in {workspace}", resolved.display()),
-                Obelus("trespassing gooseberry"),
-            ));
-        };
-        let below = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/"));
-        if dirs.iter().any(|d| below(resolved, d)) {
+        match repo {
+            None => dirs.push(dir.to_string()),
+            Some(repo) => {
+                for d in repo {
+                    dirs.push(inside(d).map_err(|d| {
+                        Error::new(
+                            format!("sv2 was started in the git repository {}, which a session writes, but {}. Move the repository's git directory into the workspace, or run sv2 with --write-workspace", cwd.display(), outside(&d)),
+                            Obelus("wandering heron"),
+                        )
+                    })?);
+                }
+            }
+        }
+    }
+    for (flag, paths) in [
+        ("--write-dir", &writes.dirs),
+        ("--write-repo", &writes.repos),
+    ] {
+        for path in paths {
+            let shown = Path::new(path).display();
+            let resolved = cwd.join(path).canonicalize().map_err(|e| {
+                Error::new(format!("{flag} {shown}: {e}"), Obelus("misplaced lantern"))
+            })?;
+            let resolved = inside(resolved).map_err(|d| {
+                Error::new(
+                    format!(
+                        "{flag} {shown}: {}. Name a path in {workspace}",
+                        outside(&d)
+                    ),
+                    Obelus("trespassing gooseberry"),
+                )
+            })?;
+            if flag == "--write-dir" {
+                dirs.push(resolved);
+                continue;
+            }
+            let repo = repo_dirs(Path::new(&resolved), workspace)
+                .map_err(|e| e.context(|m| format!("{flag} {shown}: {m}")))?
+                .ok_or_else(|| {
+                    Error::new(
+                        format!("{flag} {shown}: {resolved} is not in a git repository (no .git in it or a directory above it in the workspace). Name a directory of a repository, or use --write-dir {shown}"),
+                        Obelus("unmoored gondola"),
+                    )
+                })?;
+            for d in repo {
+                dirs.push(inside(d).map_err(|d| {
+                    Error::new(
+                        format!("{flag} {shown}: the repository's {}. Move its git directory into the workspace", outside(&d)),
+                        Obelus("errant cormorant"),
+                    )
+                })?);
+            }
+        }
+    }
+    // Each once, and none below another.
+    let below = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/"));
+    let mut kept: Vec<String> = Vec::new();
+    for d in dirs {
+        if kept.iter().any(|k| below(&d, k)) {
             continue;
         }
-        dirs.retain(|d| !below(d, resolved));
-        dirs.push(resolved.to_string());
+        kept.retain(|k| !below(k, &d));
+        kept.push(d);
     }
-    if dirs.len() > MAX_WRITE_DIRS {
+    if kept.len() > MAX_WRITE_DIRS {
         return Err(Error::new(
-            format!("a session can be given at most {MAX_WRITE_DIRS} directories to write in, and this one has {}: give fewer --allow-write", dirs.len()),
+            format!("a session can be given at most {MAX_WRITE_DIRS} directories to write in, and this one has {} (a git repository can take two: its worktree and its git directory): give fewer --write-dir or --write-repo", kept.len()),
             Obelus("overloaded wheelbarrow"),
         ));
     }
     Ok(Start {
         dir: dir.to_string(),
-        writes: if writes.workspace { Vec::new() } else { dirs },
+        writes: if writes.workspace { Vec::new() } else { kept },
     })
+}
+
+/// The longest `.git` file or `commondir` file read; git's are one line.
+const GIT_FILE_LIMIT: u64 = 4096;
+
+/// The directories a session writes for the git repository that `from`
+/// (a directory in `workspace`, links resolved) is in: the top of the
+/// worktree, its git directory, and the git directory its worktrees share.
+/// None when no directory from `from` up to the workspace has a `.git`.
+///
+/// Found by reading files only, as git does: `.git` is the git directory,
+/// or a file whose `gitdir:` line names it (a linked worktree or a
+/// submodule), and the git directory's `commondir` file names the shared
+/// one. git itself is not run: the workspace is the sandbox's, and git run
+/// as the host user would obey a `.git/config` the sandbox planted. The
+/// paths are canonical; the caller checks that they are in the workspace.
+fn repo_dirs(from: &Path, workspace: &str) -> Result<Option<Vec<PathBuf>>, Error> {
+    let mut dir = from;
+    loop {
+        let dotgit = dir.join(".git");
+        // Following a link, as git does.
+        let git_dir = match std::fs::metadata(&dotgit) {
+            Ok(m) if m.is_dir() && dotgit.join("HEAD").exists() => Some(dotgit),
+            Ok(m) if m.is_file() => {
+                let text = read_git_file(&dotgit, Obelus("prickly doormat"))?;
+                let named = text
+                    .lines()
+                    .next()
+                    .and_then(|l| l.strip_prefix("gitdir:"))
+                    .map(str::trim)
+                    .filter(|g| !g.is_empty())
+                    .ok_or_else(|| {
+                        Error::new(
+                            format!("{} does not name a git directory: its first line is not 'gitdir: PATH'", dotgit.display()),
+                            Obelus("mumbling lighthouse"),
+                        )
+                    })?;
+                Some(dir.join(named).canonicalize().map_err(|e| {
+                    Error::new(
+                        format!("{} names the git directory {named}: {e}", dotgit.display()),
+                        Obelus("phantom drawbridge"),
+                    )
+                })?)
+            }
+            _ => None,
+        };
+        if let Some(git_dir) = git_dir {
+            let git_dir = git_dir.canonicalize().map_err(|e| {
+                Error::new(
+                    format!("{}: {e}", git_dir.display()),
+                    Obelus("vanishing porthole"),
+                )
+            })?;
+            let commondir = git_dir.join("commondir");
+            let common = if std::fs::symlink_metadata(&commondir).is_ok() {
+                let text = read_git_file(&commondir, Obelus("smudged almanac"))?;
+                let named = text.lines().next().map(str::trim).unwrap_or_default();
+                git_dir.join(named).canonicalize().map_err(|e| {
+                    Error::new(
+                        format!(
+                            "{} names the shared git directory {named}: {e}",
+                            commondir.display()
+                        ),
+                        Obelus("orphaned tugboat"),
+                    )
+                })?
+            } else {
+                git_dir.clone()
+            };
+            return Ok(Some(vec![dir.to_path_buf(), git_dir, common]));
+        }
+        if dir.as_os_str() == workspace {
+            return Ok(None);
+        }
+        match dir.parent() {
+            Some(up) if up.to_str().is_some_and(|u| valid_write_dir(u, workspace)) => dir = up,
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// The text of a small file git keeps (`.git`, `commondir`). It is the
+/// sandbox's, so it may be anything: it is opened without waiting (a FIFO
+/// would hang a plain open), must be a regular file, and only its start is
+/// read.
+fn read_git_file(path: &Path, obelus: Obelus) -> Result<String, Error> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let read = || -> std::io::Result<String> {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?;
+        if !f.metadata()?.is_file() {
+            return Err(std::io::Error::other("not a regular file"));
+        }
+        let mut text = String::new();
+        f.take(GIT_FILE_LIMIT).read_to_string(&mut text)?;
+        Ok(text)
+    };
+    read().map_err(|e| Error::new(format!("cannot read {}: {e}", path.display()), obelus))
 }
 
 /// The command for a session: the launcher, told where to start and what.
@@ -339,13 +501,43 @@ mod tests {
         assert_eq!(env.len(), 1);
     }
 
-    #[test]
-    fn a_session_starts_and_writes_in_the_workspace() {
+    /// A scratch workspace for `start`, at a canonical path.
+    fn scratch_workspace(name: &str) -> PathBuf {
         let scratch = std::env::temp_dir()
             .canonicalize()
             .unwrap()
-            .join(format!("sv2-start-{}", std::process::id()));
+            .join(format!("sv2-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(scratch.join("work")).unwrap();
+        scratch
+    }
+
+    fn start_with(
+        cwd: &str,
+        ws: &str,
+        dirs: &[&str],
+        repos: &[&str],
+        workspace: bool,
+    ) -> Result<Start, Error> {
+        start(
+            Some(Path::new(cwd)),
+            "work",
+            ws,
+            &Writes {
+                dirs: os(dirs),
+                repos: os(repos),
+                workspace,
+            },
+        )
+    }
+
+    fn refused(r: Result<Start, Error>, obelus: &str) {
+        assert_eq!(r.map_err(|e| e.obelus()), Err(obelus));
+    }
+
+    #[test]
+    fn a_session_starts_and_writes_in_the_workspace() {
+        let scratch = scratch_workspace("start");
         let ws = scratch.join("work");
         for d in ["repo/src", "other", "other/deep"] {
             std::fs::create_dir_all(ws.join(d)).unwrap();
@@ -355,26 +547,17 @@ mod tests {
         std::os::unix::fs::symlink(ws.join("other"), ws.join("in")).unwrap();
         let w = ws.to_str().unwrap();
         let at = |d: &str| format!("{w}{d}");
-        let start_in = |cwd: &str, allow: &[&str], workspace: bool| {
-            start(
-                Some(Path::new(cwd)),
-                "work",
-                w,
-                &Writes {
-                    allow: os(allow),
-                    workspace,
-                },
-            )
-        };
+        let start_in =
+            |cwd: &str, dirs: &[&str], workspace: bool| start_with(cwd, w, dirs, &[], workspace);
         let ok = |dir: String, writes: Vec<String>| Ok(Start { dir, writes });
 
-        // The directory it starts in, and below.
+        // Outside a git repository: the directory it starts in, and below.
         assert_eq!(start_in(w, &[], false), ok(at(""), vec![at("")]));
         assert_eq!(
             start_in(&at("/repo/src"), &[], false),
             ok(at("/repo/src"), vec![at("/repo/src")])
         );
-        // --allow-write: relative to it, absolute, through a link, each
+        // --write-dir: relative to it, absolute, through a link, each
         // once, and none below another.
         assert_eq!(
             start_in(
@@ -397,16 +580,13 @@ mod tests {
 
         // Refused: started outside, or a directory outside, even with
         // --write-workspace.
-        let refused = |r: Result<Start, Error>, obelus: &str| {
-            assert_eq!(r.map_err(|e| e.obelus()), Err(obelus));
-        };
         for cwd in ["/", "/tmp", scratch.to_str().unwrap(), &format!("{w}2")] {
             refused(start_in(cwd, &[], false), "stranded ferryman");
             refused(start_in(cwd, &[], true), "stranded ferryman");
         }
-        for allow in ["..", "../work2", "out", "/tmp", "/"] {
-            refused(start_in(w, &[allow], false), "trespassing gooseberry");
-            refused(start_in(w, &[allow], true), "trespassing gooseberry");
+        for dir in ["..", "../work2", "out", "/tmp", "/"] {
+            refused(start_in(w, &[dir], false), "trespassing gooseberry");
+            refused(start_in(w, &[dir], true), "trespassing gooseberry");
         }
         refused(start_in(w, &["nonesuch"], false), "misplaced lantern");
         refused(
@@ -427,6 +607,202 @@ mod tests {
         let apart: Vec<&str> = apart.iter().map(String::as_str).collect();
         refused(
             start_in(&at("/other"), &apart, false),
+            "overloaded wheelbarrow",
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// Makes the files git reads to find a repository, as `git init` and
+    /// `git worktree add` leave them: no git is run.
+    fn git_init(dir: &Path) {
+        std::fs::create_dir_all(dir.join(".git/objects")).unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
+    fn git_worktree(repo: &Path, name: &str, top: &Path) {
+        let git_dir = repo.join(".git/worktrees").join(name);
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::create_dir_all(top).unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/x\n").unwrap();
+        std::fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+        std::fs::write(top.join(".git"), format!("gitdir: {}\n", git_dir.display())).unwrap();
+    }
+
+    #[test]
+    fn a_session_writes_the_git_repository_it_starts_in() {
+        let scratch = scratch_workspace("repo");
+        let ws = scratch.join("work");
+        let w = ws.to_str().unwrap();
+        let at = |d: &str| format!("{w}{d}");
+        let repo = ws.join("repo");
+        git_init(&repo);
+        std::fs::create_dir_all(repo.join("src/deep")).unwrap();
+        // A linked worktree nested in .git, and one beside the repository,
+        // its gitdir: relative.
+        git_worktree(&repo, "nested", &repo.join(".git/trees_/nested"));
+        git_worktree(&repo, "beside", &ws.join("beside"));
+        std::fs::write(
+            ws.join("beside/.git"),
+            "gitdir: ../repo/.git/worktrees/beside\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(ws.join("beside/sub")).unwrap();
+        std::fs::create_dir_all(ws.join("plain/sub")).unwrap();
+        let writes = |cwd: &str, dirs: &[&str], repos: &[&str]| {
+            start_with(cwd, w, dirs, repos, false).map(|s| s.writes)
+        };
+
+        // From any directory of the repository: its top, git dir in it.
+        for cwd in ["/repo", "/repo/src", "/repo/src/deep", "/repo/.git"] {
+            assert_eq!(writes(&at(cwd), &[], &[]), Ok(vec![at("/repo")]), "{cwd}");
+        }
+        // A linked worktree in .git: the shared git dir holds it, and every
+        // worktree nested there, but not the main worktree.
+        assert_eq!(
+            writes(&at("/repo/.git/trees_/nested"), &[], &[]),
+            Ok(vec![at("/repo/.git")])
+        );
+        // One beside the repository: the worktree and the shared git dir,
+        // not the rest of the repository.
+        for cwd in ["/beside", "/beside/sub"] {
+            assert_eq!(
+                writes(&at(cwd), &[], &[]),
+                Ok(vec![at("/beside"), at("/repo/.git")]),
+                "{cwd}"
+            );
+        }
+        // Outside a repository: the start directory, as before.
+        assert_eq!(
+            writes(&at("/plain/sub"), &[], &[]),
+            Ok(vec![at("/plain/sub")])
+        );
+        // A .git directory without HEAD is not a repository.
+        std::fs::create_dir_all(ws.join("plain/.git")).unwrap();
+        assert_eq!(
+            writes(&at("/plain/sub"), &[], &[]),
+            Ok(vec![at("/plain/sub")])
+        );
+
+        // --write-repo: the repository of PATH, from anywhere in it.
+        assert_eq!(
+            writes(&at("/plain/sub"), &[], &["../../beside/sub"]),
+            Ok(vec![at("/plain/sub"), at("/beside"), at("/repo/.git")])
+        );
+        assert_eq!(
+            writes(&at("/plain/sub"), &["."], &[&at("/repo/src")]),
+            Ok(vec![at("/plain/sub"), at("/repo")])
+        );
+        // Refused: not in a repository, or outside the workspace.
+        refused(
+            start_with(&at("/plain"), w, &[], &["sub"], false),
+            "unmoored gondola",
+        );
+        refused(
+            start_with(&at("/plain"), w, &[], &["sub"], true),
+            "unmoored gondola",
+        );
+        refused(
+            start_with(&at("/plain"), w, &[], &["/tmp"], false),
+            "trespassing gooseberry",
+        );
+        refused(
+            start_with(&at("/plain"), w, &[], &["nonesuch"], false),
+            "misplaced lantern",
+        );
+
+        // A repository whose git directory is outside the workspace is
+        // refused, by default and with --write-repo; --write-workspace
+        // does not look for the repository.
+        let away = scratch.join("away");
+        git_init(&away);
+        std::fs::create_dir_all(ws.join("far")).unwrap();
+        std::fs::write(
+            ws.join("far/.git"),
+            format!("gitdir: {}\n", away.join(".git").display()),
+        )
+        .unwrap();
+        refused(
+            writes(&at("/far"), &[], &[]).map(|_| unreachable!()),
+            "wandering heron",
+        );
+        refused(
+            start_with(&at("/plain"), w, &[], &["../far"], false),
+            "errant cormorant",
+        );
+        assert_eq!(
+            start_with(&at("/far"), w, &[], &[], true).map(|s| s.writes),
+            Ok(vec![])
+        );
+        // A shared git dir outside, through commondir.
+        let wt = ws.join("far2");
+        std::fs::create_dir_all(&wt).unwrap();
+        let gd = ws.join("gd");
+        std::fs::create_dir_all(&gd).unwrap();
+        std::fs::write(gd.join("HEAD"), "x\n").unwrap();
+        std::fs::write(
+            gd.join("commondir"),
+            format!("{}\n", away.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../gd\n").unwrap();
+        refused(
+            writes(&at("/far2"), &[], &[]).map(|_| unreachable!()),
+            "wandering heron",
+        );
+
+        // Broken: a .git file without gitdir:, naming nothing, a FIFO (read
+        // without hanging), a commondir naming nothing.
+        let broken = |name: &str, obelus: &str| {
+            refused(
+                start_with(&at(&format!("/{name}")), w, &[], &[], false),
+                obelus,
+            );
+            refused(start_with(w, w, &[], &[name], false), obelus);
+        };
+        std::fs::create_dir_all(ws.join("b1")).unwrap();
+        std::fs::write(ws.join("b1/.git"), "nonsense\n").unwrap();
+        broken("b1", "mumbling lighthouse");
+        std::fs::create_dir_all(ws.join("b2")).unwrap();
+        std::fs::write(ws.join("b2/.git"), "gitdir: gone\n").unwrap();
+        broken("b2", "phantom drawbridge");
+        std::fs::create_dir_all(ws.join("b3")).unwrap();
+        std::fs::write(ws.join("b3/.git"), "gitdir: ../gd3\n").unwrap();
+        std::fs::create_dir_all(ws.join("gd3")).unwrap();
+        std::fs::write(ws.join("gd3/HEAD"), "x\n").unwrap();
+        std::fs::write(ws.join("gd3/commondir"), "gone\n").unwrap();
+        broken("b3", "orphaned tugboat");
+        std::fs::create_dir_all(ws.join("b4")).unwrap();
+        let fifo = std::ffi::CString::new(ws.join("b4/.git").to_str().unwrap()).unwrap();
+        // SAFETY: fifo is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        // A FIFO is not a file, so the directory is not a repository.
+        assert_eq!(writes(&at("/b4"), &[], &[]), Ok(vec![at("/b4")]));
+        // A commondir that is a FIFO is refused, not waited on.
+        std::fs::create_dir_all(ws.join("b5")).unwrap();
+        std::fs::create_dir_all(ws.join("gd5")).unwrap();
+        std::fs::write(ws.join("gd5/HEAD"), "x\n").unwrap();
+        std::fs::write(ws.join("b5/.git"), "gitdir: ../gd5\n").unwrap();
+        let fifo = std::ffi::CString::new(ws.join("gd5/commondir").to_str().unwrap()).unwrap();
+        // SAFETY: fifo is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        broken("b5", "smudged almanac");
+        // A .git link to a FIFO is read without hanging, and refused.
+        std::fs::create_dir_all(ws.join("b6")).unwrap();
+        std::os::unix::fs::symlink(ws.join("gd5/commondir"), ws.join("b6/.git")).unwrap();
+        assert_eq!(writes(&at("/b6"), &[], &[]), Ok(vec![at("/b6")]));
+
+        // Each repository can take two slots.
+        let mut repos = Vec::new();
+        for i in 0..MAX_WRITE_DIRS / 2 {
+            let r = ws.join(format!("r{i}"));
+            git_init(&ws.join(format!("m{i}")));
+            git_worktree(&ws.join(format!("m{i}")), "w", &r);
+            repos.push(r.to_str().unwrap().to_string());
+        }
+        let repos: Vec<&str> = repos.iter().map(String::as_str).collect();
+        assert_eq!(writes(w, &[], &repos[1..]).map(|v| v.len()), Ok(1));
+        refused(
+            start_with(&at("/plain"), w, &[], &repos, false),
             "overloaded wheelbarrow",
         );
         let _ = std::fs::remove_dir_all(&scratch);

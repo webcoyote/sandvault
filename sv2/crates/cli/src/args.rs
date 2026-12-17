@@ -183,16 +183,31 @@ pub enum Topic {
 /// The topics of `sv2 help` that are not a command.
 pub const TOPICS: &[&str] = &["all", "examples"];
 
-/// Where a session may write in the workspace, besides the directory it
-/// starts in and below.
+/// Where a session may write in the workspace, besides its default: the
+/// repository it starts in, or the directory it starts in when that is in
+/// no repository.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Writes {
-    /// `--allow-write PATH`, each as written; resolved and checked where it
+    /// `--write-dir PATH`, each as written; resolved and checked where it
     /// is used.
-    pub allow: Vec<OsString>,
+    pub dirs: Vec<OsString>,
+    /// `--write-repo PATH`, each as written: the repository that contains
+    /// PATH. Resolved and checked where it is used.
+    pub repos: Vec<OsString>,
     /// `--write-workspace`: the whole workspace, as before sessions were
     /// held to the directory they start in.
     pub workspace: bool,
+}
+
+impl Writes {
+    /// Adds the path of `--write-dir` or `--write-repo`.
+    fn push(&mut self, flag: &str, path: OsString) {
+        if flag == "--write-repo" {
+            self.repos.push(path);
+        } else {
+            self.dirs.push(path);
+        }
+    }
 }
 
 /// A command line `sv2` does not accept. help.rs prints it: the message,
@@ -735,23 +750,26 @@ fn read_options(args: &[OsString], before: Options) -> Result<(Options, usize), 
             .or_else(|| a.strip_prefix("-b="))
         {
             o.browser = Some(wanted.to_string());
-        } else if a == "--allow-write" {
+        } else if a == "--write-dir" || a == "--write-repo" {
             i += 1;
             let value = args.get(i).ok_or_else(|| {
                 run(Error::new(
-                    format!("{a} needs a directory: {a} PATH"),
+                    format!("{a} needs a path: {a} PATH"),
                     Obelus("forlorn gatepost"),
                 ))
             })?;
-            o.writes.allow.push(value.clone());
-        } else if let Some(value) = a.strip_prefix("--allow-write=") {
+            o.writes.push(a, value.clone());
+        } else if let Some((flag, value)) = ["--write-dir", "--write-repo"]
+            .into_iter()
+            .find_map(|f| Some((f, a.strip_prefix(f)?.strip_prefix('=')?)))
+        {
             if value.is_empty() {
                 return Err(run(Error::new(
-                    "--allow-write= needs a directory: --allow-write=PATH",
+                    format!("{flag}= needs a path: {flag}=PATH"),
                     Obelus("hollow weathervane"),
                 )));
             }
-            o.writes.allow.push(value.into());
+            o.writes.push(flag, value.into());
         } else if a == "--write-workspace" {
             o.writes.workspace = true;
         } else if a == "--ios" {
@@ -2327,48 +2345,67 @@ mod tests {
 
     #[test]
     fn writes_are_options_before_the_agent() {
-        let with = |allow: &[&str], workspace: bool| Cmd::Run {
+        let with = |dirs: &[&str], repos: &[&str], workspace: bool| Cmd::Run {
             profile: "default".into(),
             native: false,
             browser: None,
             ios: false,
             pbcopy_decline: false,
             writes: Writes {
-                allow: os(allow),
+                dirs: os(dirs),
+                repos: os(repos),
                 workspace,
             },
             agent: "shell".into(),
             args: vec![],
         };
         assert_eq!(
-            p(&["--allow-write", "a b", "shell"]),
-            Ok(with(&["a b"], false))
+            p(&["--write-dir", "a b", "shell"]),
+            Ok(with(&["a b"], &[], false))
         );
         assert_eq!(
-            p(&["--allow-write=../x", "shell"]),
-            Ok(with(&["../x"], false))
+            p(&["--write-dir=../x", "shell"]),
+            Ok(with(&["../x"], &[], false))
+        );
+        assert_eq!(
+            p(&["--write-repo", "../lib", "--write-repo=/r", "shell"]),
+            Ok(with(&[], &["../lib", "/r"], false))
         );
         // Repeatable, in the order written.
         assert_eq!(
-            p(&["run", "--allow-write", "/a", "--allow-write=b", "s"]),
-            Ok(with(&["/a", "b"], false))
+            p(&[
+                "run",
+                "--write-dir",
+                "/a",
+                "--write-repo",
+                "c",
+                "--write-dir=b",
+                "s"
+            ]),
+            Ok(with(&["/a", "b"], &["c"], false))
         );
-        assert_eq!(p(&["--write-workspace", "shell"]), Ok(with(&[], true)));
+        assert_eq!(p(&["--write-workspace", "shell"]), Ok(with(&[], &[], true)));
         assert_eq!(
-            p(&["--write-workspace", "--allow-write", "x", "shell"]),
-            Ok(with(&["x"], true))
+            p(&["--write-workspace", "--write-dir", "x", "shell"]),
+            Ok(with(&["x"], &[], true))
         );
         // After the agent they are the agent's.
         assert_eq!(
-            p(&["shell", "--allow-write", "x"]),
-            Ok(run("default", &["--allow-write", "x"]))
+            p(&["shell", "--write-dir", "x"]),
+            Ok(run("default", &["--write-dir", "x"]))
         );
         for bad in [
-            &["--allow-write"][..],
-            &["--allow-write=", "shell"][..],
-            &["--allow-writes", "x", "shell"][..],
+            &["--write-dir"][..],
+            &["--write-repo"][..],
+            &["--write-dir=", "shell"][..],
+            &["--write-repo=", "shell"][..],
+            &["--write-dirs", "x", "shell"][..],
+            &["--write-repository=x", "shell"][..],
             &["--write-workspace=yes", "shell"][..],
             &["--write-work", "shell"][..],
+            // --allow-write is gone: --write-dir took its place.
+            &["--allow-write", "x", "shell"][..],
+            &["--allow-write=x", "shell"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }

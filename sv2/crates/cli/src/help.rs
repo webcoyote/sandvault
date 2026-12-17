@@ -268,9 +268,15 @@ fn common_options(p: &mut Page) {
 /// The options of `sv2 run` that fewer people need.
 fn other_options(p: &mut Page) {
     p.row(
-        "    --allow-write=PATH",
+        "    --write-dir=PATH",
         "let it write PATH too",
         Note::Dim("(in the workspace; repeatable)"),
+        COL,
+    );
+    p.row(
+        "    --write-repo=PATH",
+        "let it write the git repo of PATH too",
+        Note::Dim("(repeatable)"),
         COL,
     );
     p.row(
@@ -566,7 +572,7 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.nl();
             p.paint(
                 DIM,
-                "Run sv2 in the workspace: the session writes the directory it starts in.",
+                "Run sv2 in the workspace: the session writes the git repo it starts in.",
             );
             p.nl();
         }

@@ -8,7 +8,7 @@ The full security model, with what a sandbox can reach, what it doesn't protect 
 
 | A sandbox can | A sandbox can't |
 |---|---|
-| Write its own home, its temporary directories, and in its workspace the directory a session starts in ([and what you add](@/docs/sv2/usage.md#what-a-session-writes)) | Write anywhere else |
+| Write its own home, its temporary directories, and in its workspace the git repository or directory a session starts in ([and what you add](@/docs/sv2/usage.md#what-a-session-writes)) | Write anywhere else |
 | Use the network, except this Mac's SSH port | Read your home directory, your keychains or `/Volumes` |
 | Connect to other ports on this Mac | Log in over SSH, or type into your terminal |
 | Use a clipboard of its own | Use yours, except through OSC 52 if your terminal allows it |

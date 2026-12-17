@@ -72,7 +72,8 @@ fn options_before_the_agent() {
     };
     for o in [
         "--profile=",
-        "--allow-write",
+        "--write-dir",
+        "--write-repo",
         "--write-workspace",
         "--native",
         "--version",
@@ -84,12 +85,16 @@ fn options_before_the_agent() {
     for gone in ["--ios", "--browser=", "-b="] {
         assert!(!options.iter().any(|w| w == gone), "{gone}");
     }
-    // --allow-write takes a path, and then comes the agent.
-    assert_eq!(at("--allow-write "), Reply::Files);
-    assert_eq!(at("run --allow-write ../x"), Reply::Files);
-    offers("--allow-write ../x ", &["run", "shell", "claude", "codex"]);
+    // --write-dir and --write-repo take a path, and then comes the agent.
+    assert_eq!(at("--write-dir "), Reply::Files);
+    assert_eq!(at("run --write-dir ../x"), Reply::Files);
+    assert_eq!(at("--write-repo "), Reply::Files);
+    offers("--write-dir ../x ", &["run", "shell", "claude", "codex"]);
+    offers("--write-repo ../x ", &["run", "shell", "claude", "codex"]);
+    // --allow-write is gone.
+    assert!(!options.iter().any(|w| w == "--allow-write"));
     offers("--write-workspace ", &["run", "shell", "claude", "codex"]);
-    offers("--allow-write -x ", &["run", "shell", "claude", "codex"]);
+    offers("--write-dir -x ", &["run", "shell", "claude", "codex"]);
     // After options, the commands that take them, as in args::parse.
     offers("--native ", &["run", "shell", "claude", "codex"]);
     offers("-p work --native ", &["run", "shell", "claude", "codex"]);

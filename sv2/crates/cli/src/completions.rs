@@ -168,7 +168,8 @@ const COLOR_FLAG: &str = "--color=";
 /// The options of `sv2 run` and the shorthand, as offered.
 const RUN_OPTIONS: &[&str] = &[
     "--profile=",
-    "--allow-write",
+    "--write-dir",
+    "--write-repo",
     "--write-workspace",
     "--native",
     "--pbcopy=decline",
@@ -254,11 +255,11 @@ fn without_color(before: &[String]) -> Vec<String> {
 
 /// Whether the option `w` takes the next word as its value.
 fn takes_value(w: &str) -> bool {
-    matches!(w, "-p" | "--profile" | "--allow-write")
+    matches!(w, "-p" | "--profile" | "--write-dir" | "--write-repo")
 }
 
 /// Where the options at the start of `words` end: each word starting with
-/// '-', and the value after `-p`, `--profile` or `--allow-write`.
+/// '-', and the value after `-p`, `--profile`, `--write-dir` or `--write-repo`.
 fn options_end(words: &[String]) -> usize {
     let mut i = 0;
     while let Some(w) = words.get(i) {
@@ -282,7 +283,7 @@ fn run(given: &[String], current: &str, names: &dyn Names, bare: bool) -> Reply 
             i += 2;
             continue;
         }
-        if w == "--allow-write" {
+        if w == "--write-dir" || w == "--write-repo" {
             if i + 1 == given.len() {
                 return Reply::Files;
             }

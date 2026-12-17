@@ -370,9 +370,9 @@ check "writes: in the directory it starts in and below, not elsewhere in the wor
     "sv2-proj-a sv2-proj-a/deep" "$(set -e; writes_in sv2-proj-a -- "${PLACES[@]}")"
 check "writes: started at the top of the workspace, all of it" \
     ". sv2-proj-a sv2-proj-a/deep sv2-proj-b sv2-proj-c" "$(set -e; writes_in . -- "${PLACES[@]}")"
-check "writes: --allow-write adds a directory, relative or absolute, repeatable" \
+check "writes: --write-dir adds a directory, relative or absolute, repeatable" \
     "sv2-proj-a sv2-proj-a/deep sv2-proj-b sv2-proj-c" \
-    "$(set -e; writes_in sv2-proj-a --allow-write ../sv2-proj-b --allow-write="$WS/sv2-proj-c" -- "${PLACES[@]}")"
+    "$(set -e; writes_in sv2-proj-a --write-dir ../sv2-proj-b --write-dir="$WS/sv2-proj-c" -- "${PLACES[@]}")"
 check "writes: --write-workspace writes all of it" \
     ". sv2-proj-a sv2-proj-a/deep sv2-proj-b sv2-proj-c" \
     "$(set -e; writes_in sv2-proj-a/deep --write-workspace -- "${PLACES[@]}")"
@@ -384,7 +384,7 @@ check "writes: the home and the temporary directories stay writable" "home tmpdi
         echo x > "$TMPDIR/$f" && rm "$TMPDIR/$f" && printf "tmpdir "
         echo x > "/tmp/$f" && rm "/tmp/$f" && printf tmp' 2>/dev/null)"
 # Refused before a session: a start outside the workspace, and a directory
-# of --allow-write outside it, each saying why.
+# of --write-dir or --write-repo outside it, each saying why.
 for dir in / "$SCRATCH" "/Users/sandvault/$HOST_USER"; do
     OUT="$(set -e; cd "$dir" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
     if [[ $rc -ne 0 && "$OUT" == *"which is not in the workspace of profile '$P'"*"cd into $WS"* ]]; then
@@ -396,14 +396,54 @@ done
 OUT="$(set -e; cd / && "$SV2" --profile "$P" --write-workspace shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
 check "writes: refused from outside also with --write-workspace" "1 yes" \
     "$rc $([[ "$OUT" == *"not in the workspace"* ]] && echo yes || echo "$OUT")"
-for dir in /tmp ../.. "$SCRATCH"; do
-    OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --allow-write "$dir" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
-    if [[ $rc -ne 0 && "$OUT" == *"--allow-write $dir: "*"is not in the workspace of profile '$P'"* ]]; then
-        pass "writes: --allow-write outside the workspace is refused ($dir)"
-    else
-        fail "writes: --allow-write outside the workspace is refused ($dir)" "rc=$rc: $OUT"
-    fi
+for flag in --write-dir --write-repo; do
+    for dir in /tmp ../.. "$SCRATCH"; do
+        OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" "$flag" "$dir" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
+        if [[ $rc -ne 0 && "$OUT" == *"$flag $dir: "*"is not in the workspace of profile '$P'"* ]]; then
+            pass "writes: $flag outside the workspace is refused ($dir)"
+        else
+            fail "writes: $flag outside the workspace is refused ($dir)" "rc=$rc: $OUT"
+        fi
+    done
 done
+# A git repository: the session makes it (the host runs no git in the
+# workspace), with a linked worktree nested in .git and one beside it.
+# The sandbox's ~/.gitconfig names no email by now, so commits say who.
+GIT_WHO='export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t'
+check "writes: a session makes a repository with two linked worktrees" "made" \
+    "$(set -e; cd "$WS" && "$SV2" --profile "$P" --write-workspace shell /bin/sh -c "set -e; $GIT_WHO"'
+    git init -q sv2-repo && cd sv2-repo && mkdir sub && git commit -q --allow-empty -m one
+    git worktree add -q .git/trees_/nested && git worktree add -q ../sv2-wt-beside && echo made' 2>&1)"
+PLACES=(sv2-repo sv2-repo/sub sv2-repo/.git sv2-repo/.git/trees_/nested sv2-wt-beside sv2-proj-b)
+check "writes: from a repository's subdirectory, the whole repository" \
+    "sv2-repo sv2-repo/sub sv2-repo/.git sv2-repo/.git/trees_/nested" \
+    "$(set -e; writes_in sv2-repo/sub -- "${PLACES[@]}")"
+check "writes: from a linked worktree nested in .git, the shared git dir and what is in it" \
+    "sv2-repo/.git sv2-repo/.git/trees_/nested" \
+    "$(set -e; writes_in sv2-repo/.git/trees_/nested -- "${PLACES[@]}")"
+check "writes: from a linked worktree outside the repository, it and the shared git dir" \
+    "sv2-repo/.git sv2-repo/.git/trees_/nested sv2-wt-beside" \
+    "$(set -e; writes_in sv2-wt-beside -- "${PLACES[@]}")"
+check "writes: outside a repository, the directory it starts in" \
+    "sv2-proj-b" "$(set -e; writes_in sv2-proj-b -- "${PLACES[@]}")"
+check "writes: --write-repo adds the repository of a path, from anywhere in it" \
+    "sv2-repo/.git sv2-repo/.git/trees_/nested sv2-wt-beside sv2-proj-b" \
+    "$(set -e; writes_in sv2-proj-b --write-repo=../sv2-wt-beside -- "${PLACES[@]}")"
+# What the repository is for: git commits, from each worktree.
+for wt in sv2-repo/sub sv2-repo/.git/trees_/nested sv2-wt-beside; do
+    check "writes: git commits from $wt" "ok" \
+        "$(set -e; cd "$WS/$wt" && sb /bin/sh -c "$GIT_WHO; git commit -q --allow-empty -m two && echo ok" 2>&1)"
+done
+# Refused before a session: --write-repo of a directory in no repository,
+# and --allow-write, which --write-dir replaced.
+/bin/rm -f "$WS/sv2-proj-a/sv2-ran"
+OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --write-repo ../sv2-proj-b shell /usr/bin/touch sv2-ran 2>&1)" && rc=0 || rc=$?
+check "writes: --write-repo of a directory in no repository is refused" "1 yes absent" \
+    "$rc $([[ "$OUT" == *"--write-repo ../sv2-proj-b: "*"is not in a git repository"* ]] && echo yes || echo "$OUT") $([[ -e "$WS/sv2-proj-a/sv2-ran" ]] && echo ran || echo absent)"
+OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --allow-write ../sv2-proj-b shell /usr/bin/touch sv2-ran 2>&1)" && rc=0 || rc=$?
+check "writes: --allow-write is no longer accepted" "yes absent" \
+    "$([[ $rc -ne 0 && "$OUT" == *"--allow-write"* ]] && echo yes || echo "rc=$rc: $OUT") $([[ -e "$WS/sv2-proj-a/sv2-ran" ]] && echo ran || echo absent)"
+/bin/rm -rf "$WS/sv2-repo" "$WS/sv2-wt-beside"
 # The helper holds the directories it is given to the workspace, whatever
 # sv2 sends.
 for dir in /tmp "/Users/sandvault/$HOST_USER" "$WS/../$P" "$WS/" sv2-proj-a; do
