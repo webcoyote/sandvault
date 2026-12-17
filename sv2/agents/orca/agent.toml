@@ -33,13 +33,19 @@ https://orca.dev
 '''
 
 [install.host]
-# Orca's own tap. The cask also links the bundled CLI into {brew}/bin.
+# Orca's own tap, which brew install trusts when given the full name. The
+# cask also links the bundled CLI into {brew}/bin.
 brew = { cask = "stablyai/orca/orca" }
 binary = [
     "{brew}/bin/orca",
     # Orca installed from orca.dev, not with Homebrew.
     "/Applications/Orca.app/Contents/Resources/bin/orca",
 ]
+
+# There is no install inside the sandbox; the script says so and fails.
+[install.guest]
+script = "install.sh"
+binary = ["~/.local/bin/orca"]
 
 [run]
 # Starts the server when given no arguments; see the script.
