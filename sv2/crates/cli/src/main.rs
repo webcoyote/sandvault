@@ -37,7 +37,7 @@ use sv2_common::policy::{DEFAULT_IOS_POLICY, IOS_SIMULATOR_COMPONENT};
 use sv2_common::Error;
 use sv2_common::{
     install_version, Obelus, ALLOWED_GROUP, DEFAULT_PROFILE, EXIT_VERSION_MISMATCH, HELPER_PATH,
-    MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES, VERSION,
+    LAUNCH_WRITE, MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES, VERSION,
 };
 
 use args::Cmd;
@@ -985,6 +985,7 @@ struct RunOptions {
     browser: Option<String>,
     ios: bool,
     pbcopy_decline: bool,
+    writes: args::Writes,
 }
 
 fn run(
@@ -999,6 +1000,7 @@ fn run(
         browser,
         ios,
         pbcopy_decline,
+        writes,
     } = options;
     if ios {
         return fail(&ios_option_gone(profile));
@@ -1084,8 +1086,13 @@ fn run(
         }
     }
 
+    // Where the session starts, and what it may write: refused from
+    // outside the workspace, which exists now.
     let cwd = std::env::current_dir().ok();
-    let dir = shell::initial_dir(cwd.as_deref(), &p.workspace);
+    let start = match shell::start(cwd.as_deref(), profile, &p.workspace, &writes) {
+        Ok(s) => s,
+        Err(e) => return fail(&e),
+    };
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
     // --pbcopy=decline: the stand-in pbcopy fails, so a program that falls
@@ -1128,17 +1135,29 @@ fn run(
     // environment.
     env.extend(identity::seed_env(agent::brew_prefix()).map(OsString::from));
     let launch = |kind: &shell::Kind, args: &[OsString]| {
-        // The browser and iosef are for the session itself, not for the
-        // one before it that unpacks the user's configuration.
-        let (browser, ios) = match kind {
-            shell::Kind::Unpack(_) => (&[][..], false),
-            _ => (&browser_env[..], ios),
+        // The browser, iosef and the directories it may write are for the
+        // session itself, not for the one before it that unpacks the
+        // user's configuration into the home and the workspace: that one
+        // writes the whole workspace, as sv2's own sessions do.
+        let (browser, ios, write_dirs) = match kind {
+            shell::Kind::Unpack(_) => (&[][..], false, &[][..]),
+            _ => (&browser_env[..], ios, &start.writes[..]),
         };
         let env: Vec<OsString> = env.iter().chain(browser).cloned().collect();
         let mut cmd = call_command("launch");
-        cmd.arg(profile)
-            .arg("--")
-            .args(shell::argv_with(&env, OsStr::new(&dir), ios, kind, args));
+        // The words tell the helper which directories of the workspace the
+        // session may write.
+        cmd.arg(profile);
+        for d in write_dirs {
+            cmd.args([LAUNCH_WRITE, d]);
+        }
+        cmd.arg("--").args(shell::argv_with(
+            &env,
+            OsStr::new(&start.dir),
+            ios,
+            kind,
+            args,
+        ));
         cmd
     };
     // Before the session, in sessions of their own: the user's files, for
@@ -1361,6 +1380,7 @@ fn main() -> ExitCode {
             browser,
             ios,
             pbcopy_decline,
+            writes,
             agent,
             args,
         } => run(
@@ -1371,6 +1391,7 @@ fn main() -> ExitCode {
                 browser,
                 ios,
                 pbcopy_decline,
+                writes,
             },
             &agent,
             &args,

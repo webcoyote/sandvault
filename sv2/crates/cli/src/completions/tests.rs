@@ -70,7 +70,13 @@ fn options_before_the_agent() {
     let Reply::Words(options) = at("-") else {
         panic!("not words")
     };
-    for o in ["--profile=", "--native", "--version"] {
+    for o in [
+        "--profile=",
+        "--allow-write",
+        "--write-workspace",
+        "--native",
+        "--version",
+    ] {
         assert!(options.iter().any(|w| w == o), "{o}");
     }
     // --ios and -b are gone: a profile's policy gives the simulator, and
@@ -78,6 +84,12 @@ fn options_before_the_agent() {
     for gone in ["--ios", "--browser=", "-b="] {
         assert!(!options.iter().any(|w| w == gone), "{gone}");
     }
+    // --allow-write takes a path, and then comes the agent.
+    assert_eq!(at("--allow-write "), Reply::Files);
+    assert_eq!(at("run --allow-write ../x"), Reply::Files);
+    offers("--allow-write ../x ", &["run", "shell", "claude", "codex"]);
+    offers("--write-workspace ", &["run", "shell", "claude", "codex"]);
+    offers("--allow-write -x ", &["run", "shell", "claude", "codex"]);
     // After options, the commands that take them, as in args::parse.
     offers("--native ", &["run", "shell", "claude", "codex"]);
     offers("-p work --native ", &["run", "shell", "claude", "codex"]);

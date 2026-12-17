@@ -183,6 +183,18 @@ pub enum Topic {
 /// The topics of `sv2 help` that are not a command.
 pub const TOPICS: &[&str] = &["all", "examples"];
 
+/// Where a session may write in the workspace, besides the directory it
+/// starts in and below.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Writes {
+    /// `--allow-write PATH`, each as written; resolved and checked where it
+    /// is used.
+    pub allow: Vec<OsString>,
+    /// `--write-workspace`: the whole workspace, as before sessions were
+    /// held to the directory they start in.
+    pub workspace: bool,
+}
+
 /// A command line `sv2` does not accept. help.rs prints it: the message,
 /// then the usage of `command` (or `usage`), and where to read more.
 #[derive(Debug, PartialEq, Eq)]
@@ -368,6 +380,9 @@ pub enum Cmd {
         /// Make pbcopy in the session fail (SV_PBCOPY_DECLINE), so programs
         /// that fall back to OSC 52 copy to the host clipboard (#445).
         pbcopy_decline: bool,
+        /// Where the session may write in the workspace, besides the
+        /// directory it starts in.
+        writes: Writes,
         agent: String,
         args: Vec<OsString>,
     },
@@ -598,6 +613,7 @@ struct Options {
     browser: Option<String>,
     ios: bool,
     pbcopy_decline: bool,
+    writes: Writes,
     help: bool,
     /// The first option given other than `--help`, as written up to '='.
     first: Option<String>,
@@ -719,6 +735,25 @@ fn read_options(args: &[OsString], before: Options) -> Result<(Options, usize), 
             .or_else(|| a.strip_prefix("-b="))
         {
             o.browser = Some(wanted.to_string());
+        } else if a == "--allow-write" {
+            i += 1;
+            let value = args.get(i).ok_or_else(|| {
+                run(Error::new(
+                    format!("{a} needs a directory: {a} PATH"),
+                    Obelus("forlorn gatepost"),
+                ))
+            })?;
+            o.writes.allow.push(value.clone());
+        } else if let Some(value) = a.strip_prefix("--allow-write=") {
+            if value.is_empty() {
+                return Err(run(Error::new(
+                    "--allow-write= needs a directory: --allow-write=PATH",
+                    Obelus("hollow weathervane"),
+                )));
+            }
+            o.writes.allow.push(value.into());
+        } else if a == "--write-workspace" {
+            o.writes.workspace = true;
         } else if a == "--ios" {
             o.ios = true;
         } else if a == "--pbcopy=decline" || a == "-D" {
@@ -797,6 +832,7 @@ fn parse_run(args: &[OsString], agents: &[&str], before: Options) -> Result<Cmd,
         browser: o.browser,
         ios: o.ios,
         pbcopy_decline: o.pbcopy_decline,
+        writes: o.writes,
         agent,
         args: args[i + 1..].to_vec(),
     })
@@ -1565,6 +1601,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            writes: Writes::default(),
             agent: agent.into(),
             args: vec![],
         }
@@ -1577,6 +1614,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            writes: Writes::default(),
             agent: "shell".into(),
             args: os(args),
         }
@@ -2220,6 +2258,7 @@ mod tests {
             browser: Some(browser.into()),
             ios: false,
             pbcopy_decline: false,
+            writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
         };
@@ -2263,6 +2302,7 @@ mod tests {
             browser: browser.map(Into::into),
             ios: true,
             pbcopy_decline: false,
+            writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
         };
@@ -2286,6 +2326,55 @@ mod tests {
     }
 
     #[test]
+    fn writes_are_options_before_the_agent() {
+        let with = |allow: &[&str], workspace: bool| Cmd::Run {
+            profile: "default".into(),
+            native: false,
+            browser: None,
+            ios: false,
+            pbcopy_decline: false,
+            writes: Writes {
+                allow: os(allow),
+                workspace,
+            },
+            agent: "shell".into(),
+            args: vec![],
+        };
+        assert_eq!(
+            p(&["--allow-write", "a b", "shell"]),
+            Ok(with(&["a b"], false))
+        );
+        assert_eq!(
+            p(&["--allow-write=../x", "shell"]),
+            Ok(with(&["../x"], false))
+        );
+        // Repeatable, in the order written.
+        assert_eq!(
+            p(&["run", "--allow-write", "/a", "--allow-write=b", "s"]),
+            Ok(with(&["/a", "b"], false))
+        );
+        assert_eq!(p(&["--write-workspace", "shell"]), Ok(with(&[], true)));
+        assert_eq!(
+            p(&["--write-workspace", "--allow-write", "x", "shell"]),
+            Ok(with(&["x"], true))
+        );
+        // After the agent they are the agent's.
+        assert_eq!(
+            p(&["shell", "--allow-write", "x"]),
+            Ok(run("default", &["--allow-write", "x"]))
+        );
+        for bad in [
+            &["--allow-write"][..],
+            &["--allow-write=", "shell"][..],
+            &["--allow-writes", "x", "shell"][..],
+            &["--write-workspace=yes", "shell"][..],
+            &["--write-work", "shell"][..],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn pbcopy_decline_is_an_option_before_the_agent() {
         let with = |profile: &str| Cmd::Run {
             profile: profile.into(),
@@ -2293,6 +2382,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: true,
+            writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
         };
@@ -2341,6 +2431,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            writes: Writes::default(),
             agent: "claude".into(),
             args: vec![],
         };
@@ -2770,6 +2861,7 @@ mod tests {
                 browser: None,
                 ios: false,
                 pbcopy_decline: false,
+                writes: Writes::default(),
                 agent: "claude".into(),
                 args: os(&["x"]),
             })
@@ -2855,6 +2947,7 @@ mod tests {
                 browser: None,
                 ios: false,
                 pbcopy_decline: false,
+                writes: Writes::default(),
                 agent: "shell".into(),
                 args: os(&["-p", "x"]),
             })

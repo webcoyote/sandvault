@@ -61,7 +61,15 @@ sv2 host install            # asks for your password, once
 
 ## Quick start
 
+A session starts in the directory you run `sv2` in, which must be in the
+profile's workspace, and it writes only there and below (see
+[What a session writes](#what-a-session-writes)).
+
 ```bash
+# Create the default sandbox, then go to its workspace (or a project in it)
+sv2 profile add default
+cd /Users/sandvault/$USER/default
+
 # Run claude AI agent. Also: codex, agy, pi, muse, herdr, orca, opencode, gemini
 sv2 claude
 
@@ -87,13 +95,38 @@ sv2 -p ios claude
 
 Read the [documentation](https://sandvault.codeofhonor.com/docs) for additional capabilities and features.
 
+## What a session writes
+
+A session writes the directory you start `sv2` in, and below, but not the
+rest of the profile's workspace: an agent working on one project does not
+change the others. `sv2` refuses to start from a directory outside the
+workspace (`/Users/sandvault/$USER/PROFILE`). The sandbox home and the
+temporary directories stay writable, so agents keep their logins and
+caches. What a session can read does not change.
+
+```bash
+cd /Users/sandvault/$USER/default/app
+sv2 claude                                   # writes app/ and below
+sv2 --allow-write ../lib claude              # and lib/ (repeatable; in the workspace only)
+sv2 --write-workspace claude                 # the whole workspace
+```
+
+Start in the top of the workspace to write all of it. This keeps an agent
+from changing other projects by mistake; it is not a wall between projects
+against a hostile one. Every session of a profile is the same account with
+the same home, so one session can change the home's startup files that the
+next session runs. Keep projects that must not reach each other in
+separate profiles.
+
 ## Policies: what a profile's sandbox allows
 
 Each profile has a policy: the rules its sandbox is given. A new profile
 has `sv2/default`, which is what every sandbox had before policies: it
 reads every file but other homes, `/Volumes` and the keychains in
-`/Library/Keychains`; it writes its home, its workspace and the temporary
-directories; and it has the network, but not this Mac's SSH port.
+`/Library/Keychains`; it writes its home, the temporary directories, and
+in its workspace the directory a session starts in
+([What a session writes](#what-a-session-writes)); and it has the
+network, but not this Mac's SSH port.
 
 A policy is built of components, and a component is a piece of a policy,
 not one by itself: `sv2/default` includes `sv2/component/core`,
@@ -482,6 +515,7 @@ SandVault has limited access to your computer:
 
 ```
 - writable:  /Users/sandvault/$USER/PROFILE -- the profile's workspace; only you & sv2-$USER-PROFILE
+                                               (a session: the directory it starts in, and below)
 - writable:  /Users/sv2-$USER-PROFILE       -- the sandbox account's home directory
 - readable:  /usr, /bin, /etc, /opt         -- system directories
 - no access: /Users/*                       -- other user directories

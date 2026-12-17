@@ -44,6 +44,7 @@ STAT=/usr/bin/stat
 ME="$(/usr/bin/id -un)"
 P="rootchk$((RANDOM % 9000 + 1000))"
 ACCOUNT="sv2-$ME-$P"
+WS="/Users/sandvault/$ME/$P"
 [[ -x "$SV2" && -x "$BUILT_HELPER" ]] || { echo >&2 "no sv2 build in $BIN_DIR"; exit 1; }
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; ORANGE='\033[38;5;208m'; NC='\033[0m'
@@ -97,7 +98,7 @@ main() {
         fail "uninstall: refused, naming the profile and its owner" "rc=$RC: $OUT"
     fi
     check "uninstall refused: the account is still there" "$UID1" "$(set -e; uid_of "$ACCOUNT")"
-    check "uninstall refused: sessions still run" "$ACCOUNT" "$("$SV2" --profile "$P" shell /usr/bin/id -un 2>/dev/null)"
+    check "uninstall refused: sessions still run" "$ACCOUNT" "$(cd "$WS" && "$SV2" --profile "$P" shell /usr/bin/id -un 2>/dev/null)"
     if [[ -f "$HELPER" && -f "$SUDOERS" && -f "$SSHD_DROPIN" ]]; then
         pass "uninstall refused: nothing installed was removed"
     else

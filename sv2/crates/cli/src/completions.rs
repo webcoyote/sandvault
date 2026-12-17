@@ -168,6 +168,8 @@ const COLOR_FLAG: &str = "--color=";
 /// The options of `sv2 run` and the shorthand, as offered.
 const RUN_OPTIONS: &[&str] = &[
     "--profile=",
+    "--allow-write",
+    "--write-workspace",
     "--native",
     "--pbcopy=decline",
     "--color=",
@@ -241,7 +243,7 @@ fn without_color(before: &[String]) -> Vec<String> {
             continue;
         }
         kept.push(w.clone());
-        if w == "-p" || w == "--profile" {
+        if takes_value(w) {
             if let Some((_, value)) = it.next() {
                 kept.push(value.clone());
             }
@@ -250,15 +252,20 @@ fn without_color(before: &[String]) -> Vec<String> {
     kept
 }
 
+/// Whether the option `w` takes the next word as its value.
+fn takes_value(w: &str) -> bool {
+    matches!(w, "-p" | "--profile" | "--allow-write")
+}
+
 /// Where the options at the start of `words` end: each word starting with
-/// '-', and the value after `-p` or `--profile`.
+/// '-', and the value after `-p`, `--profile` or `--allow-write`.
 fn options_end(words: &[String]) -> usize {
     let mut i = 0;
     while let Some(w) = words.get(i) {
         if !w.starts_with('-') {
             break;
         }
-        i += if w == "-p" || w == "--profile" { 2 } else { 1 };
+        i += if takes_value(w) { 2 } else { 1 };
     }
     i.min(words.len())
 }
@@ -271,6 +278,13 @@ fn run(given: &[String], current: &str, names: &dyn Names, bare: bool) -> Reply 
         if w == "-p" || w == "--profile" {
             if i + 1 == given.len() {
                 return Reply::Words(names.profiles());
+            }
+            i += 2;
+            continue;
+        }
+        if w == "--allow-write" {
+            if i + 1 == given.len() {
+                return Reply::Files;
             }
             i += 2;
             continue;

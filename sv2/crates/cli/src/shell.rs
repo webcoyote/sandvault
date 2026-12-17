@@ -17,6 +17,11 @@
 //! session to change for the next.
 
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+use sv2_common::{valid_write_dir, Error, Obelus, MAX_WRITE_DIRS};
+
+use crate::args::Writes;
 
 /// Forwarded when set: terminal type and colour support, and the locale, so
 /// UTF-8 renders instead of falling back to "C".
@@ -173,14 +178,75 @@ pub fn forwarded_env(
     out
 }
 
-/// Start in the host's current directory when it is inside the workspace,
-/// otherwise at the workspace root. Compares path components, so
-/// `/Users/sandvault/pat/work2` is not "inside" `.../work`.
-pub fn initial_dir(cwd: Option<&std::path::Path>, workspace: &str) -> OsString {
-    match cwd {
-        Some(c) if c.starts_with(workspace) => c.as_os_str().to_owned(),
-        _ => OsString::from(workspace),
+/// Where a session starts, and where in the workspace it may write.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Start {
+    /// The host's current directory, inside the workspace.
+    pub dir: String,
+    /// The directories the session may write, for the helper's `write`
+    /// words: `dir`, then each of `--allow-write`. None: the whole
+    /// workspace (`--write-workspace`).
+    pub writes: Vec<String>,
+}
+
+/// A session starts in the host's current directory, which must be inside
+/// the workspace (comparing path components, so `/Users/sandvault/pat/work2`
+/// is not inside `.../work`), and writes there and below, and in each
+/// directory of `--allow-write`, which must be inside the workspace too.
+///
+/// A path of `--allow-write` is taken from `cwd` when it is relative, and
+/// its links are followed: the sandbox compares the path it finally names.
+/// Only names are looked up, no file is opened.
+pub fn start(
+    cwd: Option<&Path>,
+    profile: &str,
+    workspace: &str,
+    writes: &Writes,
+) -> Result<Start, Error> {
+    let Some(cwd) = cwd else {
+        return Err(Error::new(
+            "cannot tell which directory sv2 was started in; cd into a directory of the workspace and run sv2 again",
+            Obelus("bewildered compass"),
+        ));
+    };
+    let Some(dir) = cwd.to_str().filter(|d| valid_write_dir(d, workspace)) else {
+        return Err(Error::new(
+            format!("sv2 was started in {}, which is not in the workspace of profile '{profile}' ({workspace}). A session writes only the directory it starts in, so it starts only in its workspace: cd into {workspace} or a project in it, and run sv2 again", cwd.display()),
+            Obelus("stranded ferryman"),
+        ));
+    };
+    let mut dirs = vec![dir.to_string()];
+    for path in &writes.allow {
+        let shown = Path::new(path).display();
+        let resolved = cwd.join(path).canonicalize().map_err(|e| {
+            Error::new(
+                format!("--allow-write {shown}: {e}"),
+                Obelus("misplaced lantern"),
+            )
+        })?;
+        let Some(resolved) = resolved.to_str().filter(|d| valid_write_dir(d, workspace)) else {
+            return Err(Error::new(
+                format!("--allow-write {shown}: {} is not in the workspace of profile '{profile}' ({workspace}), and a session writes only in its workspace. Name a directory in {workspace}", resolved.display()),
+                Obelus("trespassing gooseberry"),
+            ));
+        };
+        let below = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/"));
+        if dirs.iter().any(|d| below(resolved, d)) {
+            continue;
+        }
+        dirs.retain(|d| !below(d, resolved));
+        dirs.push(resolved.to_string());
     }
+    if dirs.len() > MAX_WRITE_DIRS {
+        return Err(Error::new(
+            format!("a session can be given at most {MAX_WRITE_DIRS} directories to write in, and this one has {}: give fewer --allow-write", dirs.len()),
+            Obelus("overloaded wheelbarrow"),
+        ));
+    }
+    Ok(Start {
+        dir: dir.to_string(),
+        writes: if writes.workspace { Vec::new() } else { dirs },
+    })
 }
 
 /// The command for a session: the launcher, told where to start and what.
@@ -274,18 +340,96 @@ mod tests {
     }
 
     #[test]
-    fn initial_directory() {
-        let ws = "/Users/sandvault/pat/work";
-        let d = |cwd: &str| initial_dir(Some(Path::new(cwd)), ws);
-        assert_eq!(d("/Users/sandvault/pat/work"), OsString::from(ws));
+    fn a_session_starts_and_writes_in_the_workspace() {
+        let scratch = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sv2-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let ws = scratch.join("work");
+        for d in ["repo/src", "other", "other/deep"] {
+            std::fs::create_dir_all(ws.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(scratch.join("work2")).unwrap();
+        std::os::unix::fs::symlink(scratch.join("work2"), ws.join("out")).unwrap();
+        std::os::unix::fs::symlink(ws.join("other"), ws.join("in")).unwrap();
+        let w = ws.to_str().unwrap();
+        let at = |d: &str| format!("{w}{d}");
+        let start_in = |cwd: &str, allow: &[&str], workspace: bool| {
+            start(
+                Some(Path::new(cwd)),
+                "work",
+                w,
+                &Writes {
+                    allow: os(allow),
+                    workspace,
+                },
+            )
+        };
+        let ok = |dir: String, writes: Vec<String>| Ok(Start { dir, writes });
+
+        // The directory it starts in, and below.
+        assert_eq!(start_in(w, &[], false), ok(at(""), vec![at("")]));
         assert_eq!(
-            d("/Users/sandvault/pat/work/repo/src"),
-            OsString::from("/Users/sandvault/pat/work/repo/src")
+            start_in(&at("/repo/src"), &[], false),
+            ok(at("/repo/src"), vec![at("/repo/src")])
         );
-        assert_eq!(d("/Users/pat/src"), OsString::from(ws));
-        assert_eq!(d("/Users/sandvault/pat/work2"), OsString::from(ws));
-        assert_eq!(d("/Users/sandvault/pat/default"), OsString::from(ws));
-        assert_eq!(initial_dir(None, ws), OsString::from(ws));
+        // --allow-write: relative to it, absolute, through a link, each
+        // once, and none below another.
+        assert_eq!(
+            start_in(
+                &at("/repo"),
+                &["../other", &at("/other/deep"), "src"],
+                false
+            ),
+            ok(at("/repo"), vec![at("/repo"), at("/other")])
+        );
+        assert_eq!(
+            start_in(&at("/repo"), &["../in"], false),
+            ok(at("/repo"), vec![at("/repo"), at("/other")])
+        );
+        assert_eq!(
+            start_in(&at("/repo/src"), &[".."], false),
+            ok(at("/repo/src"), vec![at("/repo")])
+        );
+        // --write-workspace: the whole workspace.
+        assert_eq!(start_in(&at("/repo"), &[], true), ok(at("/repo"), vec![]));
+
+        // Refused: started outside, or a directory outside, even with
+        // --write-workspace.
+        let refused = |r: Result<Start, Error>, obelus: &str| {
+            assert_eq!(r.map_err(|e| e.obelus()), Err(obelus));
+        };
+        for cwd in ["/", "/tmp", scratch.to_str().unwrap(), &format!("{w}2")] {
+            refused(start_in(cwd, &[], false), "stranded ferryman");
+            refused(start_in(cwd, &[], true), "stranded ferryman");
+        }
+        for allow in ["..", "../work2", "out", "/tmp", "/"] {
+            refused(start_in(w, &[allow], false), "trespassing gooseberry");
+            refused(start_in(w, &[allow], true), "trespassing gooseberry");
+        }
+        refused(start_in(w, &["nonesuch"], false), "misplaced lantern");
+        refused(
+            start(None, "work", w, &Writes::default()),
+            "bewildered compass",
+        );
+        // Not too many.
+        let many: Vec<String> = (0..MAX_WRITE_DIRS).map(|i| format!("d{i}")).collect();
+        for d in &many {
+            std::fs::create_dir_all(ws.join("repo").join(d)).unwrap();
+        }
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(
+            start_in(&at("/repo"), &many, false).map(|s| s.writes.len()),
+            Ok(1)
+        );
+        let apart: Vec<String> = many.iter().map(|d| format!("../repo/{d}")).collect();
+        let apart: Vec<&str> = apart.iter().map(String::as_str).collect();
+        refused(
+            start_in(&at("/other"), &apart, false),
+            "overloaded wheelbarrow",
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]

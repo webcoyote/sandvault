@@ -14,7 +14,9 @@
 //! `/bin/ps` outside the sandbox.
 
 use crate::shadow::{self, Place, Segment, Why};
-use crate::{local_port_rule, ssh_ports, Error, Obelus, SANDBOX_PROFILE_VERSION};
+use crate::{
+    local_port_rule, ssh_ports, Error, Obelus, PROFILE_PARAM_WRITE, SANDBOX_PROFILE_VERSION,
+};
 
 /// Text larger than this is refused before it is parsed, as a policy file of
 /// the user's and as what `sv2` sends the helper.
@@ -1519,12 +1521,23 @@ pub fn validate(name: &str, placed: &[Placed], vars: &Vars) -> Result<Verdict, E
         items: placed.iter().map(|p| p.item.clone()).collect(),
     };
     let parts = parts(&kept, vars, &[])?;
+    // The first directory a session writes in the workspace is a parameter
+    // (sv2/component/workspace), which the check cannot compare. The helper
+    // always passes it, and it can be the whole workspace, so it is read as
+    // that: a rule before it on a directory of the workspace does nothing
+    // in any session, whether the session writes there (the later allow
+    // wins) or not (nothing else allows it). The others match only
+    // themselves.
+    let first_write = format!("(subpath (param \"{PROFILE_PARAM_WRITE}0\"))");
+    let widest = format!("(subpath \"{}\")", vars.workspace);
+    let texts: Vec<String> = parts
+        .iter()
+        .map(|p| p.text.replace(&first_write, &widest))
+        .collect();
     let segments: Vec<Segment> = parts
         .iter()
-        .map(|p| Segment {
-            text: &p.text,
-            line: p.line,
-        })
+        .zip(&texts)
+        .map(|(p, text)| Segment { text, line: p.line })
         .collect();
     let found = shadow::findings(&segments).map_err(|e| {
         let from = match parts[e.segment].source {

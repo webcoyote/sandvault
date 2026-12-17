@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-628 obelus.
+637 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -32,6 +32,7 @@ obelus stays the one of the place that found the problem.
 | befuddled lighthouse | usage error | sv2 github: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | befuddled narwhal | error | cannot find your home directory | `cli/src/agent.rs` `create` |
 | befuddled thimble | error | cannot stat: «e» | `cli/src/repair.rs` `take_ownership` |
+| bewildered compass | error | cannot tell which directory sv2 was started in; cd into a directory of the workspace and run sv2 again | `cli/src/shell.rs` `start` |
 | bewildered croquet | error | /usr/bin/find did not end cleanly: «e» | `cli/src/migrate.rs` `foreign_directories` |
 | bewildered earwig | error | the sandbox's clipboard holds U+«…» on line «line», a character a terminal acts on or that changes how text reads; your clipboard was not changed. To see it in the sandbox: pbpaste \| cat -v | `cli/src/clipboard.rs` `check_copied` |
 | bewildered lighthouse | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
@@ -153,6 +154,7 @@ obelus stays the one of the place that found the problem.
 | forgetful sundial | warning | cannot note that profile '«…»' holds «what», so «so»: «e» | `cli/src/credentials.rs` `gh_token` |
 | forlorn abacus | usage error | --from needs a path | `cli/src/args.rs` `parse_migrate` |
 | forlorn flagon | error | includes "«inc»", which includes it back: «…» -> «inc» | `common/src/policy.rs` `expand_one` |
+| forlorn gatepost | usage error | «a» needs a directory: «a» PATH | `cli/src/args.rs` `read_options` |
 | forlorn kumquat | error | «SSHD» -G failed («…») / «SSHD» -G failed («…»): «said» | `helper/src/ops.rs` `validate_sshd_dropin` |
 | forlorn lighthouse | error | cannot run sudo: «e» | `cli/src/credentials.rs` `gh_token` |
 | forlorn macaroon | error | a ) that closes nothing | `common/src/policy.rs` `form` |
@@ -239,6 +241,7 @@ obelus stays the one of the place that found the problem.
 | hesitant meerkat | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | hesitant unicycle | error | brew must name one formula or one cask | `cli/src/agent.rs` `parse` |
 | hobnobbing sextant | usage error | «flag» gives the profile again: it was given before sv2 run; give it once | `cli/src/args.rs` `read_options` |
+| hollow weathervane | usage error | --allow-write= needs a directory: --allow-write=PATH | `cli/src/args.rs` `read_options` |
 | homeless tumbleweed | error | cannot find your home directory in the account record | `cli/src/settings.rs` `apply` |
 | homesick pelican | error | an account named «RESERVED_ACCOUNT» already exists, and sandvault2 did not create it. sandvault2 keeps its workspaces in «WORKSPACE_ROOT», which is that account's home folder. Rename or delete the account, then run the install again. | `helper/src/ops.rs` `reserve_workspace_name` |
 | hopeful caravel | error | '«both»' is in both no_inject and inject_last | `cli/src/agent.rs` `parse` |
@@ -265,7 +268,7 @@ obelus stays the one of the place that found the problem.
 | intrepid alpaca | error | the registry lists profile '«profile»' for another user named «…»; an admin must remove it. | `helper/src/ops.rs` `add_profile` |
 | intrepid armadillo | error | read «path»: «e» (is sandvault2 installed? run: sv2 host install) | `helper/src/ops.rs` `load_registry` |
 | intrepid bellows | error | SUDO_UID is out of range | `helper/src/main.rs` `caller_from_sudo` |
-| intrepid griffin | error | usage: launch NAME -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
+| intrepid griffin | error | usage: launch NAME [write DIR]... -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
 | intrepid radish | error | cannot run /usr/bin/osascript: «e» | `cli/src/clipboard.rs` `copy` |
 | intrepid saxophone | error | invalid profile name '«profile»' | `helper/src/launch.rs` `stage1` |
 | jaunty gondola | usage error | '«word»' is short for '«one»', which must be written in full | `cli/src/args.rs` `resolve` |
@@ -337,6 +340,7 @@ obelus stays the one of the place that found the problem.
 | mischievous flugelhorn | error | # forms, such as the pattern #"..." of regex, are not part of a policy | `common/src/policy.rs` `tokenize` |
 | mischievous thimble | error | SUDO_UID is not set; run through sudo | `helper/src/main.rs` `caller_from_sudo` |
 | misplaced caravan | error | «…» does not look like a sandvault 1 workspace: it has neither _sandvault nor SANDVAULT-README.md, and everything in it would move. | `cli/src/migrate.rs` `migrate` |
+| misplaced lantern | error | --allow-write «shown»: «e» | `cli/src/shell.rs` `start` |
 | mournful cobbler | usage error | sv2 profile: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | mournful gazebo | usage error | an argument is not valid UTF-8 | `cli/src/args.rs` `parse` |
 | mournful nutmeg | error | registry line «lineno»: duplicate next-id | `helper/src/registry.rs` `parse` |
@@ -367,6 +371,8 @@ obelus stays the one of the place that found the problem.
 | obstinate macaroon | usage error | missing agent name; try: sv2 run shell | `cli/src/args.rs` `parse_run` |
 | obstinate umbrella | error | nothing moved: the sandvault 1 account «account» still runs. Run sv2 profile migrate again to stop it, or stop it yourself: «by_hand» | `cli/src/migrate.rs` `stop_v1` |
 | obstinate unicycle | error | cannot find the current directory | `cli/src/repair.rs` `resolve` |
+| overloaded wheelbarrow | error | a session can be given at most «MAX_WRITE_DIRS» directories to write in, and this one has «…»: give fewer --allow-write | `cli/src/shell.rs` `start` |
+| overstuffed satchel | error | a session can be given at most «MAX_WRITE_DIRS» directories to write in | `helper/src/launch.rs` `check_writes` |
 | patient walrus | error | macOS did not change the account within «…» seconds: «PERMISSION», and it is probably still asking. Answer "Allow", then run this command again. | `helper/src/ds.rs` `unanswered_message` |
 | peckish basilisk | usage error | unknown option '«a»' | `cli/src/args.rs` `read_options` |
 | peckish crankshaft | error | line «line»: a ) that closes nothing | `common/src/shadow.rs` `read` |
@@ -374,7 +380,7 @@ obelus stays the one of the place that found the problem.
 | pensive bagpipe | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | pensive blunderbuss | error | cancelled; nothing was written | `cli/src/wizard.rs` `ask` |
 | pensive chinchilla | error | no account has UID «uid» | `helper/src/main.rs` `caller_from_sudo` |
-| pensive crankshaft | error | usage: launch NAME -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
+| pensive crankshaft | error | usage: launch NAME [write DIR]... -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
 | pensive dumpling | error | invalid profile name '«profile»' | `helper/src/ops.rs` `active_entry` |
 | pensive gondola | error | line «line»: a rule names no operation | `common/src/shadow.rs` `rule` |
 | pensive pancake | error | unexpected character '«…»' | `common/src/policy.rs` `tokenize` |
@@ -546,6 +552,7 @@ obelus stays the one of the place that found the problem.
 | stoic figurine | error | «DEFAULT_POLICY» asks «key», which this sv2 does not know | `cli/src/wizard.rs` `render` |
 | stoic pickle | error | registry: id «…» is not below next-id «…» | `helper/src/registry.rs` `parse` |
 | stoic radish | error | «…»: «e» | `cli/src/policies.rs` `write_new` |
+| stranded ferryman | error | sv2 was started in «…», which is not in the workspace of profile '«profile»' («workspace»). A session writes only the directory it starts in, so it starts only in its workspace: cd into «workspace» or a project in it, and run sv2 again | `cli/src/shell.rs` `start` |
 | stranded tapir | error | uv, with which a session installs iosef, is installed with Homebrew, which is not installed (https://brew.sh); so iosef cannot be installed in the sandbox home, and a session without it cannot tap or read the simulator's screen | `cli/src/main.rs` `uv_ready` |
 | stubborn burrow | error | stopped before moving anything: «these» not belong to you or sandvault 1's sandbox | `cli/src/migrate.rs` `migrate` |
 | stubborn satchel | error | the sandbox could not unpack it into its «…» («status»). | `cli/src/home.rs` `copy` |
@@ -573,6 +580,7 @@ obelus stays the one of the place that found the problem.
 | tousled compass | error | no profile named '«profile»'; run: sv2 profile add «profile» | `helper/src/launch.rs` `stage1` |
 | tousled ottoman | error | cannot run «…»: «e» | `cli/src/main.rs` `ensure_installed` |
 | tousled wheelbarrow | error | it is written for schema «…», and this sv2 reads schema «SCHEMA» | `cli/src/agent.rs` `parse` |
+| trespassing gooseberry | error | --allow-write «shown»: «…» is not in the workspace of profile '«profile»' («workspace»), and a session writes only in its workspace. Name a directory in «workspace» | `cli/src/shell.rs` `start` |
 | truant lantern | error | Homebrew ran, but «what» is still not at «…». | `cli/src/main.rs` `browser_ready` |
 | twitchy gazebo | error | «…»: «e» | `cli/src/policies.rs` `remove` |
 | twitchy hedgehog | error | «…»: «e» | `cli/src/home.rs` `source` |
@@ -603,6 +611,7 @@ obelus stays the one of the place that found the problem.
 | verbose narwhal | error | no profile named '«profile»'; run: sv2 profile add «profile» | `helper/src/ops.rs` `active_entry` |
 | verbose sprocket | error | a policy may be at most «…» KiB | `cli/src/policies.rs` `edit_inner` |
 | wandering lectern | error | cannot rename «…»: «e». | `cli/src/policies.rs` `rename` |
+| wandering signpost | error | cannot let a session write '«dir»': it is not a directory in the workspace «workspace» | `helper/src/launch.rs` `check_writes` |
 | wandering teapot | error | «…» leads to «…», which is not in your home directory; keep the files themselves in your home. | `cli/src/home.rs` `source` |
 | wary aardvark | usage error | --days must be a number from 1 to 366 | `cli/src/args.rs` `parse_gh_token` |
 | wary crankshaft | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `remove` |

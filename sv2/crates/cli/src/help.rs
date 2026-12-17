@@ -268,6 +268,18 @@ fn common_options(p: &mut Page) {
 /// The options of `sv2 run` that fewer people need.
 fn other_options(p: &mut Page) {
     p.row(
+        "    --allow-write=PATH",
+        "let it write PATH too",
+        Note::Dim("(in the workspace; repeatable)"),
+        COL,
+    );
+    p.row(
+        "    --write-workspace",
+        "let it write the whole workspace",
+        Note::None,
+        COL,
+    );
+    p.row(
         "    --native",
         "use the agent's own installer",
         Note::Dim("(default: Homebrew)"),
@@ -550,6 +562,11 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.paint(
                 DIM,
                 "Options come before AGENT; everything after it goes to the agent unchanged.",
+            );
+            p.nl();
+            p.paint(
+                DIM,
+                "Run sv2 in the workspace: the session writes the directory it starts in.",
             );
             p.nl();
         }

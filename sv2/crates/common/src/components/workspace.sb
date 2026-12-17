@@ -21,17 +21,43 @@
     (subpath "__WORKSPACE__")
     (subpath "__HOME__"))
 
-;; Writing: the sandbox home, the workspace, and the temporary directories.
-;; Probes "write in the home", "write in the workspace", "write in TMPDIR",
+;; Writing: the sandbox home and the temporary directories, and in the
+;; workspace only the directories the session was started with. Probes
+;; "write in the home", "write in the workspace", "write in TMPDIR",
 ;; "write in /tmp"; "write outside (/usr/local, /etc, /Library)" checks
 ;; that nothing else is writable.
 (allow file-write*
-    (subpath "__WORKSPACE__")
     (subpath "__HOME__")
     (subpath "/tmp")
     (subpath "/private/tmp")
     (subpath "/var/folders")
     (subpath "/private/var/folders"))
+
+;; The workspace's writable directories are a session's, not the profile's:
+;; the helper passes each as a parameter, SV_WRITE_0 and on, all of them
+;; inside the workspace (by default the directory sv2 was started in; the
+;; whole workspace with --write-workspace and for sv2's own sessions). A
+;; parameter that is not passed adds nothing. One rule for each of the
+;; MAX_WRITE_DIRS (sv2_common) a session can be given. Probe "write in the
+;; workspace"; the integration tests check that a session writes no other
+;; directory of the workspace. A Unix socket is a file too: binding one in
+;; the workspace takes this rule as well as the one below.
+(if (param "SV_WRITE_0") (allow file-write* (subpath (param "SV_WRITE_0"))))
+(if (param "SV_WRITE_1") (allow file-write* (subpath (param "SV_WRITE_1"))))
+(if (param "SV_WRITE_2") (allow file-write* (subpath (param "SV_WRITE_2"))))
+(if (param "SV_WRITE_3") (allow file-write* (subpath (param "SV_WRITE_3"))))
+(if (param "SV_WRITE_4") (allow file-write* (subpath (param "SV_WRITE_4"))))
+(if (param "SV_WRITE_5") (allow file-write* (subpath (param "SV_WRITE_5"))))
+(if (param "SV_WRITE_6") (allow file-write* (subpath (param "SV_WRITE_6"))))
+(if (param "SV_WRITE_7") (allow file-write* (subpath (param "SV_WRITE_7"))))
+(if (param "SV_WRITE_8") (allow file-write* (subpath (param "SV_WRITE_8"))))
+(if (param "SV_WRITE_9") (allow file-write* (subpath (param "SV_WRITE_9"))))
+(if (param "SV_WRITE_10") (allow file-write* (subpath (param "SV_WRITE_10"))))
+(if (param "SV_WRITE_11") (allow file-write* (subpath (param "SV_WRITE_11"))))
+(if (param "SV_WRITE_12") (allow file-write* (subpath (param "SV_WRITE_12"))))
+(if (param "SV_WRITE_13") (allow file-write* (subpath (param "SV_WRITE_13"))))
+(if (param "SV_WRITE_14") (allow file-write* (subpath (param "SV_WRITE_14"))))
+(if (param "SV_WRITE_15") (allow file-write* (subpath (param "SV_WRITE_15"))))
 
 ;; Unix sockets are named by path, and a socket's own mode is all that
 ;; guards it: several system daemons leave theirs open to every user.

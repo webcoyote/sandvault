@@ -76,12 +76,16 @@ sv2 shell < setup.sh                # run a host script in the sandbox
 ```bash
 sv2 --native claude        # the agent's own install, in the sandbox home
 sv2 -p work claude         # in the profile "work"
+sv2 --allow-write ../lib claude   # also write ../lib, in the workspace
+sv2 --write-workspace claude      # write the whole workspace
 ```
 
 | Option | What it does |
 |---|---|
 | `-p NAME`, `-p=NAME`, `--profile=NAME` | Use the profile `NAME` instead of `default`. |
 | `--native` | Install the agent with its own installer, inside the sandbox home, instead of with Homebrew on your Mac. Refused for `shell`, which has nothing to install. |
+| `--allow-write PATH`, `--allow-write=PATH` | Let the session write `PATH` and below too. `PATH` must be in the workspace; a relative one is from your current directory. Repeatable. See [What a session writes](#what-a-session-writes). |
+| `--write-workspace` | Let the session write the whole workspace, not only the directory it starts in. |
 | `-D`, `--pbcopy=decline` | Make `pbcopy` in the session fail, so programs that fall back to OSC 52 copy to your clipboard. See [Clipboard](@/docs/sv2/clipboard.md#programs-that-fall-back-to-osc-52). |
 | `--color=auto`, `--color=always`, `--color=never` | Color is used on a terminal only (`auto`). Put this before the command to change that. `NO_COLOR=1` (no color) and `CLICOLOR_FORCE=1` (color in a pipe too) in the environment do the same. |
 
@@ -145,7 +149,27 @@ work     active  mine         212M  2            classic   chrome   sv2-pat-work
 | Sandbox account | `sv2-$USER-PROFILE` |
 | Sandbox home | `/Users/sv2-$USER-PROFILE` |
 
-A session starts in the profile's workspace, or in your current directory if that's inside the workspace. You and the sandbox can both read and write everything there, so it's where you put what the agent should work on. See [Your first session](@/docs/sv2/_index.md#your-first-session).
+You and the sandbox can both read and write everything in the workspace, so it's where you put what the agent should work on. See [Your first session](@/docs/sv2/_index.md#your-first-session).
+
+### What a session writes
+
+A session starts in your current directory, which must be in the profile's workspace. `sv2` refuses to start anywhere else and says where the workspace is. The session writes that directory and below, and not the rest of the workspace, so an agent working on one project doesn't change your other projects.
+
+```bash
+cd /Users/sandvault/$USER/default/app
+sv2 claude                         # writes app/ and below
+sv2 --allow-write ../lib claude    # and lib/
+sv2 --write-workspace claude       # the whole workspace
+cd .. && sv2 claude                # started at the top: the whole workspace
+```
+
+- `--allow-write PATH` adds `PATH` and below. It's repeatable, and a `PATH` outside the workspace is refused.
+- `--write-workspace` lets the session write the whole workspace, as sessions did before they were held to the directory they start in.
+- The sandbox home and the temporary directories are always writable, so agents keep their logins, settings and caches.
+- What a session can read doesn't change: it reads the whole workspace.
+- `sv2`'s own sessions, the ones that copy in [your configuration](@/docs/sv2/configuration.md) and that `sv2 github key`, `sv2 github token` and `sv2 clipboard` run, write the whole workspace.
+
+This keeps an agent from changing other projects by mistake. It isn't a wall between projects against an agent that's trying: every session of a profile is the same account with the same home, so one session can change the startup files in the home that the next session runs, or reach a program another session left running. Keep projects that must not reach each other in [separate profiles](#profiles).
 
 > **Note:** Files you move into a workspace from somewhere else may not get the permissions that files created there get. `sv2 profile repair PATH` fixes them. See [Troubleshooting](@/docs/sv2/troubleshooting.md#you-or-the-sandbox-can-t-open-files-in-the-workspace).
 

@@ -37,14 +37,14 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The helper itself: bump on any change to its code that an installed
 /// machine must get (a fix, a new check, a new verb or argument). Nothing
 /// can detect a forgotten bump here.
-pub const HELPER_VERSION: u32 = 22;
+pub const HELPER_VERSION: u32 = 23;
 /// `/etc/sudoers.d/sandvault2`.
 pub const SUDOERS_VERSION: u32 = 2;
 /// The sshd drop-in that refuses sandbox accounts.
 pub const SSHD_DROPIN_VERSION: u32 = 1;
 /// The rendered `sandbox-exec` profile: the built-in policies, the fixed
 /// parts around a policy (sv2_common::policy), and how it is filled in.
-pub const SANDBOX_PROFILE_VERSION: u32 = 28;
+pub const SANDBOX_PROFILE_VERSION: u32 = 29;
 
 /// The key of the comment line each file carries: `<key>: <number>`.
 pub const SUDOERS_STAMP: &str = "sv2-sudoers-version";
@@ -168,6 +168,38 @@ pub const MODE_ADMIN: &str = "admin";
 /// profile there is"; `sv2 host uninstall --all-profiles` passes it.
 pub const UNINSTALL_ALL_PROFILES: &str = "all-profiles";
 
+/// The word before each directory a session may write in
+/// `launch NAME write DIR -- COMMAND`: the directory and those below it,
+/// inside the workspace. Without one the session writes the whole
+/// workspace, as sv2's own sessions do.
+pub const LAUNCH_WRITE: &str = "write";
+
+/// The parameters of the sandbox profile that the words above set:
+/// `SV_WRITE_0`, `SV_WRITE_1`, ..., one a directory.
+pub const PROFILE_PARAM_WRITE: &str = "SV_WRITE_";
+
+/// How many directories a session may be given to write in.
+pub const MAX_WRITE_DIRS: usize = 16;
+
+/// Whether `dir` may be given to a session to write in, in `workspace`:
+/// the workspace itself or a directory below it, as an absolute path with
+/// no `.`, `..`, empty or trailing component, so that the path the sandbox
+/// compares is the path that was checked. `sv2` and the helper both ask.
+pub fn valid_write_dir(dir: &str, workspace: &str) -> bool {
+    let Some(rest) = dir.strip_prefix(workspace) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let Some(rest) = rest.strip_prefix('/') else {
+        return false;
+    };
+    !dir.contains('\0')
+        && rest
+            .split('/')
+            .all(|c| !c.is_empty() && c != "." && c != "..")
+}
 /// Helper exit status for "sv2 and the installed helper differ in an artifact
 /// version" (`install_version`). Only
 /// meaningful for verbs that do not end in `exec` (everything but `launch`).
@@ -517,6 +549,32 @@ mod obelus_check;
 mod tests {
     use super::*;
 
+    #[test]
+    fn write_dirs_are_the_workspace_and_below() {
+        let ws = "/Users/sandvault/pat/work";
+        for ok in [
+            ws,
+            "/Users/sandvault/pat/work/a",
+            "/Users/sandvault/pat/work/a b/c.d",
+        ] {
+            assert!(valid_write_dir(ok, ws), "{ok}");
+        }
+        for bad in [
+            "/Users/sandvault/pat/work/",
+            "/Users/sandvault/pat/work2",
+            "/Users/sandvault/pat",
+            "/Users/sandvault/pat/work/../other",
+            "/Users/sandvault/pat/work/./a",
+            "/Users/sandvault/pat/work//a",
+            "/Users/sandvault/pat/work/a/..",
+            "work/a",
+            "/tmp",
+            "",
+        ] {
+            assert!(!valid_write_dir(bad, ws), "{bad}");
+        }
+    }
+
     /// The real `find` and `chmod`, as the current user on a scratch tree:
     /// a private file, a directory closed even to its owner, and a link.
     #[test]
@@ -796,7 +854,7 @@ mod tests {
     #[test]
     fn install_version_is_one_plain_word() {
         let v = install_version();
-        assert_eq!(v, "helper=22,sudoers=2,sshd=1,profile=28");
+        assert_eq!(v, "helper=23,sudoers=2,sshd=1,profile=29");
         assert!(v
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'=' || b == b','));

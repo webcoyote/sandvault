@@ -18,8 +18,8 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 use sv2_common::{
-    account_name, home_path, valid_host_user, valid_profile, workspace_path, Error, Obelus,
-    HELPER_PATH,
+    account_name, home_path, valid_host_user, valid_profile, valid_write_dir, workspace_path,
+    Error, Obelus, HELPER_PATH, LAUNCH_WRITE, MAX_WRITE_DIRS, PROFILE_PARAM_WRITE,
 };
 
 use crate::ops::{self, Caller};
@@ -28,25 +28,85 @@ use crate::sys::{self, Res};
 
 pub const STAGE2: &str = "stage2";
 
-/// What follows `--`, which must come right after the profile's name (or,
-/// in stage 2, the account's details), and must be followed by something.
-fn split_at_dashes(rest: &[OsString]) -> Option<&[OsString]> {
-    match rest.split_first() {
-        Some((dashes, argv)) if dashes == "--" && !argv.is_empty() => Some(argv),
-        _ => None,
+/// What a session is given besides its command: the words that may stand
+/// between the profile's name (or, in stage 2, the account's details) and
+/// `--`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Session<'a> {
+    /// The directories it may write in the workspace, each after `write`.
+    /// None: the whole workspace.
+    pub writes: Vec<&'a str>,
+}
+
+impl Session<'_> {
+    /// The words again, for stage 2.
+    fn words(&self) -> Vec<&str> {
+        self.writes
+            .iter()
+            .flat_map(|dir| [LAUNCH_WRITE, dir])
+            .collect()
+    }
+
+    /// Each directory is the workspace or below it, and there are not too
+    /// many.
+    fn check_writes(&self, workspace: &str) -> Res<()> {
+        if self.writes.len() > MAX_WRITE_DIRS {
+            return Err(Error::new(
+                format!("a session can be given at most {MAX_WRITE_DIRS} directories to write in"),
+                Obelus("overstuffed satchel"),
+            ));
+        }
+        match self.writes.iter().find(|d| !valid_write_dir(d, workspace)) {
+            Some(dir) => Err(Error::new(
+                format!("cannot let a session write '{dir}': it is not a directory in the workspace {workspace}"),
+                Obelus("wandering signpost"),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// `-D SV_WRITE_0=DIR ...` for sandbox-exec: each directory, or the
+    /// whole workspace when there are none.
+    fn write_params(&self, workspace: &str) -> Vec<String> {
+        let dirs: Vec<&str> = if self.writes.is_empty() {
+            vec![workspace]
+        } else {
+            self.writes.clone()
+        };
+        dirs.iter()
+            .enumerate()
+            .flat_map(|(i, d)| ["-D".to_string(), format!("{PROFILE_PARAM_WRITE}{i}={d}")])
+            .collect()
     }
 }
 
-pub fn split_launch_args(args: &[OsString]) -> Res<(&str, &[OsString])> {
+/// Split `[write DIR]... -- ARGV...`. Returns the session's words and what
+/// follows `--`, which must be something.
+fn split_at_dashes(rest: &[OsString]) -> Option<(Session<'_>, &[OsString])> {
+    let word = |i: usize| rest.get(i).and_then(|a| a.to_str());
+    let mut session = Session::default();
+    let mut i = 0;
+    while word(i) == Some(LAUNCH_WRITE) {
+        session.writes.push(word(i + 1)?);
+        i += 2;
+    }
+    if word(i) != Some("--") {
+        return None;
+    }
+    (rest.len() > i + 1).then(|| (session, &rest[i + 1..]))
+}
+
+pub fn split_launch_args(args: &[OsString]) -> Res<(&str, Session<'_>, &[OsString])> {
     // The caller's obelus: each place that finds the arguments wrong.
-    let usage = |o: Obelus| Error::new("usage: launch NAME -- COMMAND [ARGS...]", o);
+    let usage = |o: Obelus| Error::new("usage: launch NAME [write DIR]... -- COMMAND [ARGS...]", o);
     let name = args
         .first()
         .and_then(|a| a.to_str())
         .ok_or_else(|| usage(Obelus("intrepid griffin")))?;
-    let argv = split_at_dashes(&args[1..]).ok_or_else(|| usage(Obelus("pensive crankshaft")))?;
+    let (session, argv) =
+        split_at_dashes(&args[1..]).ok_or_else(|| usage(Obelus("pensive crankshaft")))?;
     check_command(&argv[0])?;
-    Ok((name, argv))
+    Ok((name, session, argv))
 }
 
 /// The command is the first argument after `sandbox-exec -f FILE`, so one
@@ -65,7 +125,7 @@ fn check_command(cmd: &OsString) -> Res<()> {
 }
 
 pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
-    let (profile, argv) = split_launch_args(args)?;
+    let (profile, session, argv) = split_launch_args(args)?;
     if !valid_profile(profile) {
         return Err(sv2_common::Error::new(
             format!("invalid profile name '{profile}'"),
@@ -105,6 +165,7 @@ pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
     ops::check_installed_files()?;
     ops::check_profile_file(&entry.host_user, &entry.profile)?;
     ops::check_ssh_ports_closed(&entry.host_user, &entry.profile)?;
+    session.check_writes(&workspace_path(&entry.host_user, &entry.profile))?;
     lock.keep_across_exec()?;
 
     let err = Command::new("/bin/launchctl")
@@ -115,6 +176,7 @@ pub fn stage1(caller: &Caller, args: &[OsString]) -> Res<()> {
         .arg(entry.id.to_string())
         .arg(&entry.host_user)
         .arg(&entry.profile)
+        .args(session.words())
         .arg("--")
         .args(argv)
         .env_clear()
@@ -130,10 +192,11 @@ pub struct Stage2Args<'a> {
     pub id: u32,
     pub host_user: &'a str,
     pub profile: &'a str,
+    pub session: Session<'a>,
     pub argv: &'a [OsString],
 }
 
-/// `ID HOST_USER PROFILE -- ARGV...`. Stage 2 is only reachable by root (the
+/// `ID HOST_USER PROFILE [write DIR]... -- ARGV...`. Stage 2 is only reachable by root (the
 /// sudoers line covers `call` alone), but it still checks what it is given.
 pub fn parse_stage2_args(args: &[OsString]) -> Res<Stage2Args<'_>> {
     // The caller's obelus: each check of the arguments has its own.
@@ -141,7 +204,8 @@ pub fn parse_stage2_args(args: &[OsString]) -> Res<Stage2Args<'_>> {
     if args.len() < 5 {
         return Err(bad(Obelus("hasty croquet")));
     }
-    let argv = split_at_dashes(&args[3..]).ok_or_else(|| bad(Obelus("perplexed cormorant")))?;
+    let (session, argv) =
+        split_at_dashes(&args[3..]).ok_or_else(|| bad(Obelus("perplexed cormorant")))?;
     let id_str = args[0]
         .to_str()
         .ok_or_else(|| bad(Obelus("fretful barnacle")))?;
@@ -159,10 +223,12 @@ pub fn parse_stage2_args(args: &[OsString]) -> Res<Stage2Args<'_>> {
         return Err(bad(Obelus("earnest basilisk")));
     }
     check_command(&argv[0])?;
+    session.check_writes(&workspace_path(host_user, profile))?;
     Ok(Stage2Args {
         id,
         host_user,
         profile,
+        session,
         argv,
     })
 }
@@ -226,7 +292,11 @@ pub fn stage2(args: &[OsString]) -> Res<()> {
     }
 
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    cmd.arg("-f").arg(&sb).args(a.argv).env_clear();
+    cmd.args(a.session.write_params(&workspace))
+        .arg("-f")
+        .arg(&sb)
+        .args(a.argv)
+        .env_clear();
     let id = sys::session_id();
     for (k, v) in session_env(&account, a.host_user, a.profile, &id, tmpdir.as_deref()) {
         cmd.env(k, v);
@@ -253,13 +323,29 @@ mod tests {
     #[test]
     fn launch_args() {
         let a = os(&["work", "--", "/bin/zsh", "-l"]);
-        let (name, argv) = split_launch_args(&a).unwrap();
-        assert_eq!(name, "work");
+        let (name, session, argv) = split_launch_args(&a).unwrap();
+        assert_eq!((name, session), ("work", Session::default()));
         assert_eq!(argv, &os(&["/bin/zsh", "-l"])[..]);
+
+        // The words that may come before "--", and only there.
+        let a = os(&["work", "write", "/a", "write", "b c", "--", "/bin/zsh"]);
+        let (_, session, argv) = split_launch_args(&a).unwrap();
+        assert_eq!(
+            session,
+            Session {
+                writes: vec!["/a", "b c"]
+            }
+        );
+        assert_eq!(session.words(), ["write", "/a", "write", "b c"]);
+        assert_eq!(argv, &os(&["/bin/zsh"])[..]);
+        let a = os(&["work", "write", "--", "--", "/bin/zsh"]);
+        assert_eq!(split_launch_args(&a).unwrap().1.writes, ["--"]);
+        let a = os(&["work", "--", "/bin/echo", "write", "/a"]);
+        assert_eq!(split_launch_args(&a).unwrap().1, Session::default());
 
         // Arguments are passed through untouched, including a later "--".
         let a = os(&["work", "--", "/bin/echo", "--", "a b", "$HOME", ""]);
-        let (_, argv) = split_launch_args(&a).unwrap();
+        let (_, _, argv) = split_launch_args(&a).unwrap();
         assert_eq!(argv, &os(&["/bin/echo", "--", "a b", "$HOME", ""])[..]);
 
         for bad in [
@@ -273,6 +359,10 @@ mod tests {
             &["work", "ios", "--", "/bin/zsh"][..],
             &["work", "other", "--", "/bin/zsh"][..],
             &["work", "-D", "--", "/bin/zsh"][..],
+            &["work", "write", "--", "/bin/zsh"][..],
+            &["work", "write"][..],
+            &["work", "write", "/a", "ios", "--", "/bin/zsh"][..],
+            &["work", "write", "/a", "/b", "--", "/bin/zsh"][..],
         ] {
             assert!(split_launch_args(&os(bad)).is_err(), "{bad:?}");
         }
@@ -296,6 +386,14 @@ mod tests {
         let p = parse_stage2_args(&a).unwrap();
         assert_eq!((p.id, p.host_user, p.profile), (600, "pat", "work"));
         assert_eq!(p.argv, &os(&["/bin/zsh"])[..]);
+        assert_eq!(p.session, Session::default());
+        let ws = "/Users/sandvault/pat/work";
+        let sub = "/Users/sandvault/pat/work/repo";
+        let a = os(&[
+            "600", "pat", "work", "write", ws, "write", sub, "--", "/bin/zsh",
+        ]);
+        let p = parse_stage2_args(&a).unwrap();
+        assert_eq!(p.session.writes, [ws, sub]);
 
         for bad in [
             &["0", "pat", "work", "--", "/bin/zsh"][..],
@@ -307,9 +405,65 @@ mod tests {
             &["600", "pat", "work", "--"][..],
             &["600", "pat", "work", "ios", "--", "/bin/zsh"][..],
             &["600", "pat", "work", "yes", "--", "/bin/zsh"][..],
+            // Only the workspace of the profile, and below.
+            &[
+                "600",
+                "pat",
+                "work",
+                "write",
+                "/Users/sandvault/pat/other",
+                "--",
+                "/bin/zsh",
+            ][..],
+            &[
+                "600",
+                "pat",
+                "work",
+                "write",
+                "/Users/sandvault/pat/work/../other",
+                "--",
+                "/bin/zsh",
+            ][..],
+            &["600", "pat", "work", "write", "/tmp", "--", "/bin/zsh"][..],
+            &["600", "pat", "work", "write", "repo", "--", "/bin/zsh"][..],
         ] {
             assert!(parse_stage2_args(&os(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// The directories become sandbox-exec's parameters; none is the whole
+    /// workspace. Not too many, and only in the workspace.
+    #[test]
+    fn write_dirs_become_parameters() {
+        let ws = "/Users/sandvault/pat/work";
+        assert_eq!(
+            Session::default().write_params(ws),
+            ["-D", "SV_WRITE_0=/Users/sandvault/pat/work"]
+        );
+        let s = Session {
+            writes: vec![
+                "/Users/sandvault/pat/work/a",
+                "/Users/sandvault/pat/work/b c",
+            ],
+        };
+        assert!(s.check_writes(ws).is_ok());
+        assert_eq!(
+            s.write_params(ws),
+            [
+                "-D",
+                "SV_WRITE_0=/Users/sandvault/pat/work/a",
+                "-D",
+                "SV_WRITE_1=/Users/sandvault/pat/work/b c"
+            ]
+        );
+        let many = Session {
+            writes: vec![ws; MAX_WRITE_DIRS + 1],
+        };
+        assert!(many.check_writes(ws).is_err());
+        let outside = Session {
+            writes: vec![ws, "/Users/sandvault/pat/work2"],
+        };
+        assert!(outside.check_writes(ws).is_err());
     }
 
     #[test]

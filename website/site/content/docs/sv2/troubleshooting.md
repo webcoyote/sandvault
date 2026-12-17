@@ -24,6 +24,14 @@ A line from `sv2` that starts with `Error:` is why a command stopped. One that s
 
 Some upgrades change the helper or a file it installed. When that happens, `sv2` won't start a session until you run `sv2 host install` again, and it tells you what's out of date. Run it; it asks for your password. See [Upgrade](@/docs/sv2/install.md#upgrade).
 
+## sv2 says it was started outside the workspace
+
+A session starts in your current directory, and writes only there and below, so `sv2` starts one only inside the profile's workspace. `cd` into the workspace, `/Users/sandvault/$USER/PROFILE`, or a project in it, and run `sv2` again. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes).
+
+## The sandbox can't write a file in the workspace
+
+A session writes only the directory it starts in, and below. Start it in a directory above both, add the other directory with `--allow-write PATH`, or use `--write-workspace`. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes). If the directory is the one the session starts in, the file's permissions may be the cause: see the next sections.
+
 ## macOS asks whether your terminal may administer your computer
 
 When `sv2` removes a profile, macOS may ask whether your terminal may administer your computer. Choose **Allow**.

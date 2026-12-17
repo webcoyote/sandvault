@@ -53,7 +53,7 @@ Under sv2's default policy (`sv2/default`), a sandbox:
 
 | | |
 |---|---|
-| **Can write** | its workspace, its own home, and its temporary directories. Nowhere else. |
+| **Can write** | its own home, its temporary directories, and in its workspace the directory the session starts in and below ([more](@/docs/sv2/usage.md#what-a-session-writes)). Nowhere else. |
 | **Can read** | system files and applications. Not your home directory, other users' homes, `/Volumes`, or the keychains in `/Library/Keychains`, except `System.keychain`, which holds only the public CA certificates that tools need to check TLS connections. |
 | **Network** | Unrestricted, except this Mac's SSH port. An agent that's talked into it, by a prompt injection in an issue, a web page or a dependency, can send anything it can read to anywhere. Don't put secrets where the sandbox can read them, including `~/.config/sandvault2/home`, which is copied into every sandbox. |
 | **Local services** | Can connect to every other port on this Mac, so any service of yours that listens here and doesn't ask for a password is open to it. |
