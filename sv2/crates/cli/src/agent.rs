@@ -2015,19 +2015,6 @@ no_inject = ["update"]
                     .map_err(|e| crate::test_error(format!("{file}: {e}")))
             })
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            // orca only: its CLI is part of a desktop app, which the
-            // host installs; the sandbox has no install of its own.
-            if name == "orca" {
-                assert!(d.guest_install.is_none(), "{name} has an installer");
-                assert!(
-                    d.guest_binary.is_empty(),
-                    "{name} has an install of its own"
-                );
-                assert!(d.brew.is_some(), "{name} names no package");
-                assert!(!d.host_binary.is_empty(), "{name} has no host install");
-                seen.push(name);
-                continue;
-            }
             assert!(d.guest_install.is_some(), "{name} has no installer");
             // gemini only: Homebrew deprecated its formula.
             if name == "gemini" {
@@ -2326,6 +2313,23 @@ echo "after ready" >&2
         assert!(out.status.success());
         assert_eq!(text_of(&out.stdout), "orca://pair?code=abc\n");
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// Orca has no install inside the sandbox: the script fails and says
+    /// where Orca comes from.
+    #[test]
+    fn orcas_native_install_fails_and_says_why() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agents/orca/install.sh");
+        let out = std::process::Command::new("/bin/bash")
+            .arg(script)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("without --native") && err.contains("https://orca.dev"),
+            "{err}"
+        );
     }
 
     /// The two installs are separate lists, and a run reads one of them.

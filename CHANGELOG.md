@@ -11,6 +11,13 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
+## [Unreleased]
+
+### sv2
+
+#### Added
+- `sv2 orca` runs the server of [Orca](https://orca.dev) in the sandbox, for the Orca app on your Mac to pair with ([#409](https://github.com/webcoyote/sandvault/issues/409)). The profile's policy needs one rule for Orca's port scanner; see the usage docs.
+
 ## [1.50.0] - 2026-12-16
 
 ### sv 1.50.0

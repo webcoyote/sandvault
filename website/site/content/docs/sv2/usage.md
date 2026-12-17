@@ -158,13 +158,7 @@ tmux and screen work too, in either place:
 
 `sv2 orca` runs the server of [Orca](https://orca.dev), an app for running coding agents across terminals and worktrees, in the sandbox. The Orca app on your Mac pairs with it, and every terminal and agent you open from the app then runs as the sandbox account.
 
-Orca is a desktop app, installed on your Mac, not in the sandbox. If it isn't in `/Applications`, `sv2 orca` installs it with Homebrew. Orca's Homebrew package comes from Orca's own tap, which Homebrew may ask you to add first:
-
-```bash
-brew tap stablyai/orca && brew install --cask orca
-```
-
-Or download it from [orca.dev](https://orca.dev).
+Orca is a desktop app, installed on your Mac, not in the sandbox, so `--native` doesn't apply to it. If it isn't in `/Applications`, `sv2 orca` installs it with Homebrew (`brew install --cask stablyai/orca/orca`), or you can download it from [orca.dev](https://orca.dev).
 
 To pair:
 
