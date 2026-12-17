@@ -366,6 +366,20 @@ want = {"allowed": 0, "refused": 1}[sys.argv[1]]
 got = check(os.getpid(), b"distributed-notification-post", 0)
 if got != want:
     sys.exit("sandbox_check answered " + str(got) + ", wanted " + str(want))'
+# CONFORMS: whether macOS's file types know their supertypes, which they
+# read from LaunchServices' database: an XML or binary property list is a
+# property list.
+CONFORMS='import ctypes, sys
+cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+cs = ctypes.CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+cs.UTTypeConformsTo.restype = ctypes.c_bool
+cs.UTTypeConformsTo.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+s = lambda t: cf.CFStringCreateWithCString(None, t.encode(), 0x08000100)
+for t in ("com.apple.xml-property-list", "com.apple.binary-property-list"):
+    if not cs.UTTypeConformsTo(s(t), s("com.apple.property-list")):
+        sys.exit(t + " does not conform to com.apple.property-list")'
 if [[ "${SV_PROBE_IOS:-0}" == "1" ]]; then
     allowed "keep the Mac awake (xcode-tests)" /usr/bin/caffeinate -i -t 1
     if [[ -n "$LAUNCHD_SOCKET" ]]; then
@@ -375,6 +389,7 @@ if [[ "${SV_PROBE_IOS:-0}" == "1" ]]; then
     fi
     allowed "look up Xcode's service hub services (xcode-tests)" /usr/bin/python3 -I -c "$LOOKUP" "${HUB[@]}"
     allowed "post distributed notifications (xcode-tests)" /usr/bin/python3 -I -c "$NOTIFY" allowed
+    allowed "file types know what they conform to (xcode-tests)" /usr/bin/python3 -I -c "$CONFORMS"
 else
     denied "the Mac may sleep without the xcode-tests component" /usr/bin/caffeinate -i -t 1
     if [[ -n "$LAUNCHD_SOCKET" ]]; then
@@ -384,6 +399,7 @@ else
     fi
     denied "Xcode's service hub services are closed without the xcode-tests component" /usr/bin/python3 -I -c "$LOOKUP" "${HUB[@]}"
     allowed "distributed notifications are refused without the xcode-tests component" /usr/bin/python3 -I -c "$NOTIFY" refused
+    denied "file types are not known without the xcode-tests component" /usr/bin/python3 -I -c "$CONFORMS"
 fi
 # distnoted, which delivers distributed notifications: its agent's service
 # and its daemon's two (/System/Library/Launch{Agents,Daemons}/

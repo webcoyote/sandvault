@@ -35,6 +35,8 @@ The simulator comes with the profile's policy, not with a flag: every session of
 
 The component has a fourth rule, which `xcodebuild test` does not need. During a run, xcodebuild posts distributed notifications for Xcode's window (`IDETestProgressNotification`, `IDETestsDidCompleteNotification`). Refused, it carries on but prints "attempt to post distributed notification ... thwarted by sandboxing" and a backtrace for each. The rule allows posting them, which only quiets that: macOS's check names no notification, so the rule cannot either, but nothing is delivered, because the service that delivers them (distnoted) stays closed to every session.
 
+A fifth rule, also not needed, lets xcodebuild read LaunchServices' database of file types (the sandbox account's own, read-only). Without it, each run prints two `DVTAssertions` warnings that a property list "does not conform" to `com.apple.property-list`, and "is missing modelName" for the Mac and the simulator.
+
 `sv2/default` and `sv2/default-ps` have none of these rules.
 
 `sv2/default-ios` is `sv2/default` with the components `sv2/component/simulator` and `sv2/component/xcode-tests`. A policy of your own gets the simulator by including the first, and `xcodebuild test` by including both. See [Policies](@/docs/sv2/policies.md).

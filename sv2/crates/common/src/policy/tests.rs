@@ -630,9 +630,10 @@ fn the_simulators_rule_is_ungated_and_the_stub_is_empty() {
 /// sv2/component/xcode-tests holds exactly the three rules TASK-0071
 /// measured xcodebuild test to need, and nothing wider; and the
 /// unfiltered post of distributed notifications, which only quiets
-/// CoreFoundation: distnoted stays closed.
+/// CoreFoundation: distnoted stays closed; and LaunchServices' database,
+/// which only quiets Xcode's warnings about file types.
 #[test]
-fn xcode_tests_has_its_four_rules() {
+fn xcode_tests_has_its_rules() {
     let rules: Vec<(Vec<String>, Vec<Filter>)> =
         parse(builtin(XCODE_TESTS_COMPONENT).unwrap().text)
             .unwrap()
@@ -668,6 +669,10 @@ fn xcode_tests_has_its_four_rules() {
                 ]
             ),
             (vec!["distributed-notification-post".to_string()], vec![]),
+            (
+                vec!["mach-lookup".to_string()],
+                vec![name("com.apple.lsd.mapdb")]
+            ),
         ]
     );
 }

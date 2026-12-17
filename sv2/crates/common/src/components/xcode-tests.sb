@@ -6,7 +6,7 @@
 ;; measured in TASK-0071 on 2026-12-15 (macOS 27.2, Xcode 27.2, iOS 27.2
 ;; runtime). Without any one of the first three rules it fails, each time
 ;; as said at the rule. com.apple.logd and com.apple.sysmond were not
-;; needed. The fourth only quiets xcodebuild, and delivers nothing.
+;; needed. The last two only quiet xcodebuild.
 
 ;; powerd. Before any test, a unit test alone too, xcodebuild takes an
 ;; assertion that keeps the Mac from idle sleep, and stops when it cannot:
@@ -67,3 +67,23 @@
 ;; notifications are refused without the xcode-tests component" is the
 ;; other half.
 (allow distributed-notification-post)
+
+;; LaunchServices' database, which macOS's file types are read from: which
+;; type conforms to which, and model names. Nothing in the run needs it:
+;; without the rule xcodebuild goes on, but every run prints two
+;; DVTAssertions warnings ("detectedTypeIdentifier
+;; (com.apple.xml-property-list) does not conform to matchedTypeIdentifier
+;; ... com.apple.property-list", and the same for
+;; com.apple.binary-property-list) and "Device ... is missing modelName"
+;; for the Mac and the simulator (Xcode 27.3, 2026-12-16). The types are
+;; known, but without the database none has a supertype. Probe "file types
+;; know what they conform to (xcode-tests)": without the rule
+;; com.apple.xml-property-list does not conform to
+;; com.apple.property-list. Grants: the lookup of the sandbox account's own
+;; lsd's read-only map of its database (a session is in the account's
+;; launchd domain), which lists the applications and file types this Mac
+;; registers; it opens and changes nothing (com.apple.lsd.open and
+;; com.apple.lsd.modifydb stay closed). Probe "file types are not known
+;; without the xcode-tests component" is the other half.
+(allow mach-lookup
+    (global-name "com.apple.lsd.mapdb"))
