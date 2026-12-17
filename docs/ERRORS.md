@@ -102,7 +102,7 @@ obelus stays the one of the place that found the problem.
 | dapper mackerel | error | No previously unused user ID is available. Reusing an ID could grant the sandbox access to orphaned files. Search the Internet for "macOS UID reuse and orphaned files" for solutions. | `helper/src/registry.rs` `allocate_id` |
 | dapper okapi | usage error | unknown option '«a»' | `cli/src/args.rs` `parse_migrate` |
 | dapper pangolin | error | unexpected ACL entry: «line» | `cli/src/repair.rs` `inherited_acl_text` |
-| dawdling albatross | error | sandbox-exec did not load it within «…» seconds | `cli/src/policies.rs` `load` |
+| dawdling albatross | error | sandbox-exec did not load «what» within «…» seconds | `cli/src/policies.rs` `load` |
 | dawdling lamppost | error | cannot run sudo: «e» | `cli/src/credentials.rs` `gh_token` |
 | dawdling lozenge | error | the policy includes "«name»", which this helper does not have | `common/src/policy.rs` `render_items` |
 | dawdling porcupine | error | the text ends inside a form: expected «what» | `common/src/policy.rs` `next` |
@@ -242,7 +242,7 @@ obelus stays the one of the place that found the problem.
 | homesick pelican | error | an account named «RESERVED_ACCOUNT» already exists, and sandvault2 did not create it. sandvault2 keeps its workspaces in «WORKSPACE_ROOT», which is that account's home folder. Rename or delete the account, then run the install again. | `helper/src/ops.rs` `reserve_workspace_name` |
 | hopeful caravel | error | '«both»' is in both no_inject and inject_last | `cli/src/agent.rs` `parse` |
 | hopeful cobbler | error | the sandbox could not keep the text in its clipboard («status», see above) | `cli/src/clipboard.rs` `paste` |
-| hopeful cuttlefish | error | sandbox-exec does not load it: «…» | `cli/src/policies.rs` `load` |
+| hopeful cuttlefish | error | sandbox-exec does not load «what»: «…» | `cli/src/policies.rs` `load` |
 | hopeful parsnip | error | sandvault2 is not installed. | `helper/src/ops.rs` `user_deny` |
 | hopeful tortoise | error | you are not in the «ALLOWED_GROUP» group; an admin must run: sv2 host user allow USER | `cli/src/main.rs` `explain_call_failure` |
 | hopeful turnip | error | rendered sandbox profile does not load: «…» | `helper/src/ops.rs` `validate_sandbox_profile` |

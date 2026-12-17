@@ -631,3 +631,46 @@ fn setting_the_simulators_policy_says_what_it_grants() {
         assert_eq!(simulator_line("work", &k), None, "{}", k.name);
     }
 }
+
+/// `policy check` loads a component as a profile uses it, inside
+/// sv2/default: alone it allows no process-exec, and sandbox-exec could not
+/// run its test command under it (GitHub issue #493). Every built-in
+/// component, one of the user's, and every built-in policy load.
+#[test]
+fn check_loads_every_component_inside_the_default_policy() {
+    let s = Scratch::new("check-load");
+    s.put(
+        "component/papers",
+        "(allow file-read* (subpath \"/Users/Shared/papers\"))\n",
+    );
+    let mut refs: Vec<&str> = BUILTINS.iter().map(|b| b.reference).collect();
+    refs.push("component/papers");
+    for reference in refs {
+        let r = r(reference);
+        let items = items_of(&s.store(), &r).unwrap();
+        if let Err(e) = check_items(&r, &items) {
+            panic!("{reference}: {}", e.message());
+        }
+    }
+}
+
+/// What sandbox-exec is given for a component is sv2/default and the
+/// component after it; for a policy, the policy alone.
+#[test]
+fn a_component_is_checked_after_the_default_policy() {
+    let core = r("sv2/component/core");
+    let items = checked_items(
+        &core,
+        &items_of(&Scratch::new("checked").store(), &core).unwrap(),
+    );
+    assert_eq!(
+        policy::to_text(&items),
+        "(include \"sv2/default\")\n(include \"sv2/component/core\")\n"
+    );
+    let ps = r("sv2/default-ps");
+    let items = checked_items(
+        &ps,
+        &items_of(&Scratch::new("checked-ps").store(), &ps).unwrap(),
+    );
+    assert_eq!(policy::to_text(&items), "(include \"sv2/default-ps\")\n");
+}
