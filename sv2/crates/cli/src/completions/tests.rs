@@ -70,11 +70,13 @@ fn options_before_the_agent() {
     let Reply::Words(options) = at("-") else {
         panic!("not words")
     };
-    for o in ["--profile=", "--browser=", "--ios", "--native", "--version"] {
+    for o in ["--profile=", "--browser=", "--native", "--version"] {
         assert!(options.iter().any(|w| w == o), "{o}");
     }
+    // --ios is gone: a profile's policy gives the simulator.
+    assert!(!options.iter().any(|w| w == "--ios"));
     // After an option no command can follow, as in args::parse.
-    offers("--ios ", &["shell", "claude", "codex"]);
+    offers("--native ", &["shell", "claude", "codex"]);
     offers("-p ", &["default", "work"]);
     offers("--profile ", &["default", "work"]);
     offers("-p work ", &["shell", "claude", "codex"]);
@@ -118,7 +120,24 @@ fn verbs_and_names_of_profile_and_policy() {
     offers("profile set ", &["default", "work"]);
     offers("profile remove ", &["default", "work"]);
     offers_nothing("profile add ");
-    offers("profile add new ", &["--policy="]);
+    offers(
+        "profile add new ",
+        &["--policy=", "--simulators=", "--test-simulators="],
+    );
+    offers(
+        "profile set work --policy=mine ",
+        &["--simulators=", "--test-simulators="],
+    );
+    offers(
+        "profile set work --simulators 2 ",
+        &["--policy=", "--test-simulators="],
+    );
+    offers(
+        "profile set work --test-simulators=default --simulators=2 ",
+        &["--policy="],
+    );
+    offers_nothing("profile set work --test-simulators ");
+    offers_nothing("profile set work --simulators ");
     offers("profile add new --policy ", &["sv2/default", "mine"]);
     offers(
         "profile set work --policy=",

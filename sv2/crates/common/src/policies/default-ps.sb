@@ -13,5 +13,4 @@
 (include "sv2/component/fsevents")
 (include "sv2/component/chromium")
 (include "sv2/component/chrome")
-(include "sv2/component/ios")
 (include "sv2/component/process-list")

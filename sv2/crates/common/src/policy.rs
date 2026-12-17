@@ -10,13 +10,11 @@
 //! Every policy and component is named by a reference that says what it is
 //! and whose (`Ref`): `sv2/default`, `sv2/component/network`, `reference`,
 //! `component/tools`. The built-in components are the helper's own text and
-//! are not held to the format: they keep a pattern for raw disks, the
-//! condition on `--ios`, and `/bin/ps` outside the sandbox.
+//! are not held to the format: they keep a pattern for raw disks and
+//! `/bin/ps` outside the sandbox.
 
 use crate::shadow::{self, Place, Segment, Why};
-use crate::{
-    local_port_rule, ssh_ports, Error, Obelus, PROFILE_PARAM_IOS, SANDBOX_PROFILE_VERSION,
-};
+use crate::{local_port_rule, ssh_ports, Error, Obelus, SANDBOX_PROFILE_VERSION};
 
 /// Text larger than this is refused before it is parsed, as a policy file of
 /// the user's and as what `sv2` sends the helper.
@@ -29,9 +27,19 @@ pub const MAX_INCLUDE_DEPTH: usize = 8;
 /// before policies is on.
 pub const DEFAULT_POLICY: &str = "sv2/default";
 
-/// The built-in component that holds the iOS simulator's rule: `launch`
-/// refuses `--ios` on a profile whose policy does not include it.
-pub const IOS_COMPONENT: &str = "sv2/component/ios";
+/// The built-in component that holds the iOS simulator's rule: a session of
+/// a profile whose policy includes it gets the simulator's tools.
+pub const IOS_SIMULATOR_COMPONENT: &str = "sv2/component/simulator";
+/// What `xcodebuild test` needs beyond the simulator: the sleep assertion,
+/// testmanagerd's socket and Xcode's service hub. sv2/default-ios includes
+/// it; sv2/default does not.
+pub const XCODE_TESTS_COMPONENT: &str = "sv2/component/xcode-tests";
+/// The component that held that rule while `sv2 run --ios` asked for it per
+/// session; now it grants nothing, so that a policy of the user's that
+/// includes it still loads (`policies::drift` says what to change).
+pub const IOS_STUB_COMPONENT: &str = "sv2/component/ios";
+/// sv2/default with the simulator and what `xcodebuild test` needs.
+pub const DEFAULT_IOS_POLICY: &str = "sv2/default-ios";
 /// The component with ps, pgrep and pkill, which `sv2/default` leaves out.
 pub const PROCESS_LIST_COMPONENT: &str = "sv2/component/process-list";
 
@@ -215,6 +223,7 @@ macro_rules! builtin {
 pub const BUILTINS: &[Builtin] = &[
     builtin!(policy "default"),
     builtin!(policy "default-ps"),
+    builtin!(policy "default-ios"),
     builtin!(component "core"),
     builtin!(component "basic-read"),
     builtin!(component "workspace"),
@@ -224,6 +233,8 @@ pub const BUILTINS: &[Builtin] = &[
     builtin!(component "fsevents"),
     builtin!(component "chromium"),
     builtin!(component "chrome"),
+    builtin!(component "simulator"),
+    builtin!(component "xcode-tests"),
     builtin!(component "ios"),
     builtin!(component "process-list"),
 ];
@@ -1338,7 +1349,6 @@ pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Pa
     let subs = [
         ("__PROFILE_VERSION__", SANDBOX_PROFILE_VERSION.to_string()),
         ("__POLICY__", policy_line(&kept.name, kept.fingerprint())),
-        ("__IOS_PARAM__", PROFILE_PARAM_IOS.to_string()),
         ("__WORKSPACE_ROOT__", vars.workspace_root.clone()),
         ("__WORKSPACE_USER_DIR__", vars.workspace_user_dir.clone()),
         ("__WORKSPACE__", vars.workspace.clone()),

@@ -11,6 +11,24 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
+## [Unreleased]
+
+### sv2 (pre-release)
+
+#### Added
+- Add the policy `sv2/default-ios` and the component `sv2/component/simulator`: every session of a profile on it can use the iOS simulator, with no flag, `sv2 herdr` and its panes included. `sv2` makes no simulator when a session starts; the profile's sessions share its simulators through `sv-simulator` (below). Such a session gets Xcode's check, `uv` and `iosef` as `--ios` sessions did, and no other session does. The simulator and its apps run as the sandbox account but outside the sandbox profile, in every session of the profile: `sv2 profile set` says so. To use it, run `sv2 profile set NAME --policy sv2/default-ios`, or include `sv2/component/simulator` in a policy of your own. See [iOS simulator](https://sandvault.codeofhonor.com/docs/sv2/ios-simulator/) — thanks @tallpsmith for the report!
+- `xcodebuild test`, unit and UI tests, works against the simulator in a session of a profile on `sv2/default-ios`, through the new component `sv2/component/xcode-tests`, which `sv2/default-ios` includes. Such a session can keep the Mac awake, connect to launchd's socket directories in `/private/var/tmp` and reach Xcode's service hub; `sv2/default` has none of these. xcodebuild no longer prints "attempt to post distributed notification ... thwarted by sandboxing" and a backtrace during each run: the component allows posting distributed notifications, which reach nobody, since distnoted, which delivers them, stays closed to every session. Nor does it print `DVTAssertions` warnings that a property list "does not conform", or "is missing modelName": the component lets it read the sandbox account's LaunchServices database of file types, read-only. See [iOS simulator](https://sandvault.codeofhonor.com/docs/sv2/ios-simulator/) — thanks @tallpsmith for the rules!
+
+- Add `sv-simulator`, on the `PATH` of every session and of herdr's panes, which shares a profile's simulators between its sessions: `sv-simulator run COMMAND` takes a free slot (waiting while all are taken), finds or creates and boots the slot's device on the newest iOS runtime, and runs COMMAND with its identifier in `$SV_SIMULATOR_UDID`; `device`, `status` and `stop` too. A profile has one slot unless `sv2 profile set NAME --simulators=N` (also `sv2 profile add`) gives it more. The lock is advisory, not a security control: a command run without `sv-simulator` skips the queue, and the agent's prompt tells it to use it. Devices are kept and reused, and stay booted until `sv-simulator stop`. Accessibility is on in a device before its first boot, so `iosef describe` works the first time. Devices named `sv2-ios-PID` that `--ios` left behind are deleted. In a session without the simulator, `sv-simulator` says why and how to get it. See [iOS simulator](https://sandvault.codeofhonor.com/docs/sv2/ios-simulator/) — thanks @tallpsmith for the report!
+
+#### Changed
+- `sv2/default` no longer gives the iOS simulator in any session. **`sv2 --ios` fails**, naming `sv2 profile set NAME --policy sv2/default-ios`, and goes in a later release. `$SV_IOS_SIMULATOR_UDID` is no longer set, and no session start creates, boots or deletes a simulator
+- `sv2/component/ios` grants nothing. A policy of your own that includes it (`sv2 policy new` with "iOS simulator: yes") still loads, without the simulator; `sv2` and `sv2 doctor` say what to change. `sv2 policy new` no longer asks about the simulator
+- Run `sv2 host install` after upgrading: the helper and the sandbox profiles changed
+
+#### Fixed
+- `sv2 profile remove` says when the account's directory under `/private/var/folders` stays because macOS protects it from everybody, root included (System Integrity Protection marks every account's directory there), with what is left in it that macOS protects too (a LaunchServices data vault, trustd's directory), and warns when anything else is left there
+
 ## [1.49.0] - 2026-12-14
 
 ### sv 1.49.0

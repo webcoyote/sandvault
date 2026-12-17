@@ -170,7 +170,6 @@ const COLOR_FLAG: &str = "--color=";
 const RUN_OPTIONS: &[&str] = &[
     "--profile=",
     "--browser=",
-    "--ios",
     "--native",
     "--pbcopy=decline",
     "--color=",
@@ -366,7 +365,9 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
         "repair" => return nothing(),
         _ => {}
     }
-    let args = split(&rest[1..], &["--policy"]);
+    let mut flags = vec!["--policy"];
+    flags.extend(crate::settings::ALL.iter().map(|s| s.flag));
+    let args = split(&rest[1..], &flags);
     if args.last() == Some(&"--policy") {
         return Reply::Words(names.policies(Which::Settable));
     }
@@ -375,7 +376,15 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     }
     match (verb, args.len()) {
         ("set" | "remove", 0) => Reply::Words(names.profiles()),
-        ("add" | "set", 1) => words(&["--policy="]),
+        // After the name and each option with its value: the options not
+        // given yet. A setting's value is a number, which is not offered.
+        ("add" | "set", n) if n % 2 == 1 => Reply::Words(
+            flags
+                .iter()
+                .filter(|f| !args[1..].contains(f))
+                .map(|f| format!("{f}="))
+                .collect(),
+        ),
         _ => nothing(),
     }
 }

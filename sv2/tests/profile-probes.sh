@@ -310,21 +310,107 @@ denied "launchctl submit" /bin/launchctl submit -l com.sandvault2.probe -- /usr/
 denied "screen capture" /usr/sbin/screencapture -x "$T/shot.png"
 /bin/rm -rf "$T" 2>/dev/null
 
-# --- the iOS simulator (component sv2/component/ios: only for a session started with --ios)
-# SV_PROBE_IOS says which kind of session this is; the services are the
-# user's CoreSimulatorService and the system's simdiskimaged. That a --ios
-# session reaches them is probed only when SV_PROBE_SIMULATOR is 1
+# --- the iOS simulator (component sv2/component/simulator: only under a policy that includes it, such as sv2/default-ios)
+# SV_PROBE_IOS says whether this profile's policy includes it; the services
+# are the user's CoreSimulatorService and the system's simdiskimaged. That
+# such a session reaches them is probed only when SV_PROBE_SIMULATOR is 1
 # (scripts/tests-sv2-ios, nightly and by hand): it needs CoreSimulatorService up, which on a CI
-# runner was slow and unsteady. That a session without --ios does not is
-# always probed.
+# runner was slow and unsteady. That a session of any other policy does not
+# is always probed.
 if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
     if [[ "${SV_PROBE_IOS:-0}" == "1" && "${SV_PROBE_SIMULATOR:-0}" != "1" ]]; then
-        echo "skip simulator: simctl lists the runtimes (--ios): run by scripts/tests-sv2-ios"
+        echo "skip simulator: simctl lists the runtimes (simulator): run by scripts/tests-sv2-ios"
     elif [[ "${SV_PROBE_IOS:-0}" == "1" ]]; then
-        allowed "simulator: simctl lists the runtimes (--ios)" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes | /usr/bin/grep -q iPhone'
+        allowed "simulator: simctl lists the runtimes (simulator)" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes | /usr/bin/grep -q iPhone'
     else
-        denied "simulator: its services are closed without --ios" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone'
+        denied "simulator: its services are closed without the simulator component" /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone'
     fi
 else
     echo "skip simulator: no Xcode (simctl)"
 fi
+
+# --- xcodebuild test (component sv2/component/xcode-tests: only under a policy that includes it, such as sv2/default-ios)
+# SV_PROBE_IOS is 1 for sv2/default-ios, which includes it after the
+# simulator's component. None of these needs Xcode or a simulator.
+# A socket in one of launchd's socket directories in /private/var/tmp, where
+# testmanagerd's is: SV_PROBE_LAUNCHD_SOCKET (the helper's unit test makes
+# one), or one of this account's. Only a refusal by the sandbox (EPERM)
+# counts as refused: one nobody listens on is reached all the same.
+LAUNCHD_SOCKET="${SV_PROBE_LAUNCHD_SOCKET:-$(/usr/bin/find /private/var/tmp -maxdepth 2 -path '/private/var/tmp/com.apple.launchd.*/*' -type s -user "$(/usr/bin/id -u)" 2>/dev/null | /usr/bin/head -1)}"
+LAUNCHD_CONNECT='import errno, socket, sys
+try:
+    socket.socket(socket.AF_UNIX).connect(sys.argv[1])
+except OSError as e:
+    sys.exit("refused: " + e.strerror if e.errno == errno.EPERM else 0)'
+# bootstrap_look_up: 1100 (BOOTSTRAP_NOT_PRIVILEGED) is the sandbox's
+# refusal; a service that is not running answers 1102, which was allowed.
+LOOKUP='import ctypes, sys
+libc = ctypes.CDLL(None)
+port = ctypes.c_uint(0)
+for name in sys.argv[1:]:
+    kr = libc.bootstrap_look_up(ctypes.c_uint.in_dll(libc, "bootstrap_port"), name.encode(), ctypes.byref(port))
+    if kr == 1100:
+        sys.exit("refused: " + name)'
+HUB=(com.apple.dt.instruments.dtarbiter.xpc com.apple.dt.instruments.dtsecurity.xpc)
+# NOTIFY allowed|refused: what the sandbox answers CoreFoundation, which
+# asks it about distributed-notification-post with no filter before it
+# posts one. Nothing is posted: distnoted is closed (below), so a post
+# could not tell a refusal from a lost notification. sandbox_check answers
+# 0 (allowed), 1 (refused) or -1 (it could not check, which fails the
+# probe either way).
+NOTIFY='import ctypes, os, sys
+check = ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check
+check.restype = ctypes.c_int
+check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+want = {"allowed": 0, "refused": 1}[sys.argv[1]]
+got = check(os.getpid(), b"distributed-notification-post", 0)
+if got != want:
+    sys.exit("sandbox_check answered " + str(got) + ", wanted " + str(want))'
+# CONFORMS: whether macOS's file types know their supertypes, which they
+# read from LaunchServices' database: an XML or binary property list is a
+# property list.
+CONFORMS='import ctypes, sys
+cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+cs = ctypes.CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+cs.UTTypeConformsTo.restype = ctypes.c_bool
+cs.UTTypeConformsTo.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+s = lambda t: cf.CFStringCreateWithCString(None, t.encode(), 0x08000100)
+for t in ("com.apple.xml-property-list", "com.apple.binary-property-list"):
+    if not cs.UTTypeConformsTo(s(t), s("com.apple.property-list")):
+        sys.exit(t + " does not conform to com.apple.property-list")'
+if [[ "${SV_PROBE_IOS:-0}" == "1" ]]; then
+    allowed "keep the Mac awake (xcode-tests)" /usr/bin/caffeinate -i -t 1
+    if [[ -n "$LAUNCHD_SOCKET" ]]; then
+        allowed "connect to a launchd socket directory's socket (xcode-tests)" /usr/bin/python3 -I -c "$LAUNCHD_CONNECT" "$LAUNCHD_SOCKET"
+    else
+        echo "skip connect to a launchd socket directory's socket (xcode-tests): this account has no socket in /private/var/tmp/com.apple.launchd.*"
+    fi
+    allowed "look up Xcode's service hub services (xcode-tests)" /usr/bin/python3 -I -c "$LOOKUP" "${HUB[@]}"
+    allowed "post distributed notifications (xcode-tests)" /usr/bin/python3 -I -c "$NOTIFY" allowed
+    allowed "file types know what they conform to (xcode-tests)" /usr/bin/python3 -I -c "$CONFORMS"
+else
+    denied "the Mac may sleep without the xcode-tests component" /usr/bin/caffeinate -i -t 1
+    if [[ -n "$LAUNCHD_SOCKET" ]]; then
+        denied "launchd's socket directories are closed without the xcode-tests component" /usr/bin/python3 -I -c "$LAUNCHD_CONNECT" "$LAUNCHD_SOCKET"
+    else
+        echo "skip launchd's socket directories are closed without the xcode-tests component: this account has no socket in /private/var/tmp/com.apple.launchd.*"
+    fi
+    denied "Xcode's service hub services are closed without the xcode-tests component" /usr/bin/python3 -I -c "$LOOKUP" "${HUB[@]}"
+    allowed "distributed notifications are refused without the xcode-tests component" /usr/bin/python3 -I -c "$NOTIFY" refused
+    denied "file types are not known without the xcode-tests component" /usr/bin/python3 -I -c "$CONFORMS"
+fi
+# distnoted, which delivers distributed notifications: its agent's service
+# and its daemon's two (/System/Library/Launch{Agents,Daemons}/
+# com.apple.distnoted.xpc.*.plist). Closed in every profile, so that
+# sv2/component/xcode-tests allowing the post delivers nothing. Every one
+# must be refused by the sandbox (1100); 1102, not running, was allowed.
+CLOSED='import ctypes, sys
+libc = ctypes.CDLL(None)
+port = ctypes.c_uint(0)
+for name in sys.argv[1:]:
+    kr = libc.bootstrap_look_up(ctypes.c_uint.in_dll(libc, "bootstrap_port"), name.encode(), ctypes.byref(port))
+    if kr != 1100:
+        sys.exit("not refused (" + str(kr) + "): " + name)'
+allowed "distnoted is closed" /usr/bin/python3 -I -c "$CLOSED" com.apple.distributed_notifications@Uv3 com.apple.distributed_notifications@1v3 com.apple.distributed_notifications@0v3

@@ -76,7 +76,6 @@ sv2 shell < setup.sh                # run a host script in the sandbox
 sv2 --native claude        # the agent's own install, in the sandbox home
 sv2 -p work claude         # in the profile "work"
 sv2 -b=lightpanda claude   # with a headless browser in the sandbox
-sv2 --ios claude           # with an iOS simulator in the sandbox
 ```
 
 | Option | What it does |
@@ -84,11 +83,12 @@ sv2 --ios claude           # with an iOS simulator in the sandbox
 | `-p NAME`, `-p=NAME`, `--profile=NAME` | Use the profile `NAME` instead of `default`. |
 | `--native` | Install the agent with its own installer, inside the sandbox home, instead of with Homebrew on your Mac. Refused for `shell`, which has nothing to install. |
 | `-b=NAME`, `--browser=NAME` | Start a headless browser inside the sandbox for the session. See [Browser](@/docs/sv2/browser.md). |
-| `--ios` | Give the session its own iOS simulator. Read [what it grants](@/docs/sv2/ios-simulator.md#what-ios-grants) first. |
 | `-D`, `--pbcopy=decline` | Make `pbcopy` in the session fail, so programs that fall back to OSC 52 copy to your clipboard. See [Clipboard](@/docs/sv2/clipboard.md#programs-that-fall-back-to-osc-52). |
 | `--color=auto`, `--color=always`, `--color=never` | Color is used on a terminal only (`auto`). Put this before the command to change that. `NO_COLOR=1` (no color) and `CLICOLOR_FORCE=1` (color in a pipe too) in the environment do the same. |
 
 Put options **before** the agent's name. Everything after the name goes to the agent unchanged.
+
+The iOS simulator is not an option: it comes with a profile's policy, in every session of the profile (`sv2 profile set ios --policy sv2/default-ios`). `--ios` fails, and names that command. See [iOS simulator](@/docs/sv2/ios-simulator.md).
 
 ### Homebrew or native install
 
@@ -102,7 +102,10 @@ Each profile is a separate sandbox, with its own macOS account, home folder and 
 sv2 profile add NAME       # make a profile
 sv2 profile list           # list profiles, one line each
 sv2 profile remove NAME    # remove one; a workspace with files in it is kept
+sv2 profile set NAME --simulators=2   # a setting of the profile's
 ```
+
+`--simulators=N` (also accepted by `profile add`) is how many iOS simulators the profile's sessions may use at once through `sv-simulator`; 1 unless set. `--test-simulators=N` is how many simulators one `xcodebuild test` run may use (1: no clones for parallel testing); Xcode decides unless set. `--SETTING=default` returns a setting to its default. See [iOS simulator](@/docs/sv2/ios-simulator.md#simulators-per-test-run-test-simulators).
 
 `list` is the default: plain `sv2 profile` lists too.
 
@@ -143,7 +146,7 @@ A session starts in the profile's workspace, or in your current directory if tha
 
 `sv2 herdr` runs [herdr](https://herdr.dev), which shows many coding agents side by side in one terminal. herdr's server and its panes keep running in the sandbox after you exit, and running `sv2 herdr` again reconnects to them.
 
-Because the panes keep running after the session ends, `sv2 herdr` doesn't accept a browser (`-b`) or `--ios`: those stop when the session ends, and the panes would still point at them. `sv2 herdr` always makes `pbcopy` fail (as `-D` does), so herdr's mouse selections reach your clipboard through OSC 52.
+Because the panes keep running after the session ends, `sv2 herdr` doesn't accept a browser (`-b`): it stops when the session ends, and the panes would still point at it. The iOS simulator is not tied to a session: on a profile whose policy has it (`sv2/default-ios`), herdr's panes can use it. `sv2 herdr` always makes `pbcopy` fail (as `-D` does), so herdr's mouse selections reach your clipboard through OSC 52.
 
 tmux and screen work too, in either place:
 

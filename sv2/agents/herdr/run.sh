@@ -13,12 +13,9 @@ if [[ -n "${SV_BROWSER_ENDPOINT:-}" ]]; then
     echo >&2 "sv2: herdr cannot run with a browser (-b): its server outlives this session, and its panes would keep the address of a browser that stops when the session ends. Run herdr without one, and an agent that needs a browser in a session of its own (sv2 -b=lightpanda claude)."
     exit 2
 fi
-# The same holds for the simulator of --ios, which is deleted when the
-# session ends.
-if [[ -n "${SV_IOS_SIMULATOR_UDID:-}" ]]; then
-    echo >&2 "sv2: herdr cannot run with --ios: its server outlives this session, and its panes would keep the name of a simulator that is deleted when the session ends. Run herdr without it, and an agent that needs a simulator in a session of its own (sv2 --ios claude)."
-    exit 2
-fi
+# The iOS simulator is not refused: it comes with the profile's policy,
+# so every pane has it as every session of the profile does, and no
+# simulator belongs to this session.
 # herdr copies a selection, and the OSC 52 of programs in its panes, by
 # running pbcopy, and writes OSC 52 to the outer terminal itself only when
 # pbcopy fails. With SV_PBCOPY_DECLINE the stand-in pbcopy fails, so herdr's

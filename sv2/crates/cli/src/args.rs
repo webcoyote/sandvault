@@ -11,8 +11,9 @@
 //! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile=NAME (-p=NAME, or
 //!                                    with a space), --native,
-//!                                    --browser=NAME (-b=NAME), --ios,
-//!                                    --pbcopy=decline (-D)
+//!                                    --browser=NAME (-b=NAME),
+//!                                    --pbcopy=decline (-D); --ios is
+//!                                    parsed so that `run` can refuse it
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
 //! sv2 [--help | help [all | examples | COMMAND [VERB] | AGENT]]
 //! sv2 COMMAND [VERB] --help
@@ -55,6 +56,7 @@ use crate::color::When;
 use crate::completions::Shell;
 use crate::credentials::TokenVerb;
 use crate::policies::Listed;
+use crate::settings;
 
 pub const SUBCOMMANDS: &[&str] = &[
     "profile",
@@ -297,10 +299,15 @@ pub enum Cmd {
         name: String,
         /// The policy to give it; the one it has, or `default`, when None.
         policy: Option<String>,
+        /// Settings to give it (`--simulators=N`), in the order given;
+        /// None for `default`.
+        settings: Changes,
     },
+    /// At least one of the two.
     ProfileSet {
         name: String,
-        policy: String,
+        policy: Option<String>,
+        settings: Changes,
     },
     ProfileRemove(String),
     ProfileList,
@@ -333,7 +340,8 @@ pub enum Cmd {
         /// Start the browser of this definition in the sandbox for the
         /// session. Its name, checked for form only.
         browser: Option<String>,
-        /// Give the session an iOS simulator, run on the host.
+        /// `--ios`, which a profile's policy replaced: parsed so that
+        /// `run` refuses it with the command that gives the simulator.
         ios: bool,
         /// Make pbcopy in the session fail (SV_PBCOPY_DECLINE), so programs
         /// that fall back to OSC 52 copy to the host clipboard (#445).
@@ -466,6 +474,35 @@ fn split_equals<'a>(
         }
     }
     Ok(out)
+}
+
+/// Settings given on a command line, each with its value.
+pub type Changes = Vec<(&'static settings::Setting, Option<u32>)>;
+
+/// The options of `profile add` and `profile set` after the name:
+/// `--policy NAME` and each setting's flag with a number, each at most once.
+/// None for anything else; an error for a setting's value out of range.
+fn profile_options(words: &[&str]) -> Result<Option<(Option<String>, Changes)>, UsageError> {
+    let mut policy = None;
+    let mut changes: Changes = Vec::new();
+    for pair in words.chunks(2) {
+        let [flag, value] = pair else {
+            return Ok(None);
+        };
+        if *flag == "--policy" && policy.is_none() {
+            policy = Some((*value).to_string());
+            continue;
+        }
+        match settings::by_flag(flag) {
+            Some(s) if !changes.iter().any(|(c, _)| *c == s) => {
+                let n = settings::parse_value(s, value, Obelus("frazzled abacus"))
+                    .map_err(|e| UsageError::of("profile", e))?;
+                changes.push((s, n));
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some((policy, changes)))
 }
 
 pub const USER_VERBS: &[&str] = &["allow", "deny"];
@@ -1217,21 +1254,28 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             let words = words.ok_or_else(|| {
                 Error::new("an argument is not valid UTF-8", Obelus("wistful nutmeg"))
             })?;
-            let after = split_equals("profile", words.get(1..).unwrap_or(&[]), &["--policy"])?;
-            match (verb(PROFILE_VERBS)?, &after[..]) {
+            let mut flags = vec!["--policy"];
+            flags.extend(settings::ALL.iter().map(|s| s.flag));
+            let after = split_equals("profile", words.get(1..).unwrap_or(&[]), &flags)?;
+            let verb = verb(PROFILE_VERBS)?;
+            let options = match (verb, &after[..]) {
+                (Some("add" | "set"), [name, rest @ ..]) => profile_options(rest)?
+                    .filter(|o| verb == Some("add") || o.0.is_some() || !o.1.is_empty())
+                    .map(|(policy, settings)| ((*name).to_string(), policy, settings)),
+                _ => None,
+            };
+            match (verb, options) {
                 // Bare, it only looks: `sv2 profile` lists.
                 _ if rest.is_empty() => Ok(Cmd::ProfileList),
-                (Some("add"), [name]) => Ok(Cmd::ProfileAdd {
-                    name: (*name).into(),
-                    policy: None,
+                (Some("add"), Some((name, policy, settings))) => Ok(Cmd::ProfileAdd {
+                    name,
+                    policy,
+                    settings,
                 }),
-                (Some("add"), [name, "--policy", policy]) => Ok(Cmd::ProfileAdd {
-                    name: (*name).into(),
-                    policy: Some((*policy).into()),
-                }),
-                (Some("set"), [name, "--policy", policy]) => Ok(Cmd::ProfileSet {
-                    name: (*name).into(),
-                    policy: (*policy).into(),
+                (Some("set"), Some((name, policy, settings))) => Ok(Cmd::ProfileSet {
+                    name,
+                    policy,
+                    settings,
                 }),
                 (Some("remove"), _) => exactly_one(
                     &rest[1..],
@@ -1407,7 +1451,8 @@ mod tests {
             p(&["profile", "add", "work"]),
             Ok(Cmd::ProfileAdd {
                 name: "work".into(),
-                policy: None
+                policy: None,
+                settings: vec![]
             })
         );
         assert_eq!(
@@ -1432,14 +1477,16 @@ mod tests {
             p(&["profile", "add", "work", "--policy", "offline"]),
             Ok(Cmd::ProfileAdd {
                 name: "work".into(),
-                policy: Some("offline".into())
+                policy: Some("offline".into()),
+                settings: vec![]
             })
         );
         assert_eq!(
             p(&["profile", "set", "work", "--policy", "mine"]),
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
-                policy: "mine".into()
+                policy: Some("mine".into()),
+                settings: vec![]
             })
         );
         for bad in [
@@ -1449,6 +1496,100 @@ mod tests {
             &["profile", "add", "work", "--policy"][..],
             &["profile", "add", "work", "--policy", "a", "b"][..],
             &["profile", "add", "work", "--pol", "a"][..],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn profile_settings() {
+        let sims = &settings::SIMULATORS;
+        assert_eq!(
+            p(&["profile", "set", "work", "--simulators=2"]),
+            Ok(Cmd::ProfileSet {
+                name: "work".into(),
+                policy: None,
+                settings: vec![(sims, Some(2))]
+            })
+        );
+        assert_eq!(
+            p(&[
+                "profile",
+                "set",
+                "work",
+                "--simulators",
+                "3",
+                "--policy=mine"
+            ]),
+            Ok(Cmd::ProfileSet {
+                name: "work".into(),
+                policy: Some("mine".into()),
+                settings: vec![(sims, Some(3))]
+            })
+        );
+        assert_eq!(
+            p(&[
+                "profile",
+                "add",
+                "work",
+                "--policy",
+                "mine",
+                "--simulators=1"
+            ]),
+            Ok(Cmd::ProfileAdd {
+                name: "work".into(),
+                policy: Some("mine".into()),
+                settings: vec![(sims, Some(1))]
+            })
+        );
+        // Out of range: said with the range.
+        let e = p(&["profile", "set", "work", "--simulators=0"]).unwrap_err();
+        assert!(
+            e.contains("--simulators must be a number from 1 to 16, or default, not '0'"),
+            "{e}"
+        );
+        // The limit of one xcodebuild test run, and back to Xcode's own.
+        let tests = &settings::TEST_SIMULATORS;
+        assert_eq!(
+            p(&["profile", "set", "work", "--test-simulators=1"]),
+            Ok(Cmd::ProfileSet {
+                name: "work".into(),
+                policy: None,
+                settings: vec![(tests, Some(1))]
+            })
+        );
+        assert_eq!(
+            p(&[
+                "profile",
+                "add",
+                "work",
+                "--test-simulators",
+                "default",
+                "--simulators=2"
+            ]),
+            Ok(Cmd::ProfileAdd {
+                name: "work".into(),
+                policy: None,
+                settings: vec![(tests, None), (sims, Some(2))]
+            })
+        );
+        for bad in [
+            &["profile", "set", "work", "--simulators=17"][..],
+            &["profile", "set", "work", "--simulators=two"][..],
+            &["profile", "set", "work", "--simulators"][..],
+            &["profile", "set", "work", "--simulators="][..],
+            &["profile", "set", "work", "--simulators=1", "--simulators=2"][..],
+            &["profile", "set", "work", "--policy=a", "--policy=b"][..],
+            &["profile", "add", "work", "--simulators=1", "x"][..],
+            &["profile", "set", "work", "--test-simulators=0"][..],
+            &["profile", "set", "work", "--test-simulators=none"][..],
+            &[
+                "profile",
+                "set",
+                "work",
+                "--test-simulators=1",
+                "--test-simulators=default",
+            ][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
@@ -2157,7 +2298,8 @@ mod tests {
             p(&["pr", "a", "work"]),
             Ok(Cmd::ProfileAdd {
                 name: "work".into(),
-                policy: None
+                policy: None,
+                settings: vec![]
             })
         );
         assert_eq!(p(&["pr", "l"]), Ok(Cmd::ProfileList));
@@ -2469,7 +2611,8 @@ mod tests {
                 p(v),
                 Ok(Cmd::ProfileAdd {
                     name: "work".into(),
-                    policy: Some("mine".into())
+                    policy: Some("mine".into()),
+                    settings: vec![]
                 }),
                 "{v:?}"
             );
@@ -2478,7 +2621,8 @@ mod tests {
             p(&["profile", "set", "work", "--policy=mine"]),
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
-                policy: "mine".into()
+                policy: Some("mine".into()),
+                settings: vec![]
             })
         );
         assert_eq!(

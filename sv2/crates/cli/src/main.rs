@@ -23,6 +23,7 @@ mod migrate;
 mod policies;
 mod repair;
 mod report;
+mod settings;
 mod shell;
 mod vartmp;
 mod wizard;
@@ -32,10 +33,11 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use sv2_common::policy::{DEFAULT_IOS_POLICY, IOS_SIMULATOR_COMPONENT};
 use sv2_common::Error;
 use sv2_common::{
     install_version, Obelus, ALLOWED_GROUP, DEFAULT_PROFILE, EXIT_VERSION_MISMATCH, HELPER_PATH,
-    LAUNCH_IOS, MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES, VERSION,
+    MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES, VERSION,
 };
 
 use args::Cmd;
@@ -571,10 +573,43 @@ fn profile_remove(name: &str) -> ExitCode {
             repair::after_profile_remove(name);
             credentials::forget_profile(name);
             home::forget_profile(name);
+            settings::forget_profile(name);
             ExitCode::SUCCESS
         }
         Err(code) => code,
     }
+}
+
+/// `--simulators=N` and the other settings of `profile add` and `profile
+/// set`, for a profile that exists.
+fn profile_settings(name: &str, changes: &args::Changes) -> ExitCode {
+    if changes.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    let profiles = match list_profiles() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let Some(p) = profiles.iter().find(|p| p.name == name) else {
+        return fail(&Error::new(
+            format!("no profile named '{name}'; create it with: sv2 profile add {name}"),
+            Obelus("vacant gazebo"),
+        ));
+    };
+    if let Err(e) = settings::apply(name, changes) {
+        return fail(&e);
+    }
+    // The limits count for nothing in a profile without the simulator.
+    let simulator = policies::kept_for(p).is_ok_and(|k| k.includes(IOS_SIMULATOR_COMPONENT));
+    let limits = [&settings::SIMULATORS, &settings::TEST_SIMULATORS];
+    if changes
+        .iter()
+        .any(|(s, v)| v.is_some() && limits.contains(s))
+        && !simulator
+    {
+        eprintln!("sv2: the policy of profile '{name}' does not give it the iOS simulator, so the limit has no use until it does: sv2 profile set {name} --policy {DEFAULT_IOS_POLICY}");
+    }
+    ExitCode::SUCCESS
 }
 
 /// A command for one session in `p`: the launcher, asked to run `args` as a
@@ -594,7 +629,7 @@ fn launcher_command(p: &ProfileLine, kind: &shell::Kind, args: &[OsString]) -> C
     cmd
 }
 
-/// Install a Homebrew package for a browser or for --ios, as an agent's
+/// Install a Homebrew package for a browser or for the iOS simulator, as an agent's
 /// is installed: from `/`, and with nothing on standard output, which is
 /// the session's.
 fn brew_install(brew: &str, what: &str, package: &agent::Brew) -> Result<(), Error> {
@@ -842,28 +877,36 @@ fn not_told_why(def: &agent::Definition, args: &[OsString]) -> String {
     }
 }
 
-/// The same for the simulator of --ios.
+/// The same for the iOS simulator.
 fn ios_told_line(def: &agent::Definition, args: &[OsString]) -> String {
     let agent = &def.name;
     if def.prompt_for(args).is_some() {
         return format!("{agent} is told in its system prompt how to use the simulator");
     }
     format!(
-        "{agent} is not told about the simulator ({}); it is $SV_IOS_SIMULATOR_UDID, for xcrun simctl and iosef",
+        "{agent} is not told about the simulator ({}); it can use sv-simulator, xcrun simctl and iosef",
         not_told_why(def, args)
     )
 }
 
-/// What --ios lets a session do, said before it starts.
-fn ios_trust_line(account: &str) -> String {
+/// What a policy with the simulator's rule lets every session of the
+/// profile do, said before one starts.
+fn ios_trust_line(policy: &str, account: &str) -> String {
     format!(
-        "--ios: this session can run an iOS simulator. The simulator and the apps in it run as the sandbox account ({account}), but outside the sandbox-exec profile."
+        "policy {policy} lets every session of this profile run the iOS simulator. The simulator and the apps in it run as the sandbox account ({account}), but outside the sandbox-exec profile."
     )
+}
+
+/// `sv2 run --ios`, which the simulator's policy replaced: refused, with
+/// the command that gives a profile the simulator. For one release, then
+/// the option goes (decided with Patrick, 2026-12-16).
+fn ios_option_gone(profile: &str) -> Error {
+    Error::new(format!("--ios is gone: the iOS simulator now comes with a profile's policy, in every session of the profile. To give profile '{profile}' the simulator, run: sv2 profile set {profile} --policy {DEFAULT_IOS_POLICY}"), Obelus("bewildered periscope"))
 }
 
 /// Whether Xcode's simctl is there: the session would find out later, and
 /// less clearly.
-fn check_simctl() -> Result<(), Error> {
+fn check_simctl(profile: &str) -> Result<(), Error> {
     let found = Command::new(shell::XCRUN)
         .args(["--find", "simctl"])
         .current_dir("/")
@@ -875,7 +918,7 @@ fn check_simctl() -> Result<(), Error> {
     if found {
         Ok(())
     } else {
-        Err(Error::new("--ios needs Xcode and an iOS simulator runtime; the Command Line Tools alone have no simctl. Install Xcode, then: sudo xcode-select -s /Applications/Xcode.app", Obelus("nonchalant meerkat")))
+        Err(Error::new(format!("the policy of profile '{profile}' gives it the iOS simulator, which needs Xcode and an iOS simulator runtime; the Command Line Tools alone have no simctl. Install Xcode, then: sudo xcode-select -s /Applications/Xcode.app"), Obelus("nonchalant meerkat")))
     }
 }
 
@@ -901,6 +944,9 @@ fn run(
         ios,
         pbcopy_decline,
     } = options;
+    if ios {
+        return fail(&ios_option_gone(profile));
+    }
     // Read the definition first: a name that cannot be run should not
     // create a profile on the way to saying so.
     let def = if agent == SHELL {
@@ -934,31 +980,41 @@ fn run(
         Some(Err(e)) => return fail(&e),
     };
 
-    // And a simulator: Xcode has to be there, and uv, with which the
-    // launcher installs iosef in the sandbox home, is installed like node.
-    if ios {
-        if let Err(e) = check_simctl() {
-            return fail(&e);
-        }
-        if let Some(brew) = agent::brew_prefix() {
-            if !is_program(&format!("{brew}/bin/uv"))
-                && std::env::var_os("SV_NO_IOSEF_INSTALL").is_none()
-            {
-                let uv = agent::Brew::Formula("uv".into());
-                if let Err(e) = brew_install(brew, "uv (which installs iosef)", &uv) {
-                    warn(&e.context(|m| format!("{m}; going on without it")));
-                }
-            }
-        }
-    }
-
     let p = match ensure_profile(profile) {
         Ok(p) => p,
         Err(code) => return code,
     };
     // A policy is applied when it is set, not when its file is saved.
-    if let Some(line) = policies::drift(&p) {
+    for line in policies::drift(&p) {
         eprintln!("sv2: {line}");
+    }
+    // The iOS simulator comes with the policy: every session of a profile
+    // whose policy has its rule gets its tools, and no other does. A
+    // policy that cannot be read was said above, and gets none.
+    let ios_policy = policies::kept_for(&p)
+        .ok()
+        .filter(|k| k.includes(IOS_SIMULATOR_COMPONENT))
+        .map(|k| k.name);
+    let ios = ios_policy.is_some();
+    // Xcode has to be there, and uv, with which the launcher installs
+    // iosef in the sandbox home, is installed like node. Without them the
+    // session still starts: not every session of the profile is for iOS.
+    if ios {
+        match check_simctl(profile) {
+            Err(e) => warn(&e),
+            Ok(()) => {
+                if let Some(brew) = agent::brew_prefix() {
+                    if !is_program(&format!("{brew}/bin/uv"))
+                        && std::env::var_os("SV_NO_IOSEF_INSTALL").is_none()
+                    {
+                        let uv = agent::Brew::Formula("uv".into());
+                        if let Err(e) = brew_install(brew, "uv (which installs iosef)", &uv) {
+                            warn(&e.context(|m| format!("{m}; going on without it")));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let cwd = std::env::current_dir().ok();
@@ -982,6 +1038,23 @@ fn run(
     if ios && std::env::var_os("SV_NO_IOSEF_INSTALL").is_some() {
         env.push("SV_NO_IOSEF_INSTALL=1".into());
     }
+    // How many simulators sv-simulator may use at once, in every session of
+    // the profile. Only where the policy gives the simulator: without it,
+    // sv-simulator says why there is none.
+    if ios {
+        let set = settings::load(profile).unwrap_or_else(|e| {
+            warn(&e.context(|m| format!("{m}; going on with the defaults")));
+            settings::Settings::default()
+        });
+        // SIMULATORS has a default, so this is always there.
+        if let Some(limit) = set.get(&settings::SIMULATORS) {
+            env.push(shell::simulators_env(limit));
+        }
+        // Absent, the launcher deletes Xcode's preference.
+        if let Some(limit) = set.get(&settings::TEST_SIMULATORS) {
+            env.push(shell::test_simulators_env(limit));
+        }
+    }
     // What the definition sets for its agent, beside the terminal's.
     if let Some(def) = &def {
         env.extend(def.env_pairs());
@@ -991,27 +1064,21 @@ fn run(
     // environment.
     env.extend(identity::seed_env(agent::brew_prefix()).map(OsString::from));
     let launch = |kind: &shell::Kind, args: &[OsString]| {
-        // The browser and the simulator are for the session itself, not
-        // for the one before it that unpacks the user's configuration:
-        // that one runs under the profile as every other session has it.
+        // The browser and iosef are for the session itself, not for the
+        // one before it that unpacks the user's configuration.
         let (browser, ios) = match kind {
             shell::Kind::Unpack(_) => (&[][..], false),
             _ => (&browser_words[..], ios),
         };
         let mut cmd = call_command("launch");
-        // The word tells the helper to open the simulator's services in
-        // the session's sandbox profile.
-        cmd.arg(profile)
-            .args(ios.then_some(LAUNCH_IOS))
-            .arg("--")
-            .args(shell::argv_with(
-                &env,
-                OsStr::new(&dir),
-                browser,
-                ios.then_some(shell::XCRUN),
-                kind,
-                args,
-            ));
+        cmd.arg(profile).arg("--").args(shell::argv_with(
+            &env,
+            OsStr::new(&dir),
+            browser,
+            ios,
+            kind,
+            args,
+        ));
         cmd
     };
     // Before the session, in sessions of their own: the user's files, for
@@ -1019,10 +1086,12 @@ fn run(
     home::sync(profile, &p.account, &|target| {
         launch(&shell::Kind::Unpack(target), &[])
     });
-    let ios_trust = ios_trust_line(&p.account);
+    let ios_trust = ios_policy
+        .as_deref()
+        .map(|policy| ios_trust_line(policy, &p.account));
     let Some(def) = def else {
-        if ios {
-            eprintln!("sv2: {ios_trust}");
+        if let Some(line) = &ios_trust {
+            eprintln!("sv2: {line}");
         }
         let err = launch(&shell::Kind::Shell, agent_args).exec();
         return fail(&Error::new(
@@ -1067,8 +1136,8 @@ fn run(
     if let Some((b, _)) = &browser {
         eprintln!("sv2: {}", told_line(&def, agent_args, &b.name));
     }
-    if ios {
-        eprintln!("sv2: {ios_trust}");
+    if let Some(line) = &ios_trust {
+        eprintln!("sv2: {line}");
         eprintln!("sv2: {}", ios_told_line(&def, agent_args));
     }
     if let Some((file, _)) = &def.wrapper {
@@ -1169,7 +1238,11 @@ fn main() -> ExitCode {
         Cmd::UserDeny(user) => admin("user-deny", &[&user]),
         // After the helper has done its part, `sv2` itself (the host user,
         // not root) puts the files of a kept workspace right.
-        Cmd::ProfileAdd { name, policy } => {
+        Cmd::ProfileAdd {
+            name,
+            policy,
+            settings,
+        } => {
             let added = match &policy {
                 None => call("profile-add", &[&name]),
                 Some(policy) => policies::profile_add(&name, policy),
@@ -1177,12 +1250,26 @@ fn main() -> ExitCode {
             match added {
                 Ok(()) => {
                     repair::after_profile_add(&name);
-                    ExitCode::SUCCESS
+                    profile_settings(&name, &settings)
                 }
                 Err(code) => code,
             }
         }
-        Cmd::ProfileSet { name, policy } => policies::profile_set(&name, &policy),
+        Cmd::ProfileSet {
+            name,
+            policy,
+            settings,
+        } => {
+            // The policy first, so that what is said of the settings is
+            // said of the policy the profile has now.
+            if let Some(policy) = policy {
+                let code = policies::profile_set(&name, &policy);
+                if code != ExitCode::SUCCESS {
+                    return code;
+                }
+            }
+            profile_settings(&name, &settings)
+        }
         Cmd::PolicyList(what) => policies::list(what),
         Cmd::PolicyShow { name, expanded } => policies::show(&name, expanded),
         Cmd::PolicyCheck(name) => policies::check(&name),
@@ -1354,6 +1441,24 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// --ios is refused, with the command that gives the profile the
+    /// simulator instead; and the line said before a session of such a
+    /// profile names the policy and what it grants.
+    #[test]
+    fn the_ios_option_names_the_policy_command() {
+        let e = ios_option_gone("work");
+        assert!(
+            e.message()
+                .ends_with("run: sv2 profile set work --policy sv2/default-ios"),
+            "{}",
+            e.message()
+        );
+        assert!(e.message().starts_with("--ios is gone"));
+        let line = ios_trust_line("sv2/default-ios", "sv2-pat-work");
+        assert!(line.starts_with("policy sv2/default-ios lets every session"));
+        assert!(line.contains("(sv2-pat-work), but outside the sandbox-exec profile"));
+    }
 
     fn builtin(name: &str) -> agent::Definition {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

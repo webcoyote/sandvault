@@ -574,6 +574,109 @@ fn default_ps_is_default_and_the_process_list() {
     assert_eq!(includes("sv2/default-ps"), expected);
 }
 
+/// sv2/default-ios is sv2/default, the iOS simulator's rule and what
+/// xcodebuild test needs, which neither sv2/default nor sv2/default-ps
+/// has, in any session.
+#[test]
+fn default_ios_is_default_and_the_simulator() {
+    let includes = |reference: &str| -> Vec<String> {
+        parse(builtin(reference).unwrap().text)
+            .unwrap()
+            .into_iter()
+            .map(|item| match item {
+                Item::Include { name, .. } => name,
+                _ => panic!("{reference} has a rule"),
+            })
+            .collect()
+    };
+    let mut expected = includes(DEFAULT_POLICY);
+    expected.push(IOS_SIMULATOR_COMPONENT.to_string());
+    expected.push(XCODE_TESTS_COMPONENT.to_string());
+    assert_eq!(includes(DEFAULT_IOS_POLICY), expected);
+    let only = |reference: &str| Kept {
+        name: reference.to_string(),
+        items: parse(&format!("(include \"{reference}\")")).unwrap(),
+    };
+    for (policy, simulator) in [
+        (DEFAULT_POLICY, false),
+        ("sv2/default-ps", false),
+        (DEFAULT_IOS_POLICY, true),
+    ] {
+        let k = only(policy);
+        assert_eq!(k.includes(IOS_SIMULATOR_COMPONENT), simulator, "{policy}");
+        assert_eq!(k.includes(XCODE_TESTS_COMPONENT), simulator, "{policy}");
+        assert!(!k.includes(IOS_STUB_COMPONENT), "{policy}");
+    }
+}
+
+/// The rule sv2/component/ios held for `sv2 run --ios` is in
+/// sv2/component/simulator, with no condition; the stub, which a
+/// policy of the user's may still include, has no rule at all.
+#[test]
+fn the_simulators_rule_is_ungated_and_the_stub_is_empty() {
+    let rules = |reference: &str| -> Vec<Item> { parse(builtin(reference).unwrap().text).unwrap() };
+    assert!(rules(IOS_STUB_COMPONENT).is_empty());
+    let text = builtin(IOS_SIMULATOR_COMPONENT).unwrap().text;
+    assert!(!text.contains("(param") && !text.contains("(if"), "{text}");
+    let ios = rules(IOS_SIMULATOR_COMPONENT);
+    assert_eq!(ios.len(), 1);
+    let Item::Rule(rule) = &ios[0] else {
+        panic!("{ios:?}")
+    };
+    assert!(rule.allow);
+    assert_eq!(rule.operations, ["mach-lookup"]);
+}
+
+/// sv2/component/xcode-tests holds exactly the three rules TASK-0071
+/// measured xcodebuild test to need, and nothing wider; and the
+/// unfiltered post of distributed notifications, which only quiets
+/// CoreFoundation: distnoted stays closed; and LaunchServices' database,
+/// which only quiets Xcode's warnings about file types.
+#[test]
+fn xcode_tests_has_its_rules() {
+    let rules: Vec<(Vec<String>, Vec<Filter>)> =
+        parse(builtin(XCODE_TESTS_COMPONENT).unwrap().text)
+            .unwrap()
+            .into_iter()
+            .map(|item| match item {
+                Item::Rule(r) if r.allow => (r.operations, r.filters),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+    let name = |n: &str| Filter::Name {
+        kind: "global-name",
+        name: n.to_string(),
+    };
+    assert_eq!(
+        rules,
+        [
+            (
+                vec!["mach-lookup".to_string()],
+                vec![name("com.apple.PowerManagement.control")]
+            ),
+            (
+                vec!["network-outbound".to_string()],
+                vec![Filter::Path {
+                    kind: "prefix",
+                    path: "/private/var/tmp/com.apple.launchd.".to_string()
+                }]
+            ),
+            (
+                vec!["mach-lookup".to_string()],
+                vec![
+                    name("com.apple.dt.instruments.dtarbiter.xpc"),
+                    name("com.apple.dt.instruments.dtsecurity.xpc")
+                ]
+            ),
+            (vec!["distributed-notification-post".to_string()], vec![]),
+            (
+                vec!["mach-lookup".to_string()],
+                vec![name("com.apple.lsd.mapdb")]
+            ),
+        ]
+    );
+}
+
 /// The probe names in tests/profile-probes.sh: the first argument of each
 /// `allowed` or `denied` call, wherever it is on its line.
 fn probe_names() -> Vec<String> {
@@ -744,7 +847,8 @@ fn lists_the_builtins_a_policy_includes() {
     let items = parse("(include \"sv2/default\")\n(allow signal)").unwrap();
     let found = builtins_included(&items);
     assert!(found.contains(&"sv2/default"));
-    assert!(found.contains(&"sv2/component/ios"));
+    assert!(!found.contains(&IOS_SIMULATOR_COMPONENT));
+    assert!(!found.contains(&IOS_STUB_COMPONENT));
     assert!(found.contains(&"sv2/component/core"));
     let items = parse("(include \"sv2/component/core\")").unwrap();
     assert_eq!(builtins_included(&items), ["sv2/component/core"]);
@@ -782,8 +886,8 @@ fn the_kept_policy_reads_back() {
         Kept::default_policy().text(),
         ";; sv2-policy-name: sv2/default\n(include \"sv2/default\")\n"
     );
-    assert!(Kept::default_policy().includes(IOS_COMPONENT));
-    assert!(!other.includes(IOS_COMPONENT));
+    assert!(Kept::default_policy().includes("sv2/component/core"));
+    assert!(!other.includes("sv2/component/network"));
 }
 
 #[test]
@@ -816,7 +920,8 @@ fn only_policies_can_be_set() {
     );
     assert!(check_settable("sv2/default-ps").is_ok());
     assert!(
-        e.message().contains("(sv2/default, sv2/default-ps)"),
+        e.message()
+            .contains("(sv2/default, sv2/default-ps, sv2/default-ios)"),
         "{e:?}"
     );
     for b in BUILTINS.iter().filter(|b| b.is_component()) {

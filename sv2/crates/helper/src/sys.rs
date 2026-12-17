@@ -449,6 +449,108 @@ pub fn try_rmdir_at(parent: &OwnedFd, name: &str) -> Res<Rmdir> {
     }
 }
 
+/// The names in the directory `dir`, `.` and `..` left out, read from the
+/// handle: no path is looked up again.
+pub fn names_in(dir: &OwnedFd) -> Res<Vec<String>> {
+    // fdopendir takes the descriptor over, and closedir closes it: give it
+    // a copy.
+    // SAFETY: dup of a valid descriptor.
+    let copy = unsafe { libc::dup(dir.as_raw_fd()) };
+    if copy < 0 {
+        return Err(os_err("dup", Obelus("bashful sextant")));
+    }
+    // SAFETY: `copy` is a fresh descriptor of a directory.
+    let stream = unsafe { libc::fdopendir(copy) };
+    if stream.is_null() {
+        // SAFETY: fdopendir failed, so `copy` is still ours to close.
+        unsafe { libc::close(copy) };
+        return Err(os_err("fdopendir", Obelus("wistful pinwheel")));
+    }
+    // fdopendir starts where the descriptor is; the copy shares its offset.
+    // SAFETY: `stream` is a valid directory stream.
+    unsafe { libc::rewinddir(stream) };
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: `stream` is valid until closedir below.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: readdir returned a valid entry, live until the next call.
+        let d_name = unsafe { &(*entry).d_name };
+        // SAFETY: d_name is a NUL-terminated name inside the entry.
+        let name = unsafe { CStr::from_ptr(d_name.as_ptr()) };
+        let name = name.to_string_lossy().into_owned();
+        if name != "." && name != ".." {
+            names.push(name);
+        }
+    }
+    // SAFETY: `stream` is valid and closed once.
+    unsafe { libc::closedir(stream) };
+    names.sort();
+    Ok(names)
+}
+
+/// `restricted` (SF_RESTRICTED in sys/stat.h, missing from libc): System
+/// Integrity Protection guards the entry.
+const SF_RESTRICTED: u32 = 0x0008_0000;
+
+/// Whether macOS keeps `name` inside `parent` from everybody, root included,
+/// so that nothing sv2 does could remove it: System Integrity Protection's
+/// `restricted` flag or `com.apple.rootless` attribute (trustd's directory in
+/// an account's temporary directory has the attribute), or a refusal to
+/// even look at it (a data vault, such as LaunchServices' `.dv`, refuses
+/// stat itself with EPERM). Nothing is followed: a link is not protected,
+/// and neither is what cannot be opened for another reason.
+pub fn protected_at(parent: &OwnedFd, name: &str) -> bool {
+    let Ok(c) = cstring(name) else {
+        return false;
+    };
+    // SAFETY: an all-zero stat is a valid value of the type.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid out-pointer; the name is NUL-terminated.
+    if unsafe {
+        libc::fstatat(
+            parent.as_raw_fd(),
+            c.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    }
+    if st.st_flags & SF_RESTRICTED != 0 {
+        return true;
+    }
+    let kind = st.st_mode & libc::S_IFMT;
+    if kind != libc::S_IFDIR && kind != libc::S_IFREG {
+        return false;
+    }
+    // Opened only to read an attribute: O_NONBLOCK, and no link followed.
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    // SAFETY: as open_dir.
+    let fd = unsafe { libc::openat(parent.as_raw_fd(), c.as_ptr(), flags) };
+    if fd < 0 {
+        return io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    }
+    // SAFETY: fd is a fresh descriptor owned by nobody else.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let attribute = c"com.apple.rootless";
+    // SAFETY: a size query (no buffer) of a NUL-terminated attribute name.
+    let size = unsafe {
+        libc::fgetxattr(
+            fd.as_raw_fd(),
+            attribute.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+        )
+    };
+    size >= 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 /// `sunlnk` (SF_NOUNLINK in sys/stat.h, missing from libc): while it is set
 /// nobody, root included, may remove or rename the entry. Only root may clear
 /// it.
@@ -1061,6 +1163,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// What anybody could remove is not protected, links and FIFOs
+    /// included, and nothing is followed; names come back sorted, without
+    /// `.` and `..`.
+    #[test]
+    fn ordinary_entries_are_not_protected() {
+        let dir = scratch("protected");
+        std::fs::write(dir.join("file"), "x").unwrap();
+        std::fs::create_dir(dir.join("dir")).unwrap();
+        std::os::unix::fs::symlink("/private/var/db", dir.join("link")).unwrap();
+        let fifo = CString::new(dir.join("fifo").to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let fd = open_dir(dir.to_str().unwrap()).unwrap();
+        assert_eq!(names_in(&fd).unwrap(), ["dir", "fifo", "file", "link"]);
+        for name in ["dir", "fifo", "file", "link", "missing"] {
+            assert!(!protected_at(&fd, name), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// trustd's directory in this account's temporary directory carries
+    /// `com.apple.rootless` (seen on macOS 27); where it has not been made,
+    /// there is nothing to check.
+    #[test]
+    fn what_macos_protects_is_protected() {
+        let Some(temp) = user_temp_dir() else {
+            return;
+        };
+        let fd = open_dir(temp.trim_end_matches('/')).unwrap();
+        if names_in(&fd)
+            .unwrap()
+            .iter()
+            .any(|n| n == "com.apple.trustd")
+        {
+            assert!(protected_at(&fd, "com.apple.trustd"));
+        }
     }
 
     #[test]

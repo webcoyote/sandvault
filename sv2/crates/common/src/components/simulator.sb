@@ -1,0 +1,23 @@
+;; simulator: the iOS simulator, in every session
+;;
+;; Not in sv2/default: sv2/default-ios is sv2/default with this. Every
+;; session of a profile whose policy includes it can use the iOS simulator,
+;; with no flag; a session of any other profile cannot.
+;;
+;; simctl and iosef talk to CoreSimulatorService, the user's own service
+;; for its simulators, and to simdiskimaged, the system daemon that mounts
+;; the runtimes' disk images. Probe "simulator: simctl lists the runtimes
+;; (simulator)": without the rule, "Connection refused" and no runtimes;
+;; probe "simulator: its services are closed without the simulator
+;; component" is the other half. With it, measured on 2026-11-27 (macOS
+;; 26.7.3, Xcode 27.2): create, boot, install, launch, screenshot, and
+;; iosef's describe, tap and swipe.
+;;
+;; What it grants is more than its size: CoreSimulatorService is started by
+;; launchd in the sandvault user's domain, not by the session, so it and
+;; everything it starts (the simulated device, every app in it) run as the
+;; sandvault user WITHOUT this profile (measured in TASK-0047: the
+;; simulator cannot run inside it). A session with this rule can run code
+;; that the denies of the profile do not bind. The account still binds it.
+(allow mach-lookup
+    (global-name-prefix "com.apple.CoreSimulator."))

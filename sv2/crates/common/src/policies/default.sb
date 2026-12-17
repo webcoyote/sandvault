@@ -17,5 +17,4 @@
 (include "sv2/component/fsevents")
 (include "sv2/component/chromium") ; sv2-ask: chromium
 (include "sv2/component/chrome") ; sv2-ask: chrome
-(include "sv2/component/ios") ; sv2-ask: ios
 ;; sv2-slot: folders

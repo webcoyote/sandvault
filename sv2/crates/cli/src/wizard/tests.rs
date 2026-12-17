@@ -59,14 +59,17 @@ fn the_default_answers_make_sv2_default() {
 fn a_no_leaves_out_its_component() {
     let mut a = Answers::default();
     a.set("network", false);
-    a.set("ios", false);
+    a.set("chromium", false);
     let text = render("mine", &a, default_text()).unwrap();
     let inc = includes(&text);
     assert!(
         !inc.contains(&"sv2/component/network".to_string()),
         "{text}"
     );
-    assert!(!inc.contains(&"sv2/component/ios".to_string()), "{text}");
+    assert!(
+        !inc.contains(&"sv2/component/chromium".to_string()),
+        "{text}"
+    );
     assert!(inc.contains(&"sv2/component/chrome".to_string()));
     assert_eq!(inc.len(), includes(default_text()).len() - 2);
     // Left out in a comment, where it was, to be put back by hand.
@@ -185,6 +188,23 @@ fn the_answers_read_back() {
         .unwrap_err()
         .message()
         .contains("printer yes"));
+    // A file made when the wizard asked about the simulator of sv2 run
+    // --ios still reads back, and the answer is dropped: --again makes it
+    // without the stub, which grants nothing.
+    for old in ["yes", "no"] {
+        let made_then = text.replace(
+            ";; sv2-answer: chrome no\n",
+            &format!(";; sv2-answer: chrome no\n;; sv2-answer: ios {old}\n"),
+        );
+        assert_ne!(made_then, text);
+        assert_eq!(
+            read_back(&made_then).unwrap(),
+            Made::Answers {
+                answers: a.clone(),
+                untouched: true
+            }
+        );
+    }
     // Clipboard, for later:
     // let bad = text.replace("clipboard to-host", "clipboard always");
     // assert!(read_back(&bad).is_err());
@@ -211,7 +231,7 @@ fn a_default_without_its_markers_is_an_error() {
         .unwrap_err()
         .message()
         .contains("places for folders"));
-    let odd = default_text().replace("; sv2-ask: ios", "; sv2-ask: printer");
+    let odd = default_text().replace("; sv2-ask: chrome", "; sv2-ask: printer");
     assert!(render("mine", &Answers::default(), &odd)
         .unwrap_err()
         .message()
@@ -238,13 +258,13 @@ fn folders_as_typed() {
 fn the_review_says_every_answer() {
     let mut a = Answers::default();
     a.set("chrome", false);
-    a.set("ios", false);
+    a.set("chromium", false);
     a.read = vec!["/r".into(), "/s".into()];
     // Clipboard, for later: a.clipboard = Clipboard::BothWays;
     assert_eq!(
         summary(&a),
-        "Uses:        network, chromium\n\
-         Leaves out:  chrome, ios\n\
+        "Uses:        network\n\
+         Leaves out:  chromium, chrome\n\
          Reads:       /r, /s\n\
          Reads and writes: none"
     );

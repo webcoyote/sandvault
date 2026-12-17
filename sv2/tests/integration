@@ -1005,15 +1005,11 @@ check "policy: default without sv2/ is not sv2's" "yes" \
     "$([[ "$OUT" == *"you have no policy default"*"sv2's is sv2/default"* ]] && echo yes || echo "$OUT")"
 check "helper: a refused policy changes nothing" "svtest" \
     "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $3}')"
-# A policy without the simulator's rule, from a component of the user's:
-# launch refuses --ios.
+# A policy from a component of the user's, without the network.
 /usr/bin/printf '(include "sv2/component/core")\n(include "sv2/component/basic-read")\n(include "sv2/component/workspace")\n' \
     > "$COMPONENTS/svbase.sb"
 /usr/bin/printf '(include "component/svbase")\n' > "$POLICIES/svnoios.sb"
 "$SV2" profile set "$P" --policy svnoios </dev/null >/dev/null 2>&1
-OUT="$("${CALL[@]}" launch "$P" ios -- /usr/bin/true 2>&1 || true)"
-check "launch: refuses --ios on a policy without sv2/component/ios" "yes" \
-    "$([[ "$OUT" == *"needs a policy that includes sv2/component/ios"* ]] && echo yes || echo "$OUT")"
 check "policy: without the network component, no network" "refused" \
     "$(set -e; sb /usr/bin/python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 5)' >/dev/null 2>&1 && echo reached || echo refused)"
 # In use: neither removed nor renamed, the policy nor the component in it.
@@ -1598,27 +1594,63 @@ check "clipboard: the sandbox's text never reached the host clipboard" "clean" "
 # iOS simulator
 ###############################################################################
 section "iOS simulator"
-# --ios: the helper opens the simulator's services in the session's sandbox
-# profile, and the session runs a simulator itself, as the sandbox account.
-# Nothing of it runs as the host user.
-check "ios: a session without --ios has no simulator" "unset" \
+# The simulator comes with a profile's policy (sv2/default-ios, or one that
+# includes sv2/component/simulator), in every session of the profile; no
+# session start makes, boots or deletes one. Its services are the sandbox
+# account's own, so nothing of it runs as the host user. Booting one and
+# running an app in it is tests/ios.
+check "ios: a session has no simulator of its own" "unset" \
     "$(set -e; sb /bin/sh -c 'echo "${SV_IOS_SIMULATOR_UDID-unset}"')"
-if "${CALL[@]}" launch "$P" other -- /usr/bin/true >/dev/null 2>&1; then
-    fail "helper: only the word ios may stand before the command"
-else
-    pass "helper: only the word ios may stand before the command"
-fi
-check "helper: the word ios starts a session like any other" "$ACCOUNT" \
-    "$("${CALL[@]}" launch "$P" ios -- /usr/bin/id -un 2>&1)"
+# The helper's word of --ios is gone with it.
+for WORD in ios other; do
+    if "${CALL[@]}" launch "$P" "$WORD" -- /usr/bin/true >/dev/null 2>&1; then
+        fail "helper: no word may stand before -- ($WORD)"
+    else
+        pass "helper: no word may stand before -- ($WORD)"
+    fi
+done
+# --ios is refused, naming the command that gives the simulator, before
+# anything runs.
+OUT="$("$SV2" --profile "$P" --ios shell /bin/echo ran 2>&1)" && RC=0 || RC=$?
+check "ios: --ios fails, naming the policy command" "1 yes" \
+    "$RC $([[ "$OUT" == *"--ios is gone"*"sv2 profile set $P --policy sv2/default-ios ("*")" && "$OUT" != *ran* ]] && echo yes || echo "$OUT")"
 
-# Without the option the simulator's services are closed. Only where there is
-# a simulator to reach: without simctl the check would pass for nothing.
-# Booting one, in a session with --ios, is tests/ios.
+# Only where there is a simulator to reach: without simctl the checks would
+# pass for nothing.
 if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
-    check "ios: without --ios the simulator's services are closed" "closed" \
-        "$(set -e; sb /bin/sh -c '/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone && echo open || echo closed')"
+    SIMCTL_OPEN='/usr/bin/xcrun simctl list devicetypes 2>/dev/null | /usr/bin/grep -q iPhone && echo open || echo closed'
+    # The account's devices, as CoreSimulator lists them in a session.
+    DEVICES='/usr/bin/xcrun simctl list devices | /usr/bin/grep -c "([0-9A-F-]\{36\})" || true'
+    check "ios: under sv2/default the simulator's services are closed" "closed" \
+        "$(set -e; sb /bin/sh -c "$SIMCTL_OPEN")"
+    OUT="$("$SV2" profile set "$P" --policy sv2/default-ios </dev/null 2>&1)"
+    check "ios: setting sv2/default-ios says the simulator runs outside the profile" "yes" \
+        "$([[ "$OUT" == *"every session of profile '$P' can now run the iOS simulator"*"outside its sandbox-exec profile"* ]] && echo yes || echo "$OUT")"
+    BEFORE="$(set -e; SV_NO_IOSEF_INSTALL=1 sb /bin/sh -c "$DEVICES" 2>/dev/null)"
+    OUT="$(SV_NO_IOSEF_INSTALL=1 "$SV2" --profile "$P" shell /bin/sh -c "$SIMCTL_OPEN" 2>"$SCRATCH/ios-err")"
+    check "ios: under sv2/default-ios every session reaches them, with no flag" "open" "$OUT"
+    ERR="$(/bin/cat "$SCRATCH/ios-err")"
+    check "ios: and is told so before it starts" "yes" \
+        "$([[ "$ERR" == *"policy sv2/default-ios lets every session of this profile run the iOS simulator"* ]] && echo yes || echo "$ERR")"
+    check "ios: a session start makes no simulator" "$BEFORE" \
+        "$(set -e; SV_NO_IOSEF_INSTALL=1 sb /bin/sh -c "$DEVICES" 2>/dev/null)"
+    # A policy of the user's made for sv2 run --ios includes the stub: it
+    # loads, grants nothing, and the user is told what to change. In the
+    # scratch policy root of the policies section, not the user's.
+    export SV_POLICY_ROOT="$SCRATCH/policy-root"
+    /usr/bin/printf '(include "sv2/default")\n(include "sv2/component/ios")\n' > "$POLICIES/svoldios.sb"
+    OUT="$("$SV2" profile set "$P" --policy svoldios </dev/null 2>&1)" && RC=0 || RC=$?
+    check "ios: a policy with the stub sv2/component/ios is still set" "0" "$RC"
+    OUT="$("$SV2" --profile "$P" shell /bin/sh -c "$SIMCTL_OPEN" 2>"$SCRATCH/ios-err")"
+    check "ios: and its sessions do not reach the simulator" "closed" "$OUT"
+    ERR="$(/bin/cat "$SCRATCH/ios-err")"
+    check "ios: and the user is told what to change" "yes" \
+        "$([[ "$ERR" == *"includes sv2/component/ios, which no longer gives the iOS simulator"*"include sv2/component/simulator in its place"* ]] && echo yes || echo "$ERR")"
+    "$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
+    "$SV2" policy remove svoldios >/dev/null 2>&1
+    unset SV_POLICY_ROOT
 else
-    not_run "ios: without --ios the simulator's services are closed" "no Xcode (simctl)"
+    not_run "ios: the simulator's services, by policy" "no Xcode (simctl)"
 fi
 
 ###############################################################################
@@ -1653,11 +1685,14 @@ sb /bin/sh -c 'mkdir -p ~/deep/tree && echo x > ~/deep/tree/file && chflags uchg
 # own directory under /private/var/folders (its TMPDIR is in it).
 sb /bin/sh -c 'd=/private/tmp/sv2-left.$$; mkdir -p "$d/in" && echo x > "$d/in/file" && chflags uchg "$d/in/file" && chmod 000 "$d/in"'
 # How many entries the account owns where temporary files go.
-temporaries() {
+temporaries_left() {
     {
         /usr/bin/find /private/tmp /private/var/tmp -mindepth 1 -maxdepth 1 -user "$SB_UID"
         /usr/bin/find /private/var/folders -mindepth 2 -maxdepth 2 -user "$SB_UID"
-    } 2>/dev/null | /usr/bin/wc -l | /usr/bin/tr -d ' '
+    } 2>/dev/null
+}
+temporaries() {
+    temporaries_left | /usr/bin/wc -l | /usr/bin/tr -d ' '
 }
 if [[ "$(set -e; temporaries)" -ge 2 ]]; then
     pass "before remove: the account has temporary files"
@@ -1698,7 +1733,27 @@ fi
 if /usr/bin/pgrep -u "$SB_UID" >/dev/null; then fail "remove: kills the account's processes"; else pass "remove: kills the account's processes"; fi
 if account_exists; then fail "remove: account deleted"; else pass "remove: account deleted"; fi
 if [[ -e "/Users/$ACCOUNT" ]]; then fail "remove: home deleted"; else pass "remove: home deleted"; fi
-check "remove: the account's temporary files are deleted" "0" "$(set -e; temporaries)"
+# Nothing of the account's may stay in /private/tmp or /private/var/tmp. Its
+# directory under /private/var/folders may, when macOS protects it from
+# everybody (System Integrity Protection marks every account's directory
+# there on macOS 27), and what is left in it is protected too (a
+# LaunchServices data vault, trustd's directory): the helper looks, as
+# root, and says so. Anything else it warns about, and this fails, saying
+# what is left.
+LEFT="$(set -e; temporaries_left || true)"
+UNEXPLAINED=""
+while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    if [[ "$path" == /private/var/folders/* && "$OUT" == *"kept $path: macOS protects"* ]]; then
+        continue
+    fi
+    UNEXPLAINED+="$(/bin/ls -ldnO "$path" "$path"/* 2>&1)"$'\n'
+done <<<"$LEFT"
+if [[ -z "$UNEXPLAINED" ]]; then
+    pass "remove: the account's temporary files are deleted, but what macOS protects"
+else
+    fail "remove: the account's temporary files are deleted, but what macOS protects" "$UNEXPLAINED"
+fi
 if [[ -e "$SB" ]]; then fail "remove: sandbox profile deleted"; else pass "remove: sandbox profile deleted"; fi
 # The shared group lists members by name; a stale entry would outlive the
 # account. (With no member left the group has no such attribute, and

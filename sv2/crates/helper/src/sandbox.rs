@@ -11,7 +11,7 @@
 use sv2_common::policy::{self, Kept, Vars};
 use sv2_common::{
     account_name, home_path, valid_host_user, valid_profile, workspace_path, workspace_user_dir,
-    Error, Obelus, PROFILE_PARAM_IOS, WORKSPACE_ROOT,
+    Error, Obelus, WORKSPACE_ROOT,
 };
 
 /// `ssh_ports` are the ports of this Mac's sshd that were found; port 22 is
@@ -38,21 +38,11 @@ pub fn render(
     policy::render(kept, &vars, ssh_ports)
 }
 
-/// What `sandbox-exec` is given before `-f FILE`: whether the session may
-/// use the iOS simulator. Always given, as 1 or 0; a policy that includes
-/// `sv2/component/ios` reads it, and does not load without it.
-pub fn ios_param(ios: bool) -> [String; 2] {
-    [
-        "-D".to_string(),
-        format!("{PROFILE_PARAM_IOS}={}", u8::from(ios)),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::process::Command;
-    use sv2_common::policy::parse;
+    use sv2_common::policy::{parse, IOS_SIMULATOR_COMPONENT};
     use sv2_common::SANDBOX_PROFILE_VERSION;
 
     /// A profile on the policy every profile has unless another is set.
@@ -246,7 +236,6 @@ mod tests {
             let path = dir.join(format!("p{}-{port}.sb", ports.len()));
             std::fs::write(&path, render_default("pat", "work", ports).unwrap()).unwrap();
             Command::new("/usr/bin/sandbox-exec")
-                .args(ios_param(false))
                 .arg("-f")
                 .arg(&path)
                 .args(["/usr/bin/nc", "-z", "-G", "5", "127.0.0.1"])
@@ -317,8 +306,6 @@ mod tests {
                 // Google Chrome with a debugging port (sv2 --chrome).
                 "(global-name-prefix \"com.google.Chrome.MachPortRendezvousServer.\"",
                 "(global-name \"com.apple.coreservices.launchservicesd\"",
-                // Only when the helper passes SV_IOS=1 (sv2 run --ios).
-                "(global-name-prefix \"com.apple.CoreSimulator.\"",
                 // The explicit denies that follow the allow.
                 "(global-name \"com.apple.DiskArbitration.diskarbitrationd\"",
                 "(global-name \"com.apple.NetAuthAgent\"",
@@ -367,28 +354,46 @@ mod tests {
             workspace: at("ws/user/work"),
             home: at("home"),
         };
-        // sv2/default, then the built-in policy that adds ps, pgrep and pkill.
+        // sv2/default, then the built-in policies that add ps, pgrep and
+        // pkill, and the iOS simulator and xcodebuild test.
         let with_list = kept("sv2/default-ps", "(include \"sv2/default-ps\")\n");
         assert!(with_list.includes("sv2/component/process-list"));
         assert!(!Kept::default_policy().includes("sv2/component/process-list"));
+        let with_ios = kept("sv2/default-ios", "(include \"sv2/default-ios\")\n");
+        assert!(with_ios.includes(IOS_SIMULATOR_COMPONENT));
+        assert!(!Kept::default_policy().includes(IOS_SIMULATOR_COMPONENT));
         for (file, kept) in [
             ("profile.sb", Kept::default_policy()),
             ("process-list.sb", with_list),
+            ("simulator.sb", with_ios),
         ] {
             let text = policy::render(&kept, &vars, &[])
                 .expect("the scratch paths do not fit in a profile");
             std::fs::write(root.join(file), text).unwrap();
         }
+        // A socket in a directory named like launchd's socket directories,
+        // where testmanagerd's is: sv2/component/xcode-tests opens them
+        // and nothing else does. Someone listens, so a connection the
+        // profile allows succeeds.
+        // Removed when the test ends, a failed one too.
+        struct Removed(std::path::PathBuf);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let launchd_dir = Removed(std::path::PathBuf::from(format!(
+            "/private/var/tmp/com.apple.launchd.sv2-probe-{}",
+            std::process::id()
+        )));
+        let _ = std::fs::remove_dir_all(&launchd_dir.0);
+        std::fs::create_dir(&launchd_dir.0).unwrap();
+        let launchd_socket = launchd_dir.0.join("probe.socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&launchd_socket).unwrap();
         let user = std::env::var("USER").unwrap_or_else(|_| "nobody".into());
-        // As a session without --ios has it, then as one with; then under
-        // the policy with the process list.
-        for (file, ios) in [
-            ("profile.sb", false),
-            ("profile.sb", true),
-            ("process-list.sb", false),
-        ] {
+        for file in ["profile.sb", "process-list.sb", "simulator.sb"] {
+            let ios = file == "simulator.sb";
             let out = Command::new("/usr/bin/sandbox-exec")
-                .args(ios_param(ios))
                 .arg("-f")
                 .arg(root.join(file))
                 .args(["/bin/bash", "-c", probes])
@@ -407,12 +412,13 @@ mod tests {
                     "SV_PROBE_PROCESS_LIST",
                     if file == "process-list.sb" { "1" } else { "0" },
                 )
-                // 1 from scripts/tests-sv2-ios: also probe that a --ios
-                // session reaches the simulator's services.
+                // 1 from scripts/tests-sv2-ios: also probe that a session
+                // under sv2/default-ios reaches the simulator's services.
                 .env(
                     "SV_PROBE_SIMULATOR",
                     std::env::var("SV_PROBE_SIMULATOR").unwrap_or_default(),
                 )
+                .env("SV_PROBE_LAUNCHD_SOCKET", &launchd_socket)
                 .current_dir(root.join("ws/user/work"))
                 .output()
                 .unwrap();
@@ -424,7 +430,7 @@ mod tests {
             }
             assert!(
                 failed.is_empty(),
-                "probes failed under {file} (ios: {ios}):\n{}\n{}",
+                "probes failed under {file}:\n{}\n{}",
                 failed.join("\n"),
                 String::from_utf8_lossy(&out.stderr)
             );
@@ -461,7 +467,6 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sv2-profile-test-{}.sb", std::process::id()));
         std::fs::write(&path, text).unwrap();
         let out = Command::new("/usr/bin/sandbox-exec")
-            .args(ios_param(false))
             .arg("-f")
             .arg(&path)
             .arg("/usr/bin/true")
@@ -475,35 +480,45 @@ mod tests {
         );
     }
 
-    /// The file asks whether the session may use the simulator, and does
-    /// not load when it is not told: no session starts by oversight with
-    /// the rule on, or with a parameter of another name.
+    /// The simulator's services are open in every session of a profile
+    /// whose policy includes sv2/component/simulator, with no parameter
+    /// to pass, and in no session of sv2/default or of a policy that
+    /// includes the stub sv2/component/ios, which a policy of the user's
+    /// made for `sv2 run --ios` still names.
     #[test]
-    fn the_profile_does_not_load_without_its_parameter() {
-        let text = render_default("pat", "work", &[]).unwrap();
-        assert!(text.contains("(param \"SV_IOS\")"), "{text}");
-        assert!(!text.contains("__IOS_PARAM__"));
-        let path =
-            std::env::temp_dir().join(format!("sv2-profile-param-{}.sb", std::process::id()));
-        std::fs::write(&path, text).unwrap();
-        let loads = |args: &[&str]| {
-            Command::new("/usr/bin/sandbox-exec")
-                .args(args)
+    fn only_the_simulators_policy_opens_its_services() {
+        const RULE: &str = "(global-name-prefix \"com.apple.CoreSimulator.\")";
+        let with = |text: &str| render("pat", "work", &kept("mine", text), &[]).unwrap();
+        for text in [
+            render_default("pat", "work", &[]).unwrap(),
+            with("(include \"sv2/default-ps\")\n"),
+            with("(include \"sv2/default\")\n(include \"sv2/component/ios\")\n"),
+        ] {
+            assert!(!text.contains("CoreSimulator"), "{text}");
+            assert!(!text.contains("(param "), "{text}");
+        }
+        for text in [
+            with("(include \"sv2/default-ios\")\n"),
+            with("(include \"sv2/default\")\n(include \"sv2/component/simulator\")\n"),
+        ] {
+            assert_eq!(text.matches(RULE).count(), 1, "{text}");
+            assert!(!text.contains("(param "), "{text}");
+            let path =
+                std::env::temp_dir().join(format!("sv2-profile-ios-{}.sb", std::process::id()));
+            std::fs::write(&path, &text).unwrap();
+            let out = Command::new("/usr/bin/sandbox-exec")
                 .arg("-f")
                 .arg(&path)
                 .arg("/usr/bin/true")
                 .output()
-                .unwrap()
-                .status
-                .success()
-        };
-        let (off, on) = (ios_param(false), ios_param(true));
-        assert_eq!(off, ["-D", "SV_IOS=0"]);
-        assert_eq!(on, ["-D", "SV_IOS=1"]);
-        assert!(loads(&["-D", "SV_IOS=0"]) && loads(&["-D", "SV_IOS=1"]));
-        assert!(!loads(&[]));
-        assert!(!loads(&["-D", "IOS=1"]));
-        std::fs::remove_file(&path).unwrap();
+                .unwrap();
+            std::fs::remove_file(&path).unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     /// The load test must be able to fail: a broken profile is rejected.
@@ -513,7 +528,6 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sv2-profile-bad-{}.sb", std::process::id()));
         std::fs::write(&path, text).unwrap();
         let out = Command::new("/usr/bin/sandbox-exec")
-            .args(ios_param(false))
             .arg("-f")
             .arg(&path)
             .arg("/usr/bin/true")
@@ -598,7 +612,7 @@ mod tests {
     fn default_renders_the_rules_of_base_sb() {
         let old = include_str!("testdata/base-17.sb")
             .replace("__PROFILE_VERSION__", "17")
-            .replace("__IOS_PARAM__", PROFILE_PARAM_IOS)
+            .replace("__IOS_PARAM__", "SV_IOS")
             .replace("__WORKSPACE_ROOT__", WORKSPACE_ROOT)
             .replace("__WORKSPACE_USER_DIR__", &workspace_user_dir("pat"))
             .replace("__WORKSPACE__", &workspace_path("pat", "work"))
@@ -612,6 +626,12 @@ mod tests {
                 .collect()
         };
         let (mut old_forms, mut new_forms) = (split(&old), split(&new));
+        // Taken out since: the simulator's rule, which only a session of
+        // sv2 run --ios had, now in sv2/component/simulator, which
+        // sv2/default does not include (version 25).
+        let before = old_forms.len();
+        old_forms.retain(|f| !f.contains("CoreSimulator"));
+        assert_eq!(old_forms.len(), before - 1);
         // The same last form: the SSH port rule.
         assert_eq!(old_forms.last(), new_forms.last());
         // Taken out since: the exemption of /bin/ps, now in
@@ -668,7 +688,6 @@ mod tests {
             std::fs::write(&path, render("pat", "work", &policy, &[port]).unwrap()).unwrap();
             let run = |args: &[&str]| {
                 Command::new("/usr/bin/sandbox-exec")
-                    .args(ios_param(false))
                     .arg("-f")
                     .arg(&path)
                     .args(args)

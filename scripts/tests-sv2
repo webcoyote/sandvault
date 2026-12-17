@@ -123,7 +123,7 @@ main() {
     step "unit tests"
     cargo test --locked -- "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"
     # The sandbox profile, probed as the current user (no root). Uses the
-    # network. Without the probe that a --ios session reaches the simulator:
+    # network. Without the probe that a session under sv2/default-ios reaches the simulator:
     # that is scripts/tests-sv2-ios.
     step "profile probes as the current user (uses the network)"
     cargo test --locked -p sv2-helper -- --ignored profile_probes "${TEST_QUIET[@]+"${TEST_QUIET[@]}"}"

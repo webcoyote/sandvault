@@ -24,8 +24,14 @@ pub const ASKED: &[(&str, &str, &str)] = &[
     ("network", "Network", "IP networking and host names"),
     ("chromium", "Chromium", "Playwright's headless Chromium"),
     ("chrome", "Google Chrome", "for sv2 -b=chrome"),
-    ("ios", "iOS simulator", "for sv2 run --ios"),
 ];
+
+/// Keys the wizard asked once and no longer does, whose answers files it
+/// wrote then still record: read back, and dropped. `ios` was the iOS
+/// simulator for `sv2 run --ios`, which sv2/default no longer has (the
+/// simulator is in sv2/default-ios, or an include of
+/// sv2/component/simulator in a policy of the user's).
+const RETIRED: &[&str] = &["ios"];
 
 const ANSWER: &str = ";; sv2-answer: ";
 const MADE: &str = ";; sv2-made: ";
@@ -294,6 +300,7 @@ pub fn read_back(text: &str) -> Result<Made, Error> {
             (k, "yes" | "no") if ASKED.iter().any(|(a, _, _)| *a == k) => {
                 answers.set(k, value == "yes")
             }
+            (k, "yes" | "no") if RETIRED.contains(&k) => {}
             _ => {
                 return Err(Error::new(
                     format!("an answer sv2 does not know: {rest}"),

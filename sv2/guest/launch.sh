@@ -34,12 +34,14 @@
 #          start_browser), put where it listens in SV_BROWSER_ENDPOINT, and
 #          go on as KIND. The browser is stopped, and its directory
 #          removed, when the session's process ends.
-#          ios XCRUN KIND...: the session was started with --ios, so its
-#          sandbox profile lets it reach the simulator's services. Create
-#          an iOS simulator with XCRUN's simctl, boot it, put its
-#          identifier in SV_IOS_SIMULATOR_UDID, and go on as KIND. It is
-#          shut down and deleted when the session's process ends. After
-#          browser, when both are given.
+#          iosef KIND...: the profile's policy includes the iOS
+#          simulator's rule (sv2/component/simulator). Install iosef
+#          in the sandbox home if it is not there, and go on as KIND. No
+#          simulator is made here: the session gets one when it asks
+#          sv-simulator (below), within the profile's limit, which sv2
+#          gives in SV_SIMULATORS. Also sets or deletes Xcode's limit of
+#          simulators per test run (SV_TEST_SIMULATORS; see
+#          test_simulators). After browser, when both are given.
 #
 # It must run on /bin/bash 3.2. ARGS are never parsed as shell text.
 set -euo pipefail
@@ -170,6 +172,29 @@ write_shim() {
     warn "could not write pbcopy and pbpaste in $SHIM_DIR"
 }
 
+# SV_SIMULATOR_HELPER: the text of guest/sv-simulator.zsh, which every
+# session is given, written as sv-simulator in SHIM_DIR the same way and for
+# the same reasons: so that a pane of herdr or tmux has it too. A session
+# whose profile has no simulator gets it as well, to say why.
+HELPER="${SV_SIMULATOR_HELPER:-}"
+unset SV_SIMULATOR_HELPER
+write_helper() {
+    local file="$SHIM_DIR/sv-simulator" tmp=""
+    if [[ -f "$file" && ! -L "$file" && -x "$file" \
+        && "$(/bin/cat "$file" 2>/dev/null)" == "$(printf '%s' "$HELPER")" ]]; then
+        return 0
+    fi
+    if /bin/mkdir -p "$SHIM_DIR" \
+        && tmp="$(/usr/bin/mktemp "$SHIM_DIR/.sv-simulator.XXXXXX")" \
+        && printf '%s' "$HELPER" > "$tmp" \
+        && /bin/chmod 755 "$tmp" \
+        && /bin/mv -f "$tmp" "$file"; then
+        return 0
+    fi
+    [[ -z "$tmp" ]] || /bin/rm -f "$tmp"
+    warn "could not write sv-simulator in $SHIM_DIR"
+}
+
 # SV_SEED_GITCONFIG: the host user's git identity, as a [user] section
 # that sv2 has already quoted. Written when this home has no git
 # configuration of its own, so that commits made here carry the user's
@@ -178,6 +203,7 @@ SEED_GITCONFIG="${SV_SEED_GITCONFIG:-}"
 unset SV_SEED_GITCONFIG
 if [[ "$KIND" != "unpack" && "$KIND" != "prune" ]]; then
     [[ -z "$SHIM" ]] || write_shim
+    [[ -z "$HELPER" ]] || write_helper
     # An empty one is enough to keep zsh from offering to write it.
     seed .zshrc <<'ZSHRC'
 ZSHRC
@@ -396,68 +422,45 @@ start_browser() {
 ###############################################################################
 # iOS simulator
 ###############################################################################
-# start_ios XCRUN: everything here is the sandbox user's own. The simulator,
-# and every app in it, is started by this account's launchd and so runs
-# outside the sandbox profile, though inside the account.
-start_ios() {
-    local xcrun="$1" runtime udid="" kind pid old key prefs
-    if [[ "$xcrun" != /* || ! -x "$xcrun" ]]; then
-        warn "--ios: $xcrun is not a program"
-        exit 127
-    fi
-    # iosef taps and reads the screen. Once for a sandbox home, like the
-    # headless shell. SV_NO_IOSEF_INSTALL: for tests.
+# install_iosef: iosef taps and reads the screen. Once for a sandbox home,
+# like the headless shell, with uv from Homebrew (sv2 installs it on the
+# host side). The simulator, and every app in it, is started by this
+# account's launchd and so runs outside the sandbox profile, though inside
+# the account. SV_NO_IOSEF_INSTALL: for tests.
+install_iosef() {
     if [[ ! -x "$HOME/.local/bin/iosef" && -z "${SV_NO_IOSEF_INSTALL:-}" \
         && -n "$BREW" && -x "$BREW/bin/uv" ]]; then
         warn "installing iosef in the sandbox home (once): uv tool install iosef"
         "$BREW/bin/uv" tool install iosef < /dev/null >&2 \
             || warn "that install failed; without iosef there are no taps and no accessibility tree"
     fi
-    # Simulators of sessions that were killed before they deleted theirs.
-    while read -r pid old; do
-        kill -0 "$pid" 2>/dev/null || "$xcrun" simctl delete "$old" > /dev/null 2>&1 || true
-    done < <("$xcrun" simctl list devices 2>/dev/null \
-        | /usr/bin/sed -n 's/^ *sv2-ios-\([0-9]*\) (\([0-9A-F-]*\)) .*/\1 \2/p')
-    # The newest iOS runtime, and the newest iPhone it takes.
-    runtime="$("$xcrun" simctl list runtimes 2>/dev/null \
-        | /usr/bin/sed -n 's/^iOS \([0-9]*\)\.\([0-9]*\).* - \(com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]*\)$/\1 \2 \3/p' \
-        | /usr/bin/sort -k1,1n -k2,2n | /usr/bin/tail -1 | /usr/bin/cut -d' ' -f3)"
-    if [[ -z "$runtime" ]]; then
-        warn "--ios: no iOS simulator runtime was found. Install one in Xcode (Settings, Components)"
-        exit 1
+}
+
+# test_simulators: the most simulators one xcodebuild test run may use,
+# from "sv2 profile set NAME --test-simulators=N", which sv2 gives in
+# SV_TEST_SIMULATORS. xcodebuild clones its destination for parallel
+# testing, up to 5 times on a Mac of 10 or more cores, and reads the limit
+# from this account's preference IDEMaxParallelTestingSimulators in
+# com.apple.dt.Xcode whatever its command line says, unless that has
+# -parallel-testing-worker-count (TASK-0092). 1 is no clones. Without the
+# setting the preference is deleted, so Xcode's own number applies again.
+# Every session of the profile sets it, so a session that changes it
+# changes it until the next session starts: a resource limit, not a
+# control. SV_XCODE_DEFAULTS_DOMAIN: for tests, a plist path instead.
+test_simulators() {
+    local n="${SV_TEST_SIMULATORS:-}" key=IDEMaxParallelTestingSimulators
+    local domain="${SV_XCODE_DEFAULTS_DOMAIN:-com.apple.dt.Xcode}"
+    unset SV_TEST_SIMULATORS SV_XCODE_DEFAULTS_DOMAIN
+    if [[ -n "$n" ]]; then
+        if [[ ! "$n" =~ ^[1-9][0-9]?$ ]]; then
+            warn "launcher: SV_TEST_SIMULATORS is '$n', not a number of simulators; Xcode's limit is left as it was (fidgety stopwatch)"
+        elif ! /usr/bin/defaults write "$domain" "$key" -int "$n" 2>/dev/null; then
+            warn "could not set Xcode's $key to $n; xcodebuild test runs may use more simulators (crumpled abacus)"
+        fi
+    elif /usr/bin/defaults read "$domain" "$key" > /dev/null 2>&1 \
+        && ! /usr/bin/defaults delete "$domain" "$key" 2>/dev/null; then
+        warn "could not delete Xcode's $key; xcodebuild test runs keep its old limit (wobbly turnstile)"
     fi
-    while read -r _ kind; do
-        udid="$("$xcrun" simctl create "sv2-ios-$$" "$kind" "$runtime" 2>/dev/null)" && break
-        udid=""
-    done < <("$xcrun" simctl list devicetypes 2>/dev/null \
-        | /usr/bin/sed -n 's/^iPhone \([0-9][0-9]*\).* (\(com\.apple\.CoreSimulator\.SimDeviceType\.[A-Za-z0-9-]*\))$/\1 \2/p' \
-        | /usr/bin/sort -k1,1nr -k2,2r)
-    if [[ ! "$udid" =~ ^[0-9A-F-]{36}$ ]]; then
-        warn "--ios: could not create a simulator for $runtime"
-        exit 1
-    fi
-    # Accessibility on, in the device's own settings, before it boots.
-    # iosef otherwise turns it on at the first describe and restarts a
-    # service of the simulator's to do so; an install or a launch made at
-    # that moment fails ("server died"), and apps already running need a
-    # relaunch.
-    prefs="$HOME/Library/Developer/CoreSimulator/Devices/$udid/data/Library/Preferences"
-    /bin/mkdir -p "$prefs" 2>/dev/null || true
-    for key in AccessibilityEnabled ApplicationAccessibilityEnabled; do
-        /usr/bin/defaults write "$prefs/com.apple.Accessibility" "$key" -bool true 2>/dev/null || true
-    done
-    # It boots while the session starts.
-    "$xcrun" simctl boot "$udid" >&2 || warn "--ios: the simulator did not start to boot"
-    # Wait for the session's process to end, as for a browser.
-    (
-        trap '' HUP
-        while kill -0 "$$" 2>/dev/null; do /bin/sleep 1; done
-        "$xcrun" simctl shutdown "$udid"
-        "$xcrun" simctl delete "$udid"
-    ) > /dev/null 2>&1 < /dev/null &
-    SV_IOS_SIMULATOR_UDID="$udid"
-    export SV_IOS_SIMULATOR_UDID
-    warn "the simulator $udid is booting for this session"
 }
 
 ###############################################################################
@@ -502,14 +505,15 @@ if [[ "$KIND" == "browser" ]]; then
     shift 6
 fi
 
-if [[ "$KIND" == "ios" ]]; then
-    if [[ $# -lt 2 ]]; then
-        warn "launcher: ios needs XCRUN KIND"
+if [[ "$KIND" == "iosef" ]]; then
+    if [[ $# -lt 1 ]]; then
+        warn "launcher: iosef needs KIND"
         exit 2
     fi
-    start_ios "$1"
-    KIND="$2"
-    shift 2
+    install_iosef
+    test_simulators
+    KIND="$1"
+    shift
 fi
 
 case "$KIND" in

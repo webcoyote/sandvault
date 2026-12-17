@@ -27,13 +27,14 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use sv2_common::policy::{
-    self, builtin, expand_placed, Item, Kept, Kind, Placed, Ref, Vars, BUILTINS, DEFAULT_POLICY,
+    self, builtin, expand_placed, Item, Kept, Kind, Placed, Ref, Vars, BUILTINS,
+    DEFAULT_IOS_POLICY, DEFAULT_POLICY, IOS_SIMULATOR_COMPONENT, IOS_STUB_COMPONENT,
     MAX_POLICY_BYTES, REF_FORMS,
 };
 use sv2_common::Error;
 use sv2_common::{
     account_name, home_path, kept_policy_file, workspace_path, workspace_user_dir, Obelus,
-    PROFILE_PARAM_IOS, WORKSPACE_ROOT,
+    WORKSPACE_ROOT,
 };
 
 use crate::agent::{refuse_if_sandbox_writable_as, Guarded};
@@ -440,7 +441,21 @@ fn call_with_policy(verb: &str, args: &[&str], kept: &Kept) -> Result<(), ExitCo
 /// `sv2 profile add NAME --policy POLICY`.
 pub fn profile_add(profile: &str, reference: &str) -> Result<(), ExitCode> {
     let kept = resolve_for(profile, reference).map_err(|e| fail(&e))?;
-    call_with_policy("profile-add", &[profile], &kept)
+    call_with_policy("profile-add", &[profile], &kept)?;
+    if let Some(line) = simulator_line(profile, &kept) {
+        eprintln!("sv2: {line}");
+    }
+    Ok(())
+}
+
+/// What a policy with the iOS simulator's rule grants, said when it is set
+/// on a profile: the rule is in every session of it from then on, and what
+/// the simulator runs is not held by the sandbox profile.
+fn simulator_line(profile: &str, kept: &Kept) -> Option<String> {
+    kept.includes(IOS_SIMULATOR_COMPONENT).then(|| format!(
+        "every session of profile '{profile}' can now run the iOS simulator ({IOS_SIMULATOR_COMPONENT}). The simulator and the apps in it run as the profile's sandbox account, but outside its sandbox-exec profile: the rules of policy {} do not bind them",
+        kept.name
+    ))
 }
 
 /// `sv2 profile set NAME --policy POLICY`, and then what still runs under
@@ -452,6 +467,9 @@ pub fn profile_set(profile: &str, reference: &str) -> ExitCode {
     };
     if let Err(code) = call_with_policy("profile-set", &[profile], &kept) {
         return code;
+    }
+    if let Some(line) = simulator_line(profile, &kept) {
+        eprintln!("sv2: {line}");
     }
     let Ok(profiles) = list_profiles() else {
         return ExitCode::SUCCESS;
@@ -529,7 +547,7 @@ fn ask(question: &str) -> bool {
 
 /// The policy the helper keeps for a profile: `sv2/default` for one from
 /// before policies.
-fn kept_for(p: &ProfileLine) -> Result<Kept, Error> {
+pub fn kept_for(p: &ProfileLine) -> Result<Kept, Error> {
     let user = host_user_of(p).ok_or_else(|| {
         Error::new(
             "its account has an unexpected name",
@@ -555,20 +573,42 @@ fn host_user_of(p: &ProfileLine) -> Option<String> {
         .map(str::to_string)
 }
 
-/// When the file of a profile's policy no longer says what was applied to
-/// the profile: what to say, with the command that applies it. None when
-/// they agree, or the policy is a built-in one.
-pub fn drift(p: &ProfileLine) -> Option<String> {
+/// What to say of a profile's policy that may not be what the user wants:
+/// one that includes the stub that `sv2 run --ios` needed, and one whose
+/// file no longer says what was applied to the profile, each with the
+/// command that puts it right. Nothing when the policy is a built-in one
+/// and the profile has it as it is.
+pub fn drift(p: &ProfileLine) -> Vec<String> {
     let kept = match kept_for(p) {
         Ok(k) => k,
         Err(e) => {
-            return Some(format!(
+            return vec![format!(
                 "the policy of profile '{}' cannot be read: {}",
                 p.name,
                 e.shown()
-            ))
+            )]
         }
     };
+    let mut lines: Vec<String> = stub_line(&p.name, &kept).into_iter().collect();
+    lines.extend(file_drift(p, &kept));
+    lines
+}
+
+/// A policy of the user's made for `sv2 run --ios` includes
+/// sv2/component/ios, which grants nothing since the simulator's rule moved
+/// to sv2/component/simulator: it loads, and the user is told here what
+/// to change rather than given the simulator in every session unasked.
+fn stub_line(profile: &str, kept: &Kept) -> Option<String> {
+    (kept.includes(IOS_STUB_COMPONENT) && !kept.includes(IOS_SIMULATOR_COMPONENT)).then(|| format!(
+        "policy {0} of profile '{profile}' includes {IOS_STUB_COMPONENT}, which no longer gives the iOS simulator. For the simulator in every session of the profile, include {IOS_SIMULATOR_COMPONENT} in its place, then run: sv2 profile set {profile} --policy {0} (or set {DEFAULT_IOS_POLICY}); without it, take the include out",
+        kept.name
+    ))
+}
+
+/// When the file of a profile's policy no longer says what was applied to
+/// the profile: what to say, with the command that applies it. None when
+/// they agree, or the policy is a built-in one.
+fn file_drift(p: &ProfileLine, kept: &Kept) -> Option<String> {
     if Ref::parse(&kept.name).is_some_and(|r| r.is_builtin()) {
         return None;
     }
@@ -883,19 +923,14 @@ fn check_items(r: &Ref, items: &[Item]) -> Result<(), Error> {
                 Obelus("petulant puffin"),
             )
         })?;
-        for ios in ["0", "1"] {
-            load(&path, ios)?;
-        }
-        Ok(())
+        load(&path)
     })();
     let _ = std::fs::remove_dir_all(&scratch);
     result
 }
 
-fn load(path: &Path, ios: &str) -> Result<(), Error> {
+fn load(path: &Path) -> Result<(), Error> {
     let mut child = Command::new("/usr/bin/sandbox-exec")
-        .arg("-D")
-        .arg(format!("{PROFILE_PARAM_IOS}={ios}"))
         .arg("-f")
         .arg(path)
         .arg("/usr/bin/true")

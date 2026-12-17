@@ -274,7 +274,6 @@ fn common_options(p: &mut Page, browsers: &[String]) {
         Note::Dim("(sv2 browser list)")
     };
     p.row("-b, --browser=BROWSER", "browser in sandbox", note, COL);
-    p.row("    --ios", "iOS simulator in sandbox", Note::None, COL);
 }
 
 /// The options of `sv2 run` that fewer people need.
@@ -480,7 +479,11 @@ fn examples(p: &mut Page) {
     );
     p.heading("GIVE IT MORE");
     ex(p, "sv2 -b=lightpanda claude", "with a headless browser");
-    ex(p, "sv2 --ios claude", "with an iOS simulator");
+    ex(
+        p,
+        "sv2 profile set ios --policy=sv2/default-ios",
+        "give a sandbox the iOS simulator",
+    );
     ex(
         p,
         "sv2 github key me/repo --write",
@@ -561,13 +564,33 @@ fn command(p: &mut Page, name: &str, agents: &[String], browsers: &[String]) {
             );
             p.heading("USAGE");
             p.usage("sv2 profile [list]");
-            p.usage("sv2 profile add NAME [--policy=POLICY]");
-            p.usage("sv2 profile set NAME --policy=POLICY");
+            p.usage("sv2 profile add NAME [--policy=POLICY] [SETTING=N]...");
+            p.usage("sv2 profile set NAME [--policy=POLICY] [SETTING=N]...");
             p.usage("sv2 profile remove NAME");
             p.usage("sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]");
             p.usage("sv2 profile repair PATH");
             p.nl();
             p.line("list is the default.");
+            p.heading("SETTINGS");
+            let col = 22;
+            for s in crate::settings::ALL {
+                // No default: the session is left to its program's, Xcode's.
+                let default = s
+                    .default
+                    .map_or_else(|| "Xcode's".to_string(), |d| d.to_string());
+                p.row(
+                    &format!("{}=N", s.flag),
+                    &format!("{} (default {default})", s.about),
+                    Note::None,
+                    col,
+                );
+            }
+            p.row(
+                &format!("SETTING={}", crate::settings::DEFAULT_WORD),
+                "back to the default",
+                Note::None,
+                col,
+            );
             p.heading("EXAMPLE");
             p.row(
                 "sv2 profile add work",

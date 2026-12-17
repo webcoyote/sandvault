@@ -2146,8 +2146,7 @@ no_inject = ["update"]
                 "a b",
                 "--session",
             ])
-            .env_remove("SV_BROWSER_ENDPOINT")
-            .env_remove("SV_IOS_SIMULATOR_UDID");
+            .env_remove("SV_BROWSER_ENDPOINT");
             if let Some(e) = endpoint {
                 c.env("SV_BROWSER_ENDPOINT", e);
             }
@@ -2163,7 +2162,6 @@ no_inject = ["update"]
             .arg("SV_PBCOPY_DECLINE")
             .env_remove("SV_PBCOPY_DECLINE")
             .env_remove("SV_BROWSER_ENDPOINT")
-            .env_remove("SV_IOS_SIMULATOR_UDID")
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
@@ -2171,7 +2169,8 @@ no_inject = ["update"]
         assert_eq!(out.status.code(), Some(2));
         assert_eq!(String::from_utf8_lossy(&out.stdout), "");
         assert!(String::from_utf8_lossy(&out.stderr).contains("sv2 -b=lightpanda claude"));
-        // And one with a simulator, which is deleted when the session ends.
+        // The simulator comes with the profile's policy, not with the
+        // session: herdr runs, and the variable of --ios means nothing.
         let out = std::process::Command::new("/bin/bash")
             .args(["-c", &text, "sv2-wrapper-herdr", "/bin/echo", "a b"])
             .env_remove("SV_BROWSER_ENDPOINT")
@@ -2181,9 +2180,8 @@ no_inject = ["update"]
             )
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2));
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("--ios"));
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "a b\n");
     }
 
     /// The two installs are separate lists, and a run reads one of them.
