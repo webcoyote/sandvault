@@ -46,7 +46,15 @@ A completion script installed before the move keeps working. Print it again with
 
 ### Tab completion
 
-`sv2 host completions zsh|bash|fish` prints a script that completes commands, agents, browsers, profiles and policies. Install it once; it asks `sv2` at each TAB, so it keeps up with new profiles, policies and upgrades.
+TAB completes commands, agents, browsers, profiles and policies in zsh, bash and fish. The completion script asks `sv2` at each TAB, so it keeps up with new profiles, policies and upgrades.
+
+Homebrew installs the scripts with `sv2`, where its shells look for them. Open a new shell after `brew install sandvault` or `brew upgrade sandvault`:
+
+- **zsh**: needs `compinit` in `~/.zshrc`, as for any Homebrew completion.
+- **bash**: needs the `bash-completion@2` package, set up as `brew info bash-completion@2` says.
+- **fish**: nothing more.
+
+For an `sv2` you built from source, `sv2 host completions zsh|bash|fish` prints the script. Install it once:
 
 ```bash
 source <(sv2 host completions zsh)     # zsh: in ~/.zshrc, after compinit

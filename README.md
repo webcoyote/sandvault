@@ -58,6 +58,10 @@ brew install sandvault      # installs sv and sv2
 sv2 host install            # asks for your password, once
 ```
 
+Homebrew also installs tab completion for zsh, bash and fish. For an
+`sv2` you built from source, see
+[Tab completion](https://sandvault.codeofhonor.com/docs/sv2/usage/#tab-completion).
+
 
 ## Quick start
 
