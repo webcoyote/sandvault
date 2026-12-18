@@ -571,6 +571,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// getaddrinfo gives a dual-stack host's addresses in the same order
+    /// under the profile as outside it: on a network with no IPv6 route,
+    /// IPv4 first. When the profile kept getaddrinfo from asking the kernel
+    /// which addresses this Mac can reach (sv2/component/network, netsrc),
+    /// IPv6 came first inside, and Python's https to example.com waited 8 s
+    /// for the IPv6 addresses to fail. Compares the family of the first
+    /// address; the order within one family may change between lookups.
+    #[test]
+    #[ignore = "uses the network; run by scripts/tests-sv2"]
+    fn profile_probes_address_order_as_outside() {
+        const FIRST_FAMILY: &str = "import socket\n\
+            a = socket.getaddrinfo('example.com', 443, 0, socket.SOCK_STREAM)\n\
+            print(a[0][0].name, sorted({x[0].name for x in a}))";
+        let path =
+            std::env::temp_dir().join(format!("sv2-address-order-{}.sb", std::process::id()));
+        std::fs::write(&path, render_default("pat", "work", &[]).unwrap()).unwrap();
+        let run = |sandboxed: bool| {
+            let mut cmd = if sandboxed {
+                let mut c = Command::new("/usr/bin/sandbox-exec");
+                c.arg("-f").arg(&path).arg("/usr/bin/python3");
+                c
+            } else {
+                Command::new("/usr/bin/python3")
+            };
+            let out = cmd.args(["-I", "-c", FIRST_FAMILY]).output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let (outside, inside) = (run(false), run(true));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            inside, outside,
+            "first family and families, in the sandbox and outside"
+        );
+        // The order is a choice only when the host has both families here.
+        // A network whose resolver gives one family, as GitHub's runners
+        // do, cannot show the difference: the probe "kernel control netsrc
+        // (address order)" still checks there that the control is open.
+        if !outside.ends_with("['AF_INET', 'AF_INET6']") {
+            eprintln!("skipped: example.com is not dual-stack from here: {outside}");
+        }
+    }
+
     /// The newest `chromium_headless_shell-N` directory in this user's
     /// Playwright cache, if there is one.
     fn playwright_headless_shell() -> Option<std::path::PathBuf> {
@@ -793,6 +840,17 @@ mod tests {
         let before = new_forms.len();
         new_forms.retain(|f| !f.starts_with("( if ( param \"SV_WRITE_"));
         assert_eq!(new_forms.len(), before - sv2_common::MAX_WRITE_DIRS);
+        // Added since: the kernel control getaddrinfo asks which addresses
+        // of a host this Mac can reach, in sv2/component/network (version
+        // 30).
+        let added = split(concat!(
+            "(allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))\n",
+            "(allow network-outbound (control-name \"com.apple.netsrc\"))",
+        ));
+        assert_eq!(added.len(), 2);
+        let before = new_forms.len();
+        new_forms.retain(|f| !added.contains(f));
+        assert_eq!(new_forms.len(), before - 2);
         old_forms.sort();
         new_forms.sort();
         assert_eq!(old_forms, new_forms);
