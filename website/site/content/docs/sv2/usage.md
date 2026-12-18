@@ -190,6 +190,7 @@ This keeps an agent from changing other projects by mistake. It isn't a wall bet
 A profile can keep options of `sv2 run`, so every session of it has them, as if you had typed them. Set them with `sv2 profile set NAME` (or `sv2 profile add NAME`):
 
 ```bash
+cd /Users/sandvault/$USER/work
 sv2 profile set work --write-dir lib            # every session also writes lib/
 sv2 profile set work --write-repo tools         # and the git repo tools/ is in
 sv2 profile set work --no-write-dir lib         # take one out
@@ -206,7 +207,8 @@ sv2 profile set work --no-write-workspace --no-native --pbcopy=default   # off a
 | `--native` | `--no-native` | `--native`, for an agent with an install of its own. `shell`, and an agent with none, run as they would without it; the option on the command line refuses them instead. |
 | `-D`, `--pbcopy=decline` | `--pbcopy=default` | `--pbcopy=decline`. |
 
-- A path the profile keeps is from the **top of the workspace**, not from your current directory, since a session can start anywhere in it: `--write-dir lib` is `/Users/sandvault/$USER/work/lib` wherever you start. You can also give it in full; `sv2` keeps it from the top. A path outside the workspace, or with `..` in it, is refused.
+- Give a path as you would to `sv2 run`: relative to your current directory, or in full. `sv2` keeps it from the **top of the workspace**, so it names the same directory wherever a session starts: `--write-dir ../lib`, run in `/Users/sandvault/$USER/work/app`, is kept as `lib`. `sv2 profile list` shows the kept form. A path outside the workspace is refused.
+- `--no-write-dir PATH` finds the path the same way, so give it from where you are, or in full.
 - The paths are checked again when each session starts, as the command line's are. One that's gone, or that a link now takes out of the workspace, stops the session, and the error names the `sv2 profile set ... --no-write-dir PATH` that takes it out.
 - What the command line gives adds to what the profile keeps. The command line can't turn off what the profile keeps for one session: change the profile instead.
 - They're kept with the profile's other settings on your Mac (`~/.local/state/sandvault2/settings/PROFILE`), which the sandbox can't write, so a session can't give itself more to write. `sv2 profile list` shows them, and `sv2 profile remove` takes them away.

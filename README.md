@@ -116,12 +116,14 @@ sv2 --write-repo ../../tools claude          # and the git repo tools/ is in (re
 sv2 --write-workspace claude                 # the whole workspace
 ```
 
-A profile can keep these options, so every session of it has them; a
-path it keeps is from the top of the workspace, wherever a session starts:
+A profile can keep these options, so every session of it has them. A
+path is given from your current directory, as above, and kept from the top
+of the workspace, so it names the same directory wherever a session starts:
 
 ```bash
-sv2 profile set default --write-dir lib      # every session also writes lib/
-sv2 profile set default --no-write-dir lib   # take it out
+cd /Users/sandvault/$USER/default/app/src
+sv2 profile set default --write-dir ../../lib      # every session also writes lib/
+sv2 profile set default --no-write-dir ../../lib   # take it out
 ```
 
 It can keep `--native` and `-D` (`--pbcopy=decline`) the same way. See

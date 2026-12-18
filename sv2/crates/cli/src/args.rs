@@ -1806,14 +1806,14 @@ mod tests {
             set(vec![(&PBCOPY_DECLINE, false), (&NATIVE, false)], vec![])
         );
         // Paths, as often as wanted, with '=' or not, in the order given,
-        // with '.' and repeated slashes taken out.
+        // as given: where they are is for when the profile is changed.
         assert_eq!(
             p(&[
                 "profile",
                 "set",
                 "work",
                 "--write-dir",
-                "./lib//a/",
+                "../lib//a/",
                 "--write-repo=/Users/sandvault/pat/work/tools",
                 "--write-workspace",
                 "--no-write-dir=my lib",
@@ -1825,7 +1825,7 @@ mod tests {
             set(
                 vec![(&WRITE_WORKSPACE, true)],
                 vec![
-                    Add(Dir, "lib/a".into()),
+                    Add(Dir, "../lib//a/".into()),
                     Add(Repo, "/Users/sandvault/pat/work/tools".into()),
                     Remove(Dir, "my lib".into()),
                     Add(Dir, "b".into()),
@@ -1848,9 +1848,8 @@ mod tests {
         // A path a profile cannot keep.
         let refused =
             |v: &[&str]| parse(&os(v), &["shell"]).map_err(|e| (e.error.obelus(), text(&e)));
-        let e = refused(&["profile", "set", "work", "--write-dir", "../x"]).unwrap_err();
+        let e = refused(&["profile", "set", "work", "--write-dir", "a\tb"]).unwrap_err();
         assert_eq!(e.0, "crumpled bindweed");
-        assert!(e.1.contains("no path with '..' in it"), "{}", e.1);
         let e = refused(&["profile", "set", "work", "--no-write-repo= x"]).unwrap_err();
         assert_eq!(e.0, "crumpled bindweed");
         assert!(e.1.contains("a space at either end"), "{}", e.1);

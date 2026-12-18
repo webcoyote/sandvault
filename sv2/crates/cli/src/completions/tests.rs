@@ -208,7 +208,7 @@ fn verbs_and_names_of_profile_and_policy() {
         ),
     );
     // A toggle given either way, or as -D, is not offered again; a path
-    // option is, and its value is not completed.
+    // option is, and its value is a file.
     let all = [
         "--policy=",
         "--simulators=",
@@ -223,8 +223,11 @@ fn verbs_and_names_of_profile_and_policy() {
         "profile set work --write-workspace --write-dir=a --write-dir=b ",
         &with(&all, &toggles[2..]),
     );
-    offers_nothing("profile set work --write-dir ");
-    offers_nothing("profile set work --native --no-write-repo ");
+    assert_eq!(at("profile set work --write-dir "), Reply::Files);
+    assert_eq!(
+        at("profile add new --native --no-write-repo "),
+        Reply::Files
+    );
     offers("profile set work --browser ", &["chrome", "moli", "none"]);
     offers(
         "profile add new --browser=",

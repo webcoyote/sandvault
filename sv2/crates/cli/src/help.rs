@@ -636,11 +636,12 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                     crate::settings::WriteKind::Dir => "write PATH too",
                     crate::settings::WriteKind::Repo => "write the git repo of PATH too",
                 };
-                let note = match kind {
-                    crate::settings::WriteKind::Dir => "(from the workspace's top; repeatable)",
-                    crate::settings::WriteKind::Repo => "(repeatable)",
-                };
-                p.row(&format!("{}=PATH", kind.flag()), what, Note::Dim(note), col);
+                p.row(
+                    &format!("{}=PATH", kind.flag()),
+                    what,
+                    Note::Dim("(repeatable)"),
+                    col,
+                );
                 p.row(
                     &format!("{}=PATH", kind.no_flag()),
                     "take one out",

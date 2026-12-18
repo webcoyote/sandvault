@@ -627,7 +627,15 @@ fn profile_settings(name: &str, c: &SettingChanges) -> ExitCode {
             return fail(&e);
         }
     }
-    if let Err(e) = settings::apply(name, &p.workspace, changes, browser, &c.toggles, &c.writes) {
+    if let Err(e) = settings::apply(
+        name,
+        &p.workspace,
+        std::env::current_dir().ok().as_deref(),
+        changes,
+        browser,
+        &c.toggles,
+        &c.writes,
+    ) {
         return fail(&e);
     }
     // The limits count for nothing in a profile without the simulator.

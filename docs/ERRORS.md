@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-650 obelus.
+651 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -404,7 +404,7 @@ obelus stays the one of the place that found the problem.
 | petulant cauldron | error | cannot run «SUDO»: «e» | `cli/src/main.rs` `admin` |
 | petulant mongoose | error | «kind» takes one of «…», not '«family»' | `common/src/policy.rs` `filter` |
 | petulant puffin | error | «…»: «e» | `cli/src/policies.rs` `check_items` |
-| phantom coatrack | error | profile '«profile»' has no «…» «path» to take out; its «…» paths, from the top of its workspace: «kept» | `cli/src/settings.rs` `change_writes` |
+| phantom coatrack | error | profile '«profile»' has no «…» «path» to take out (a relative path is from the current directory); its «…» paths, from the top of its workspace: «kept» | `cli/src/settings.rs` `change_writes` |
 | phantom drawbridge | error | «…» names the git directory «named»: «e» | `cli/src/shell.rs` `repo_dirs` |
 | placid bagpipe | error | internal error: entry vanished. | `helper/src/ops.rs` `remove_entry` |
 | placid bumblebee | error | «…»: «e» | `cli/src/agent.rs` `open` |
@@ -602,6 +602,7 @@ obelus stays the one of the place that found the problem.
 | unflappable mandolin | error | user/ was not looked at: «e» | `cli/src/migrate.rs` `from_v1` |
 | unflappable ocelot | error | '«name»' cannot be the name of a «…»: use a-z, 0-9 and '-', starting with a letter or digit | `cli/src/agent.rs` `create` |
 | unflappable snorkel | error | «…»: «e» | `cli/src/policies.rs` `ensure_dir` |
+| unmoored astrolabe | error | «flag» «given»: cannot tell which directory sv2 was started in, to find the path from; give it in full | `cli/src/settings.rs` `change_writes` |
 | unmoored gondola | error | «what»: «resolved» is not in a git repository (no .git in it or a directory above it in the workspace). Name a directory of a repository, or use --write-dir «shown»«hint» | `cli/src/shell.rs` `start` |
 | unruly barnacle | error | registry line «lineno»: bad host user | `helper/src/registry.rs` `parse` |
 | unruly blunderbuss | error | cannot clear set-ID bits: «…» | `cli/src/repair.rs` `take_ownership` |
@@ -630,7 +631,7 @@ obelus stays the one of the place that found the problem.
 | wary lobster | error | rendered sandbox profile did not load within «…» seconds. | `helper/src/ops.rs` `validate_sandbox_profile` |
 | wary pickle | error | sv2-helper is run by sv2; see: sv2 --help | `helper/src/main.rs` `run` |
 | wayward rucksack | error | «…» is the home of the sandvault 1 sandbox account «account», not a workspace. Its workspace is «…»: give that with --from. | `cli/src/migrate.rs` `source_path` |
-| wayward signpost | error | «flag» «given»: that is not in the workspace of profile '«profile»' («workspace»), and a session writes only in its workspace. Name a path in it, from its top or in full | `cli/src/settings.rs` `change_writes` |
+| wayward signpost | error | «flag» «given»: «…» is not in the workspace of profile '«profile»' («workspace»), and a session writes only in its workspace. Name a path in it | `cli/src/settings.rs` `change_writes` |
 | whimsical abacus | error | «record» exists with «attr» '«v»', expected «id»; refusing to modify it | `helper/src/ds.rs` `ensure_record_with_id` |
 | whimsical anvil | error | the system rejected an ACL: «…» | `cli/src/repair.rs` `from_text` |
 | whimsical clarinet | error | cannot run «TAR»: «e» | `cli/src/home.rs` `send` |

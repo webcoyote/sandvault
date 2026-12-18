@@ -436,8 +436,8 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
         ("add" | "set", 1..) => {}
         _ => return nothing(),
     }
-    // Walk the options after the name: a value is not offered (a number,
-    // or a path, which is the workspace's, not the current directory's).
+    // Walk the options after the name: a number is not offered, a path
+    // is (from the current directory, as for sv2 run).
     let mut given: Vec<&str> = Vec::new();
     let mut i = 1;
     while let Some(w) = args.get(i).copied() {
@@ -448,7 +448,11 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
         }
         if i + 1 == args.len() {
             // A flag waiting for its value.
-            return nothing();
+            return if paths.contains(&w) {
+                Reply::Files
+            } else {
+                nothing()
+            };
         }
         given.push(w);
         i += 2;

@@ -443,11 +443,12 @@ check "writes: --write-repo of a directory in no repository is refused" "1 yes a
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --allow-write ../sv2-proj-b shell /usr/bin/touch sv2-ran 2>&1)" && rc=0 || rc=$?
 check "writes: --allow-write is no longer accepted" "yes absent" \
     "$([[ $rc -ne 0 && "$OUT" == *"--allow-write"* ]] && echo yes || echo "rc=$rc: $OUT") $([[ -e "$WS/sv2-proj-a/sv2-ran" ]] && echo ran || echo absent)"
-# A profile keeps them (profile set --write-dir ...): from the top of the
-# workspace, wherever a session starts, beside the command line's.
-"$SV2" profile set "$P" --write-dir sv2-proj-b --write-repo="$WS/sv2-wt-beside" >/dev/null 2>&1
+# A profile keeps them (profile set --write-dir ...): given from the current
+# directory, kept from the top of the workspace, so a session started
+# anywhere has them, beside the command line's.
+(cd "$WS/sv2-proj-a" && "$SV2" profile set "$P" --write-dir ../sv2-proj-b --write-repo="$WS/sv2-wt-beside") >/dev/null 2>&1
 PLACES=(. sv2-proj-a sv2-proj-b sv2-proj-c sv2-repo/.git sv2-wt-beside)
-check "writes: the profile's --write-dir and --write-repo, from the workspace's top" \
+check "writes: the profile's --write-dir and --write-repo, kept from the workspace's top" \
     "sv2-proj-a sv2-proj-b sv2-repo/.git sv2-wt-beside" "$(set -e; writes_in sv2-proj-a -- "${PLACES[@]}")"
 check "writes: the profile's add to the command line's" \
     "sv2-proj-a sv2-proj-b sv2-proj-c sv2-repo/.git sv2-wt-beside" \
@@ -466,7 +467,7 @@ check "writes: a path the profile keeps that is gone stops the session, and says
 "$SV2" profile set "$P" --no-write-dir sv2-proj-gone >/dev/null 2>&1
 OUT="$("$SV2" profile set "$P" --write-dir /tmp 2>&1)" && rc=0 || rc=$?
 check "writes: profile set refuses a path outside the workspace" "1 yes -" \
-    "$rc $([[ "$OUT" == *"--write-dir /tmp: that is not in the workspace of profile '$P'"* ]] && echo yes || echo "$OUT") $("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $NF}')"
+    "$rc $([[ "$OUT" == *"--write-dir /tmp: /tmp is not in the workspace of profile '$P'"* ]] && echo yes || echo "$OUT") $("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $NF}')"
 /bin/rm -rf "$WS/sv2-repo" "$WS/sv2-wt-beside"
 # The helper holds the directories it is given to the workspace, whatever
 # sv2 sends.
