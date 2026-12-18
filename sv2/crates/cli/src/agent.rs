@@ -2120,12 +2120,18 @@ no_inject = ["update"]
                 // A multiplexer: no system prompt of its own to add to.
                 assert_eq!(d.prompt, None);
             }
+            if name == "orca" {
+                // A server for the Orca app: nothing to approve, and no
+                // system prompt of its own to add to.
+                assert_eq!(d.bypass_flag, None);
+                assert_eq!(d.prompt, None);
+            }
             seen.push(name);
         }
         seen.sort();
         assert_eq!(
             seen,
-            ["agy", "claude", "codex", "gemini", "herdr", "muse", "opencode", "pi"]
+            ["agy", "claude", "codex", "gemini", "herdr", "muse", "opencode", "orca", "pi"]
         );
     }
 
@@ -2171,6 +2177,171 @@ no_inject = ["update"]
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout), "moli\n");
+    }
+
+    /// Orca's wrapper. With no arguments it starts the server on loopback,
+    /// with the Node runtime, and shows only the pairing link: the server's
+    /// own output goes to a log, whose end is shown when it stops with an
+    /// error. Other subcommands, and serve with --json, get Orca's output
+    /// as it is. Nothing of the session is refused: an agent that
+    /// sv-browser runs in an Orca terminal calls the wrapper with a browser,
+    /// and gets it.
+    #[test]
+    fn orcas_wrapper_serves_on_loopback_and_passes_a_browser_on() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agents/orca/run.sh");
+        let text = std::fs::read_to_string(script).unwrap();
+        let home = std::env::temp_dir().join(format!("sv2-orca-wrapper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        // Removes the directory when the test ends, failed or not.
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(home.clone());
+        // A stand-in orca: it records its arguments and runtime, writes
+        // noise to stderr and, for serve --json, the line Orca writes when
+        // it is ready; ORCA_TEST_EXIT makes it fail.
+        let orca = home.join("orca");
+        std::fs::write(
+            &orca,
+            r#"#!/bin/bash
+echo "$*" >"$HOME/args"
+echo "${ORCA_SERVE_RUNTIME:-}" >"$HOME/runtime"
+echo "${SV_BROWSER_ENDPOINT:-}" >"$HOME/browser"
+echo "noise from electron" >&2
+if [[ -n "${ORCA_TEST_EXIT:-}" ]]; then echo "lock held" >&2; exit "$ORCA_TEST_EXIT"; fi
+if [[ "$1" == serve && " $* " == *" --json "* ]]; then
+    echo '{"type":"orca_server_ready","boundEndpoint":"ws://127.0.0.1:6768","pairing":{"available":true,"url":"orca://pair?code=abc"}}'
+fi
+echo "after ready" >&2
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&orca, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let run = |args: &[&str], env: &[(&str, &str)]| {
+            let mut c = std::process::Command::new("/bin/bash");
+            c.args(["-c", &text, "sv2-wrapper-orca"])
+                .arg(&orca)
+                .args(args)
+                .env("HOME", &home)
+                .env_remove("SV_BROWSER_ENDPOINT")
+                .env_remove("ORCA_SERVE_RUNTIME")
+                .env_remove("ORCA_TEST_EXIT");
+            for (k, v) in env {
+                c.env(k, v);
+            }
+            c.output().unwrap()
+        };
+        let read = |name: &str| std::fs::read_to_string(home.join(name)).unwrap();
+        let text_of = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let logs = || {
+            let mut v: Vec<_> = std::fs::read_dir(home.join(".orca/logs"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            v.sort();
+            v
+        };
+
+        // No arguments: serve on loopback, on orcad, and only the link on
+        // stdout; the noise is in the log.
+        let out = run(&[], &[]);
+        assert!(out.status.success(), "{}", text_of(&out.stderr));
+        assert_eq!(read("args"), "serve --json --bind 127.0.0.1\n");
+        assert_eq!(read("runtime"), "orcad\n");
+        assert_eq!(text_of(&out.stdout), "orca://pair?code=abc\n");
+        let err = text_of(&out.stderr);
+        assert!(err.contains("ready on ws://127.0.0.1:6768"), "{err}");
+        assert!(!err.contains("noise"), "{err}");
+        let log = std::fs::read_to_string(logs().last().unwrap()).unwrap();
+        assert!(
+            log.contains("noise from electron") && log.contains("after ready"),
+            "{log}"
+        );
+
+        // An address and a runtime of the caller's are kept.
+        run(
+            &["serve", "--bind", "100.64.1.20"],
+            &[("ORCA_SERVE_RUNTIME", "electron")],
+        );
+        assert_eq!(read("args"), "serve --json --bind 100.64.1.20\n");
+        assert_eq!(read("runtime"), "electron\n");
+
+        // What follows -- is not an option of the wrapper's, and the
+        // options it adds go before it.
+        run(&["serve", "--", "--bind", "--json"], &[]);
+        assert_eq!(
+            read("args"),
+            "serve --json --bind 127.0.0.1 -- --bind --json\n"
+        );
+
+        // serve --json, and other subcommands, get Orca's output as it is.
+        let out = run(&["serve", "--bind=0.0.0.0", "--json"], &[]);
+        assert_eq!(read("args"), "serve --bind=0.0.0.0 --json\n");
+        assert!(text_of(&out.stdout).starts_with("{\"type\":\"orca_server_ready\""));
+        assert!(text_of(&out.stderr).contains("noise from electron"));
+        let out = run(&["status", "--json"], &[]);
+        assert_eq!(read("args"), "status --json\n");
+        assert_eq!(text_of(&out.stdout), "");
+        assert!(!text_of(&out.stderr).contains("sv2:"));
+
+        // A server that fails: its status, and the end of its log.
+        let out = run(&[], &[("ORCA_TEST_EXIT", "3")]);
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(text_of(&out.stdout), "");
+        let err = text_of(&out.stderr);
+        assert!(
+            err.contains("exit status 3") && err.contains("lock held"),
+            "{err}"
+        );
+
+        // One log a start, and five kept.
+        for _ in 0..6 {
+            run(&[], &[]);
+        }
+        assert_eq!(logs().len(), 5);
+
+        // A browser is passed on, to the CLI and to the server; so is the
+        // simulator.
+        let browser = [("SV_BROWSER_ENDPOINT", "http://127.0.0.1:9222")];
+        let out = run(&["status", "--json"], &browser);
+        assert!(out.status.success(), "{}", text_of(&out.stderr));
+        assert_eq!(read("args"), "status --json\n");
+        assert_eq!(read("browser"), "http://127.0.0.1:9222\n");
+        let out = run(&[], &browser);
+        assert!(out.status.success(), "{}", text_of(&out.stderr));
+        assert_eq!(text_of(&out.stdout), "orca://pair?code=abc\n");
+        assert_eq!(read("browser"), "http://127.0.0.1:9222\n");
+        let out = run(
+            &[],
+            &[(
+                "SV_IOS_SIMULATOR_UDID",
+                "AAAAAAAA-0000-4000-8000-00000000ABCD",
+            )],
+        );
+        assert!(out.status.success());
+        assert_eq!(text_of(&out.stdout), "orca://pair?code=abc\n");
+    }
+
+    /// Orca has no install inside the sandbox: the script fails and says
+    /// where Orca comes from.
+    #[test]
+    fn orcas_native_install_fails_and_says_why() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agents/orca/install.sh");
+        let out = std::process::Command::new("/bin/bash")
+            .arg(script)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("without --native") && err.contains("https://orca.dev"),
+            "{err}"
+        );
     }
 
     /// The two installs are separate lists, and a run reads one of them.

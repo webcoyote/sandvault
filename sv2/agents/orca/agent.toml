@@ -1,0 +1,62 @@
+# Orca (https://orca.dev), an IDE for running coding agents across
+# terminals and worktrees. Taken from the `sv orca` wrapper written for
+# sandvault v1 (never merged); its options were checked against
+# `orca serve --help` of 1.4.272.
+#
+# sv2 does not run the Orca desktop app in the sandbox: it is an Electron
+# app that needs a desktop login, which the sandbox user does not have.
+# It runs Orca's headless server, `orca serve`, and the desktop app on the
+# host pairs with it (Settings > Remote Orca Servers). Every terminal and
+# agent the paired app opens then runs as the sandbox user, under the
+# sandbox profile.
+#
+# The trust also runs the other way: the paired app, which runs as the
+# host user, trusts the server, and the sandbox user can replace it with
+# a server of its own on the same port. What a server can make the app do
+# (open URLs or files, render content) has not been audited; the usage
+# docs say so.
+#
+# Like herdr, Orca is not an agent and has nothing to approve, so there is
+# no flag. Its terminal daemon outlives the session that starts it, and
+# the terminals in it outlive a restart of the server (measured). As with
+# herdr, nothing of the session is refused: a browser comes with the
+# profile, and sv-browser starts it for one command of a terminal.
+#
+# Orca writes the lock files of its workspace port scanner to
+# /private/var/tmp/orca-port-scan-<uid>, ignoring TMPDIR: it wants a parent
+# directory owned by root with the sticky bit. The default policy does not
+# allow it, and the scanner then fails with EPERM. The rule the usage docs
+# give names the sandbox account's UID: a prefix rule for every
+# orca-port-scan- directory would let the sandbox create the host user's
+# before the host's Orca app does, and plant links in it.
+schema = 1
+description = "Orca: a remote server for the Orca desktop app"
+summary = '''
+Orca runs coding agents across terminals and worktrees. sv2 runs its
+headless server in the sandbox; the Orca app on this Mac pairs with it
+(Settings > Remote Orca Servers), and every terminal it opens runs as the
+sandbox user. The server listens on 127.0.0.1 unless given --bind. The
+pairing link it prints gives full control of the sandbox user, so treat
+it as a password.
+
+https://orca.dev
+'''
+
+[install.host]
+# Orca's own tap, which brew install trusts when given the full name. The
+# cask also links the bundled CLI into {brew}/bin.
+brew = { cask = "stablyai/orca/orca" }
+binary = [
+    "{brew}/bin/orca",
+    # Orca installed from orca.dev, not with Homebrew.
+    "/Applications/Orca.app/Contents/Resources/bin/orca",
+]
+
+# There is no install inside the sandbox; the script says so and fails.
+[install.guest]
+script = "install.sh"
+binary = ["~/.local/bin/orca"]
+
+[run]
+# Starts the server when given no arguments; see the script.
+wrapper = "run.sh"
