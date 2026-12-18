@@ -2183,16 +2183,24 @@ no_inject = ["update"]
     /// with the Node runtime, and shows only the pairing link: the server's
     /// own output goes to a log, whose end is shown when it stops with an
     /// error. Other subcommands, and serve with --json, get Orca's output
-    /// as it is. A session with a browser is refused, because Orca's
-    /// terminals outlive it; the simulator, which comes with the policy, is
-    /// not.
+    /// as it is. Nothing of the session is refused: an agent that
+    /// sv-browser runs in an Orca terminal calls the wrapper with a browser,
+    /// and gets it.
     #[test]
-    fn orcas_wrapper_serves_on_loopback_and_refuses_a_browser() {
+    fn orcas_wrapper_serves_on_loopback_and_passes_a_browser_on() {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agents/orca/run.sh");
         let text = std::fs::read_to_string(script).unwrap();
         let home = std::env::temp_dir().join(format!("sv2-orca-wrapper-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
+        // Removes the directory when the test ends, failed or not.
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(home.clone());
         // A stand-in orca: it records its arguments and runtime, writes
         // noise to stderr and, for serve --json, the line Orca writes when
         // it is ready; ORCA_TEST_EXIT makes it fail.
@@ -2202,6 +2210,7 @@ no_inject = ["update"]
             r#"#!/bin/bash
 echo "$*" >"$HOME/args"
 echo "${ORCA_SERVE_RUNTIME:-}" >"$HOME/runtime"
+echo "${SV_BROWSER_ENDPOINT:-}" >"$HOME/browser"
 echo "noise from electron" >&2
 if [[ -n "${ORCA_TEST_EXIT:-}" ]]; then echo "lock held" >&2; exit "$ORCA_TEST_EXIT"; fi
 if [[ "$1" == serve && " $* " == *" --json "* ]]; then
@@ -2242,7 +2251,7 @@ echo "after ready" >&2
         // stdout; the noise is in the log.
         let out = run(&[], &[]);
         assert!(out.status.success(), "{}", text_of(&out.stderr));
-        assert_eq!(read("args"), "serve --bind 127.0.0.1 --json\n");
+        assert_eq!(read("args"), "serve --json --bind 127.0.0.1\n");
         assert_eq!(read("runtime"), "orcad\n");
         assert_eq!(text_of(&out.stdout), "orca://pair?code=abc\n");
         let err = text_of(&out.stderr);
@@ -2259,8 +2268,16 @@ echo "after ready" >&2
             &["serve", "--bind", "100.64.1.20"],
             &[("ORCA_SERVE_RUNTIME", "electron")],
         );
-        assert_eq!(read("args"), "serve --bind 100.64.1.20 --json\n");
+        assert_eq!(read("args"), "serve --json --bind 100.64.1.20\n");
         assert_eq!(read("runtime"), "electron\n");
+
+        // What follows -- is not an option of the wrapper's, and the
+        // options it adds go before it.
+        run(&["serve", "--", "--bind", "--json"], &[]);
+        assert_eq!(
+            read("args"),
+            "serve --json --bind 127.0.0.1 -- --bind --json\n"
+        );
 
         // serve --json, and other subcommands, get Orca's output as it is.
         let out = run(&["serve", "--bind=0.0.0.0", "--json"], &[]);
@@ -2288,10 +2305,17 @@ echo "after ready" >&2
         }
         assert_eq!(logs().len(), 5);
 
-        // A browser is refused; the simulator is not.
-        let out = run(&[], &[("SV_BROWSER_ENDPOINT", "http://127.0.0.1:9222")]);
-        assert_eq!(out.status.code(), Some(2));
-        assert_eq!(text_of(&out.stdout), "");
+        // A browser is passed on, to the CLI and to the server; so is the
+        // simulator.
+        let browser = [("SV_BROWSER_ENDPOINT", "http://127.0.0.1:9222")];
+        let out = run(&["status", "--json"], &browser);
+        assert!(out.status.success(), "{}", text_of(&out.stderr));
+        assert_eq!(read("args"), "status --json\n");
+        assert_eq!(read("browser"), "http://127.0.0.1:9222\n");
+        let out = run(&[], &browser);
+        assert!(out.status.success(), "{}", text_of(&out.stderr));
+        assert_eq!(text_of(&out.stdout), "orca://pair?code=abc\n");
+        assert_eq!(read("browser"), "http://127.0.0.1:9222\n");
         let out = run(
             &[],
             &[(
@@ -2301,7 +2325,6 @@ echo "after ready" >&2
         );
         assert!(out.status.success());
         assert_eq!(text_of(&out.stdout), "orca://pair?code=abc\n");
-        std::fs::remove_dir_all(&home).unwrap();
     }
 
     /// Orca has no install inside the sandbox: the script fails and says

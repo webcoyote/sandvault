@@ -173,17 +173,20 @@ To pair:
 
 The app keeps the pairing: when you run `sv2 orca` again, after a restart too, it reconnects by itself. To pair another app while the server runs, run `sv2 orca pair`.
 
-- **It listens on this Mac only** (127.0.0.1). The pairing link gives full control of the sandbox account, so treat it as a password. To reach the server from another machine, give an address yourself: `sv2 orca serve --bind ADDRESS`.
-- **Its terminals keep running** after the server stops, and are there again when it starts. For the same reason as herdr, `sv2 orca` doesn't accept a browser (`-b`).
+- **It listens on this Mac only** (127.0.0.1). Every account on this Mac can reach that address, sandboxes included, so only the pairing link keeps them out: it gives full control of the sandbox account, so treat it as a password. To reach the server from another machine, give an address yourself: `sv2 orca serve --bind ADDRESS`.
+- **The Orca app trusts the server it pairs with.** The app runs as you, outside the sandbox, and the server runs inside it, so an agent that has taken over the sandbox can stop sv2's server and serve the app anything it likes on that port. What a server can make the app do (open links or files, show content) hasn't been checked, so pairing extends some trust from your Mac to the sandbox.
+- **Its terminals keep running** after the server stops, and are there again when it starts. As in herdr's panes, `sv-browser run COMMAND` starts a browser for a command in one of them, when the profile has a browser.
 - **The server's log** goes to a file in the sandbox's home, `~/.orca/logs/`, and `sv2 orca` shows the end of it when the server stops with an error. `sv2 orca serve --json` shows Orca's own output instead.
 - **Orca's own browser** doesn't start in the sandbox, and `sv2 orca status` reports Orca as degraded for that reason. Agents work without it.
 - **Orca's worktrees** are in the sandbox's home (`~/orca/workspaces/`), not in the workspace, unless you choose another place in the app.
 
-Orca keeps the lock files of its port scanner in `/private/var/tmp/orca-port-scan-UID`. `sv2/default` doesn't allow writing there, so the profile's policy needs one more rule. Put it in a component of your own, `~/.config/sandvault2/components/orca.sb`:
+Orca keeps the lock files of its port scanner in `/private/var/tmp/orca-port-scan-UID`, where UID is the user ID of the account it runs as. `sv2/default` doesn't allow writing there, so the profile's policy needs one more rule, naming the sandbox account's own directory. `sv2 run shell id -u` prints that account's UID (`sv2 -p NAME run shell id -u` for the profile `NAME`). Put the rule in a component of your own, `~/.config/sandvault2/components/orca.sb`, with that number in place of `UID`:
 
 ```scheme
-(allow file-write* (prefix "/private/var/tmp/orca-port-scan-"))
+(allow file-write* (subpath "/private/var/tmp/orca-port-scan-UID"))
 ```
+
+Don't widen it to every `orca-port-scan-` directory: the sandbox could then create the one the Orca app on your Mac uses, before the app does, and put links in it. If several profiles run Orca, give the component one line for each profile's UID.
 
 Then add `(include "component/orca")` to your policy and apply it. See [Policies](@/docs/sv2/policies.md).
 

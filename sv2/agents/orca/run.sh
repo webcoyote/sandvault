@@ -7,15 +7,13 @@
 # agents call in their terminals keep working; nothing may be written to
 # stdout here.
 set -euo pipefail
-# Orca's terminal daemon outlives this session, and its terminals keep the
-# environment of the session that started it, as herdr's panes do. A
-# browser of sv2's stops when the session ends. The iOS simulator is not
-# refused: it comes with the profile's policy, so every terminal has it as
-# every session of the profile does.
-if [[ -n "${SV_BROWSER_ENDPOINT:-}" ]]; then
-    echo >&2 "sv2: orca cannot run with a browser (-b): its terminals outlive this session, and would keep the address of a browser that stops when the session ends. Run orca without one."
-    exit 2
-fi
+# Orca's terminal daemon outlives this session, as herdr's server does, and
+# nothing of the session is refused, for herdr's reasons: the iOS simulator
+# comes with the profile's policy, and a browser with the profile's
+# settings, started by sv-browser for one command of a terminal, so every
+# terminal has them as every session of the profile does. An agent that
+# sv-browser runs calls this wrapper too (orca status, and the rest), with
+# SV_BROWSER_ENDPOINT set.
 orca="$1"
 shift
 if [[ $# -eq 0 ]]; then
@@ -29,17 +27,20 @@ fi
 export ORCA_SERVE_RUNTIME="${ORCA_SERVE_RUNTIME:-orcad}"
 # The pairing link gives full control of the sandbox user, so listening
 # beyond this Mac is the caller's choice (orca serve --bind ADDRESS).
+# Options go right after serve, and the scan stops at --, so that neither
+# an option after -- nor one added here is taken for an argument.
 bind=false
 json=false
-for arg in "$@"; do
+for arg in "${@:2}"; do
     case "$arg" in
+        --) break ;;
         --bind | --bind=*) bind=true ;;
         --json) json=true ;;
         *) ;;
     esac
 done
 if [[ "$bind" == false ]]; then
-    set -- "$@" --bind 127.0.0.1
+    set -- "$1" --bind 127.0.0.1 "${@:2}"
 fi
 # A caller who asked for JSON gets Orca's output as it is.
 if [[ "$json" == true ]]; then
@@ -84,7 +85,7 @@ show() {
 }
 echo >&2 "sv2: starting the Orca server..."
 set +e
-"$orca" "$@" --json 2>>"$log" | show
+"$orca" "$1" --json "${@:2}" 2>>"$log" | show
 status="${PIPESTATUS[0]}"
 set -e
 if [[ "$status" -ne 0 ]]; then
