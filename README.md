@@ -116,6 +116,17 @@ sv2 --write-repo ../../tools claude          # and the git repo tools/ is in (re
 sv2 --write-workspace claude                 # the whole workspace
 ```
 
+A profile can keep these options, so every session of it has them; a
+path it keeps is from the top of the workspace, wherever a session starts:
+
+```bash
+sv2 profile set default --write-dir lib      # every session also writes lib/
+sv2 profile set default --no-write-dir lib   # take it out
+```
+
+It can keep `--native` and `-D` (`--pbcopy=decline`) the same way. See
+[Options a profile keeps](https://sandvault.codeofhonor.com/docs/sv2/usage/#options-a-profile-keeps).
+
 Worktrees kept inside the git directory (as `.git/trees_/NAME`) are in
 the git directory, so a session started in any worktree or in the
 repository writes them all; worktrees kept outside the repository are
@@ -230,7 +241,8 @@ other text: check what you copied last before you run it.
 
 Some programs copy through `pbcopy` and fall back to OSC 52 (below) only
 when `pbcopy` fails. `sv2 -D` (`--pbcopy=decline`) makes `pbcopy` in the
-session fail, for those programs. `sv2 herdr` does this always, so herdr's
+session fail, for those programs; `sv2 profile set PROFILE -D` does it
+for every session of a profile. `sv2 herdr` does this always, so herdr's
 mouse selections reach your clipboard.
 
 A program in a session can also set your clipboard with the escape sequence

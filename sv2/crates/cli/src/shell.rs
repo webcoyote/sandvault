@@ -199,13 +199,18 @@ pub struct Start {
 ///
 /// A path of `--write-dir` or `--write-repo` is taken from `cwd` when it
 /// is relative, and its links are followed: the sandbox compares the path
-/// it finally names.
+/// it finally names. `stored` are those the profile keeps
+/// (`profile set --write-dir`), which add to the command line's: their
+/// paths are relative to the workspace, and an error about one says how
+/// to take it out of the profile.
 pub fn start(
     cwd: Option<&Path>,
     profile: &str,
     workspace: &str,
     writes: &Writes,
+    stored: &Writes,
 ) -> Result<Start, Error> {
+    let whole = writes.workspace || stored.workspace;
     let Some(cwd) = cwd else {
         return Err(Error::new(
             "cannot tell which directory sv2 was started in; cd into a directory of the workspace and run sv2 again",
@@ -230,7 +235,7 @@ pub fn start(
     };
     let mut dirs = Vec::new();
     // --write-workspace writes all of it: the repository does not matter.
-    if !writes.workspace {
+    if !whole {
         let repo = repo_dirs(cwd, workspace).map_err(|e| {
             e.context(|m| format!("{m}. A session writes the git repository it starts in; fix the repository, or run sv2 with --write-workspace"))
         })?;
@@ -248,21 +253,30 @@ pub fn start(
             }
         }
     }
-    for (flag, paths) in [
-        ("--write-dir", &writes.dirs),
-        ("--write-repo", &writes.repos),
+    for (flag, paths, base, from_profile) in [
+        ("--write-dir", &writes.dirs, cwd, false),
+        ("--write-repo", &writes.repos, cwd, false),
+        ("--write-dir", &stored.dirs, Path::new(workspace), true),
+        ("--write-repo", &stored.repos, Path::new(workspace), true),
     ] {
         for path in paths {
             let shown = Path::new(path).display();
-            let resolved = cwd.join(path).canonicalize().map_err(|e| {
-                Error::new(format!("{flag} {shown}: {e}"), Obelus("misplaced lantern"))
+            // What is said of this path: where it comes from, and for one
+            // the profile keeps, how to take it out.
+            let (what, hint) = if from_profile {
+                (
+                    format!("profile '{profile}' has {flag} {shown}"),
+                    format!(". Take it out of the profile with: sv2 profile set {profile} --no-{} {shown}", &flag[2..]),
+                )
+            } else {
+                (format!("{flag} {shown}"), String::new())
+            };
+            let resolved = base.join(path).canonicalize().map_err(|e| {
+                Error::new(format!("{what}: {e}{hint}"), Obelus("misplaced lantern"))
             })?;
             let resolved = inside(resolved).map_err(|d| {
                 Error::new(
-                    format!(
-                        "{flag} {shown}: {}. Name a path in {workspace}",
-                        outside(&d)
-                    ),
+                    format!("{what}: {}. Name a path in {workspace}{hint}", outside(&d)),
                     Obelus("trespassing gooseberry"),
                 )
             })?;
@@ -271,17 +285,17 @@ pub fn start(
                 continue;
             }
             let repo = repo_dirs(Path::new(&resolved), workspace)
-                .map_err(|e| e.context(|m| format!("{flag} {shown}: {m}")))?
+                .map_err(|e| e.context(|m| format!("{what}: {m}{hint}")))?
                 .ok_or_else(|| {
                     Error::new(
-                        format!("{flag} {shown}: {resolved} is not in a git repository (no .git in it or a directory above it in the workspace). Name a directory of a repository, or use --write-dir {shown}"),
+                        format!("{what}: {resolved} is not in a git repository (no .git in it or a directory above it in the workspace). Name a directory of a repository, or use --write-dir {shown}{hint}"),
                         Obelus("unmoored gondola"),
                     )
                 })?;
             for d in repo {
                 dirs.push(inside(d).map_err(|d| {
                     Error::new(
-                        format!("{flag} {shown}: the repository's {}. Move its git directory into the workspace", outside(&d)),
+                        format!("{what}: the repository's {}. Move its git directory into the workspace{hint}", outside(&d)),
                         Obelus("errant cormorant"),
                     )
                 })?);
@@ -300,13 +314,13 @@ pub fn start(
     }
     if kept.len() > MAX_WRITE_DIRS {
         return Err(Error::new(
-            format!("a session can be given at most {MAX_WRITE_DIRS} directories to write in, and this one has {} (a git repository can take two: its worktree and its git directory): give fewer --write-dir or --write-repo", kept.len()),
+            format!("a session can be given at most {MAX_WRITE_DIRS} directories to write in, and this one has {} (a git repository can take two: its worktree and its git directory): give fewer --write-dir or --write-repo, here or in profile '{profile}' (sv2 profile list shows its)", kept.len()),
             Obelus("overloaded wheelbarrow"),
         ));
     }
     Ok(Start {
         dir: dir.to_string(),
-        writes: if writes.workspace { Vec::new() } else { kept },
+        writes: if whole { Vec::new() } else { kept },
     })
 }
 
@@ -528,6 +542,7 @@ mod tests {
                 repos: os(repos),
                 workspace,
             },
+            &Writes::default(),
         )
     }
 
@@ -590,7 +605,7 @@ mod tests {
         }
         refused(start_in(w, &["nonesuch"], false), "misplaced lantern");
         refused(
-            start(None, "work", w, &Writes::default()),
+            start(None, "work", w, &Writes::default(), &Writes::default()),
             "bewildered compass",
         );
         // Not too many.
@@ -609,6 +624,108 @@ mod tests {
             start_in(&at("/other"), &apart, false),
             "overloaded wheelbarrow",
         );
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_session_writes_what_its_profile_keeps() {
+        let scratch = scratch_workspace("kept");
+        let ws = scratch.join("work");
+        for d in ["plain/sub", "lib", "my lib"] {
+            std::fs::create_dir_all(ws.join(d)).unwrap();
+        }
+        git_init(&ws.join("tools"));
+        std::fs::create_dir_all(ws.join("tools/src")).unwrap();
+        std::fs::create_dir_all(scratch.join("work2")).unwrap();
+        std::os::unix::fs::symlink(scratch.join("work2"), ws.join("out")).unwrap();
+        let w = ws.to_str().unwrap();
+        let at = |d: &str| format!("{w}{d}");
+        let kept = |dirs: &[&str], repos: &[&str], workspace: bool| Writes {
+            dirs: os(dirs),
+            repos: os(repos),
+            workspace,
+        };
+        let with = |cwd: &str, cli: &[&str], k: &Writes| {
+            let cli = Writes {
+                dirs: os(cli),
+                ..Writes::default()
+            };
+            start(Some(Path::new(cwd)), "work", w, &cli, k)
+        };
+
+        // From the workspace's top, wherever the session starts, and
+        // beside the command line's.
+        assert_eq!(
+            with(
+                &at("/plain/sub"),
+                &["../../lib"],
+                &kept(&["my lib"], &["tools/src"], false)
+            )
+            .map(|s| s.writes),
+            Ok(vec![
+                at("/plain/sub"),
+                at("/lib"),
+                at("/my lib"),
+                at("/tools"),
+            ])
+        );
+        // Not "lib" of the directory it starts in.
+        assert_eq!(
+            with(&at("/plain"), &[], &kept(&["lib"], &[], false)).map(|s| s.writes),
+            Ok(vec![at("/plain"), at("/lib")])
+        );
+        // The profile's --write-workspace: the whole workspace, as the
+        // command line's; the paths are still checked.
+        assert_eq!(
+            with(&at("/plain"), &[], &kept(&["lib"], &[], true)).map(|s| s.writes),
+            Ok(vec![])
+        );
+        refused(
+            with(&at("/plain"), &[], &kept(&["gone"], &[], true)),
+            "misplaced lantern",
+        );
+
+        // A bad one says it is the profile's, and how to take it out.
+        let said = |k: &Writes| {
+            with(&at("/plain"), &[], k).map_err(|e| (e.obelus(), e.message().to_string()))
+        };
+        let (obelus, message) = said(&kept(&["gone"], &[], false)).unwrap_err();
+        assert_eq!(obelus, "misplaced lantern");
+        assert!(
+            message.starts_with("profile 'work' has --write-dir gone: "),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(
+                ". Take it out of the profile with: sv2 profile set work --no-write-dir gone"
+            ),
+            "{message}"
+        );
+        // A link out of the workspace, planted after the profile kept it.
+        let (obelus, message) = said(&kept(&["out"], &[], false)).unwrap_err();
+        assert_eq!(obelus, "trespassing gooseberry");
+        assert!(
+            message.ends_with("sv2 profile set work --no-write-dir out"),
+            "{message}"
+        );
+        let (obelus, message) = said(&kept(&[], &["plain"], false)).unwrap_err();
+        assert_eq!(obelus, "unmoored gondola");
+        assert!(
+            message.starts_with("profile 'work' has --write-repo plain: "),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("sv2 profile set work --no-write-repo plain"),
+            "{message}"
+        );
+        // The command line's say nothing of the profile.
+        let e = with(&at("/plain"), &["gone"], &Writes::default()).unwrap_err();
+        assert!(
+            e.message().starts_with("--write-dir gone: "),
+            "{}",
+            e.message()
+        );
+        assert!(!e.message().contains("profile"), "{}", e.message());
         let _ = std::fs::remove_dir_all(&scratch);
     }
 

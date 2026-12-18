@@ -400,11 +400,19 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
         "repair" => return nothing(),
         _ => {}
     }
-    let browser = crate::settings::BROWSER_FLAG;
+    use crate::settings::{self, WriteKind};
+    let browser = settings::BROWSER_FLAG;
+    // The options that take a value, each once.
     let mut flags = vec!["--policy"];
-    flags.extend(crate::settings::ALL.iter().map(|s| s.flag));
+    flags.extend(settings::ALL.iter().map(|s| s.flag));
     flags.push(browser);
-    let args = split(&rest[1..], &flags);
+    // Those that take a path, as often as wanted.
+    let paths = [WriteKind::Dir, WriteKind::Repo]
+        .map(|k| [k.flag(), k.no_flag()])
+        .concat();
+    let mut split_flags = flags.clone();
+    split_flags.extend(&paths);
+    let args = split(&rest[1..], &split_flags);
     if args.last() == Some(&"--policy") {
         return Reply::Words(names.policies(Which::Settable));
     }
@@ -414,7 +422,7 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     // A browser's name, or the word that takes the profile's away.
     let browsers = || {
         let mut b = names.definitions(DefKind::Browser);
-        b.push(crate::settings::NO_BROWSER_WORD.to_string());
+        b.push(settings::NO_BROWSER_WORD.to_string());
         b
     };
     if args.last() == Some(&browser) {
@@ -424,18 +432,43 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
         return after(&format!("{browser}="), browsers());
     }
     match (verb, args.len()) {
-        ("set" | "remove", 0) => Reply::Words(names.profiles()),
-        // After the name and each option with its value: the options not
-        // given yet. A number is not offered.
-        ("add" | "set", n) if n % 2 == 1 => Reply::Words(
-            flags
-                .iter()
-                .filter(|f| !args[1..].contains(f))
-                .map(|f| format!("{f}="))
-                .collect(),
-        ),
-        _ => nothing(),
+        ("set" | "remove", 0) => return Reply::Words(names.profiles()),
+        ("add" | "set", 1..) => {}
+        _ => return nothing(),
     }
+    // Walk the options after the name: a value is not offered (a number,
+    // or a path, which is the workspace's, not the current directory's).
+    let mut given: Vec<&str> = Vec::new();
+    let mut i = 1;
+    while let Some(w) = args.get(i).copied() {
+        if settings::toggle_by_flag(w).is_some() {
+            given.push(w);
+            i += 1;
+            continue;
+        }
+        if i + 1 == args.len() {
+            // A flag waiting for its value.
+            return nothing();
+        }
+        given.push(w);
+        i += 2;
+    }
+    let mut offered: Vec<String> = flags
+        .iter()
+        .filter(|f| !given.contains(f))
+        .map(|f| format!("{f}="))
+        .collect();
+    // A toggle is on or off, so once.
+    for t in settings::TOGGLES {
+        let used = given
+            .iter()
+            .any(|w| settings::toggle_by_flag(w).is_some_and(|(x, _)| x == *t));
+        if !used {
+            offered.extend([t.on, t.off].map(str::to_string));
+        }
+    }
+    offered.extend(paths.iter().map(|f| format!("{f}=")));
+    Reply::Words(offered)
 }
 
 /// `sv2 policy list|show|check|edit|new|rename|remove ...`.

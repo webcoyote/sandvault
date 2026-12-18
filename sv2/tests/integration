@@ -443,6 +443,30 @@ check "writes: --write-repo of a directory in no repository is refused" "1 yes a
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --allow-write ../sv2-proj-b shell /usr/bin/touch sv2-ran 2>&1)" && rc=0 || rc=$?
 check "writes: --allow-write is no longer accepted" "yes absent" \
     "$([[ $rc -ne 0 && "$OUT" == *"--allow-write"* ]] && echo yes || echo "rc=$rc: $OUT") $([[ -e "$WS/sv2-proj-a/sv2-ran" ]] && echo ran || echo absent)"
+# A profile keeps them (profile set --write-dir ...): from the top of the
+# workspace, wherever a session starts, beside the command line's.
+"$SV2" profile set "$P" --write-dir sv2-proj-b --write-repo="$WS/sv2-wt-beside" >/dev/null 2>&1
+PLACES=(. sv2-proj-a sv2-proj-b sv2-proj-c sv2-repo/.git sv2-wt-beside)
+check "writes: the profile's --write-dir and --write-repo, from the workspace's top" \
+    "sv2-proj-a sv2-proj-b sv2-repo/.git sv2-wt-beside" "$(set -e; writes_in sv2-proj-a -- "${PLACES[@]}")"
+check "writes: the profile's add to the command line's" \
+    "sv2-proj-a sv2-proj-b sv2-proj-c sv2-repo/.git sv2-wt-beside" \
+    "$(set -e; writes_in sv2-proj-a --write-dir ../sv2-proj-c -- "${PLACES[@]}")"
+check "writes: profile list shows what the profile keeps" \
+    "--write-dir=sv2-proj-b --write-repo=sv2-wt-beside" \
+    "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {sub(/.*  /, ""); print}')"
+"$SV2" profile set "$P" --no-write-dir sv2-proj-b --no-write-repo sv2-wt-beside --write-workspace >/dev/null 2>&1
+check "writes: the profile's --write-workspace, and what it took out is gone" \
+    ". sv2-proj-a sv2-proj-b sv2-proj-c sv2-repo/.git sv2-wt-beside" "$(set -e; writes_in sv2-proj-a -- "${PLACES[@]}")"
+"$SV2" profile set "$P" --no-write-workspace --write-dir sv2-proj-gone >/dev/null 2>&1
+/bin/rm -f "$WS/sv2-proj-a/sv2-ran"
+OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" shell /usr/bin/touch sv2-ran 2>&1)" && rc=0 || rc=$?
+check "writes: a path the profile keeps that is gone stops the session, and says how to take it out" "1 yes absent" \
+    "$rc $([[ "$OUT" == *"profile '$P' has --write-dir sv2-proj-gone: "*"sv2 profile set $P --no-write-dir sv2-proj-gone"* ]] && echo yes || echo "$OUT") $([[ -e "$WS/sv2-proj-a/sv2-ran" ]] && echo ran || echo absent)"
+"$SV2" profile set "$P" --no-write-dir sv2-proj-gone >/dev/null 2>&1
+OUT="$("$SV2" profile set "$P" --write-dir /tmp 2>&1)" && rc=0 || rc=$?
+check "writes: profile set refuses a path outside the workspace" "1 yes -" \
+    "$rc $([[ "$OUT" == *"--write-dir /tmp: that is not in the workspace of profile '$P'"* ]] && echo yes || echo "$OUT") $("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $NF}')"
 /bin/rm -rf "$WS/sv2-repo" "$WS/sv2-wt-beside"
 # The helper holds the directories it is given to the workspace, whatever
 # sv2 sends.
@@ -1307,6 +1331,13 @@ if [[ "$RC" -ne 0 && "$OUT" != *"$ACCOUNT|"* && "$OUT" == *"--native"* ]]; then
 else
     fail "agent: without --native the sandbox's own copy is not run, and the way to it is named" "rc=$RC: $OUT"
 fi
+# The profile's --native: as the flag for an agent with an install of its
+# own, and nothing for shell, which the flag refuses.
+"$SV2" profile set "$P" --native >/dev/null 2>&1
+check "agent: the profile's --native runs the sandbox's own copy" "$ACCOUNT|--sv2-test-flag|kept|" \
+    "$(set -e; agent sv2test kept 2>/dev/null)"
+check "agent: the profile's --native does not stop a shell" "ran" "$(set -e; sb /bin/echo ran 2>&1)"
+"$SV2" profile set "$P" --no-native >/dev/null 2>&1
 check "agent: a listed subcommand does not get the flag" "$ACCOUNT|plain|x|" \
     "$(set -e; agent --native sv2test plain x 2>/dev/null)"
 check "agent: a subcommand listed for it gets the flag after its arguments" \
@@ -1754,6 +1785,17 @@ host_clip_clean() {
 }
 check "clipboard: pbcopy in a session is the sandbox's own" \
     "/Users/$ACCOUNT/.local/share/sandvault2/bin/pbcopy" "$(set -e; sb /bin/sh -c 'command -v pbcopy')"
+# --pbcopy=decline (-D), from the command line or kept by the profile.
+check "clipboard: a session is not told to decline unless asked" "" \
+    "$(set -e; sb /bin/sh -c 'echo "${SV_PBCOPY_DECLINE:-}"')"
+check "clipboard: -D tells the session to decline" "1" \
+    "$(set -e; "$SV2" --profile "$P" -D shell /bin/sh -c 'echo "${SV_PBCOPY_DECLINE:-}"')"
+"$SV2" profile set "$P" -D >/dev/null 2>&1
+check "clipboard: the profile's --pbcopy=decline tells every session" "1" \
+    "$(set -e; sb /bin/sh -c 'echo "${SV_PBCOPY_DECLINE:-}"')"
+"$SV2" profile set "$P" --pbcopy=default >/dev/null 2>&1
+check "clipboard: --pbcopy=default takes it out of the profile" "" \
+    "$(set -e; sb /bin/sh -c 'echo "${SV_PBCOPY_DECLINE:-}"')"
 CLIP_TEXT="$CLIP_MARK ünï \$HOME"
 printf '%s\n' "$CLIP_TEXT" | sb pbcopy
 check "clipboard: what one session copies, another pastes" "$CLIP_TEXT" "$(set -e; sb pbpaste)"

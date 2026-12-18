@@ -349,13 +349,21 @@ pub enum Cmd {
         /// `--browser=BROWSER`: Some(None) for `none`, which takes the
         /// browser away; None when not given.
         browser: Option<Option<String>>,
+        /// Options of `sv2 run` turned on (true) or off, each once:
+        /// `--native`, `--no-native`, ...
+        toggles: Toggles,
+        /// `--write-dir PATH`, `--no-write-dir PATH`, ..., in the order
+        /// given.
+        writes: Vec<settings::WriteChange>,
     },
-    /// At least one of the three.
+    /// At least one of them.
     ProfileSet {
         name: String,
         policy: Option<String>,
         settings: Changes,
         browser: Option<Option<String>>,
+        toggles: Toggles,
+        writes: Vec<settings::WriteChange>,
     },
     ProfileRemove(String),
     ProfileList,
@@ -531,41 +539,92 @@ fn split_equals<'a>(
 /// Settings given on a command line, each with its value.
 pub type Changes = Vec<(&'static settings::Setting, Option<u32>)>;
 
+/// Options of `sv2 run` a profile is given on (true) or off.
+pub type Toggles = Vec<(&'static settings::Toggle, bool)>;
+
 /// What `profile add` and `profile set` are given after the name.
-type ProfileOptions = (Option<String>, Changes, Option<Option<String>>);
+#[derive(Default)]
+struct ProfileOptions {
+    policy: Option<String>,
+    settings: Changes,
+    browser: Option<Option<String>>,
+    toggles: Toggles,
+    writes: Vec<settings::WriteChange>,
+}
+
+impl ProfileOptions {
+    /// Whether it changes nothing.
+    fn is_empty(&self) -> bool {
+        self.policy.is_none()
+            && self.settings.is_empty()
+            && self.browser.is_none()
+            && self.toggles.is_empty()
+            && self.writes.is_empty()
+    }
+}
+
+/// The options of `profile add` and `profile set` that take a path, and
+/// so the next word.
+const PROFILE_PATH_FLAGS: [&str; 4] = [
+    settings::WRITE_DIR_FLAG,
+    settings::WRITE_REPO_FLAG,
+    settings::NO_WRITE_DIR_FLAG,
+    settings::NO_WRITE_REPO_FLAG,
+];
 
 /// The options of `profile add` and `profile set` after the name:
 /// `--policy NAME`, `--browser NAME` and each setting's flag with a number,
-/// each at most once. None for anything else; an error for a setting's
-/// value out of range or a browser's name that is not one.
+/// each at most once; each toggle's flag (`--native`, `--no-native`), one
+/// of each toggle; and `--write-dir PATH` and the others of
+/// `PROFILE_PATH_FLAGS`, as often as wanted. None for anything else; an
+/// error for a setting's value out of range, a browser's name that is not
+/// one, or a path a profile cannot keep.
 fn profile_options(words: &[&str]) -> Result<Option<ProfileOptions>, UsageError> {
-    let mut policy = None;
-    let mut changes: Changes = Vec::new();
-    let mut browser = None;
-    for pair in words.chunks(2) {
-        let [flag, value] = pair else {
-            return Ok(None);
-        };
-        if *flag == "--policy" && policy.is_none() {
-            policy = Some((*value).to_string());
+    let mut o = ProfileOptions::default();
+    let mut i = 0;
+    while let Some(flag) = words.get(i).copied() {
+        if let Some((t, on)) = settings::toggle_by_flag(flag) {
+            if o.toggles.iter().any(|(x, _)| *x == t) {
+                return Ok(None);
+            }
+            o.toggles.push((t, on));
+            i += 1;
             continue;
         }
-        if *flag == settings::BROWSER_FLAG && browser.is_none() {
+        let Some(value) = words.get(i + 1).copied() else {
+            return Ok(None);
+        };
+        i += 2;
+        if flag == "--policy" && o.policy.is_none() {
+            o.policy = Some(value.to_string());
+            continue;
+        }
+        if flag == settings::BROWSER_FLAG && o.browser.is_none() {
             let b = settings::parse_browser(value, Obelus("muddled spyglass"))
                 .map_err(|e| UsageError::of("profile", e))?;
-            browser = Some(b);
+            o.browser = Some(b);
+            continue;
+        }
+        if let Some((kind, adding)) = settings::WriteKind::by_flag(flag) {
+            let path = settings::parse_write_path(flag, value, Obelus("crumpled bindweed"))
+                .map_err(|e| UsageError::of("profile", e))?;
+            o.writes.push(if adding {
+                settings::WriteChange::Add(kind, path)
+            } else {
+                settings::WriteChange::Remove(kind, path)
+            });
             continue;
         }
         match settings::by_flag(flag) {
-            Some(s) if !changes.iter().any(|(c, _)| *c == s) => {
+            Some(s) if !o.settings.iter().any(|(c, _)| *c == s) => {
                 let n = settings::parse_value(s, value, Obelus("frazzled abacus"))
                     .map_err(|e| UsageError::of("profile", e))?;
-                changes.push((s, n));
+                o.settings.push((s, n));
             }
             _ => return Ok(None),
         }
     }
-    Ok(Some((policy, changes, browser)))
+    Ok(Some(o))
 }
 
 pub const USER_VERBS: &[&str] = &["allow", "deny"];
@@ -1456,32 +1515,33 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             })?;
             let mut flags = vec!["--policy", settings::BROWSER_FLAG];
             flags.extend(settings::ALL.iter().map(|s| s.flag));
+            flags.extend(PROFILE_PATH_FLAGS);
             let after = split_equals("profile", words.get(1..).unwrap_or(&[]), &flags)?;
             let verb = verb(PROFILE_VERBS)?;
             let options = match (verb, &after[..]) {
                 (Some("add" | "set"), [name, rest @ ..]) => profile_options(rest)?
-                    .filter(|o| {
-                        verb == Some("add") || o.0.is_some() || !o.1.is_empty() || o.2.is_some()
-                    })
-                    .map(|(policy, settings, browser)| {
-                        ((*name).to_string(), policy, settings, browser)
-                    }),
+                    .filter(|o| verb == Some("add") || !o.is_empty())
+                    .map(|o| ((*name).to_string(), o)),
                 _ => None,
             };
             match (verb, options) {
                 // Bare, it only looks: `sv2 profile` lists.
                 _ if rest.is_empty() => Ok(Cmd::ProfileList),
-                (Some("add"), Some((name, policy, settings, browser))) => Ok(Cmd::ProfileAdd {
+                (Some("add"), Some((name, o))) => Ok(Cmd::ProfileAdd {
                     name,
-                    policy,
-                    settings,
-                    browser,
+                    policy: o.policy,
+                    settings: o.settings,
+                    browser: o.browser,
+                    toggles: o.toggles,
+                    writes: o.writes,
                 }),
-                (Some("set"), Some((name, policy, settings, browser))) => Ok(Cmd::ProfileSet {
+                (Some("set"), Some((name, o))) => Ok(Cmd::ProfileSet {
                     name,
-                    policy,
-                    settings,
-                    browser,
+                    policy: o.policy,
+                    settings: o.settings,
+                    browser: o.browser,
+                    toggles: o.toggles,
+                    writes: o.writes,
                 }),
                 (Some("remove"), _) => exactly_one(
                     &rest[1..],
@@ -1660,6 +1720,8 @@ mod tests {
                 policy: None,
                 settings: vec![],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(
@@ -1687,6 +1749,8 @@ mod tests {
                 policy: Some("offline".into()),
                 settings: vec![],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(
@@ -1696,6 +1760,8 @@ mod tests {
                 policy: Some("mine".into()),
                 settings: vec![],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         for bad in [
@@ -1711,6 +1777,102 @@ mod tests {
     }
 
     #[test]
+    fn profile_keeps_options_of_run() {
+        use settings::{WriteChange::*, WriteKind::*, NATIVE, PBCOPY_DECLINE, WRITE_WORKSPACE};
+        let set = |toggles: Toggles, writes: Vec<settings::WriteChange>| {
+            Ok(Cmd::ProfileSet {
+                name: "work".into(),
+                policy: None,
+                settings: vec![],
+                browser: None,
+                toggles,
+                writes,
+            })
+        };
+        // A toggle alone is enough for set; -D is --pbcopy=decline.
+        assert_eq!(
+            p(&["profile", "set", "work", "--native"]),
+            set(vec![(&NATIVE, true)], vec![])
+        );
+        assert_eq!(
+            p(&["profile", "set", "work", "-D", "--no-write-workspace"]),
+            set(
+                vec![(&PBCOPY_DECLINE, true), (&WRITE_WORKSPACE, false)],
+                vec![]
+            )
+        );
+        assert_eq!(
+            p(&["profile", "set", "work", "--pbcopy=default", "--no-native"]),
+            set(vec![(&PBCOPY_DECLINE, false), (&NATIVE, false)], vec![])
+        );
+        // Paths, as often as wanted, with '=' or not, in the order given,
+        // with '.' and repeated slashes taken out.
+        assert_eq!(
+            p(&[
+                "profile",
+                "set",
+                "work",
+                "--write-dir",
+                "./lib//a/",
+                "--write-repo=/Users/sandvault/pat/work/tools",
+                "--write-workspace",
+                "--no-write-dir=my lib",
+                "--write-dir",
+                "b",
+                "--no-write-repo",
+                "t",
+            ]),
+            set(
+                vec![(&WRITE_WORKSPACE, true)],
+                vec![
+                    Add(Dir, "lib/a".into()),
+                    Add(Repo, "/Users/sandvault/pat/work/tools".into()),
+                    Remove(Dir, "my lib".into()),
+                    Add(Dir, "b".into()),
+                    Remove(Repo, "t".into()),
+                ]
+            )
+        );
+        // And on a new profile.
+        assert_eq!(
+            p(&["profile", "add", "new", "--native", "--write-dir=lib"]),
+            Ok(Cmd::ProfileAdd {
+                name: "new".into(),
+                policy: None,
+                settings: vec![],
+                browser: None,
+                toggles: vec![(&NATIVE, true)],
+                writes: vec![Add(Dir, "lib".into())],
+            })
+        );
+        // A path a profile cannot keep.
+        let refused =
+            |v: &[&str]| parse(&os(v), &["shell"]).map_err(|e| (e.error.obelus(), text(&e)));
+        let e = refused(&["profile", "set", "work", "--write-dir", "../x"]).unwrap_err();
+        assert_eq!(e.0, "crumpled bindweed");
+        assert!(e.1.contains("no path with '..' in it"), "{}", e.1);
+        let e = refused(&["profile", "set", "work", "--no-write-repo= x"]).unwrap_err();
+        assert_eq!(e.0, "crumpled bindweed");
+        assert!(e.1.contains("a space at either end"), "{}", e.1);
+        for bad in [
+            // A toggle twice, either way.
+            &["profile", "set", "work", "--native", "--native"][..],
+            &["profile", "set", "work", "--native", "--no-native"][..],
+            &["profile", "set", "work", "-D", "--pbcopy=decline"][..],
+            // A path missing, or empty.
+            &["profile", "set", "work", "--write-dir"][..],
+            &["profile", "set", "work", "--native", "--no-write-dir"][..],
+            &["profile", "set", "work", "--write-repo="][..],
+            // Not options of a profile.
+            &["profile", "set", "work", "--native=yes"][..],
+            &["profile", "set", "work", "--pbcopy"][..],
+            &["profile", "set", "work", "--write-dirs", "x"][..],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn profile_settings() {
         let sims = &settings::SIMULATORS;
         assert_eq!(
@@ -1720,6 +1882,8 @@ mod tests {
                 policy: None,
                 settings: vec![(sims, Some(2))],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(
@@ -1736,6 +1900,8 @@ mod tests {
                 policy: Some("mine".into()),
                 settings: vec![(sims, Some(3))],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(
@@ -1752,6 +1918,8 @@ mod tests {
                 policy: Some("mine".into()),
                 settings: vec![(sims, Some(1))],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         // Out of range: said with the range.
@@ -1769,6 +1937,8 @@ mod tests {
                 policy: None,
                 settings: vec![(tests, Some(1))],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(
@@ -1785,6 +1955,8 @@ mod tests {
                 policy: None,
                 settings: vec![(tests, None), (sims, Some(2))],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         for bad in [
@@ -2576,6 +2748,8 @@ mod tests {
                 policy: None,
                 settings: vec![],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(p(&["pr", "l"]), Ok(Cmd::ProfileList));
@@ -3050,6 +3224,8 @@ mod tests {
                     policy: Some("mine".into()),
                     settings: vec![],
                     browser: None,
+                    toggles: vec![],
+                    writes: vec![],
                 }),
                 "{v:?}"
             );
@@ -3061,6 +3237,8 @@ mod tests {
                 policy: Some("mine".into()),
                 settings: vec![],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(

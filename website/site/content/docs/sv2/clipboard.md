@@ -63,7 +63,7 @@ A tmux server in the sandbox passes OSC 52 on when its `set-clipboard` option is
 
 ### Programs that fall back to OSC 52
 
-Some programs copy through `pbcopy` and fall back to OSC 52 only when `pbcopy` fails. `sv2 -D` (`--pbcopy=decline`) makes `pbcopy` in the session fail, for those programs, so their copies reach your clipboard if your terminal allows OSC 52 writes. `sv2 herdr` does this always, so herdr's mouse selections reach your clipboard.
+Some programs copy through `pbcopy` and fall back to OSC 52 only when `pbcopy` fails. `sv2 -D` (`--pbcopy=decline`) makes `pbcopy` in the session fail, for those programs, so their copies reach your clipboard if your terminal allows OSC 52 writes. `sv2 profile set PROFILE -D` does it for every session of the profile, and `--pbcopy=default` undoes that. `sv2 herdr` does this always, so herdr's mouse selections reach your clipboard.
 
 ## Why there is no clipboard bridge
 

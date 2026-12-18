@@ -153,31 +153,78 @@ fn verbs_and_names_of_profile_and_policy() {
     offers("profile set ", &["default", "work"]);
     offers("profile remove ", &["default", "work"]);
     offers_nothing("profile add ");
+    // After the name: the options that take a value and are not given
+    // yet, each toggle not given yet (both ways), and those that take a
+    // path, always.
+    let toggles = [
+        "--write-workspace",
+        "--no-write-workspace",
+        "--native",
+        "--no-native",
+        "--pbcopy=decline",
+        "--pbcopy=default",
+    ];
+    let paths = [
+        "--write-dir=",
+        "--no-write-dir=",
+        "--write-repo=",
+        "--no-write-repo=",
+    ];
+    let with = |valued: &[&'static str], toggles: &[&'static str]| -> Vec<&'static str> {
+        [valued, toggles, &paths[..]].concat()
+    };
     offers(
         "profile add new ",
-        &[
-            "--policy=",
-            "--simulators=",
-            "--test-simulators=",
-            "--browser=",
-        ],
+        &with(
+            &[
+                "--policy=",
+                "--simulators=",
+                "--test-simulators=",
+                "--browser=",
+            ],
+            &toggles,
+        ),
     );
     offers(
         "profile set work --policy=mine ",
-        &["--simulators=", "--test-simulators=", "--browser="],
+        &with(
+            &["--simulators=", "--test-simulators=", "--browser="],
+            &toggles,
+        ),
     );
     offers(
         "profile set work --simulators 2 ",
-        &["--policy=", "--test-simulators=", "--browser="],
+        &with(&["--policy=", "--test-simulators=", "--browser="], &toggles),
     );
     offers(
         "profile set work --test-simulators=default --simulators=2 ",
-        &["--policy=", "--browser="],
+        &with(&["--policy=", "--browser="], &toggles),
     );
     offers(
         "profile set work --browser=moli ",
-        &["--policy=", "--simulators=", "--test-simulators="],
+        &with(
+            &["--policy=", "--simulators=", "--test-simulators="],
+            &toggles,
+        ),
     );
+    // A toggle given either way, or as -D, is not offered again; a path
+    // option is, and its value is not completed.
+    let all = [
+        "--policy=",
+        "--simulators=",
+        "--test-simulators=",
+        "--browser=",
+    ];
+    offers(
+        "profile set work --no-native -D --write-dir lib ",
+        &with(&all, &toggles[..2]),
+    );
+    offers(
+        "profile set work --write-workspace --write-dir=a --write-dir=b ",
+        &with(&all, &toggles[2..]),
+    );
+    offers_nothing("profile set work --write-dir ");
+    offers_nothing("profile set work --native --no-write-repo ");
     offers("profile set work --browser ", &["chrome", "moli", "none"]);
     offers(
         "profile add new --browser=",

@@ -626,6 +626,37 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                 Note::None,
                 col,
             );
+            p.heading("OPTIONS OF RUN IT KEEPS");
+            p.line("Each session of the profile has them, and those of its command line.");
+            for kind in [
+                crate::settings::WriteKind::Dir,
+                crate::settings::WriteKind::Repo,
+            ] {
+                let what = match kind {
+                    crate::settings::WriteKind::Dir => "write PATH too",
+                    crate::settings::WriteKind::Repo => "write the git repo of PATH too",
+                };
+                let note = match kind {
+                    crate::settings::WriteKind::Dir => "(from the workspace's top; repeatable)",
+                    crate::settings::WriteKind::Repo => "(repeatable)",
+                };
+                p.row(&format!("{}=PATH", kind.flag()), what, Note::Dim(note), col);
+                p.row(
+                    &format!("{}=PATH", kind.no_flag()),
+                    "take one out",
+                    Note::None,
+                    col,
+                );
+            }
+            for t in crate::settings::TOGGLES {
+                let on = if t.on_short.is_empty() {
+                    t.on.to_string()
+                } else {
+                    format!("{}, {}", t.on_short, t.on)
+                };
+                p.row(&on, t.about_on, Note::None, col);
+                p.row(t.off, "turn it off", Note::None, col);
+            }
             p.heading("EXAMPLE");
             p.row(
                 "sv2 profile add work",

@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-646 obelus.
+650 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -98,6 +98,7 @@ obelus stays the one of the place that found the problem.
 | crestfallen hourglass | error | «path» is missing; «fix» / read «path»: «e» / «path» is version «v» and this helper writes version «wanted»; «fix» / «path» carries no version; «fix» | `helper/src/ops.rs` `check_installed_files` |
 | crestfallen ocelot | error | --owner must be a GitHub user or organization name | `cli/src/main.rs` `main` |
 | crestfallen scallop | usage error | «what» is not valid UTF-8 | `cli/src/args.rs` `utf8` |
+| crumpled bindweed | usage error | … | `cli/src/args.rs` `profile_options` |
 | dapper cabbage | error | registry line «lineno»: bad id | `helper/src/registry.rs` `parse` |
 | dapper cauldron | error | line «line»: «…» is not where an operation or a filter may be | `common/src/shadow.rs` `rule` |
 | dapper mackerel | error | No previously unused user ID is available. Reusing an ID could grant the sandbox access to orphaned files. Search the Internet for "macOS UID reuse and orphaned files" for solutions. | `helper/src/registry.rs` `allocate_id` |
@@ -132,7 +133,7 @@ obelus stays the one of the place that found the problem.
 | earnest platypus | error | open «path»: «e» (is sandvault2 installed? run: sv2 host install) | `helper/src/sys.rs` `acquire_within` |
 | earnest pocketwatch | usage error | sv2 profile: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | earnest scallop | error | «…»: «e» | `cli/src/migrate.rs` `migrate` |
-| errant cormorant | error | «flag» «shown»: the repository's «…». Move its git directory into the workspace | `cli/src/shell.rs` `start` |
+| errant cormorant | error | «what»: the repository's «…». Move its git directory into the workspace«hint» | `cli/src/shell.rs` `start` |
 | fastidious alpaca | error | cannot read the output of «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
 | fastidious clarinet | error | «…»: «e» | `cli/src/policies.rs` `ensure_dir` |
 | fastidious cuttlefish | error | cannot read the ACL of «…»: «e» | `cli/src/repair.rs` `from_root` |
@@ -208,6 +209,7 @@ obelus stays the one of the place that found the problem.
 | glum narwhal | error | your clipboard has no text; nothing was pasted | `cli/src/clipboard.rs` `paste` |
 | glum seahorse | error | sv2-helper is run by sv2; see: sv2 --help | `helper/src/main.rs` `run` |
 | glum trombone | error | read «path»: «e» | `helper/src/ops.rs` `read_kept_policy` |
+| grandiose hatstand | error | «flag» «given» names the whole workspace of profile '«profile»': use «…» instead | `cli/src/settings.rs` `change_writes` |
 | gregarious bandicoot | usage error | sv2 doctor: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | gregarious cormorant | error | includes "«inc»", and you have no «what» of that name; sv2's is "«builtin_ref»" / includes "«inc»", and you have no «what» of that name | `common/src/policy.rs` `expand_one` |
 | gregarious spatula | error | «r» has «n» rules that do not do what they seem to: | `cli/src/policies.rs` `refusal` |
@@ -341,7 +343,7 @@ obelus stays the one of the place that found the problem.
 | mischievous flugelhorn | error | # forms, such as the pattern #"..." of regex, are not part of a policy | `common/src/policy.rs` `tokenize` |
 | mischievous thimble | error | SUDO_UID is not set; run through sudo | `helper/src/main.rs` `caller_from_sudo` |
 | misplaced caravan | error | «…» does not look like a sandvault 1 workspace: it has neither _sandvault nor SANDVAULT-README.md, and everything in it would move. | `cli/src/migrate.rs` `migrate` |
-| misplaced lantern | error | «flag» «shown»: «e» | `cli/src/shell.rs` `start` |
+| misplaced lantern | error | «what»: «e»«hint» | `cli/src/shell.rs` `start` |
 | mournful cobbler | usage error | sv2 profile: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | mournful gazebo | usage error | an argument is not valid UTF-8 | `cli/src/args.rs` `parse` |
 | mournful nutmeg | error | registry line «lineno»: duplicate next-id | `helper/src/registry.rs` `parse` |
@@ -374,7 +376,7 @@ obelus stays the one of the place that found the problem.
 | obstinate umbrella | error | nothing moved: the sandvault 1 account «account» still runs. Run sv2 profile migrate again to stop it, or stop it yourself: «by_hand» | `cli/src/migrate.rs` `stop_v1` |
 | obstinate unicycle | error | cannot find the current directory | `cli/src/repair.rs` `resolve` |
 | orphaned tugboat | error | «…» names the shared git directory «named»: «e» | `cli/src/shell.rs` `repo_dirs` |
-| overloaded wheelbarrow | error | a session can be given at most «MAX_WRITE_DIRS» directories to write in, and this one has «…» (a git repository can take two: its worktree and its git directory): give fewer --write-dir or --write-repo | `cli/src/shell.rs` `start` |
+| overloaded wheelbarrow | error | a session can be given at most «MAX_WRITE_DIRS» directories to write in, and this one has «…» (a git repository can take two: its worktree and its git directory): give fewer --write-dir or --write-repo, here or in profile '«profile»' (sv2 profile list shows its) | `cli/src/shell.rs` `start` |
 | overstuffed satchel | error | a session can be given at most «MAX_WRITE_DIRS» directories to write in | `helper/src/launch.rs` `check_writes` |
 | patient walrus | error | macOS did not change the account within «…» seconds: «PERMISSION», and it is probably still asking. Answer "Allow", then run this command again. | `helper/src/ds.rs` `unanswered_message` |
 | peckish basilisk | usage error | unknown option '«a»' | `cli/src/args.rs` `read_options` |
@@ -402,6 +404,7 @@ obelus stays the one of the place that found the problem.
 | petulant cauldron | error | cannot run «SUDO»: «e» | `cli/src/main.rs` `admin` |
 | petulant mongoose | error | «kind» takes one of «…», not '«family»' | `common/src/policy.rs` `filter` |
 | petulant puffin | error | «…»: «e» | `cli/src/policies.rs` `check_items` |
+| phantom coatrack | error | profile '«profile»' has no «…» «path» to take out; its «…» paths, from the top of its workspace: «kept» | `cli/src/settings.rs` `change_writes` |
 | phantom drawbridge | error | «…» names the git directory «named»: «e» | `cli/src/shell.rs` `repo_dirs` |
 | placid bagpipe | error | internal error: entry vanished. | `helper/src/ops.rs` `remove_entry` |
 | placid bumblebee | error | «…»: «e» | `cli/src/agent.rs` `open` |
@@ -586,7 +589,7 @@ obelus stays the one of the place that found the problem.
 | tousled compass | error | no profile named '«profile»'; run: sv2 profile add «profile» | `helper/src/launch.rs` `stage1` |
 | tousled ottoman | error | cannot run «…»: «e» | `cli/src/main.rs` `ensure_installed` |
 | tousled wheelbarrow | error | it is written for schema «…», and this sv2 reads schema «SCHEMA» | `cli/src/agent.rs` `parse` |
-| trespassing gooseberry | error | «flag» «shown»: «…». Name a path in «workspace» | `cli/src/shell.rs` `start` |
+| trespassing gooseberry | error | «what»: «…». Name a path in «workspace»«hint» | `cli/src/shell.rs` `start` |
 | truant lantern | error | Homebrew ran, but «what» is still not at «…». | `cli/src/main.rs` `browser_ready` |
 | twitchy gazebo | error | «…»: «e» | `cli/src/policies.rs` `remove` |
 | twitchy hedgehog | error | «…»: «e» | `cli/src/home.rs` `source` |
@@ -599,7 +602,7 @@ obelus stays the one of the place that found the problem.
 | unflappable mandolin | error | user/ was not looked at: «e» | `cli/src/migrate.rs` `from_v1` |
 | unflappable ocelot | error | '«name»' cannot be the name of a «…»: use a-z, 0-9 and '-', starting with a letter or digit | `cli/src/agent.rs` `create` |
 | unflappable snorkel | error | «…»: «e» | `cli/src/policies.rs` `ensure_dir` |
-| unmoored gondola | error | «flag» «shown»: «resolved» is not in a git repository (no .git in it or a directory above it in the workspace). Name a directory of a repository, or use --write-dir «shown» | `cli/src/shell.rs` `start` |
+| unmoored gondola | error | «what»: «resolved» is not in a git repository (no .git in it or a directory above it in the workspace). Name a directory of a repository, or use --write-dir «shown»«hint» | `cli/src/shell.rs` `start` |
 | unruly barnacle | error | registry line «lineno»: bad host user | `helper/src/registry.rs` `parse` |
 | unruly blunderbuss | error | cannot clear set-ID bits: «…» | `cli/src/repair.rs` `take_ownership` |
 | unruly bumblebee | error | «…» already exists; edit it, or remove it first | `cli/src/agent.rs` `create` |
@@ -627,6 +630,7 @@ obelus stays the one of the place that found the problem.
 | wary lobster | error | rendered sandbox profile did not load within «…» seconds. | `helper/src/ops.rs` `validate_sandbox_profile` |
 | wary pickle | error | sv2-helper is run by sv2; see: sv2 --help | `helper/src/main.rs` `run` |
 | wayward rucksack | error | «…» is the home of the sandvault 1 sandbox account «account», not a workspace. Its workspace is «…»: give that with --from. | `cli/src/migrate.rs` `source_path` |
+| wayward signpost | error | «flag» «given»: that is not in the workspace of profile '«profile»' («workspace»), and a session writes only in its workspace. Name a path in it, from its top or in full | `cli/src/settings.rs` `change_writes` |
 | whimsical abacus | error | «record» exists with «attr» '«v»', expected «id»; refusing to modify it | `helper/src/ds.rs` `ensure_record_with_id` |
 | whimsical anvil | error | the system rejected an ACL: «…» | `cli/src/repair.rs` `from_text` |
 | whimsical clarinet | error | cannot run «TAR»: «e» | `cli/src/home.rs` `send` |
