@@ -842,6 +842,26 @@ fn every_builtin_renders() {
     }
 }
 
+/// The workspace component has one write rule for each directory a
+/// session can be given, by the parameter the helper passes for it.
+#[test]
+fn the_workspace_writes_each_directory_a_session_is_given() {
+    let text = builtin("sv2/component/workspace").unwrap().text;
+    let rules: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("(if (param \"SV_WRITE_"))
+        .collect();
+    let wanted: Vec<String> = (0..crate::MAX_WRITE_DIRS)
+        .map(|i| {
+            let p = format!("{}{i}", crate::PROFILE_PARAM_WRITE);
+            format!("(if (param \"{p}\") (allow file-write* (subpath (param \"{p}\"))))")
+        })
+        .collect();
+    assert_eq!(rules, wanted);
+    // And nothing else of the workspace is written.
+    assert!(!text.contains("(allow file-write*\n    (subpath \"__WORKSPACE__\")"));
+}
+
 #[test]
 fn lists_the_builtins_a_policy_includes() {
     let items = parse("(include \"sv2/default\")\n(allow signal)").unwrap();
@@ -1131,7 +1151,15 @@ fn a_rule_of_the_users_that_never_applies_is_an_error() {
     );
     assert_eq!(
         errors("(deny file-write* (subpath \"$HOME/.ssh\"))\n(include \"sv2/default\")"),
-        ["mine, line 1: (deny file-write* (subpath \"/Users/sv2-pat-work/.ssh\")) never applies: (allow file-write* (subpath \"/Users/sv2-pat-work\")), in sv2/component/workspace, line 28, comes later and matches all that it does, and the last rule that matches wins. Write the rule after that one; or, to keep it as it is, write on the line above it: ;; sv2-accept: never-applies"]
+        ["mine, line 1: (deny file-write* (subpath \"/Users/sv2-pat-work/.ssh\")) never applies: (allow file-write* (subpath \"/Users/sv2-pat-work\")), in sv2/component/workspace, line 29, comes later and matches all that it does, and the last rule that matches wins. Write the rule after that one; or, to keep it as it is, write on the line above it: ;; sv2-accept: never-applies"]
+    );
+    // The same on a directory of the workspace: the directory a session
+    // writes is a parameter, read as the whole workspace.
+    let e = errors("(deny file-write* (subpath \"$WORKSPACE/vendor\"))\n(include \"sv2/default\")");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(
+        e[0].starts_with("mine, line 1: (deny file-write* (subpath \"/Users/sandvault/pat/work/vendor\")) never applies: (allow file-write* (subpath \"/Users/sandvault/pat/work\")), in sv2/component/workspace, line 45, comes later"),
+        "{e:?}"
     );
     // A rule in a component of the user's is named by that component and
     // its line there.
@@ -1191,7 +1219,7 @@ fn an_allow_the_last_part_undoes_is_an_error() {
 fn a_wide_rule_of_the_users_that_does_not_undo_is_an_error() {
     assert_eq!(
         errors("(include \"sv2/default\")\n(deny network*)"),
-        ["mine, line 2: (deny network*) does not undo (allow network-bind network-outbound (subpath \"/Users/sv2-pat-work\") (subpath \"/Users/sandvault/pat/work\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\")), in sv2/component/workspace, line 52 and (allow network-inbound (local ip)), in sv2/component/network, line 9: a rule on a narrower operation wins whatever the order. Name the narrower operations in the rule; or, to keep it as it is, write on the line above it: ;; sv2-accept: does-not-undo"]
+        ["mine, line 2: (deny network*) does not undo (allow network-bind network-outbound (subpath \"/Users/sv2-pat-work\") (subpath \"/Users/sandvault/pat/work\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\")), in sv2/component/workspace, line 78 and (allow network-inbound (local ip)), in sv2/component/network, line 9: a rule on a narrower operation wins whatever the order. Name the narrower operations in the rule; or, to keep it as it is, write on the line above it: ;; sv2-accept: does-not-undo"]
     );
     // A rule of the user's counts too.
     let e = errors("(allow ipc-posix-shm-read-data)\n(deny ipc-posix-shm*)");
@@ -1234,7 +1262,7 @@ fn includes_in_an_order_that_undoes_one_are_an_error() {
 fn a_builtin_rule_the_user_overrides_is_a_note() {
     assert_eq!(
         notes("(include \"sv2/default\")\n(deny file-write* (subpath \"/tmp\"))"),
-        ["mine, line 2: (deny file-write* (subpath \"/tmp\")) overrides (allow file-write* (subpath \"/tmp\")) in sv2/component/workspace, line 28"]
+        ["mine, line 2: (deny file-write* (subpath \"/tmp\")) overrides (allow file-write* (subpath \"/tmp\")) in sv2/component/workspace, line 29"]
     );
     assert_eq!(
         notes("(include \"sv2/default\")\n(allow file-read* (subpath \"/Users\"))"),

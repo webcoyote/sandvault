@@ -37,7 +37,7 @@ use sv2_common::policy::{DEFAULT_IOS_POLICY, IOS_SIMULATOR_COMPONENT};
 use sv2_common::Error;
 use sv2_common::{
     install_version, Obelus, ALLOWED_GROUP, DEFAULT_PROFILE, EXIT_VERSION_MISMATCH, HELPER_PATH,
-    MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES, VERSION,
+    LAUNCH_WRITE, MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES, VERSION,
 };
 
 use args::Cmd;
@@ -265,13 +265,16 @@ struct ProfileDetails {
     gh_token: Option<&'static str>,
     /// The browser `profile set --browser` gave it.
     browser: Option<String>,
+    /// The options of `sv2 run` it keeps, as `Settings::options_summary`
+    /// writes them.
+    options: String,
 }
 
 /// The table `profile list` prints, one line per profile. Each column is as
 /// wide as its longest cell, with two spaces between columns; the last is
 /// not padded.
 fn format_profile_table(profiles: &[(ProfileLine, ProfileDetails)]) -> String {
-    const HEADINGS: [&str; 9] = [
+    const HEADINGS: [&str; 10] = [
         "PROFILE",
         "STATE",
         "POLICY",
@@ -281,6 +284,8 @@ fn format_profile_table(profiles: &[(ProfileLine, ProfileDetails)]) -> String {
         "BROWSER",
         "ACCOUNT",
         "WORKSPACE",
+        // Last: a path in it may have a space.
+        "OPTIONS",
     ];
     let mut rows = vec![HEADINGS.map(String::from)];
     for (p, d) in profiles {
@@ -298,6 +303,7 @@ fn format_profile_table(profiles: &[(ProfileLine, ProfileDetails)]) -> String {
             d.browser.clone().unwrap_or_else(|| "-".into()),
             p.account.clone(),
             p.workspace.clone(),
+            d.options.clone(),
         ]);
     }
     let last = HEADINGS.len() - 1;
@@ -466,21 +472,20 @@ fn profile_list() -> ExitCode {
                 .into_iter()
                 .zip(disk)
                 .map(|(p, disk)| {
-                    let (deploy_keys, gh_token, browser) = match &home {
+                    let (deploy_keys, gh_token, set) = match &home {
                         Some(home) => (
                             credentials::deploy_key_count(home, &p.name),
                             credentials::token_kind(home, &p.name),
-                            settings::load_from(home, &p.name)
-                                .ok()
-                                .and_then(|s| s.browser),
+                            settings::load_from(home, &p.name).unwrap_or_default(),
                         ),
-                        None => (0, None, None),
+                        None => (0, None, settings::Settings::default()),
                     };
                     let d = ProfileDetails {
                         disk,
                         deploy_keys,
                         gh_token,
-                        browser,
+                        options: set.options_summary(),
+                        browser: set.browser,
                     };
                     (p, d)
                 })
@@ -588,14 +593,20 @@ fn profile_remove(name: &str) -> ExitCode {
     }
 }
 
+/// What `profile add` and `profile set` keep in the settings file.
+struct SettingChanges {
+    settings: args::Changes,
+    browser: Option<Option<String>>,
+    toggles: args::Toggles,
+    writes: Vec<settings::WriteChange>,
+}
+
 /// `--simulators=N` and the other settings of `profile add` and `profile
-/// set`, and `--browser=BROWSER`, for a profile that exists.
-fn profile_settings(
-    name: &str,
-    changes: &args::Changes,
-    browser: Option<&Option<String>>,
-) -> ExitCode {
-    if changes.is_empty() && browser.is_none() {
+/// set`, `--browser=BROWSER`, the options of `sv2 run` it keeps on, and
+/// the directories it writes, for a profile that exists.
+fn profile_settings(name: &str, c: &SettingChanges) -> ExitCode {
+    let (changes, browser) = (&c.settings, c.browser.as_ref());
+    if changes.is_empty() && browser.is_none() && c.toggles.is_empty() && c.writes.is_empty() {
         return ExitCode::SUCCESS;
     }
     let profiles = match list_profiles() {
@@ -616,7 +627,15 @@ fn profile_settings(
             return fail(&e);
         }
     }
-    if let Err(e) = settings::apply(name, changes, browser) {
+    if let Err(e) = settings::apply(
+        name,
+        &p.workspace,
+        std::env::current_dir().ok().as_deref(),
+        changes,
+        browser,
+        &c.toggles,
+        &c.writes,
+    ) {
         return fail(&e);
     }
     // The limits count for nothing in a profile without the simulator.
@@ -985,6 +1004,7 @@ struct RunOptions {
     browser: Option<String>,
     ios: bool,
     pbcopy_decline: bool,
+    writes: args::Writes,
 }
 
 fn run(
@@ -999,6 +1019,7 @@ fn run(
         browser,
         ios,
         pbcopy_decline,
+        writes,
     } = options;
     if ios {
         return fail(&ios_option_gone(profile));
@@ -1006,6 +1027,13 @@ fn run(
     if let Some(name) = browser {
         return fail(&browser_option_gone(profile, &name));
     }
+    // The profile's settings: its browser, the simulators' limits, and
+    // options of sv2 run it keeps on, which add to the command line's.
+    let set = settings::load(profile).unwrap_or_else(|e| {
+        warn(&e.context(|m| format!("{m}; going on with the defaults")));
+        settings::Settings::default()
+    });
+    let pbcopy_decline = pbcopy_decline || set.has(&settings::PBCOPY_DECLINE);
     // Read the definition first: a name that cannot be run should not
     // create a profile on the way to saying so.
     let def = if agent == SHELL {
@@ -1027,6 +1055,10 @@ fn run(
             Some(_) => {}
         }
     }
+    // The profile's --native is for an agent that has an install of its
+    // own; shell and the others run as they would without it.
+    let native = native
+        || (set.has(&settings::NATIVE) && def.as_ref().is_some_and(|d| !d.guest_binary.is_empty()));
     // A definition with only the program's own install (gemini) uses it
     // without being asked: there is no other install to choose.
     let native = def.as_ref().map_or(native, |d| d.uses_own_install(native));
@@ -1047,11 +1079,6 @@ fn run(
         .filter(|k| k.includes(IOS_SIMULATOR_COMPONENT))
         .map(|k| k.name);
     let ios = ios_policy.is_some();
-    // The profile's settings: its browser, and the simulators' limits.
-    let set = settings::load(profile).unwrap_or_else(|e| {
-        warn(&e.context(|m| format!("{m}; going on with the defaults")));
-        settings::Settings::default()
-    });
     // The profile's browser is checked, and installed on this Mac if it
     // has gone, as -b did: sv-browser should not find out later, and less
     // clearly. Its definition goes to the session, for sv-browser.
@@ -1084,8 +1111,18 @@ fn run(
         }
     }
 
+    // Where the session starts, and what it may write: refused from
+    // outside the workspace, which exists now.
     let cwd = std::env::current_dir().ok();
-    let dir = shell::initial_dir(cwd.as_deref(), &p.workspace);
+    let kept = args::Writes {
+        dirs: set.write_dirs.iter().map(OsString::from).collect(),
+        repos: set.write_repos.iter().map(OsString::from).collect(),
+        workspace: set.has(&settings::WRITE_WORKSPACE),
+    };
+    let start = match shell::start(cwd.as_deref(), profile, &p.workspace, &writes, &kept) {
+        Ok(s) => s,
+        Err(e) => return fail(&e),
+    };
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
     // --pbcopy=decline: the stand-in pbcopy fails, so a program that falls
@@ -1128,17 +1165,29 @@ fn run(
     // environment.
     env.extend(identity::seed_env(agent::brew_prefix()).map(OsString::from));
     let launch = |kind: &shell::Kind, args: &[OsString]| {
-        // The browser and iosef are for the session itself, not for the
-        // one before it that unpacks the user's configuration.
-        let (browser, ios) = match kind {
-            shell::Kind::Unpack(_) => (&[][..], false),
-            _ => (&browser_env[..], ios),
+        // The browser, iosef and the directories it may write are for the
+        // session itself, not for the one before it that unpacks the
+        // user's configuration into the home and the workspace: that one
+        // writes the whole workspace, as sv2's own sessions do.
+        let (browser, ios, write_dirs) = match kind {
+            shell::Kind::Unpack(_) => (&[][..], false, &[][..]),
+            _ => (&browser_env[..], ios, &start.writes[..]),
         };
         let env: Vec<OsString> = env.iter().chain(browser).cloned().collect();
         let mut cmd = call_command("launch");
-        cmd.arg(profile)
-            .arg("--")
-            .args(shell::argv_with(&env, OsStr::new(&dir), ios, kind, args));
+        // The words tell the helper which directories of the workspace the
+        // session may write.
+        cmd.arg(profile);
+        for d in write_dirs {
+            cmd.args([LAUNCH_WRITE, d]);
+        }
+        cmd.arg("--").args(shell::argv_with(
+            &env,
+            OsStr::new(&start.dir),
+            ios,
+            kind,
+            args,
+        ));
         cmd
     };
     // Before the session, in sessions of their own: the user's files, for
@@ -1309,6 +1358,8 @@ fn main() -> ExitCode {
             policy,
             settings,
             browser,
+            toggles,
+            writes,
         } => {
             // A browser that cannot be had should not leave a profile
             // made on the way to saying so.
@@ -1324,7 +1375,13 @@ fn main() -> ExitCode {
             match added {
                 Ok(()) => {
                     repair::after_profile_add(&name);
-                    profile_settings(&name, &settings, browser.as_ref())
+                    let c = SettingChanges {
+                        settings,
+                        browser,
+                        toggles,
+                        writes,
+                    };
+                    profile_settings(&name, &c)
                 }
                 Err(code) => code,
             }
@@ -1334,6 +1391,8 @@ fn main() -> ExitCode {
             policy,
             settings,
             browser,
+            toggles,
+            writes,
         } => {
             // The policy first, so that what is said of the settings is
             // said of the policy the profile has now.
@@ -1343,7 +1402,13 @@ fn main() -> ExitCode {
                     return code;
                 }
             }
-            profile_settings(&name, &settings, browser.as_ref())
+            let c = SettingChanges {
+                settings,
+                browser,
+                toggles,
+                writes,
+            };
+            profile_settings(&name, &c)
         }
         Cmd::PolicyList(what) => policies::list(what),
         Cmd::PolicyShow { name, expanded } => policies::show(&name, expanded),
@@ -1361,6 +1426,7 @@ fn main() -> ExitCode {
             browser,
             ios,
             pbcopy_decline,
+            writes,
             agent,
             args,
         } => run(
@@ -1371,6 +1437,7 @@ fn main() -> ExitCode {
                 browser,
                 ios,
                 pbcopy_decline,
+                writes,
             },
             &agent,
             &args,
@@ -1770,6 +1837,11 @@ mod tests {
                 deploy_keys: keys,
                 gh_token: token,
                 browser: (keys > 0).then(|| "moli-lite".into()),
+                options: if keys > 0 {
+                    "--native --write-dir=my lib".into()
+                } else {
+                    "-".into()
+                },
             },
         )
     }
@@ -1779,8 +1851,8 @@ mod tests {
         // Without a deploy key or a gh token.
         assert_eq!(
             format_profile_table(&[row("default", "active", 0, None)]),
-            "PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  BROWSER  ACCOUNT          WORKSPACE\n\
-             default  active  sv2/default  1.5G  -            -         -        sv2-pat-default  /Users/sandvault/pat/default\n"
+            "PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  BROWSER  ACCOUNT          WORKSPACE                     OPTIONS\n\
+             default  active  sv2/default  1.5G  -            -         -        sv2-pat-default  /Users/sandvault/pat/default  -\n"
         );
         // With them; a cell longer than its heading widens the column for
         // every row.
@@ -1789,9 +1861,9 @@ mod tests {
                 row("a", "active", 2, Some("classic")),
                 row("abcdefghijklmnop", "removing", 1, Some("fine-grained")),
             ]),
-            "PROFILE           STATE     POLICY       DISK  DEPLOY-KEYS  GH-TOKEN      BROWSER    ACCOUNT                   WORKSPACE\n\
-             a                 active    sv2/default  1.5G  2            classic       moli-lite  sv2-pat-a                 /Users/sandvault/pat/a\n\
-             abcdefghijklmnop  removing  sv2/default  1.5G  1            fine-grained  moli-lite  sv2-pat-abcdefghijklmnop  /Users/sandvault/pat/abcdefghijklmnop\n"
+            "PROFILE           STATE     POLICY       DISK  DEPLOY-KEYS  GH-TOKEN      BROWSER    ACCOUNT                   WORKSPACE                              OPTIONS\n\
+             a                 active    sv2/default  1.5G  2            classic       moli-lite  sv2-pat-a                 /Users/sandvault/pat/a                 --native --write-dir=my lib\n\
+             abcdefghijklmnop  removing  sv2/default  1.5G  1            fine-grained  moli-lite  sv2-pat-abcdefghijklmnop  /Users/sandvault/pat/abcdefghijklmnop  --native --write-dir=my lib\n"
         );
     }
 

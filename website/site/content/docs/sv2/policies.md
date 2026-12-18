@@ -52,7 +52,7 @@ sv2 profile list         # each profile, with its policy
 A new profile has the policy `sv2/default`. Under it, a sandbox:
 
 - reads every file except other homes, `/Volumes` and the keychains in `/Library/Keychains` (it can read `System.keychain`, which holds only public CA certificates);
-- writes its home, its workspace and its temporary directories;
+- writes its home, its temporary directories, and in its workspace the git repository a session starts in, or else the directory and below ([What a session writes](@/docs/sv2/usage.md#what-a-session-writes));
 - has the network, except this Mac's SSH port;
 - can't run `ps`, `pgrep` or `pkill`, which show every user's command lines. The policy `sv2/default-ps` is `sv2/default` with those allowed: see [Process list](@/docs/sv2/process-list.md);
 - can't reach the iOS simulator or run `xcodebuild test`. The policy `sv2/default-ios` is `sv2/default` with `sv2/component/simulator`, which gives every session of the profile the simulator, whose apps run outside the sandbox profile, and `sv2/component/xcode-tests`, which lets `xcodebuild test` run against it: a session can then keep the Mac awake, connect to launchd's socket directories in `/private/var/tmp` and reach Xcode's service hub. See [iOS simulator](@/docs/sv2/ios-simulator.md).
@@ -120,6 +120,8 @@ sv2 profile set work --policy reference
 ```
 
 The folder's own file permissions still apply.
+
+To let a sandbox write a folder outside its workspace too, allow `file-read* file-write*` the same way. `--write-dir` can't: it only picks parts of the workspace. Read [Writing outside the workspace](@/docs/sv2/usage.md#writing-outside-the-workspace) first, for why `sv2` doesn't do this on its own, and what to keep in mind with `/Users/Shared`.
 
 ## Writing a policy with questions
 

@@ -1,12 +1,17 @@
 //! A profile's settings: numbers the user gives a profile with
-//! `sv2 profile set NAME --FLAG=N` (or `profile add`), and its browser
-//! (`--browser=BROWSER`), which sessions of the profile are given.
+//! `sv2 profile set NAME --FLAG=N` (or `profile add`), its browser
+//! (`--browser=BROWSER`), what its sessions write besides their default
+//! (`--write-dir`, `--write-repo`, `--write-workspace`), and options of
+//! `sv2 run` kept on (`--native`, `--pbcopy=decline`), which sessions of
+//! the profile are given.
 //!
 //! They are the host user's, kept in `~/.local/state/sandvault2/settings/
 //! PROFILE`, one `key=value` line each, written only for a value the user
-//! set. Nothing of the sandbox's is read or written for them, and none is a
-//! security control: a session is told them in its environment, and is
-//! free to ignore them.
+//! set. Nothing of the sandbox's is read or written for them. The numbers,
+//! the browser and the options are no security control: a session is told them in its
+//! environment, and is free to ignore them. The writes are what the
+//! sandbox lets a session write, so the file must stay out of the
+//! sandbox's reach, as it is: only the host user can write it.
 //!
 //! A numeric setting is one entry of `ALL`; the parser, the completions,
 //! `help` and the file all read the list, so a second setting is one more
@@ -18,8 +23,23 @@
 //! `--browser` takes `none` (`NO_BROWSER_WORD`) instead, since a profile has
 //! no browser unless given one, and `default` would read as "the default
 //! browser".
+//!
+//! The writes are those of `sv2 run`'s options of the same names, kept:
+//! each session of the profile has them and those of its command line.
+//! `--write-dir PATH` and `--write-repo PATH` add one each (`write-dir=PATH`
+//! and `write-repo=PATH` lines), and `--no-write-dir PATH` and
+//! `--no-write-repo PATH` take one out. A path is
+//! given as to `sv2 run`: relative to the current directory, or in full.
+//! It is kept relative to the profile's workspace, as a session starts in
+//! any directory of it, and one outside the workspace is refused.
+//!
+//! An option a profile keeps on or off is a `Toggle`, one entry of
+//! `TOGGLES`: `--write-workspace` (off: `--no-write-workspace`), `--native`
+//! (`--no-native`) and `--pbcopy=decline` or `-D` (`--pbcopy=default`).
+//! As with the writes, a session has it when the profile or its command
+//! line gives it: the command line cannot turn off what the profile keeps.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use sv2_common::{Error, Obelus};
 
@@ -99,6 +119,211 @@ pub fn parse_browser(text: &str, obelus: Obelus) -> Result<Option<String>, Error
     }
 }
 
+/// The options that give a profile a directory to write, or take it out.
+pub const WRITE_DIR_FLAG: &str = "--write-dir";
+pub const NO_WRITE_DIR_FLAG: &str = "--no-write-dir";
+/// The options that give a profile a git repository to write, or take it
+/// out.
+pub const WRITE_REPO_FLAG: &str = "--write-repo";
+pub const NO_WRITE_REPO_FLAG: &str = "--no-write-repo";
+const WRITE_DIR_KEY: &str = "write-dir";
+const WRITE_REPO_KEY: &str = "write-repo";
+
+/// An option of `sv2 run` a profile keeps on, so each of its sessions has
+/// it. Its flags take no value.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Toggle {
+    /// The flag that turns it on, as `sv2 run` has it.
+    pub on: &'static str,
+    /// Another way to write `on`, or "".
+    pub on_short: &'static str,
+    /// The flag that turns it off.
+    pub off: &'static str,
+    /// Its line in the file when it is on.
+    line: &'static str,
+    /// For help and `apply`, after "sessions started from now on": what
+    /// they do when it is on, and when it is off.
+    pub about_on: &'static str,
+    pub about_off: &'static str,
+}
+
+/// `--write-workspace`: its sessions write the whole workspace.
+pub const WRITE_WORKSPACE: Toggle = Toggle {
+    on: "--write-workspace",
+    on_short: "",
+    off: "--no-write-workspace",
+    line: "write-workspace=yes",
+    about_on: "write the whole workspace",
+    about_off: "write the git repository they start in, or the directory when it is in none",
+};
+
+/// `--native`: an agent with an install of its own in the sandbox uses
+/// it. Kept by a profile, it is for the agents that have one: `shell`, and
+/// an agent without one, run as before instead of failing as they do with
+/// the flag.
+pub const NATIVE: Toggle = Toggle {
+    on: "--native",
+    on_short: "",
+    off: "--no-native",
+    line: "native=yes",
+    about_on: "use an agent's own installer, when it has one",
+    about_off: "use Homebrew's install of an agent, when it has one",
+};
+
+/// `--pbcopy=decline` (`-D`): the session's pbcopy fails, for programs
+/// that then copy through the terminal (OSC 52).
+pub const PBCOPY_DECLINE: Toggle = Toggle {
+    on: "--pbcopy=decline",
+    on_short: "-D",
+    off: "--pbcopy=default",
+    line: "pbcopy=decline",
+    about_on: "have a pbcopy that fails (apps then copy with OSC 52)",
+    about_off: "have a pbcopy that copies to the sandbox clipboard",
+};
+
+/// Every toggle, in the order help and the file list them.
+pub const TOGGLES: &[&Toggle] = &[&WRITE_WORKSPACE, &NATIVE, &PBCOPY_DECLINE];
+
+/// The toggle `flag` turns on (true) or off.
+pub fn toggle_by_flag(flag: &str) -> Option<(&'static Toggle, bool)> {
+    TOGGLES.iter().copied().find_map(|t| {
+        if flag == t.on || (!t.on_short.is_empty() && flag == t.on_short) {
+            Some((t, true))
+        } else if flag == t.off {
+            Some((t, false))
+        } else {
+            None
+        }
+    })
+}
+
+/// What a path a profile writes names: a directory, or the git repository
+/// it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteKind {
+    Dir,
+    Repo,
+}
+
+impl WriteKind {
+    /// The option that adds one.
+    pub fn flag(self) -> &'static str {
+        match self {
+            WriteKind::Dir => WRITE_DIR_FLAG,
+            WriteKind::Repo => WRITE_REPO_FLAG,
+        }
+    }
+
+    /// The option that takes one out.
+    pub fn no_flag(self) -> &'static str {
+        match self {
+            WriteKind::Dir => NO_WRITE_DIR_FLAG,
+            WriteKind::Repo => NO_WRITE_REPO_FLAG,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            WriteKind::Dir => WRITE_DIR_KEY,
+            WriteKind::Repo => WRITE_REPO_KEY,
+        }
+    }
+
+    /// The option of `profile add` and `profile set` that is `flag`, and
+    /// whether it adds (true) or takes out.
+    pub fn by_flag(flag: &str) -> Option<(WriteKind, bool)> {
+        [WriteKind::Dir, WriteKind::Repo]
+            .into_iter()
+            .find_map(|k| match flag {
+                f if f == k.flag() => Some((k, true)),
+                f if f == k.no_flag() => Some((k, false)),
+                _ => None,
+            })
+    }
+}
+
+/// A change to what the sessions of a profile write, as `profile set`
+/// is given it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteChange {
+    /// `--write-dir PATH` or `--write-repo PATH`.
+    Add(WriteKind, String),
+    /// `--no-write-dir PATH` or `--no-write-repo PATH`.
+    Remove(WriteKind, String),
+}
+
+/// Why a profile cannot keep a path.
+#[derive(Debug, PartialEq, Eq)]
+enum BadPath {
+    /// A line break, a tab, or a space at either end: the file is lines
+    /// of trimmed values.
+    Spaces,
+    /// `..`, which would read as leaving the workspace.
+    Parent,
+}
+
+/// `text` with `.` and repeated slashes taken out, or why it cannot be
+/// kept.
+fn normal_write_path(text: &str) -> Result<String, BadPath> {
+    if text.chars().any(char::is_control) || text.trim() != text {
+        return Err(BadPath::Spaces);
+    }
+    let path = Path::new(text);
+    if path.components().any(|c| c == Component::ParentDir) {
+        return Err(BadPath::Parent);
+    }
+    let parts: Vec<&str> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(p) => p.to_str(),
+            _ => None,
+        })
+        .collect();
+    let joined = parts.join("/");
+    Ok(if path.is_absolute() {
+        format!("/{joined}")
+    } else {
+        joined
+    })
+}
+
+/// `text`, a path given to `flag`, as given; or the error that says why a
+/// profile cannot keep it. Where it is, from the current directory, and
+/// whether that is in the workspace, are for `Settings::change_writes`.
+pub fn parse_write_path(flag: &str, text: &str, obelus: Obelus) -> Result<String, Error> {
+    match normal_write_path(text) {
+        Err(BadPath::Spaces) => Err(Error::new(
+            format!("{flag} {text:?}: a profile keeps no path with a line break or tab in it, or a space at either end"),
+            obelus,
+        )),
+        _ => Ok(text.to_string()),
+    }
+}
+
+/// `path` with `.` and `..` worked out by name, as the shell's `cd -L`
+/// does: links are not followed, so a path that has gone can still be
+/// taken out of a profile. At session start the path is resolved again,
+/// links and all, and checked.
+fn by_name(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A path as the file keeps it: relative, and as `normal_write_path`
+/// leaves it.
+fn kept_write_path(text: &str) -> bool {
+    !text.is_empty() && !text.starts_with('/') && normal_write_path(text).is_ok_and(|p| p == text)
+}
+
 /// The setting whose flag is `flag`.
 pub fn by_flag(flag: &str) -> Option<&'static Setting> {
     ALL.iter().copied().find(|s| s.flag == flag)
@@ -139,6 +364,14 @@ pub struct Settings {
     /// The browser `sv-browser` starts in its sessions; none unless the
     /// user set one.
     pub browser: Option<String>,
+    /// `--write-dir`: directories its sessions write, relative to its
+    /// workspace, each once, in the order given.
+    pub write_dirs: Vec<String>,
+    /// `--write-repo`: paths in the git repositories its sessions write,
+    /// relative to its workspace.
+    pub write_repos: Vec<String>,
+    /// The toggles it has on, in the order of `TOGGLES`.
+    on: Vec<&'static Toggle>,
 }
 
 impl Settings {
@@ -179,7 +412,152 @@ impl Settings {
         if let Some(b) = &self.browser {
             text.push_str(&format!("{BROWSER_KEY}={b}\n"));
         }
+        for t in &self.on {
+            text.push_str(&format!("{}\n", t.line));
+        }
+        for kind in [WriteKind::Dir, WriteKind::Repo] {
+            for path in self.writes(kind) {
+                text.push_str(&format!("{}={path}\n", kind.key()));
+            }
+        }
         text
+    }
+
+    /// Whether it has `toggle` on.
+    pub fn has(&self, toggle: &Toggle) -> bool {
+        self.on.contains(&toggle)
+    }
+
+    /// Turn `toggle` on or off; whether it was on.
+    pub fn turn(&mut self, toggle: &'static Toggle, on: bool) -> bool {
+        let was = self.has(toggle);
+        self.on.retain(|t| *t != toggle);
+        if on {
+            self.on.push(toggle);
+            self.on.sort_by_key(|t| TOGGLES.iter().position(|x| x == t));
+        }
+        was
+    }
+
+    /// Turn `toggle` on or off for `profile`; what to tell the user of it.
+    pub fn change_toggle(&mut self, profile: &str, toggle: &'static Toggle, on: bool) -> String {
+        let was = self.turn(toggle, on);
+        let Toggle {
+            on: flag,
+            about_on,
+            about_off,
+            ..
+        } = toggle;
+        match (was, on) {
+            (true, true) => format!("profile '{profile}' already has {flag}"),
+            (false, false) => format!("profile '{profile}' does not have {flag}"),
+            (false, true) => format!("profile '{profile}' now has {flag}: sessions started from now on {about_on}"),
+            (true, false) => format!("profile '{profile}' no longer has {flag}: sessions started from now on {about_off}, unless told to with {flag}"),
+        }
+    }
+
+    /// The paths of `kind` it has.
+    pub fn writes(&self, kind: WriteKind) -> &Vec<String> {
+        match kind {
+            WriteKind::Dir => &self.write_dirs,
+            WriteKind::Repo => &self.write_repos,
+        }
+    }
+
+    fn writes_mut(&mut self, kind: WriteKind) -> &mut Vec<String> {
+        match kind {
+            WriteKind::Dir => &mut self.write_dirs,
+            WriteKind::Repo => &mut self.write_repos,
+        }
+    }
+
+    /// The options of `sv2 run` it gives its sessions, as they would be
+    /// written, for `profile list`: `-` for none.
+    pub fn options_summary(&self) -> String {
+        let mut parts: Vec<String> = self.on.iter().map(|t| t.on.to_string()).collect();
+        for kind in [WriteKind::Dir, WriteKind::Repo] {
+            parts.extend(
+                self.writes(kind)
+                    .iter()
+                    .map(|p| format!("{}={p}", kind.flag())),
+            );
+        }
+        if parts.is_empty() {
+            "-".into()
+        } else {
+            parts.join(" ")
+        }
+    }
+
+    /// Make `change` to the writes of `profile`, whose workspace is
+    /// `workspace`; what to tell the user of it, or why it cannot be made.
+    /// A relative path is from `cwd`, the directory `profile set` ran in,
+    /// as `sv2 run --write-dir` takes it; it is kept from the workspace's
+    /// top, as sessions start anywhere in it.
+    pub fn change_writes(
+        &mut self,
+        profile: &str,
+        workspace: &str,
+        cwd: Option<&Path>,
+        change: &WriteChange,
+    ) -> Result<String, Error> {
+        let (kind, given, adding) = match change {
+            WriteChange::Add(kind, path) => (*kind, path, true),
+            WriteChange::Remove(kind, path) => (*kind, path, false),
+        };
+        let flag = if adding { kind.flag() } else { kind.no_flag() };
+        let full = match cwd {
+            _ if Path::new(given).is_absolute() => by_name(Path::new(given)),
+            Some(cwd) => by_name(&cwd.join(given)),
+            None => {
+                return Err(Error::new(
+                    format!("{flag} {given}: cannot tell which directory sv2 was started in, to find the path from; give it in full"),
+                    Obelus("unmoored astrolabe"),
+                ))
+            }
+        };
+        // Relative to the workspace, as the file keeps it.
+        let path = match full.strip_prefix(workspace).ok().and_then(Path::to_str) {
+            Some(rest) => rest.to_string(),
+            None => {
+                return Err(Error::new(
+                    format!("{flag} {given}: {} is not in the workspace of profile '{profile}' ({workspace}), and a session writes only in its workspace. Name a path in it", full.display()),
+                    Obelus("wayward signpost"),
+                ))
+            }
+        };
+        if path.is_empty() {
+            return Err(Error::new(
+                format!("{flag} {given} names the whole workspace of profile '{profile}': use {} instead", if adding { WRITE_WORKSPACE.on } else { WRITE_WORKSPACE.off }),
+                Obelus("grandiose hatstand"),
+            ));
+        }
+        let list = self.writes_mut(kind);
+        let had = list.contains(&path);
+        if adding {
+            if had {
+                return Ok(format!("profile '{profile}' already has {flag} {path}"));
+            }
+            list.push(path.clone());
+            let what = match kind {
+                WriteKind::Dir => format!("{workspace}/{path}"),
+                WriteKind::Repo => format!("the git repository of {workspace}/{path}"),
+            };
+            return Ok(format!("profile '{profile}' now has {flag} {path}: sessions started from now on also write {what}"));
+        }
+        if !had {
+            let kept = if list.is_empty() {
+                "none".to_string()
+            } else {
+                list.join(", ")
+            };
+            return Err(Error::new(
+                format!("profile '{profile}' has no {} {path} to take out (a relative path is from the current directory); its {} paths, from the top of its workspace: {kept}", kind.flag(), kind.flag()),
+                Obelus("phantom coatrack"),
+            ));
+        }
+        list.retain(|p| *p != path);
+        Ok(format!("profile '{profile}' no longer has {} {path}: sessions started from now on do not write it, unless told to", kind.flag()))
     }
 
     /// The file read back. A line that is not a known key with a value in
@@ -189,11 +567,30 @@ impl Settings {
         let mut out = Settings::default();
         let mut skipped = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            if let Some((BROWSER_KEY, value)) =
-                line.split_once('=').map(|(k, v)| (k.trim(), v.trim()))
-            {
+            let pair = line.split_once('=').map(|(k, v)| (k.trim(), v.trim()));
+            if let Some((BROWSER_KEY, value)) = pair {
                 if crate::agent::valid_agent_name(value) {
                     out.browser = Some(value.to_string());
+                    continue;
+                }
+            }
+            if let Some(t) = TOGGLES
+                .iter()
+                .copied()
+                .find(|t| pair.is_some_and(|(k, v)| t.line.split_once('=') == Some((k, v))))
+            {
+                out.turn(t, true);
+                continue;
+            }
+            let write = [WriteKind::Dir, WriteKind::Repo]
+                .into_iter()
+                .find(|k| pair.is_some_and(|(key, _)| key == k.key()));
+            if let (Some(kind), Some((_, value))) = (write, pair) {
+                if kept_write_path(value) {
+                    let list = out.writes_mut(kind);
+                    if !list.iter().any(|p| p == value) {
+                        list.push(value.to_string());
+                    }
                     continue;
                 }
             }
@@ -280,13 +677,19 @@ pub fn forget_profile(profile: &str) {
     }
 }
 
-/// Set `changes` and `browser` (None: leave it; Some(None): take it out)
-/// on the caller's `profile`, keeping what else it had, and say what it has
-/// now. None takes a setting out.
+/// Set `changes`, `browser` (None: leave it; Some(None): take it out),
+/// `toggles` and `writes`, in the order given, on the caller's `profile`,
+/// whose workspace is `workspace`, keeping what else it had, and say what
+/// it has now. A relative path of `writes` is from `cwd`. None takes a
+/// setting out. Nothing is written when a change cannot be made.
 pub fn apply(
     profile: &str,
+    workspace: &str,
+    cwd: Option<&Path>,
     changes: &[(&'static Setting, Option<u32>)],
     browser: Option<&Option<String>>,
+    toggles: &[(&'static Toggle, bool)],
+    writes: &[WriteChange],
 ) -> Result<(), Error> {
     let home = crate::passwd_home().ok_or_else(|| {
         Error::new(
@@ -301,6 +704,13 @@ pub fn apply(
     if let Some(b) = browser {
         settings.browser.clone_from(b);
     }
+    let mut said: Vec<String> = toggles
+        .iter()
+        .map(|(t, on)| settings.change_toggle(profile, t, *on))
+        .collect();
+    for w in writes {
+        said.push(settings.change_writes(profile, workspace, cwd, w)?);
+    }
     save_in(&home, profile, &settings)?;
     for (s, v) in changes {
         eprintln!("sv2: profile '{profile}' now has {}", described(s, *v));
@@ -310,6 +720,9 @@ pub fn apply(
             "sv2: profile '{profile}' now has {}",
             described_browser(b.as_deref())
         );
+    }
+    for line in said {
+        eprintln!("sv2: {line}");
     }
     Ok(())
 }
@@ -470,6 +883,215 @@ mod tests {
             described_browser(None),
             "no --browser: sessions started from now on have no browser"
         );
+    }
+
+    #[test]
+    fn toggles_and_writes_are_kept_in_the_file() {
+        let mut s = Settings::default();
+        assert_eq!(s.options_summary(), "-");
+        s.browser = Some("chrome".into());
+        // Out of order: the file keeps the order of TOGGLES.
+        assert!(!s.turn(&PBCOPY_DECLINE, true));
+        assert!(!s.turn(&WRITE_WORKSPACE, true));
+        assert!(!s.turn(&NATIVE, true));
+        assert!(s.turn(&NATIVE, false));
+        s.write_dirs = vec!["lib".into(), "my lib/a".into()];
+        s.write_repos = vec!["tools".into()];
+        let text = "browser=chrome\nwrite-workspace=yes\npbcopy=decline\nwrite-dir=lib\nwrite-dir=my lib/a\nwrite-repo=tools\n";
+        assert_eq!(s.text(), text);
+        assert_eq!(
+            s.options_summary(),
+            "--write-workspace --pbcopy=decline --write-dir=lib --write-dir=my lib/a --write-repo=tools"
+        );
+        let (back, skipped) = Settings::parse(text);
+        assert_eq!(back, s);
+        assert!(skipped.is_empty());
+        assert!(back.has(&WRITE_WORKSPACE) && back.has(&PBCOPY_DECLINE) && !back.has(&NATIVE));
+        // What it does not keep is not read: a path in full, with '..',
+        // empty, or not as the file writes it; a toggle with another value.
+        let (back, skipped) = Settings::parse(
+            "write-dir=/Users/x\nwrite-dir=../up\nwrite-dir=\nwrite-repo=a//b\nwrite-dir=./a\nnative=no\npbcopy=yes\nwrite-dir=ok\nwrite-dir=ok\nnative = yes\n",
+        );
+        assert_eq!(back.write_dirs, ["ok"]);
+        assert!(back.write_repos.is_empty());
+        assert!(back.has(&NATIVE));
+        assert_eq!(
+            skipped,
+            [
+                "write-dir=/Users/x",
+                "write-dir=../up",
+                "write-dir=",
+                "write-repo=a//b",
+                "write-dir=./a",
+                "native=no",
+                "pbcopy=yes",
+            ]
+        );
+    }
+
+    #[test]
+    fn paths_a_profile_keeps() {
+        let o = Obelus("drilled marionette");
+        let ok = |t: &str| parse_write_path("--write-dir", t, o);
+        // As given: the current directory and the workspace decide later.
+        for given in ["lib", "./a//b/../c/", "/Users/x/", ".", "..", "my lib"] {
+            assert_eq!(ok(given), Ok(given.into()));
+        }
+        for bad in [" a", "a ", "a\nb", "a\tb"] {
+            assert_eq!(
+                ok(bad).map_err(|e| e.obelus()),
+                Err("drilled marionette"),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            by_name(Path::new("/w/a/./b/../../c//d/")),
+            PathBuf::from("/w/c/d")
+        );
+        assert_eq!(by_name(Path::new("/w/../../x")), PathBuf::from("/x"));
+    }
+
+    #[test]
+    fn writes_change_in_the_workspace() {
+        use WriteChange::*;
+        let ws = "/Users/sandvault/pat/work";
+        let app = format!("{ws}/app/src");
+        let mut s = Settings::default();
+        let mut change = |cwd: &str, c: WriteChange| {
+            s.change_writes("work", ws, Some(Path::new(cwd)), &c)
+                .map_err(|e| e.obelus())
+        };
+        // Relative: from the directory profile set ran in; kept from the
+        // workspace's top.
+        assert_eq!(
+            change(&app, Add(WriteKind::Dir, "../../lib".into())),
+            Ok("profile 'work' now has --write-dir lib: sessions started from now on also write /Users/sandvault/pat/work/lib".into())
+        );
+        // The same one, given from the top, in full, or another way.
+        for (cwd, given) in [
+            (ws.to_string(), "lib".to_string()),
+            (app.clone(), format!("{ws}/lib")),
+            (app.clone(), "./../.././lib/".to_string()),
+        ] {
+            assert_eq!(
+                change(&cwd, Add(WriteKind::Dir, given.clone())),
+                Ok("profile 'work' already has --write-dir lib".into()),
+                "{cwd} {given}"
+            );
+        }
+        assert_eq!(
+            change(&app, Add(WriteKind::Repo, ".".into())),
+            Ok("profile 'work' now has --write-repo app/src: sessions started from now on also write the git repository of /Users/sandvault/pat/work/app/src".into())
+        );
+        // Outside the workspace, beside it with a name it starts, or from
+        // a directory outside it.
+        for (cwd, outside) in [
+            (ws, "/Users/sandvault/pat/other"),
+            (ws, "/Users/sandvault/pat/work2/x"),
+            (ws, "/tmp"),
+            (ws, ".."),
+            (&app[..], "../../../work2"),
+            ("/tmp", "lib"),
+        ] {
+            assert_eq!(
+                change(cwd, Add(WriteKind::Dir, outside.into())),
+                Err("wayward signpost"),
+                "{cwd} {outside}"
+            );
+        }
+        // The workspace itself.
+        assert_eq!(
+            change(&app, Add(WriteKind::Dir, ws.into())),
+            Err("grandiose hatstand")
+        );
+        assert_eq!(
+            change(ws, Add(WriteKind::Repo, ".".into())),
+            Err("grandiose hatstand")
+        );
+        assert_eq!(
+            change(&app, Remove(WriteKind::Dir, "../..".into())),
+            Err("grandiose hatstand")
+        );
+        // Taken out: only one it has, of its kind, found the same way.
+        assert_eq!(
+            change(ws, Remove(WriteKind::Repo, "lib".into())),
+            Err("phantom coatrack")
+        );
+        assert_eq!(
+            change(&app, Remove(WriteKind::Dir, "lib".into())),
+            Err("phantom coatrack")
+        );
+        assert_eq!(
+            change(&app, Remove(WriteKind::Dir, "../../lib".into())),
+            Ok("profile 'work' no longer has --write-dir lib: sessions started from now on do not write it, unless told to".into())
+        );
+        assert!(s.write_dirs.is_empty());
+        assert_eq!(s.write_repos, ["app/src"]);
+        let e = s
+            .change_writes(
+                "work",
+                ws,
+                Some(Path::new(ws)),
+                &Remove(WriteKind::Repo, "x".into()),
+            )
+            .unwrap_err();
+        assert_eq!(
+            e.message(),
+            "profile 'work' has no --write-repo x to take out (a relative path is from the current directory); its --write-repo paths, from the top of its workspace: app/src"
+        );
+        // Without a current directory, only a path in full.
+        let none = |s: &mut Settings, given: &str| {
+            s.change_writes("work", ws, None, &Add(WriteKind::Dir, given.into()))
+                .map_err(|e| e.obelus())
+        };
+        assert_eq!(none(&mut s, "lib"), Err("unmoored astrolabe"));
+        assert!(none(&mut s, &format!("{ws}/lib")).is_ok());
+    }
+
+    #[test]
+    fn toggles_turn_on_and_off() {
+        let mut s = Settings::default();
+        assert_eq!(
+            s.change_toggle("work", &NATIVE, true),
+            "profile 'work' now has --native: sessions started from now on use an agent's own installer, when it has one"
+        );
+        assert_eq!(
+            s.change_toggle("work", &NATIVE, true),
+            "profile 'work' already has --native"
+        );
+        assert_eq!(
+            s.change_toggle("work", &NATIVE, false),
+            "profile 'work' no longer has --native: sessions started from now on use Homebrew's install of an agent, when it has one, unless told to with --native"
+        );
+        assert_eq!(
+            s.change_toggle("work", &NATIVE, false),
+            "profile 'work' does not have --native"
+        );
+        assert_eq!(toggle_by_flag("-D"), Some((&PBCOPY_DECLINE, true)));
+        assert_eq!(
+            toggle_by_flag("--pbcopy=decline"),
+            Some((&PBCOPY_DECLINE, true))
+        );
+        assert_eq!(
+            toggle_by_flag("--pbcopy=default"),
+            Some((&PBCOPY_DECLINE, false))
+        );
+        assert_eq!(
+            toggle_by_flag("--no-write-workspace"),
+            Some((&WRITE_WORKSPACE, false))
+        );
+        for no in ["", "--pbcopy", "--native=yes", "-d", "--write-dir"] {
+            assert_eq!(toggle_by_flag(no), None, "{no:?}");
+        }
+        assert_eq!(
+            WriteKind::by_flag("--no-write-repo"),
+            Some((WriteKind::Repo, false))
+        );
+        assert_eq!(
+            WriteKind::by_flag("--write-dir"),
+            Some((WriteKind::Dir, true))
+        );
+        assert_eq!(WriteKind::by_flag("--write-workspace"), None);
     }
 
     #[test]

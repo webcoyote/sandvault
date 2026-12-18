@@ -183,6 +183,33 @@ pub enum Topic {
 /// The topics of `sv2 help` that are not a command.
 pub const TOPICS: &[&str] = &["all", "examples"];
 
+/// Where a session may write in the workspace, besides its default: the
+/// repository it starts in, or the directory it starts in when that is in
+/// no repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Writes {
+    /// `--write-dir PATH`, each as written; resolved and checked where it
+    /// is used.
+    pub dirs: Vec<OsString>,
+    /// `--write-repo PATH`, each as written: the repository that contains
+    /// PATH. Resolved and checked where it is used.
+    pub repos: Vec<OsString>,
+    /// `--write-workspace`: the whole workspace, as before sessions were
+    /// held to the directory they start in.
+    pub workspace: bool,
+}
+
+impl Writes {
+    /// Adds the path of `--write-dir` or `--write-repo`.
+    fn push(&mut self, flag: &str, path: OsString) {
+        if flag == "--write-repo" {
+            self.repos.push(path);
+        } else {
+            self.dirs.push(path);
+        }
+    }
+}
+
 /// A command line `sv2` does not accept. help.rs prints it: the message,
 /// then the usage of `command` (or `usage`), and where to read more.
 #[derive(Debug, PartialEq, Eq)]
@@ -322,13 +349,21 @@ pub enum Cmd {
         /// `--browser=BROWSER`: Some(None) for `none`, which takes the
         /// browser away; None when not given.
         browser: Option<Option<String>>,
+        /// Options of `sv2 run` turned on (true) or off, each once:
+        /// `--native`, `--no-native`, ...
+        toggles: Toggles,
+        /// `--write-dir PATH`, `--no-write-dir PATH`, ..., in the order
+        /// given.
+        writes: Vec<settings::WriteChange>,
     },
-    /// At least one of the three.
+    /// At least one of them.
     ProfileSet {
         name: String,
         policy: Option<String>,
         settings: Changes,
         browser: Option<Option<String>>,
+        toggles: Toggles,
+        writes: Vec<settings::WriteChange>,
     },
     ProfileRemove(String),
     ProfileList,
@@ -368,6 +403,9 @@ pub enum Cmd {
         /// Make pbcopy in the session fail (SV_PBCOPY_DECLINE), so programs
         /// that fall back to OSC 52 copy to the host clipboard (#445).
         pbcopy_decline: bool,
+        /// Where the session may write in the workspace, besides the
+        /// directory it starts in.
+        writes: Writes,
         agent: String,
         args: Vec<OsString>,
     },
@@ -501,41 +539,92 @@ fn split_equals<'a>(
 /// Settings given on a command line, each with its value.
 pub type Changes = Vec<(&'static settings::Setting, Option<u32>)>;
 
+/// Options of `sv2 run` a profile is given on (true) or off.
+pub type Toggles = Vec<(&'static settings::Toggle, bool)>;
+
 /// What `profile add` and `profile set` are given after the name.
-type ProfileOptions = (Option<String>, Changes, Option<Option<String>>);
+#[derive(Default)]
+struct ProfileOptions {
+    policy: Option<String>,
+    settings: Changes,
+    browser: Option<Option<String>>,
+    toggles: Toggles,
+    writes: Vec<settings::WriteChange>,
+}
+
+impl ProfileOptions {
+    /// Whether it changes nothing.
+    fn is_empty(&self) -> bool {
+        self.policy.is_none()
+            && self.settings.is_empty()
+            && self.browser.is_none()
+            && self.toggles.is_empty()
+            && self.writes.is_empty()
+    }
+}
+
+/// The options of `profile add` and `profile set` that take a path, and
+/// so the next word.
+const PROFILE_PATH_FLAGS: [&str; 4] = [
+    settings::WRITE_DIR_FLAG,
+    settings::WRITE_REPO_FLAG,
+    settings::NO_WRITE_DIR_FLAG,
+    settings::NO_WRITE_REPO_FLAG,
+];
 
 /// The options of `profile add` and `profile set` after the name:
 /// `--policy NAME`, `--browser NAME` and each setting's flag with a number,
-/// each at most once. None for anything else; an error for a setting's
-/// value out of range or a browser's name that is not one.
+/// each at most once; each toggle's flag (`--native`, `--no-native`), one
+/// of each toggle; and `--write-dir PATH` and the others of
+/// `PROFILE_PATH_FLAGS`, as often as wanted. None for anything else; an
+/// error for a setting's value out of range, a browser's name that is not
+/// one, or a path a profile cannot keep.
 fn profile_options(words: &[&str]) -> Result<Option<ProfileOptions>, UsageError> {
-    let mut policy = None;
-    let mut changes: Changes = Vec::new();
-    let mut browser = None;
-    for pair in words.chunks(2) {
-        let [flag, value] = pair else {
-            return Ok(None);
-        };
-        if *flag == "--policy" && policy.is_none() {
-            policy = Some((*value).to_string());
+    let mut o = ProfileOptions::default();
+    let mut i = 0;
+    while let Some(flag) = words.get(i).copied() {
+        if let Some((t, on)) = settings::toggle_by_flag(flag) {
+            if o.toggles.iter().any(|(x, _)| *x == t) {
+                return Ok(None);
+            }
+            o.toggles.push((t, on));
+            i += 1;
             continue;
         }
-        if *flag == settings::BROWSER_FLAG && browser.is_none() {
+        let Some(value) = words.get(i + 1).copied() else {
+            return Ok(None);
+        };
+        i += 2;
+        if flag == "--policy" && o.policy.is_none() {
+            o.policy = Some(value.to_string());
+            continue;
+        }
+        if flag == settings::BROWSER_FLAG && o.browser.is_none() {
             let b = settings::parse_browser(value, Obelus("muddled spyglass"))
                 .map_err(|e| UsageError::of("profile", e))?;
-            browser = Some(b);
+            o.browser = Some(b);
+            continue;
+        }
+        if let Some((kind, adding)) = settings::WriteKind::by_flag(flag) {
+            let path = settings::parse_write_path(flag, value, Obelus("crumpled bindweed"))
+                .map_err(|e| UsageError::of("profile", e))?;
+            o.writes.push(if adding {
+                settings::WriteChange::Add(kind, path)
+            } else {
+                settings::WriteChange::Remove(kind, path)
+            });
             continue;
         }
         match settings::by_flag(flag) {
-            Some(s) if !changes.iter().any(|(c, _)| *c == s) => {
+            Some(s) if !o.settings.iter().any(|(c, _)| *c == s) => {
                 let n = settings::parse_value(s, value, Obelus("frazzled abacus"))
                     .map_err(|e| UsageError::of("profile", e))?;
-                changes.push((s, n));
+                o.settings.push((s, n));
             }
             _ => return Ok(None),
         }
     }
-    Ok(Some((policy, changes, browser)))
+    Ok(Some(o))
 }
 
 pub const USER_VERBS: &[&str] = &["allow", "deny"];
@@ -598,6 +687,7 @@ struct Options {
     browser: Option<String>,
     ios: bool,
     pbcopy_decline: bool,
+    writes: Writes,
     help: bool,
     /// The first option given other than `--help`, as written up to '='.
     first: Option<String>,
@@ -719,6 +809,28 @@ fn read_options(args: &[OsString], before: Options) -> Result<(Options, usize), 
             .or_else(|| a.strip_prefix("-b="))
         {
             o.browser = Some(wanted.to_string());
+        } else if a == "--write-dir" || a == "--write-repo" {
+            i += 1;
+            let value = args.get(i).ok_or_else(|| {
+                run(Error::new(
+                    format!("{a} needs a path: {a} PATH"),
+                    Obelus("forlorn gatepost"),
+                ))
+            })?;
+            o.writes.push(a, value.clone());
+        } else if let Some((flag, value)) = ["--write-dir", "--write-repo"]
+            .into_iter()
+            .find_map(|f| Some((f, a.strip_prefix(f)?.strip_prefix('=')?)))
+        {
+            if value.is_empty() {
+                return Err(run(Error::new(
+                    format!("{flag}= needs a path: {flag}=PATH"),
+                    Obelus("hollow weathervane"),
+                )));
+            }
+            o.writes.push(flag, value.into());
+        } else if a == "--write-workspace" {
+            o.writes.workspace = true;
         } else if a == "--ios" {
             o.ios = true;
         } else if a == "--pbcopy=decline" || a == "-D" {
@@ -797,6 +909,7 @@ fn parse_run(args: &[OsString], agents: &[&str], before: Options) -> Result<Cmd,
         browser: o.browser,
         ios: o.ios,
         pbcopy_decline: o.pbcopy_decline,
+        writes: o.writes,
         agent,
         args: args[i + 1..].to_vec(),
     })
@@ -1402,32 +1515,33 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             })?;
             let mut flags = vec!["--policy", settings::BROWSER_FLAG];
             flags.extend(settings::ALL.iter().map(|s| s.flag));
+            flags.extend(PROFILE_PATH_FLAGS);
             let after = split_equals("profile", words.get(1..).unwrap_or(&[]), &flags)?;
             let verb = verb(PROFILE_VERBS)?;
             let options = match (verb, &after[..]) {
                 (Some("add" | "set"), [name, rest @ ..]) => profile_options(rest)?
-                    .filter(|o| {
-                        verb == Some("add") || o.0.is_some() || !o.1.is_empty() || o.2.is_some()
-                    })
-                    .map(|(policy, settings, browser)| {
-                        ((*name).to_string(), policy, settings, browser)
-                    }),
+                    .filter(|o| verb == Some("add") || !o.is_empty())
+                    .map(|o| ((*name).to_string(), o)),
                 _ => None,
             };
             match (verb, options) {
                 // Bare, it only looks: `sv2 profile` lists.
                 _ if rest.is_empty() => Ok(Cmd::ProfileList),
-                (Some("add"), Some((name, policy, settings, browser))) => Ok(Cmd::ProfileAdd {
+                (Some("add"), Some((name, o))) => Ok(Cmd::ProfileAdd {
                     name,
-                    policy,
-                    settings,
-                    browser,
+                    policy: o.policy,
+                    settings: o.settings,
+                    browser: o.browser,
+                    toggles: o.toggles,
+                    writes: o.writes,
                 }),
-                (Some("set"), Some((name, policy, settings, browser))) => Ok(Cmd::ProfileSet {
+                (Some("set"), Some((name, o))) => Ok(Cmd::ProfileSet {
                     name,
-                    policy,
-                    settings,
-                    browser,
+                    policy: o.policy,
+                    settings: o.settings,
+                    browser: o.browser,
+                    toggles: o.toggles,
+                    writes: o.writes,
                 }),
                 (Some("remove"), _) => exactly_one(
                     &rest[1..],
@@ -1565,6 +1679,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            writes: Writes::default(),
             agent: agent.into(),
             args: vec![],
         }
@@ -1577,6 +1692,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            writes: Writes::default(),
             agent: "shell".into(),
             args: os(args),
         }
@@ -1604,6 +1720,8 @@ mod tests {
                 policy: None,
                 settings: vec![],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(
@@ -1631,6 +1749,8 @@ mod tests {
                 policy: Some("offline".into()),
                 settings: vec![],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(
@@ -1640,6 +1760,8 @@ mod tests {
                 policy: Some("mine".into()),
                 settings: vec![],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         for bad in [
@@ -1655,6 +1777,101 @@ mod tests {
     }
 
     #[test]
+    fn profile_keeps_options_of_run() {
+        use settings::{WriteChange::*, WriteKind::*, NATIVE, PBCOPY_DECLINE, WRITE_WORKSPACE};
+        let set = |toggles: Toggles, writes: Vec<settings::WriteChange>| {
+            Ok(Cmd::ProfileSet {
+                name: "work".into(),
+                policy: None,
+                settings: vec![],
+                browser: None,
+                toggles,
+                writes,
+            })
+        };
+        // A toggle alone is enough for set; -D is --pbcopy=decline.
+        assert_eq!(
+            p(&["profile", "set", "work", "--native"]),
+            set(vec![(&NATIVE, true)], vec![])
+        );
+        assert_eq!(
+            p(&["profile", "set", "work", "-D", "--no-write-workspace"]),
+            set(
+                vec![(&PBCOPY_DECLINE, true), (&WRITE_WORKSPACE, false)],
+                vec![]
+            )
+        );
+        assert_eq!(
+            p(&["profile", "set", "work", "--pbcopy=default", "--no-native"]),
+            set(vec![(&PBCOPY_DECLINE, false), (&NATIVE, false)], vec![])
+        );
+        // Paths, as often as wanted, with '=' or not, in the order given,
+        // as given: where they are is for when the profile is changed.
+        assert_eq!(
+            p(&[
+                "profile",
+                "set",
+                "work",
+                "--write-dir",
+                "../lib//a/",
+                "--write-repo=/Users/sandvault/pat/work/tools",
+                "--write-workspace",
+                "--no-write-dir=my lib",
+                "--write-dir",
+                "b",
+                "--no-write-repo",
+                "t",
+            ]),
+            set(
+                vec![(&WRITE_WORKSPACE, true)],
+                vec![
+                    Add(Dir, "../lib//a/".into()),
+                    Add(Repo, "/Users/sandvault/pat/work/tools".into()),
+                    Remove(Dir, "my lib".into()),
+                    Add(Dir, "b".into()),
+                    Remove(Repo, "t".into()),
+                ]
+            )
+        );
+        // And on a new profile.
+        assert_eq!(
+            p(&["profile", "add", "new", "--native", "--write-dir=lib"]),
+            Ok(Cmd::ProfileAdd {
+                name: "new".into(),
+                policy: None,
+                settings: vec![],
+                browser: None,
+                toggles: vec![(&NATIVE, true)],
+                writes: vec![Add(Dir, "lib".into())],
+            })
+        );
+        // A path a profile cannot keep.
+        let refused =
+            |v: &[&str]| parse(&os(v), &["shell"]).map_err(|e| (e.error.obelus(), text(&e)));
+        let e = refused(&["profile", "set", "work", "--write-dir", "a\tb"]).unwrap_err();
+        assert_eq!(e.0, "crumpled bindweed");
+        let e = refused(&["profile", "set", "work", "--no-write-repo= x"]).unwrap_err();
+        assert_eq!(e.0, "crumpled bindweed");
+        assert!(e.1.contains("a space at either end"), "{}", e.1);
+        for bad in [
+            // A toggle twice, either way.
+            &["profile", "set", "work", "--native", "--native"][..],
+            &["profile", "set", "work", "--native", "--no-native"][..],
+            &["profile", "set", "work", "-D", "--pbcopy=decline"][..],
+            // A path missing, or empty.
+            &["profile", "set", "work", "--write-dir"][..],
+            &["profile", "set", "work", "--native", "--no-write-dir"][..],
+            &["profile", "set", "work", "--write-repo="][..],
+            // Not options of a profile.
+            &["profile", "set", "work", "--native=yes"][..],
+            &["profile", "set", "work", "--pbcopy"][..],
+            &["profile", "set", "work", "--write-dirs", "x"][..],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn profile_settings() {
         let sims = &settings::SIMULATORS;
         assert_eq!(
@@ -1664,6 +1881,8 @@ mod tests {
                 policy: None,
                 settings: vec![(sims, Some(2))],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(
@@ -1680,6 +1899,8 @@ mod tests {
                 policy: Some("mine".into()),
                 settings: vec![(sims, Some(3))],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(
@@ -1696,6 +1917,8 @@ mod tests {
                 policy: Some("mine".into()),
                 settings: vec![(sims, Some(1))],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         // Out of range: said with the range.
@@ -1713,6 +1936,8 @@ mod tests {
                 policy: None,
                 settings: vec![(tests, Some(1))],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(
@@ -1729,6 +1954,8 @@ mod tests {
                 policy: None,
                 settings: vec![(tests, None), (sims, Some(2))],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         for bad in [
@@ -2220,6 +2447,7 @@ mod tests {
             browser: Some(browser.into()),
             ios: false,
             pbcopy_decline: false,
+            writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
         };
@@ -2263,6 +2491,7 @@ mod tests {
             browser: browser.map(Into::into),
             ios: true,
             pbcopy_decline: false,
+            writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
         };
@@ -2286,6 +2515,74 @@ mod tests {
     }
 
     #[test]
+    fn writes_are_options_before_the_agent() {
+        let with = |dirs: &[&str], repos: &[&str], workspace: bool| Cmd::Run {
+            profile: "default".into(),
+            native: false,
+            browser: None,
+            ios: false,
+            pbcopy_decline: false,
+            writes: Writes {
+                dirs: os(dirs),
+                repos: os(repos),
+                workspace,
+            },
+            agent: "shell".into(),
+            args: vec![],
+        };
+        assert_eq!(
+            p(&["--write-dir", "a b", "shell"]),
+            Ok(with(&["a b"], &[], false))
+        );
+        assert_eq!(
+            p(&["--write-dir=../x", "shell"]),
+            Ok(with(&["../x"], &[], false))
+        );
+        assert_eq!(
+            p(&["--write-repo", "../lib", "--write-repo=/r", "shell"]),
+            Ok(with(&[], &["../lib", "/r"], false))
+        );
+        // Repeatable, in the order written.
+        assert_eq!(
+            p(&[
+                "run",
+                "--write-dir",
+                "/a",
+                "--write-repo",
+                "c",
+                "--write-dir=b",
+                "s"
+            ]),
+            Ok(with(&["/a", "b"], &["c"], false))
+        );
+        assert_eq!(p(&["--write-workspace", "shell"]), Ok(with(&[], &[], true)));
+        assert_eq!(
+            p(&["--write-workspace", "--write-dir", "x", "shell"]),
+            Ok(with(&["x"], &[], true))
+        );
+        // After the agent they are the agent's.
+        assert_eq!(
+            p(&["shell", "--write-dir", "x"]),
+            Ok(run("default", &["--write-dir", "x"]))
+        );
+        for bad in [
+            &["--write-dir"][..],
+            &["--write-repo"][..],
+            &["--write-dir=", "shell"][..],
+            &["--write-repo=", "shell"][..],
+            &["--write-dirs", "x", "shell"][..],
+            &["--write-repository=x", "shell"][..],
+            &["--write-workspace=yes", "shell"][..],
+            &["--write-work", "shell"][..],
+            // --allow-write is gone: --write-dir took its place.
+            &["--allow-write", "x", "shell"][..],
+            &["--allow-write=x", "shell"][..],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn pbcopy_decline_is_an_option_before_the_agent() {
         let with = |profile: &str| Cmd::Run {
             profile: profile.into(),
@@ -2293,6 +2590,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: true,
+            writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
         };
@@ -2341,6 +2639,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            writes: Writes::default(),
             agent: "claude".into(),
             args: vec![],
         };
@@ -2448,6 +2747,8 @@ mod tests {
                 policy: None,
                 settings: vec![],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(p(&["pr", "l"]), Ok(Cmd::ProfileList));
@@ -2770,6 +3071,7 @@ mod tests {
                 browser: None,
                 ios: false,
                 pbcopy_decline: false,
+                writes: Writes::default(),
                 agent: "claude".into(),
                 args: os(&["x"]),
             })
@@ -2855,6 +3157,7 @@ mod tests {
                 browser: None,
                 ios: false,
                 pbcopy_decline: false,
+                writes: Writes::default(),
                 agent: "shell".into(),
                 args: os(&["-p", "x"]),
             })
@@ -2920,6 +3223,8 @@ mod tests {
                     policy: Some("mine".into()),
                     settings: vec![],
                     browser: None,
+                    toggles: vec![],
+                    writes: vec![],
                 }),
                 "{v:?}"
             );
@@ -2931,6 +3236,8 @@ mod tests {
                 policy: Some("mine".into()),
                 settings: vec![],
                 browser: None,
+                toggles: vec![],
+                writes: vec![],
             })
         );
         assert_eq!(

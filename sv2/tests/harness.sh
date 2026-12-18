@@ -217,6 +217,8 @@ discard_profile() {
 # shellcheck disable=SC2329 # run by the EXIT trap below
 cleanup() {
     set +e
+    # Out of the workspace, which is removed below.
+    cd /
     # wait: so that bash does not report the watcher as "Terminated".
     kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null
     /bin/rm -rf "$SCRATCH"

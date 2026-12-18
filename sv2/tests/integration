@@ -34,6 +34,11 @@ harness_start integration "$@"
 ###############################################################################
 section "profile add"
 "$SV2" profile add "$P" >/dev/null
+# A session starts only in its workspace, and writes the directory it starts
+# in: the suite's sessions start at the top of the workspace, so that they
+# write all of it, as the checks below expect. Section "writes" checks the
+# rest.
+cd "$WS"
 check "profile add: listed as active" "active" \
     "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $2}')"
 # Bare, a management command only looks: it lists.
@@ -132,11 +137,11 @@ check "session: no staff, no host groups" "" \
 # Acceptance test from the design: the session is in the sandbox user's own
 # launchd domain, not the host user's.
 check "session: own launchd domain (manageruid == uid)" "$SB_UID" "$(set -e; sb /bin/launchctl manageruid)"
-check "session: starts in the workspace" "$WS" "$(set -e; cd / && sb /bin/pwd)"
+check "session: starts in the workspace" "$WS" "$(set -e; sb /bin/pwd)"
 # The sandbox profile, probed from inside a session: what must work works,
 # and what must not does not. These are the probes each rule of the profile
 # is justified by; the helper's unit test runs the same ones without root.
-PROBES="$(set -e; sb /bin/bash -c "$(/bin/cat "$(dirname "${BASH_SOURCE[0]}")/profile-probes.sh")" 2>&1 || true)"
+PROBES="$(set -e; sb /bin/bash -c "$(/bin/cat "$TESTS_DIR/profile-probes.sh")" 2>&1 || true)"
 PROBES_OK="$(printf '%s\n' "$PROBES" | /usr/bin/grep -c '^ok ' || true)"
 PROBES_FAILED="$(printf '%s\n' "$PROBES" | /usr/bin/grep '^FAIL' || true)"
 if [[ -z "$PROBES_FAILED" && "$PROBES_OK" -ge 35 ]]; then
@@ -245,7 +250,7 @@ echo deep > "$SCRATCH/home/.config/sv2-test/conf"
 sb /bin/sh -c 'echo mine > ~/sv2-test-kept'
 /usr/bin/tar -c -f - -C "$SCRATCH/home" ./.zshenv ./.config \
     | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
-        /bin/bash -c "$(/bin/cat "$(dirname "${BASH_SOURCE[0]}")/../guest/launch.sh")" sv2-launch "$WS" unpack home \
+        /bin/bash -c "$(/bin/cat "$TESTS_DIR/../guest/launch.sh")" sv2-launch "$WS" unpack home \
     && rc=0 || rc=$?
 check "home copy: the sandbox unpacks the host's archive" "0" "$rc"
 check "home copy: the files are in the sandbox home, the account's, with their modes" \
@@ -263,7 +268,7 @@ echo rules > "$SCRATCH/root/sv2-test-AGENTS.md"
 echo deep > "$SCRATCH/root/.sv2-test/conf"
 /usr/bin/tar -c -f - -C "$SCRATCH/root" ./sv2-test-AGENTS.md ./.sv2-test \
     | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
-        /bin/bash -c "$(/bin/cat "$(dirname "${BASH_SOURCE[0]}")/../guest/launch.sh")" sv2-launch "$WS" unpack workspace \
+        /bin/bash -c "$(/bin/cat "$TESTS_DIR/../guest/launch.sh")" sv2-launch "$WS" unpack workspace \
     && rc=0 || rc=$?
 check "root copy: the sandbox unpacks the host's archive" "0" "$rc"
 check "root copy: the files are in the workspace, the account's" \
@@ -280,7 +285,7 @@ check "root copy: the workspace keeps its owner and mode" "$WS_MODE" "$($STAT -f
 root_prune() {
     /usr/bin/tar -c -f - -C "$SCRATCH/root" ./sv2-test-AGENTS.md ./.sv2-test \
         | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
-            /bin/bash -c "$(/bin/cat "$(dirname "${BASH_SOURCE[0]}")/../guest/launch.sh")" sv2-launch "$WS" prune
+            /bin/bash -c "$(/bin/cat "$TESTS_DIR/../guest/launch.sh")" sv2-launch "$WS" prune
 }
 # Which of the copies, and of what was put beside them, the workspace has.
 root_left() {
@@ -336,6 +341,163 @@ SID2="$(set -e; sb /bin/sh -c 'echo "$SV_SESSION_ID"')"
 check "environment: SV_SESSION_ID is a UUID" "yes" \
     "$( [[ "$SID1" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$ ]] && echo yes || echo "$SID1")"
 check "environment: SV_SESSION_ID differs per session" "yes" "$( [[ "$SID1" != "$SID2" ]] && echo yes || echo "$SID2")"
+
+###############################################################################
+# writes: a session writes the directory it starts in and below, and no
+# other directory of the workspace (judged from the host side)
+###############################################################################
+section "writes"
+/bin/mkdir -p "$WS/sv2-proj-a/deep" "$WS/sv2-proj-b" "$WS/sv2-proj-c"
+# writes_in DIR SV2-OPTIONS... -- PLACES...: the places, each a directory
+# relative to the workspace, that a session started in DIR made a file in,
+# as the host sees it afterwards.
+writes_in() {
+    local dir="$1" opts=() place made=()
+    shift
+    while [[ "$1" != "--" ]]; do opts+=("$1"); shift; done
+    shift
+    for place in "$@"; do /bin/rm -f "$WS/$place/sv2-w"; done
+    (cd "$WS/$dir" && "$SV2" --profile "$P" ${opts[@]+"${opts[@]}"} shell /bin/sh -c \
+        'for p in "$@"; do (echo x > "$SV_WORKSPACE/$p/sv2-w") 2>/dev/null; done; true' sh "$@") >/dev/null 2>&1
+    for place in "$@"; do
+        [[ -f "$WS/$place/sv2-w" ]] && made+=("$place")
+        /bin/rm -f "$WS/$place/sv2-w"
+    done
+    echo "${made[*]+"${made[*]}"}"
+}
+PLACES=(. sv2-proj-a sv2-proj-a/deep sv2-proj-b sv2-proj-c)
+check "writes: in the directory it starts in and below, not elsewhere in the workspace" \
+    "sv2-proj-a sv2-proj-a/deep" "$(set -e; writes_in sv2-proj-a -- "${PLACES[@]}")"
+check "writes: started at the top of the workspace, all of it" \
+    ". sv2-proj-a sv2-proj-a/deep sv2-proj-b sv2-proj-c" "$(set -e; writes_in . -- "${PLACES[@]}")"
+check "writes: --write-dir adds a directory, relative or absolute, repeatable" \
+    "sv2-proj-a sv2-proj-a/deep sv2-proj-b sv2-proj-c" \
+    "$(set -e; writes_in sv2-proj-a --write-dir ../sv2-proj-b --write-dir="$WS/sv2-proj-c" -- "${PLACES[@]}")"
+check "writes: --write-workspace writes all of it" \
+    ". sv2-proj-a sv2-proj-a/deep sv2-proj-b sv2-proj-c" \
+    "$(set -e; writes_in sv2-proj-a/deep --write-workspace -- "${PLACES[@]}")"
+# The sandbox home and the temporary directories stay writable, and so an
+# agent's state: a session started in a project writes all three.
+check "writes: the home and the temporary directories stay writable" "home tmpdir tmp" \
+    "$(set -e; cd "$WS/sv2-proj-a" && sb /bin/sh -c 'f=sv2-w.$$
+        echo x > "$HOME/$f" && rm "$HOME/$f" && printf "home "
+        echo x > "$TMPDIR/$f" && rm "$TMPDIR/$f" && printf "tmpdir "
+        echo x > "/tmp/$f" && rm "/tmp/$f" && printf tmp' 2>/dev/null)"
+# Refused before a session: a start outside the workspace, and a directory
+# of --write-dir or --write-repo outside it, each saying why.
+for dir in / "$SCRATCH" "/Users/sandvault/$HOST_USER"; do
+    OUT="$(set -e; cd "$dir" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
+    if [[ $rc -ne 0 && "$OUT" == *"which is not in the workspace of profile '$P'"*"cd into $WS"* ]]; then
+        pass "writes: a session is refused from outside the workspace ($dir)"
+    else
+        fail "writes: a session is refused from outside the workspace ($dir)" "rc=$rc: $OUT"
+    fi
+done
+OUT="$(set -e; cd / && "$SV2" --profile "$P" --write-workspace shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
+check "writes: refused from outside also with --write-workspace" "1 yes" \
+    "$rc $([[ "$OUT" == *"not in the workspace"* ]] && echo yes || echo "$OUT")"
+for flag in --write-dir --write-repo; do
+    for dir in /tmp ../.. "$SCRATCH"; do
+        OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" "$flag" "$dir" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
+        if [[ $rc -ne 0 && "$OUT" == *"$flag $dir: "*"is not in the workspace of profile '$P'"* ]]; then
+            pass "writes: $flag outside the workspace is refused ($dir)"
+        else
+            fail "writes: $flag outside the workspace is refused ($dir)" "rc=$rc: $OUT"
+        fi
+    done
+done
+# A git repository: the session makes it (the host runs no git in the
+# workspace), with a linked worktree nested in .git and one beside it.
+# The sandbox's ~/.gitconfig names no email by now, so commits say who.
+GIT_WHO='export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t'
+check "writes: a session makes a repository with two linked worktrees" "made" \
+    "$(set -e; cd "$WS" && "$SV2" --profile "$P" --write-workspace shell /bin/sh -c "set -e; $GIT_WHO"'
+    git init -q sv2-repo && cd sv2-repo && mkdir sub && git commit -q --allow-empty -m one
+    git worktree add -q .git/trees_/nested && git worktree add -q ../sv2-wt-beside && echo made' 2>&1)"
+PLACES=(sv2-repo sv2-repo/sub sv2-repo/.git sv2-repo/.git/trees_/nested sv2-wt-beside sv2-proj-b)
+check "writes: from a repository's subdirectory, the whole repository" \
+    "sv2-repo sv2-repo/sub sv2-repo/.git sv2-repo/.git/trees_/nested" \
+    "$(set -e; writes_in sv2-repo/sub -- "${PLACES[@]}")"
+check "writes: from a linked worktree nested in .git, the shared git dir and what is in it" \
+    "sv2-repo/.git sv2-repo/.git/trees_/nested" \
+    "$(set -e; writes_in sv2-repo/.git/trees_/nested -- "${PLACES[@]}")"
+check "writes: from a linked worktree outside the repository, it and the shared git dir" \
+    "sv2-repo/.git sv2-repo/.git/trees_/nested sv2-wt-beside" \
+    "$(set -e; writes_in sv2-wt-beside -- "${PLACES[@]}")"
+check "writes: outside a repository, the directory it starts in" \
+    "sv2-proj-b" "$(set -e; writes_in sv2-proj-b -- "${PLACES[@]}")"
+check "writes: --write-repo adds the repository of a path, from anywhere in it" \
+    "sv2-repo/.git sv2-repo/.git/trees_/nested sv2-wt-beside sv2-proj-b" \
+    "$(set -e; writes_in sv2-proj-b --write-repo=../sv2-wt-beside -- "${PLACES[@]}")"
+# What the repository is for: git commits, from each worktree.
+for wt in sv2-repo/sub sv2-repo/.git/trees_/nested sv2-wt-beside; do
+    check "writes: git commits from $wt" "ok" \
+        "$(set -e; cd "$WS/$wt" && sb /bin/sh -c "$GIT_WHO; git commit -q --allow-empty -m two && echo ok" 2>&1)"
+done
+# Refused before a session: --write-repo of a directory in no repository,
+# and --allow-write, which --write-dir replaced.
+/bin/rm -f "$WS/sv2-proj-a/sv2-ran"
+OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --write-repo ../sv2-proj-b shell /usr/bin/touch sv2-ran 2>&1)" && rc=0 || rc=$?
+check "writes: --write-repo of a directory in no repository is refused" "1 yes absent" \
+    "$rc $([[ "$OUT" == *"--write-repo ../sv2-proj-b: "*"is not in a git repository"* ]] && echo yes || echo "$OUT") $([[ -e "$WS/sv2-proj-a/sv2-ran" ]] && echo ran || echo absent)"
+OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --allow-write ../sv2-proj-b shell /usr/bin/touch sv2-ran 2>&1)" && rc=0 || rc=$?
+check "writes: --allow-write is no longer accepted" "yes absent" \
+    "$([[ $rc -ne 0 && "$OUT" == *"--allow-write"* ]] && echo yes || echo "rc=$rc: $OUT") $([[ -e "$WS/sv2-proj-a/sv2-ran" ]] && echo ran || echo absent)"
+# A profile keeps them (profile set --write-dir ...): given from the current
+# directory, kept from the top of the workspace, so a session started
+# anywhere has them, beside the command line's.
+(cd "$WS/sv2-proj-a" && "$SV2" profile set "$P" --write-dir ../sv2-proj-b --write-repo="$WS/sv2-wt-beside") >/dev/null 2>&1
+PLACES=(. sv2-proj-a sv2-proj-b sv2-proj-c sv2-repo/.git sv2-wt-beside)
+check "writes: the profile's --write-dir and --write-repo, kept from the workspace's top" \
+    "sv2-proj-a sv2-proj-b sv2-repo/.git sv2-wt-beside" "$(set -e; writes_in sv2-proj-a -- "${PLACES[@]}")"
+check "writes: the profile's add to the command line's" \
+    "sv2-proj-a sv2-proj-b sv2-proj-c sv2-repo/.git sv2-wt-beside" \
+    "$(set -e; writes_in sv2-proj-a --write-dir ../sv2-proj-c -- "${PLACES[@]}")"
+check "writes: profile list shows what the profile keeps" \
+    "--write-dir=sv2-proj-b --write-repo=sv2-wt-beside" \
+    "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {sub(/.*  /, ""); print}')"
+"$SV2" profile set "$P" --no-write-dir sv2-proj-b --no-write-repo sv2-wt-beside --write-workspace >/dev/null 2>&1
+check "writes: the profile's --write-workspace, and what it took out is gone" \
+    ". sv2-proj-a sv2-proj-b sv2-proj-c sv2-repo/.git sv2-wt-beside" "$(set -e; writes_in sv2-proj-a -- "${PLACES[@]}")"
+"$SV2" profile set "$P" --no-write-workspace --write-dir sv2-proj-gone >/dev/null 2>&1
+/bin/rm -f "$WS/sv2-proj-a/sv2-ran"
+OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" shell /usr/bin/touch sv2-ran 2>&1)" && rc=0 || rc=$?
+check "writes: a path the profile keeps that is gone stops the session, and says how to take it out" "1 yes absent" \
+    "$rc $([[ "$OUT" == *"profile '$P' has --write-dir sv2-proj-gone: "*"sv2 profile set $P --no-write-dir sv2-proj-gone"* ]] && echo yes || echo "$OUT") $([[ -e "$WS/sv2-proj-a/sv2-ran" ]] && echo ran || echo absent)"
+"$SV2" profile set "$P" --no-write-dir sv2-proj-gone >/dev/null 2>&1
+OUT="$("$SV2" profile set "$P" --write-dir /tmp 2>&1)" && rc=0 || rc=$?
+check "writes: profile set refuses a path outside the workspace" "1 yes -" \
+    "$rc $([[ "$OUT" == *"--write-dir /tmp: /tmp is not in the workspace of profile '$P'"* ]] && echo yes || echo "$OUT") $("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $NF}')"
+/bin/rm -rf "$WS/sv2-repo" "$WS/sv2-wt-beside"
+# The helper holds the directories it is given to the workspace, whatever
+# sv2 sends.
+for dir in /tmp "/Users/sandvault/$HOST_USER" "$WS/../$P" "$WS/" sv2-proj-a; do
+    refused "writes: the helper refuses a directory outside the workspace ($dir)" \
+        "${CALL[@]}" launch "$P" write "$dir" -- /usr/bin/true
+done
+if "${CALL[@]}" launch "$P" write "$WS/sv2-proj-a" -- /usr/bin/true >/dev/null 2>&1; then
+    pass "writes: the helper takes a directory in the workspace"
+else
+    fail "writes: the helper takes a directory in the workspace"
+fi
+# The helper checks the names it is given and follows no link, so it takes a
+# link in the workspace to a directory outside it. The sandbox matches the
+# path a write resolves to, so the link adds nothing: neither named itself
+# nor inside a workspace that is all writable. The target is open to every
+# user, so only the sandbox stands between the session and it; the session
+# says it ran, so a session that never started is not a pass.
+LINKED="/Users/Shared/sv2-test-link-$$-$RANDOM"
+/bin/mkdir -m 777 "$LINKED"
+/bin/ln -s "$LINKED" "$WS/sv2-proj-link"
+for dir in "$WS/sv2-proj-link" "$WS"; do
+    OUT="$("${CALL[@]}" launch "$P" write "$dir" -- /bin/sh -c \
+        '/usr/bin/touch "$1/sv2-w" 2>/dev/null; echo ran' sh "$WS/sv2-proj-link" 2>&1)" || true
+    check "writes: a link in the workspace to outside it adds nothing (write $dir)" "ran absent" \
+        "$OUT $([[ -e "$LINKED/sv2-w" ]] && echo made || echo absent)"
+    /bin/rm -f "$LINKED/sv2-w"
+done
+/bin/rm -rf "$LINKED" "$WS/sv2-proj-link"
+/bin/rm -rf "$WS/sv2-proj-a" "$WS/sv2-proj-b" "$WS/sv2-proj-c"
 
 ###############################################################################
 # terminal
@@ -1032,6 +1194,31 @@ check "policy: sv2/default-ps, ps and pgrep list processes" "listed" \
 "$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
 check "policy: back on default, ps and pgrep are refused" "refused" \
     "$(set -e; sb /bin/sh -c "$LISTS" >/dev/null 2>&1 && echo listed || echo refused)"
+# Outside the workspace a session writes only what a policy allows: the
+# documented way to share a folder of /Users/Shared ("Writing outside the
+# workspace" in the usage docs), with that example's one rule. The folder
+# is open to every user, so only the sandbox stands between the session
+# and it.
+HANDOFF="/Users/Shared/sv2-test-handoff-$$-$RANDOM"
+/bin/mkdir -m 777 "$HANDOFF"
+echo from-host > "$HANDOFF/in"
+handoff() {
+    sb /bin/sh -c 'r=refused; w=refused
+        /bin/cat "$1/in" >/dev/null 2>&1 && r=read
+        { echo x > "$1/out"; } 2>/dev/null && w=wrote
+        echo "$r $w"' sh "$HANDOFF" 2>/dev/null
+}
+check "policy: on default, a folder of /Users/Shared is neither read nor written" "refused refused" \
+    "$(set -e; handoff)"
+/usr/bin/printf '(include "sv2/default")\n(allow file-read* file-write* (subpath "%s"))\n' "$HANDOFF" \
+    > "$POLICIES/svhandoff.sb"
+"$SV2" profile set "$P" --policy svhandoff </dev/null >/dev/null 2>&1
+check "policy: a policy that allows the folder reads and writes it" "read wrote" "$(set -e; handoff)"
+check "policy: and only it, not the rest of /Users/Shared" "refused" \
+    "$(set -e; sb /bin/sh -c '{ echo x > "$1-not"; } 2>/dev/null && echo wrote || echo refused' sh "$HANDOFF" 2>/dev/null)"
+"$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
+/bin/rm -rf "$HANDOFF" "$HANDOFF-not"
+"$SV2" policy remove svhandoff >/dev/null 2>&1
 "$SV2" policy remove svnoios >/dev/null 2>&1
 "$SV2" policy remove component/svbase >/dev/null 2>&1
 check "policy remove: removes what no profile has" "gone gone" \
@@ -1170,6 +1357,13 @@ if [[ "$RC" -ne 0 && "$OUT" != *"$ACCOUNT|"* && "$OUT" == *"--native"* ]]; then
 else
     fail "agent: without --native the sandbox's own copy is not run, and the way to it is named" "rc=$RC: $OUT"
 fi
+# The profile's --native: as the flag for an agent with an install of its
+# own, and nothing for shell, which the flag refuses.
+"$SV2" profile set "$P" --native >/dev/null 2>&1
+check "agent: the profile's --native runs the sandbox's own copy" "$ACCOUNT|--sv2-test-flag|kept|" \
+    "$(set -e; agent sv2test kept 2>/dev/null)"
+check "agent: the profile's --native does not stop a shell" "ran" "$(set -e; sb /bin/echo ran 2>&1)"
+"$SV2" profile set "$P" --no-native >/dev/null 2>&1
 check "agent: a listed subcommand does not get the flag" "$ACCOUNT|plain|x|" \
     "$(set -e; agent --native sv2test plain x 2>/dev/null)"
 check "agent: a subcommand listed for it gets the flag after its arguments" \
@@ -1617,6 +1811,17 @@ host_clip_clean() {
 }
 check "clipboard: pbcopy in a session is the sandbox's own" \
     "/Users/$ACCOUNT/.local/share/sandvault2/bin/pbcopy" "$(set -e; sb /bin/sh -c 'command -v pbcopy')"
+# --pbcopy=decline (-D), from the command line or kept by the profile.
+check "clipboard: a session is not told to decline unless asked" "" \
+    "$(set -e; sb /bin/sh -c 'echo "${SV_PBCOPY_DECLINE:-}"')"
+check "clipboard: -D tells the session to decline" "1" \
+    "$(set -e; "$SV2" --profile "$P" -D shell /bin/sh -c 'echo "${SV_PBCOPY_DECLINE:-}"')"
+"$SV2" profile set "$P" -D >/dev/null 2>&1
+check "clipboard: the profile's --pbcopy=decline tells every session" "1" \
+    "$(set -e; sb /bin/sh -c 'echo "${SV_PBCOPY_DECLINE:-}"')"
+"$SV2" profile set "$P" --pbcopy=default >/dev/null 2>&1
+check "clipboard: --pbcopy=default takes it out of the profile" "" \
+    "$(set -e; sb /bin/sh -c 'echo "${SV_PBCOPY_DECLINE:-}"')"
 CLIP_TEXT="$CLIP_MARK ünï \$HOME"
 printf '%s\n' "$CLIP_TEXT" | sb pbcopy
 check "clipboard: what one session copies, another pastes" "$CLIP_TEXT" "$(set -e; sb pbpaste)"

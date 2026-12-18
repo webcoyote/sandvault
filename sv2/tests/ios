@@ -35,6 +35,8 @@ harness_start ios "$@"
 
 section "profile add"
 "$SV2" profile add "$P" --policy sv2/default-ios >/dev/null 2>&1
+# A session starts only in its workspace.
+cd "$WS"
 SB_UID="$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{print $2}')"
 [[ "$SB_UID" =~ ^[0-9]+$ ]] || { echo >&2 "account $ACCOUNT was not created"; exit 1; }
 

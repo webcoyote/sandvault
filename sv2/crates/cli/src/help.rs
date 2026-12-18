@@ -268,6 +268,24 @@ fn common_options(p: &mut Page) {
 /// The options of `sv2 run` that fewer people need.
 fn other_options(p: &mut Page) {
     p.row(
+        "    --write-dir=PATH",
+        "let it write PATH too",
+        Note::Dim("(in the workspace; repeatable)"),
+        COL,
+    );
+    p.row(
+        "    --write-repo=PATH",
+        "let it write the git repo of PATH too",
+        Note::Dim("(repeatable)"),
+        COL,
+    );
+    p.row(
+        "    --write-workspace",
+        "let it write the whole workspace",
+        Note::None,
+        COL,
+    );
+    p.row(
         "    --native",
         "use the agent's own installer",
         Note::Dim("(default: Homebrew)"),
@@ -552,6 +570,11 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                 "Options come before AGENT; everything after it goes to the agent unchanged.",
             );
             p.nl();
+            p.paint(
+                DIM,
+                "Run sv2 in the workspace: the session writes the git repo it starts in.",
+            );
+            p.nl();
         }
         "profile" => {
             p.command_title(
@@ -603,6 +626,38 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                 Note::None,
                 col,
             );
+            p.heading("OPTIONS OF RUN IT KEEPS");
+            p.line("Each session of the profile has them, and those of its command line.");
+            for kind in [
+                crate::settings::WriteKind::Dir,
+                crate::settings::WriteKind::Repo,
+            ] {
+                let what = match kind {
+                    crate::settings::WriteKind::Dir => "write PATH too",
+                    crate::settings::WriteKind::Repo => "write the git repo of PATH too",
+                };
+                p.row(
+                    &format!("{}=PATH", kind.flag()),
+                    what,
+                    Note::Dim("(repeatable)"),
+                    col,
+                );
+                p.row(
+                    &format!("{}=PATH", kind.no_flag()),
+                    "take one out",
+                    Note::None,
+                    col,
+                );
+            }
+            for t in crate::settings::TOGGLES {
+                let on = if t.on_short.is_empty() {
+                    t.on.to_string()
+                } else {
+                    format!("{}, {}", t.on_short, t.on)
+                };
+                p.row(&on, t.about_on, Note::None, col);
+                p.row(t.off, "turn it off", Note::None, col);
+            }
             p.heading("EXAMPLE");
             p.row(
                 "sv2 profile add work",

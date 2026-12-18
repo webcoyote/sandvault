@@ -12,21 +12,24 @@ weight = 1
 ## Quick start
 
 ```bash
-brew install sandvault    # installs sv and sv2
-sv2 host install          # asks for your password, once
-sv2 claude                # run Claude Code in the default sandbox
+brew install sandvault              # installs sv and sv2
+sv2 host install                    # asks for your password, once
+sv2 profile add default             # the default sandbox and its workspace
+cd /Users/sandvault/$USER/default   # sv2 starts only in the workspace
+sv2 claude                          # run Claude Code in the default sandbox
 ```
 
-The first run creates the `default` profile and its workspace, `/Users/sandvault/$USER/default` (`$USER` is your macOS username). See [Usage](@/docs/sv2/usage.md) for everything else.
+`$USER` is your macOS username. A session writes the git repository you start it in, or else the directory and below; see [What a session writes](@/docs/sv2/usage.md#what-a-session-writes). See [Usage](@/docs/sv2/usage.md) for everything else.
 
 ## Your first session
 
 The agent works in the **workspace**, a folder that you and the sandbox can both read and write. Here's one way to get a project from GitHub into it and start working.
 
-1. **Create the default sandbox.** The first run creates it and prints the workspace's path:
+1. **Create the default sandbox and go to its workspace.** `sv2` starts a session only in the workspace:
 
    ```bash
-   sv2 shell pwd
+   sv2 profile add default
+   cd /Users/sandvault/$USER/default
    ```
 
 2. **For a private repository, give the sandbox a deploy key.** This makes a key for that one repository and prints a `gh` command that adds it on GitHub. Add `--write` if the agent should push. Skip this step for a public repository.
@@ -35,7 +38,7 @@ The agent works in the **workspace**, a folder that you and the sandbox can both
    sv2 github key OWNER/REPO
    ```
 
-3. **Clone the repository from inside the sandbox**, so the sandbox account owns the files:
+3. **Clone the repository from inside the sandbox**, so the sandbox account owns the files. Started at the top of the workspace, the session can write all of it:
 
    ```bash
    sv2 shell git clone git@github.com:OWNER/REPO.git
@@ -43,10 +46,10 @@ The agent works in the **workspace**, a folder that you and the sandbox can both
 
    For a public repository, the `https://` address works too.
 
-4. **Start the agent in the project's folder.** A session starts in your current directory when that's inside the workspace:
+4. **Start the agent in the project's folder.** A session starts in your current directory, and writes only the repository it is in, so the agent can't change your other projects by mistake:
 
    ```bash
-   cd /Users/sandvault/$USER/default/REPO
+   cd REPO
    sv2 claude
    ```
 

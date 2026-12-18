@@ -43,7 +43,7 @@ mod tests {
     use super::*;
     use std::process::Command;
     use sv2_common::policy::{parse, IOS_SIMULATOR_COMPONENT};
-    use sv2_common::SANDBOX_PROFILE_VERSION;
+    use sv2_common::{PROFILE_PARAM_WRITE, SANDBOX_PROFILE_VERSION};
 
     /// A profile on the policy every profile has unless another is set.
     fn render_default(host_user: &str, profile: &str, ports: &[u16]) -> Result<String, Error> {
@@ -315,6 +315,106 @@ mod tests {
         );
     }
 
+    /// A session writes the directories it is given in the workspace, and
+    /// below them, and no other; the whole workspace when it is given the
+    /// workspace; and its home whatever it is given. Under sandbox-exec as
+    /// the current user, with a scratch home and workspace.
+    #[test]
+    fn a_session_writes_only_the_directories_it_is_given() {
+        let root = std::env::temp_dir().join(format!("sv2-writes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let at = |rest: &str| root.join(rest).to_str().unwrap().to_string();
+        for dir in [
+            "home",
+            "ws/user/work/a/deep",
+            "ws/user/work/b",
+            "ws/user/work/c",
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let vars = Vars {
+            workspace_root: at("ws"),
+            workspace_user_dir: at("ws/user"),
+            workspace: at("ws/user/work"),
+            home: at("home"),
+        };
+        // The scratch directory is in the temporary directories, which a
+        // session writes whatever it is given: they are taken out of this
+        // profile, so that what is written is the parameters' doing.
+        let text = policy::render(&Kept::default_policy(), &vars, &[])
+            .unwrap()
+            .replace("(subpath \"/var/folders\")", "(subpath \"/sv2-nonesuch\")")
+            .replace(
+                "(subpath \"/private/var/folders\")",
+                "(subpath \"/sv2-nonesuch\")",
+            );
+        assert!(
+            root.starts_with("/private/var/folders"),
+            "{}",
+            root.display()
+        );
+        let file = root.join("profile.sb");
+        std::fs::write(&file, text).unwrap();
+        // Which of `places` a session given `dirs` can make a file in.
+        let writable = |dirs: &[&str], places: &[&str]| -> Vec<String> {
+            let mut cmd = Command::new("/usr/bin/sandbox-exec");
+            for (i, d) in dirs.iter().enumerate() {
+                cmd.arg("-D")
+                    .arg(format!("{PROFILE_PARAM_WRITE}{i}={}", at(d)));
+            }
+            let script =
+                "for p in \"$@\"; do (echo x > \"$p/f\") 2>/dev/null && echo \"$p\"; done; true";
+            let out = cmd
+                .arg("-f")
+                .arg(&file)
+                .args(["/bin/sh", "-c", script, "sh"])
+                .args(places.iter().map(|p| at(p)))
+                .current_dir("/")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| {
+                    l.strip_prefix(&format!("{}/", root.display()))
+                        .unwrap()
+                        .to_string()
+                })
+                .collect()
+        };
+        let places = [
+            "home",
+            "ws/user/work",
+            "ws/user/work/a",
+            "ws/user/work/a/deep",
+            "ws/user/work/b",
+            "ws/user/work/c",
+        ];
+        assert_eq!(
+            writable(&["ws/user/work/a"], &places),
+            ["home", "ws/user/work/a", "ws/user/work/a/deep"]
+        );
+        assert_eq!(
+            writable(&["ws/user/work/a", "ws/user/work/c"], &places),
+            [
+                "home",
+                "ws/user/work/a",
+                "ws/user/work/a/deep",
+                "ws/user/work/c"
+            ]
+        );
+        assert_eq!(writable(&["ws/user/work"], &places), places);
+        // Given none, which the helper never does: nothing of the workspace.
+        assert_eq!(writable(&[], &places), ["home"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Runs tests/profile-probes.sh under the rendered profile, as the
     /// current user, with a scratch home and workspace. This is how the
     /// profile is worked on: change a built-in policy, run this, read what failed.
@@ -394,6 +494,9 @@ mod tests {
         for file in ["profile.sb", "process-list.sb", "simulator.sb"] {
             let ios = file == "simulator.sb";
             let out = Command::new("/usr/bin/sandbox-exec")
+                // As the helper gives a session the whole workspace.
+                .arg("-D")
+                .arg(format!("{PROFILE_PARAM_WRITE}0={}", at("ws/user/work")))
                 .arg("-f")
                 .arg(root.join(file))
                 .args(["/bin/bash", "-c", probes])
@@ -482,27 +585,37 @@ mod tests {
 
     /// The simulator's services are open in every session of a profile
     /// whose policy includes sv2/component/simulator, with no parameter
-    /// to pass, and in no session of sv2/default or of a policy that
+    /// to pass (the only parameters are the directories a session writes,
+    /// SV_WRITE_n), and in no session of sv2/default or of a policy that
     /// includes the stub sv2/component/ios, which a policy of the user's
     /// made for `sv2 run --ios` still names.
     #[test]
     fn only_the_simulators_policy_opens_its_services() {
         const RULE: &str = "(global-name-prefix \"com.apple.CoreSimulator.\")";
         let with = |text: &str| render("pat", "work", &kept("mine", text), &[]).unwrap();
+        // The rules of the directories a session writes, each naming its
+        // parameter twice, and no other parameter.
+        let only_write_params = |text: &str| {
+            let all = text.matches("(param ").count();
+            all == text
+                .matches(&format!("(param \"{PROFILE_PARAM_WRITE}"))
+                .count()
+                && all == 2 * sv2_common::MAX_WRITE_DIRS
+        };
         for text in [
             render_default("pat", "work", &[]).unwrap(),
             with("(include \"sv2/default-ps\")\n"),
             with("(include \"sv2/default\")\n(include \"sv2/component/ios\")\n"),
         ] {
             assert!(!text.contains("CoreSimulator"), "{text}");
-            assert!(!text.contains("(param "), "{text}");
+            assert!(only_write_params(&text), "{text}");
         }
         for text in [
             with("(include \"sv2/default-ios\")\n"),
             with("(include \"sv2/default\")\n(include \"sv2/component/simulator\")\n"),
         ] {
             assert_eq!(text.matches(RULE).count(), 1, "{text}");
-            assert!(!text.contains("(param "), "{text}");
+            assert!(only_write_params(&text), "{text}");
             let path =
                 std::env::temp_dir().join(format!("sv2-profile-ios-{}.sb", std::process::id()));
             std::fs::write(&path, &text).unwrap();
@@ -639,9 +752,19 @@ mod tests {
         // (version 24).
         let moved = split("(allow process-exec (literal \"/bin/ps\") (with no-sandbox))");
         assert_eq!(moved.len(), 1);
+        // And the write of the whole workspace, now the directories a
+        // session is given, one parameter each (version 25).
+        let whole = split(&format!(
+            "(allow file-write* (subpath \"{}\"))",
+            workspace_path("pat", "work")
+        ));
+        assert_eq!(whole.len(), 1);
         let before = old_forms.len();
-        old_forms.retain(|f| f != &moved[0]);
-        assert_eq!(old_forms.len(), before - 1);
+        old_forms.retain(|f| f != &moved[0] && f != &whole[0]);
+        assert_eq!(old_forms.len(), before - 2);
+        let before = new_forms.len();
+        new_forms.retain(|f| !f.starts_with("( if ( param \"SV_WRITE_"));
+        assert_eq!(new_forms.len(), before - sv2_common::MAX_WRITE_DIRS);
         old_forms.sort();
         new_forms.sort();
         assert_eq!(old_forms, new_forms);
