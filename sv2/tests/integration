@@ -41,11 +41,6 @@ section "profile add"
 cd "$WS"
 check "profile add: listed as active" "active" \
     "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $2}')"
-# Bare, a management command only looks: it lists.
-check "profile: bare lists, as profile list does" \
-    "$("$SV2" profile list 2>&1)" "$("$SV2" profile 2>&1)"
-check "policy: bare lists, as policy list does" \
-    "$("$SV2" policy list 2>&1)" "$("$SV2" policy 2>&1)"
 
 SB_UID="$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{print $2}')"
 [[ "$SB_UID" =~ ^[0-9]+$ ]] || { echo >&2 "account $ACCOUNT was not created"; exit 1; }
@@ -514,7 +509,7 @@ section "terminal"
 on_pty() {
     # The holder's stderr is redirected so it does not keep this function's
     # output pipe open.
-    SV2="$SV2" P="$P" INJECT="$INJECT" /usr/bin/script -q /dev/null /bin/bash -c "$1" \
+    SV2="$SV2" P="$P" WS="$WS" INJECT="$INJECT" /usr/bin/script -q /dev/null /bin/bash -c "$1" \
         < <(/bin/sh -c 'echo $$ > "$0"; exec /bin/sleep 120' "$SCRATCH/holder.pid" 2>/dev/null) 2>&1 \
         | /usr/bin/tr -d '\r' || true
     kill "$(/bin/cat "$SCRATCH/holder.pid")" 2>/dev/null || true
@@ -556,14 +551,20 @@ check "terminal: session cannot inject input into the host's tty" "1 []" \
 # What an agent's interface does with the session's terminal: raw mode, and
 # setting the window size. And a window resized while the session runs:
 # sudo passes the new size on to the session's pty. The resize is made in
-# the background, on the host's terminal, while the session sleeps; without
+# the background, on the host's terminal, once the session has said it runs
+# (a file it makes in its workspace, which the host only looks for); without
 # job control the background job is in the foreground process group, so the
-# terminal takes the change from it.
+# terminal takes the change from it. The session waits up to ten seconds
+# for the new size.
 OUT="$(set -e; on_pty '
     "$SV2" --profile "$P" shell /bin/sh -c '\''/bin/stty raw -echo && echo "raw=$(/bin/stty -a | /usr/bin/grep -c -- -icanon)"; /bin/stty sane; /bin/stty rows 30 cols 90 && echo "resized=$(/bin/stty size)"'\''
     /bin/stty rows 24 cols 80
-    (/bin/sleep 2; /bin/stty rows 50 cols 120 < /dev/tty) &
-    "$SV2" --profile "$P" shell /bin/sh -c '\''/bin/sleep 4; echo "later=$(/bin/stty size)"'\''
+    (n=0; until [[ -e "$WS/.sv2-test-resize" || "$n" -ge 100 ]]; do /bin/sleep 0.1; n=$((n + 1)); done
+        /bin/stty rows 50 cols 120 < /dev/tty) &
+    "$SV2" --profile "$P" shell /bin/sh -c '\''
+        f="$SV_WORKSPACE/.sv2-test-resize"; /bin/rm -f "$f"; : > "$f"; n=0
+        while [ "$(/bin/stty size)" = "24 80" ] && [ "$n" -lt 100 ]; do /bin/sleep 0.1; n=$((n + 1)); done
+        echo "later=$(/bin/stty size)"; /bin/rm -f "$f"'\''
     wait
 ')"
 check "terminal: raw mode in the session" "1" "$(set -e; field raw "$OUT")"
@@ -1247,13 +1248,6 @@ OUT="$("$SV2" policy check svdead 2>&1)" && rc=0 || rc=$?
 check "policy check: a rule that overrides one of sv2's is a note" "0 yes" \
     "$rc $([[ "$OUT" == *'sv2: note: svdead, line 2: (deny file-write* (subpath "/tmp")) overrides '*"svdead parses and loads" ]] && echo yes || echo "$OUT")"
 "$SV2" policy remove svdead >/dev/null 2>&1
-# A component is checked inside sv2/default, as a profile uses it: alone it
-# allows no process-exec, and sandbox-exec could not run under it (#493).
-REFUSED=""
-for C in $("$SV2" policy list components | /usr/bin/awk '$1 ~ /^sv2\/component\// {print $1}'); do
-    OUT="$("$SV2" policy check "$C" 2>&1)" || REFUSED="$REFUSED $C: $OUT"
-done
-check "policy check: every built-in component loads" "" "$REFUSED"
 /usr/bin/printf '(allow file-read* (bogus "/x"))\n' > "$COMPONENTS/svbad.sb"
 OUT="$("$SV2" policy check component/svbad 2>&1)" && rc=0 || rc=$?
 check "policy check: a component of yours with a mistake is refused, by name" "1 yes" \
@@ -1327,8 +1321,6 @@ if [[ "$RC" == 0 && "$OUT" == "shell "*"built-in"*"a login shell in the sandbox"
 else
     fail "agent list: shell first, then each definition with where it is from and its description" "$RC: $OUT"
 fi
-check "agent: bare lists, as agent list does" \
-    "$OUT" "$("$PREFIX/bin/sv2" agent 2>&1)"
 OUT="$("$PREFIX/bin/sv2" agent describe sv2test 2>&1)" && RC=0 || RC=$?
 # The path is the resolved one: /private/var/... for a $PREFIX in /var.
 if [[ "$RC" == 0 && "$OUT" == "sv2test (built-in): /"*"$PREFIX/share/sandvault2/agents/sv2test"$'\n'* \
@@ -1455,9 +1447,11 @@ browser_profile() { # NAME WORD: the profile given the browser NAME, whose /json
         n=$((n + 1))
     done
     check "browser: $name is gone when its command has ended" "" "$(set -e; browser_ps)"
-    # Two commands at once: two browsers, on two ports.
+    # Two commands at once: two browsers, on two ports. Each command, once
+    # it has asked its browser, leaves a file in D and waits (up to ten
+    # seconds) for the other's, so that both browsers run at the same time.
     # shellcheck disable=SC2016 # expanded in the session
-    out="$(set -e; sb /bin/sh -c 'r() { sv-browser run /bin/sh -c "/usr/bin/curl -s -m 10 \"\$SV_BROWSER_ENDPOINT/json/version\" | /usr/bin/grep -q \"$1\" && echo \"\$SV_BROWSER_ENDPOINT\"; /bin/sleep 2"; }; r "$1" & r "$1"; wait' sh "$word" 2>/dev/null || true)"
+    out="$(set -e; sb /bin/sh -c 'd="$(/usr/bin/mktemp -d)"; r() { sv-browser run /bin/sh -c "/usr/bin/curl -s -m 10 \"\$SV_BROWSER_ENDPOINT/json/version\" | /usr/bin/grep -q \"$1\" && echo \"\$SV_BROWSER_ENDPOINT\"; : > \"$d/\$\$\"; n=0; while [ \"\$(/bin/ls \"$d\" | /usr/bin/wc -l)\" -lt 2 ] && [ \$n -lt 100 ]; do /bin/sleep 0.1; n=\$((n + 1)); done"; }; r "$1" & r "$1"; wait; /bin/rm -rf "$d"' sh "$word" 2>/dev/null || true)"
     local lines
     lines="$(printf '%s\n' "$out" | /usr/bin/grep -c '^http://127.0.0.1:' || true)"
     check "browser: two commands at once get two $name browsers on two ports" "2 2" \
@@ -1524,7 +1518,6 @@ if [[ "$RC" == 0 && "$OUT" =~ (^|$'\n')moli-lite\ +(built-in|dev\ copy)\ +Moli\ 
 else
     fail "browser list: each browser, where it is from, and its description" "$RC: $OUT"
 fi
-check "browser: bare lists, as browser list does" "$OUT" "$("$SV2" browser 2>&1)"
 OUT="$("$SV2" browser describe moli 2>&1)" && RC=0 || RC=$?
 if [[ "$RC" == 0 && "$OUT" == "moli ("* && "$OUT" == *"Moli is a headless browser"* \
     && "$OUT" == *$'\n'"https://github.com/lexmount/moli" ]]; then

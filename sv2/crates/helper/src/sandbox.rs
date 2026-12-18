@@ -422,38 +422,21 @@ mod tests {
     /// Ignored by default because it uses the network and takes a while;
     /// scripts/tests-sv2 runs it. The same probes run in a real session, as
     /// the sandbox user in its own launchd domain, in tests/integration.
+    ///
+    /// The three policies are probed at the same time, each with a home,
+    /// TMPDIR and workspace of its own (probes write fixed names in the
+    /// home): one after the other they took three times as long.
     #[test]
     #[ignore = "uses the network; run by scripts/tests-sv2"]
     fn profile_probes() {
         let probes = include_str!("../../../tests/profile-probes.sh");
-        let root = std::env::temp_dir().join(format!("sv2-probes-{}", std::process::id()));
+        // Short: a probe binds a Unix socket in TMPDIR and in the workspace,
+        // whose paths must fit in 104 bytes.
+        let root = std::env::temp_dir().join(format!("sv2p-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         // Resolved: the profile names paths as the kernel sees them.
         let root = root.canonicalize().unwrap();
-        let at = |rest: &str| root.join(rest).to_str().unwrap().to_string();
-        for dir in ["home", "tmp", "ws/user/work"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
-        }
-        // A browser, if this user has one of Playwright's: the probe looks
-        // for it in the home it is given, so it gets a copy there.
-        if let Some(shell) = playwright_headless_shell() {
-            let cache = root.join("home/Library/Caches/ms-playwright");
-            std::fs::create_dir_all(&cache).unwrap();
-            let copied = Command::new("/bin/cp")
-                .arg("-R")
-                .arg(&shell)
-                .arg(&cache)
-                .status()
-                .unwrap();
-            assert!(copied.success(), "could not copy {}", shell.display());
-        }
-        let vars = Vars {
-            workspace_root: at("ws"),
-            workspace_user_dir: at("ws/user"),
-            workspace: at("ws/user/work"),
-            home: at("home"),
-        };
         // sv2/default, then the built-in policies that add ps, pgrep and
         // pkill, and the iOS simulator and xcodebuild test.
         let with_list = kept("sv2/default-ps", "(include \"sv2/default-ps\")\n");
@@ -462,14 +445,44 @@ mod tests {
         let with_ios = kept("sv2/default-ios", "(include \"sv2/default-ios\")\n");
         assert!(with_ios.includes(IOS_SIMULATOR_COMPONENT));
         assert!(!Kept::default_policy().includes(IOS_SIMULATOR_COMPONENT));
-        for (file, kept) in [
-            ("profile.sb", Kept::default_policy()),
-            ("process-list.sb", with_list),
-            ("simulator.sb", with_ios),
-        ] {
+        let shell = playwright_headless_shell();
+        let mut runs = Vec::new();
+        for (n, (name, kept)) in [
+            ("profile", Kept::default_policy()),
+            ("process-list", with_list),
+            ("simulator", with_ios),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = root.join(n.to_string());
+            let at = |rest: &str| dir.join(rest).to_str().unwrap().to_string();
+            for sub in ["home", "tmp", "ws/user/work"] {
+                std::fs::create_dir_all(dir.join(sub)).unwrap();
+            }
+            // A browser, if this user has one of Playwright's: the probe
+            // looks for it in the home it is given, so it gets a copy there.
+            if let Some(shell) = &shell {
+                let cache = dir.join("home/Library/Caches/ms-playwright");
+                std::fs::create_dir_all(&cache).unwrap();
+                let copied = Command::new("/bin/cp")
+                    .arg("-R")
+                    .arg(shell)
+                    .arg(&cache)
+                    .status()
+                    .unwrap();
+                assert!(copied.success(), "could not copy {}", shell.display());
+            }
+            let vars = Vars {
+                workspace_root: at("ws"),
+                workspace_user_dir: at("ws/user"),
+                workspace: at("ws/user/work"),
+                home: at("home"),
+            };
             let text = policy::render(&kept, &vars, &[])
                 .expect("the scratch paths do not fit in a profile");
-            std::fs::write(root.join(file), text).unwrap();
+            std::fs::write(dir.join("profile.sb"), text).unwrap();
+            runs.push((name, dir));
         }
         // A socket in a directory named like launchd's socket directories,
         // where testmanagerd's is: sv2/component/xcode-tests opens them
@@ -491,40 +504,55 @@ mod tests {
         let launchd_socket = launchd_dir.0.join("probe.socket");
         let _listener = std::os::unix::net::UnixListener::bind(&launchd_socket).unwrap();
         let user = std::env::var("USER").unwrap_or_else(|_| "nobody".into());
-        for file in ["profile.sb", "process-list.sb", "simulator.sb"] {
-            let ios = file == "simulator.sb";
-            let out = Command::new("/usr/bin/sandbox-exec")
-                // As the helper gives a session the whole workspace.
-                .arg("-D")
-                .arg(format!("{PROFILE_PARAM_WRITE}0={}", at("ws/user/work")))
-                .arg("-f")
-                .arg(root.join(file))
-                .args(["/bin/bash", "-c", probes])
-                .env_clear()
-                .env("HOME", at("home"))
-                .env("USER", &user)
-                .env("LOGNAME", &user)
-                .env("SHELL", "/bin/zsh")
-                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-                .env("TMPDIR", at("tmp"))
-                .env("SV_WORKSPACE", at("ws/user/work"))
-                // Outside a session there is no account behind HOME.
-                .env("SV_PROBE_NO_ACCOUNT", "1")
-                .env("SV_PROBE_IOS", if ios { "1" } else { "0" })
-                .env(
-                    "SV_PROBE_PROCESS_LIST",
-                    if file == "process-list.sb" { "1" } else { "0" },
-                )
-                // 1 from scripts/tests-sv2-ios: also probe that a session
-                // under sv2/default-ios reaches the simulator's services.
-                .env(
-                    "SV_PROBE_SIMULATOR",
-                    std::env::var("SV_PROBE_SIMULATOR").unwrap_or_default(),
-                )
-                .env("SV_PROBE_LAUNCHD_SOCKET", &launchd_socket)
-                .current_dir(root.join("ws/user/work"))
-                .output()
-                .unwrap();
+        let outputs: Vec<(&str, std::process::Output)> = std::thread::scope(|scope| {
+            let started: Vec<_> = runs
+                .iter()
+                .map(|(name, dir)| {
+                    let (user, launchd_socket) = (&user, &launchd_socket);
+                    let run = scope.spawn(move || {
+                        let at = |rest: &str| dir.join(rest).to_str().unwrap().to_string();
+                        Command::new("/usr/bin/sandbox-exec")
+                            // As the helper gives a session the whole workspace.
+                            .arg("-D")
+                            .arg(format!("{PROFILE_PARAM_WRITE}0={}", at("ws/user/work")))
+                            .arg("-f")
+                            .arg(dir.join("profile.sb"))
+                            .args(["/bin/bash", "-c", probes])
+                            .env_clear()
+                            .env("HOME", at("home"))
+                            .env("USER", user)
+                            .env("LOGNAME", user)
+                            .env("SHELL", "/bin/zsh")
+                            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                            .env("TMPDIR", at("tmp"))
+                            .env("SV_WORKSPACE", at("ws/user/work"))
+                            // Outside a session there is no account behind HOME.
+                            .env("SV_PROBE_NO_ACCOUNT", "1")
+                            .env("SV_PROBE_IOS", if *name == "simulator" { "1" } else { "0" })
+                            .env(
+                                "SV_PROBE_PROCESS_LIST",
+                                if *name == "process-list" { "1" } else { "0" },
+                            )
+                            // 1 from scripts/tests-sv2-ios: also probe that a session
+                            // under sv2/default-ios reaches the simulator's services.
+                            .env(
+                                "SV_PROBE_SIMULATOR",
+                                std::env::var("SV_PROBE_SIMULATOR").unwrap_or_default(),
+                            )
+                            .env("SV_PROBE_LAUNCHD_SOCKET", launchd_socket)
+                            .current_dir(dir.join("ws/user/work"))
+                            .output()
+                            .unwrap()
+                    });
+                    (*name, run)
+                })
+                .collect();
+            started
+                .into_iter()
+                .map(|(name, run)| (name, run.join().unwrap()))
+                .collect()
+        });
+        for (name, out) in outputs {
             let report = String::from_utf8_lossy(&out.stdout);
             let failed: Vec<&str> = report.lines().filter(|l| l.starts_with("FAIL")).collect();
             let passed = report.lines().filter(|l| l.starts_with("ok ")).count();
@@ -533,7 +561,7 @@ mod tests {
             }
             assert!(
                 failed.is_empty(),
-                "probes failed under {file}:\n{}\n{}",
+                "probes failed under {name}.sb:\n{}\n{}",
                 failed.join("\n"),
                 String::from_utf8_lossy(&out.stderr)
             );

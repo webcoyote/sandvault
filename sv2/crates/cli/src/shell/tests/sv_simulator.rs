@@ -115,6 +115,9 @@ impl Fixture {
             .env("SV_PROFILE", "work")
             .env("SV_SIMULATOR_XCRUN", self.root.join("xcrun"))
             .env("STUB", self.root.join("stub"))
+            // A run waiting for a slot looks again every 0.1 s, not every
+            // second: the tests that wait took seconds more.
+            .env("SV_SIMULATOR_POLL_SECONDS", "0.1")
             .stdin(Stdio::null());
         if let Some(n) = limit {
             c.env("SV_SIMULATORS", n.to_string());
