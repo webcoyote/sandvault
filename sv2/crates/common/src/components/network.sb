@@ -12,3 +12,20 @@
 ;; mDNSResponder, which answers host names. Probe "DNS".
 (allow network-outbound
     (literal "/private/var/run/mDNSResponder"))
+
+;; The kernel's netsrc control, and no other kernel control: getaddrinfo
+;; asks it which source address and route each address of a host has, and
+;; puts the ones this Mac can reach first (RFC 6724). Without it, on a
+;; network with no IPv6 route, a dual-stack host's IPv6 addresses come
+;; first, and a program that tries them in order, as Python does, waits
+;; about 4 s for each to fail before it tries IPv4 (measured 2026-12-18 on
+;; macOS 27.2: Python's https to example.com took 8 s instead of 0.1 s).
+;; Both rules are needed: the socket (protocol 2 is SYSPROTO_CONTROL), and
+;; connecting it to the control by name. Probe "kernel control netsrc
+;; (address order)". Probe "kernel control network statistics refused"
+;; checks that the others stay closed, such as the one that lists the
+;; connections of every process of this Mac.
+(allow system-socket
+    (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))
+(allow network-outbound
+    (control-name "com.apple.netsrc"))

@@ -1270,7 +1270,7 @@ fn a_builtin_rule_the_user_overrides_is_a_note() {
     );
     // Each built-in rule it overrides.
     let n = notes("(include \"sv2/default\")\n(deny network-outbound)");
-    assert_eq!(n.len(), 3, "{n:?}");
+    assert_eq!(n.len(), 4, "{n:?}");
     assert!(n.iter().all(|n| n
         .starts_with("mine, line 2: (deny network-outbound) overrides (allow network-outbound")));
     // A deny on a narrower operation, written first, holds against the

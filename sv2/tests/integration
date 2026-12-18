@@ -145,6 +145,15 @@ else
     fail "profile: probes as wanted in a session" "$PROBES_OK ok; $PROBES_FAILED"
 fi
 printf '%s\n' "$PROBES" | /usr/bin/grep '^skip' | /usr/bin/sed 's/^/     /' || true
+# A dual-stack host's addresses come in the order they do outside: on a
+# network with no IPv6 route, IPv4 first. When the profile kept getaddrinfo
+# from asking the kernel (netsrc), IPv6 came first in a session, and
+# Python's https waited for each IPv6 address to fail (TASK-0111).
+FIRST_FAMILY='import socket
+a = socket.getaddrinfo("example.com", 443, 0, socket.SOCK_STREAM)
+print(a[0][0].name, sorted({x[0].name for x in a}))'
+check "session: a dual-stack host's addresses in the order they have outside" \
+    "$(/usr/bin/python3 -I -c "$FIRST_FAMILY" 2>&1)" "$(set -e; sb /usr/bin/python3 -I -c "$FIRST_FAMILY" 2>&1)"
 
 # The guest launcher: the session's own bin directories lead PATH, Homebrew
 # comes before the system (a login zsh would otherwise put the system first),

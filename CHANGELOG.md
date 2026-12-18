@@ -28,6 +28,7 @@ Releases before 1.44.0 are sv only.
 - **`sv2 -b=NAME` and `--browser=NAME` fail**, naming `sv2 profile set PROFILE --browser=NAME`, and go in a later release. No browser starts when a session starts
 
 #### Fixed
+- On a network without IPv6, a connection from a session to a host that has IPv6 and IPv4 addresses no longer waits about 4 s for each IPv6 address to fail first: Python's https to example.com took 8 s, and now takes as long as outside the sandbox. The sandbox kept the system from learning which addresses this Mac can reach, so the IPv6 ones came first. Run `sv2 host install` to get the new sandbox profile
 - A session of a profile with the iOS simulator on a Mac without Homebrew warns that `uv`, and so `iosef`, cannot be installed, and starts. Before, it said nothing, and `iosef` was missing. The docs say what works without Homebrew: see [Without Homebrew](https://sandvault.codeofhonor.com/docs/sv2/troubleshooting/#without-homebrew)
 
 ## [1.50.0] - 2026-12-16

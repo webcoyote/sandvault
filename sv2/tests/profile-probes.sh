@@ -166,6 +166,19 @@ allowed "Unix socket in the workspace" /usr/bin/python3 -c "$UNIX_PAIR" "$WS/.sv
 allowed "DNS" /usr/bin/python3 -c 'import socket; socket.getaddrinfo("example.com", 443)'
 allowed "https with curl (TLS trust)" /usr/bin/curl -fsS -o /dev/null --max-time 20 https://example.com
 allowed "https with python (TLS trust)" /usr/bin/python3 -c 'import urllib.request; urllib.request.urlopen("https://example.com", timeout=20).read(1)'
+# Kernel controls, by name: getaddrinfo asks netsrc which addresses of a
+# host this Mac can reach, to put them first. Network statistics lists the
+# connections of every process of this Mac, and must stay closed: only a
+# refusal by the sandbox (EPERM) counts.
+KCTL='import socket, sys
+try:
+    s = socket.socket(socket.AF_SYSTEM, socket.SOCK_DGRAM, socket.SYSPROTO_CONTROL)
+    s.connect(sys.argv[1])
+except PermissionError:
+    sys.exit(0 if sys.argv[2] == "refused" else "refused by the sandbox")
+sys.exit(0 if sys.argv[2] == "connects" else "it connects")'
+allowed "kernel control netsrc (address order)" /usr/bin/python3 -I -c "$KCTL" com.apple.netsrc connects
+allowed "kernel control network statistics refused" /usr/bin/python3 -I -c "$KCTL" com.apple.network.statistics refused
 allowed "listen on localhost" /usr/bin/python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(1)'
 # A session's own servers are on localhost, on ports chosen when they start:
 # a development server, the browsers chrome and lightpanda of sv-browser.
