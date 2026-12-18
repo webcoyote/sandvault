@@ -1709,7 +1709,7 @@ job_control() {
         # Twice: bash declines the first exit while a job is stopped.
         printf 'kill %%1 2>/dev/null; exit\nexit\n'
         /bin/sleep 3
-    } | SV2="$SV2" P="$P" P2="$P2" PS1='$ ' /usr/bin/script -q /dev/null \
+    } | SV2="$SV2" P="$P" P2="$P2" REMOVAL_ERR="$SCRATCH/removal.err" PS1='$ ' /usr/bin/script -q /dev/null \
         /bin/bash --noprofile --rcfile "$SCRATCH/no-rcfile" -i > "$out" 2>&1 &
     # A shell that will not exit must not hang the suite.
     while /bin/kill -0 "$!" 2>/dev/null; do
@@ -1718,8 +1718,8 @@ job_control() {
             /bin/ps -axo pid,ppid,pgid,stat,user,command \
                 | /usr/bin/grep -E "sv2-helper|[/]sudo |/sv2 |$ACCOUNT|sv2-$HOST_USER-$P2" \
                 | /usr/bin/grep -v grep | /usr/bin/cut -c1-160 || true
-            # Not the keystrokes: a known wait in macOS (design doc, open
-            # item 10), which this check happened to be the one to meet.
+            # Not the keystrokes: a known wait in macOS (the privacy prompt,
+            # harness.sh), which this check happened to be the one to meet.
             if /usr/bin/pgrep -f '^/usr/bin/dscl \. -delete /Users/sv2-' >/dev/null; then
                 echo "the helper is waiting for dscl to delete an account: macOS is asking, or" \
                     "waiting to be asked, whether your terminal may administer this computer"
@@ -1749,10 +1749,19 @@ else
 fi
 check "^Z: and the command it was typed at finished its work" "active" \
     "$("$SV2" profile list | /usr/bin/awk -v p="$P2" '$1 == p {print $2}')"
-OUT="$(set -e; job_control '"$SV2" profile remove "$P2" >/dev/null 2>&1; echo "status=$?"' "^$HELPER call [^ ]+ profile-remove $P2\$" 400)"
+# What the helper says goes to a file: it writes there itself, even when the
+# shell is gone, so a removal that met the privacy prompt can be told apart.
+: > "$SCRATCH/removal.err"
+OUT="$(set -e; job_control '"$SV2" profile remove "$P2" >/dev/null 2>"$REMOVAL_ERR"; echo "status=$?"' "^$HELPER call [^ ]+ profile-remove $P2\$" 400)"
 if [[ "$OUT" == *"status=0"* && "$OUT" == *"jobs=0"* && "$OUT" != *"Stopped"* ]]; then
     pass "^Z: does not suspend a removal either"
 else
+    # The helper gives up on the prompt after a minute: wait for it, bounded.
+    deadline=$((SECONDS + 90))
+    while /usr/bin/pgrep -f "^$HELPER call [^ ]+ profile-remove $P2\$" >/dev/null && [[ "$SECONDS" -lt "$deadline" ]]; do
+        /bin/sleep 1
+    done
+    ! unanswered "$SCRATCH/removal.err" || prompt_skip
     fail "^Z: does not suspend a removal either" "$OUT"
 fi
 
@@ -1985,14 +1994,14 @@ else
     fail "fork storm: running before the removal" "only $STORM_SIZE processes"
 fi
 
-OUT="$("$SV2" profile remove "$P")" && RC=0 || RC=$?
+removal "$SV2" profile remove "$P" || true
 check "remove: succeeds against a fork storm" "0" "$RC"
 if [[ "$RC" -ne 0 ]]; then
     # Let the storm end by itself, then finish the removal, so that the
     # checks below fail for their own reasons only.
     echo "     waiting for the fork storm to end"
     while [[ "$(/bin/date +%s)" -lt $((STORM_START + 62)) ]]; do /bin/sleep 1; done
-    OUT="$("$SV2" profile remove "$P")"
+    removal "$SV2" profile remove "$P"
 fi
 if /usr/bin/pgrep -u "$SB_UID" >/dev/null; then fail "remove: kills the account's processes"; else pass "remove: kills the account's processes"; fi
 if account_exists; then fail "remove: account deleted"; else pass "remove: account deleted"; fi
@@ -2087,7 +2096,7 @@ check "re-add: nothing is left to repair" "0 repaired, 2 already right" "$(set -
 # added again.
 sb /bin/sh -c 'umask 077; mkdir orphans && echo orphan > orphans/file'
 /bin/rm -f "$WS/host-file" "$WS/sandbox-kept"
-"${CALL[@]}" profile-remove "$P" >/dev/null
+removal "${CALL[@]}" profile-remove "$P"
 check "re-add: precondition, kept files belong to no account" "$NEW_UID $NEW_UID" \
     "$($STAT -f '%u' "$WS/orphans") $($STAT -f '%u' "$WS/orphans/file")"
 OUT="$("$SV2" profile add "$P" 2>&1 >/dev/null)"
@@ -2101,7 +2110,7 @@ check "re-add: files of a vanished account become the host user's" "$HOST_UID $H
 check "re-add: and the new account can use them" "orphan" \
     "$(set -e; sb /bin/sh -c 'cat orphans/file && echo more >> orphans/file' 2>&1)"
 /bin/rm -rf "$WS/orphans"
-"$SV2" profile remove "$P" >/dev/null
+removal "$SV2" profile remove "$P"
 if [[ -e "$WS" ]]; then fail "remove: empty workspace is removed"; else pass "remove: empty workspace is removed"; fi
 
 harness_finish

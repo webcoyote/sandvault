@@ -71,9 +71,11 @@ TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; ORANGE='\033[38;5;208m'; NC='\033[0m'
 
+# skip WHY [WHAT-TO-DO]: end the suite as skipped, saying why. WHAT-TO-DO is
+# what would let it run, by default installing sv2.
 skip() {
     echo -e "${ORANGE}sv2 $SUITE tests SKIPPED: $1${NC}"
-    echo "    to run them: $SV2 host install   (needs sudo)"
+    echo "    to run them: ${2:-$SV2 host install   (needs sudo)}"
     if [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" == "1" ]]; then
         echo >&2 "SV_TESTS_FAIL_ON_SKIP=1: a skipped suite is a failure"
         exit 1
@@ -190,24 +192,62 @@ STALL_SECONDS="${SV_TESTS_STALL_SECONDS:-30}"
 ) &
 WATCHER=$!
 
+# The privacy prompt. Changing an account can make macOS ask whether the app
+# the suite runs in may "administer your computer", and dscl waits until it is
+# answered. Nobody answers an unattended run, so the helper gives up after a
+# minute with its error for that (helper/src/ds.rs, unanswered_message),
+# known here by its obelus. It holds the registry lock while it waits
+# (decision-0004), and which removal meets the prompt is chance. A removal
+# that meets it ends the suite as skipped, with that as the reason, and the
+# cleanup then removes nothing more, as each try would wait a minute too.
+PROMPT_OBELUS="(patient walrus)"
+PROMPT_MET=0
+# unanswered FILE: whether FILE, what a command printed on standard error,
+# has the helper's error for an unanswered prompt.
+unanswered() { /usr/bin/grep -qF -- "$PROMPT_OBELUS" "$1" 2>/dev/null; }
+prompt_skip() {
+    PROMPT_MET=1
+    skip "macOS asked whether this app may \"administer your computer\" while a profile was removed, and nobody answered within a minute" \
+        "where somebody can answer \"Allow\" when macOS asks"
+}
+# removal CMD...: run a command that removes a profile. Its standard output
+# goes to OUT, its status to RC, and its status is returned; what it says
+# on standard error is passed on. When it met the unanswered prompt, the
+# suite ends here as skipped.
+removal() {
+    local err="$SCRATCH/removal.err"
+    RC=0
+    OUT="$("$@" 2>"$err")" || RC=$?
+    /bin/cat "$err" >&2
+    [[ "$RC" -eq 0 ]] || ! unanswered "$err" || prompt_skip
+    return "$RC"
+}
+
 # Remove a throwaway profile and its workspace, whichever check the run
 # stopped at. find does not follow links. What the sandbox account owns is
 # the host user's only once the removal has handed it over: then, with the
 # account gone and nobody else to write there, the workspace is opened up
 # and emptied again (chflags -R and chmod -R follow no link either). It is
 # no longer anybody's to remove, so the profile is added again, which reuses
-# the empty directory, and removed again, which takes it away.
+# the empty directory, and removed again, which takes it away. Once a removal
+# met the unanswered prompt, the profile is left and the cleanup says so.
 # shellcheck disable=SC2329 # run by cleanup
 discard_profile() {
-    local ws="/Users/sandvault/$HOST_USER/$1"
+    local ws="/Users/sandvault/$HOST_USER/$1" err="$SCRATCH/discard.err"
     [[ -d "$ws" && ! -L "$ws" ]] && /usr/bin/find "$ws" -mindepth 1 -delete 2>/dev/null
-    "$SV2" profile remove "$1" >/dev/null 2>&1
+    if [[ "$PROMPT_MET" -eq 0 ]]; then
+        "$SV2" profile remove "$1" >/dev/null 2>"$err" || ! unanswered "$err" || PROMPT_MET=1
+    fi
+    if [[ "$PROMPT_MET" -ne 0 ]] && "$SV2" profile list 2>/dev/null | /usr/bin/awk -v p="$1" '$1 == p {f=1} END {exit !f}'; then
+        echo -e "${ORANGE}cleanup: the profile $1 is left, as nobody answered macOS; remove it with: $SV2 profile remove $1${NC}" >&2
+        return 0
+    fi
     [[ -d "$ws" && ! -L "$ws" ]] || return 0
     if ! /usr/bin/id "sv2-$HOST_USER-$1" >/dev/null 2>&1; then
         /usr/bin/chflags -R nouchg,nouappnd "$ws" 2>/dev/null
         /bin/chmod -R u+rwx "$ws" 2>/dev/null
         /usr/bin/find "$ws" -mindepth 1 -delete 2>/dev/null
-        if [[ -z "$(/bin/ls -A "$ws" 2>/dev/null)" ]]; then
+        if [[ "$PROMPT_MET" -eq 0 && -z "$(/bin/ls -A "$ws" 2>/dev/null)" ]]; then
             "$SV2" profile add "$1" >/dev/null 2>&1 && "$SV2" profile remove "$1" >/dev/null 2>&1
         fi
     fi
@@ -221,9 +261,9 @@ cleanup() {
     cd /
     # wait: so that bash does not report the watcher as "Terminated".
     kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null
-    /bin/rm -rf "$SCRATCH"
     discard_profile "$P"
     discard_profile "$P2"
+    /bin/rm -rf "$SCRATCH"
     /bin/rm -rf "$HOME/.local/state/sandvault2/deploy-keys/$P"
     /bin/rm -f "$HOME/.local/state/sandvault2/fine-grained-tokens/$P" "$HOME/.local/state/sandvault2/classic-tokens/$P"
     /bin/rm -f "$HOME/.local/state/sandvault2/migrate/$P"

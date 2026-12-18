@@ -42,6 +42,10 @@ If nobody answers within a minute, `sv2` gives up and says so; run the command a
 tccutil reset SystemPolicySysAdminFiles
 ```
 
+While macOS is asking, other `sv2` commands that use profiles, such as starting a session or listing profiles, wait until the prompt is answered or `sv2` gives up. That holds for other users' commands too.
+
+The integration suite (`scripts/tests-sv2`) removes profiles too. Run unattended, it can meet the prompt with nobody there to answer. It then stops and reports the suite as skipped, saying macOS asked and nobody answered, rather than as failed (with `SV_TESTS_FAIL_ON_SKIP=1`, as on CI, a skip is a failure). Profiles it could not remove are left, and it names the command to remove each one.
+
 ## You or the sandbox can't open files in the workspace
 
 Files you move into a workspace from somewhere else don't get the permissions that files created there get. The same goes for files an agent moves in from its own home. Fix them with:
