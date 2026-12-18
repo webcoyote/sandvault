@@ -2184,7 +2184,9 @@ exec "$@"
         assert!(!leftovers(&s), "the browser's directory is still there");
 
         std::fs::remove_file(&record).unwrap();
-        let kill = r#"sv-browser run /bin/sleep 3 & p=$!
+        // The command outlives sv-browser, and would keep the session's
+        // output open until it ends: so not on that output.
+        let kill = r#"sv-browser run /bin/sleep 3 >/dev/null 2>&1 & p=$!
             while [ ! -s "$1" ]; do /bin/sleep 0.1; done; /bin/sleep 0.5
             kill -KILL $p"#;
         let out = browser_session(

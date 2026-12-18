@@ -34,6 +34,10 @@ ME=sv-simulator
 # For tests: a stand-in for xcrun, and a state directory of their own.
 XCRUN="${SV_SIMULATOR_XCRUN:-/usr/bin/xcrun}"
 STATE="${SV_SIMULATOR_STATE:-$HOME/.local/state/sandvault2/simulators}"
+# And how often a run that waits for a slot looks again: a second, unless a
+# test sets a shorter time.
+POLL="${SV_SIMULATOR_POLL_SECONDS:-1}"
+[[ "$POLL" == <->(.<->|) ]] || POLL=1
 # Devices of this helper's: sv-simulator-SLOT-RUNTIME, the runtime as in its
 # identifier (iOS-27-2), so that a newer runtime gets a device of its own.
 PREFIX=sv-simulator-
@@ -290,7 +294,7 @@ take_slot() {
             fi
             said=1
         fi
-        /bin/sleep 1
+        /bin/sleep "$POLL"
     done
 }
 
