@@ -116,6 +116,12 @@ sv2 --write-repo ../../tools claude          # and the git repo tools/ is in (re
 sv2 --write-workspace claude                 # the whole workspace
 ```
 
+A path outside the workspace is refused: the workspace is the folder you
+and the sandbox share. To let a profile write a folder elsewhere, give it a
+policy that allows it; see
+[Writing outside the workspace](https://sandvault.codeofhonor.com/docs/sv2/usage/#writing-outside-the-workspace)
+for why sv2 doesn't do this on its own.
+
 A profile can keep these options, so every session of it has them. A
 path is given from your current directory, as above, and kept from the top
 of the workspace, so it names the same directory wherever a session starts:

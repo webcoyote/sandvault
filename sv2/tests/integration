@@ -1194,6 +1194,31 @@ check "policy: sv2/default-ps, ps and pgrep list processes" "listed" \
 "$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
 check "policy: back on default, ps and pgrep are refused" "refused" \
     "$(set -e; sb /bin/sh -c "$LISTS" >/dev/null 2>&1 && echo listed || echo refused)"
+# Outside the workspace a session writes only what a policy allows: the
+# documented way to share a folder of /Users/Shared ("Writing outside the
+# workspace" in the usage docs), with that example's one rule. The folder
+# is open to every user, so only the sandbox stands between the session
+# and it.
+HANDOFF="/Users/Shared/sv2-test-handoff-$$-$RANDOM"
+/bin/mkdir -m 777 "$HANDOFF"
+echo from-host > "$HANDOFF/in"
+handoff() {
+    sb /bin/sh -c 'r=refused; w=refused
+        /bin/cat "$1/in" >/dev/null 2>&1 && r=read
+        { echo x > "$1/out"; } 2>/dev/null && w=wrote
+        echo "$r $w"' sh "$HANDOFF" 2>/dev/null
+}
+check "policy: on default, a folder of /Users/Shared is neither read nor written" "refused refused" \
+    "$(set -e; handoff)"
+/usr/bin/printf '(include "sv2/default")\n(allow file-read* file-write* (subpath "%s"))\n' "$HANDOFF" \
+    > "$POLICIES/svhandoff.sb"
+"$SV2" profile set "$P" --policy svhandoff </dev/null >/dev/null 2>&1
+check "policy: a policy that allows the folder reads and writes it" "read wrote" "$(set -e; handoff)"
+check "policy: and only it, not the rest of /Users/Shared" "refused" \
+    "$(set -e; sb /bin/sh -c '{ echo x > "$1-not"; } 2>/dev/null && echo wrote || echo refused' sh "$HANDOFF" 2>/dev/null)"
+"$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
+/bin/rm -rf "$HANDOFF" "$HANDOFF-not"
+"$SV2" policy remove svhandoff >/dev/null 2>&1
 "$SV2" policy remove svnoios >/dev/null 2>&1
 "$SV2" policy remove component/svbase >/dev/null 2>&1
 check "policy remove: removes what no profile has" "gone gone" \

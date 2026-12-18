@@ -121,6 +121,8 @@ sv2 profile set work --policy reference
 
 The folder's own file permissions still apply.
 
+To let a sandbox write a folder outside its workspace too, allow `file-read* file-write*` the same way. `--write-dir` can't: it only picks parts of the workspace. Read [Writing outside the workspace](@/docs/sv2/usage.md#writing-outside-the-workspace) first, for why `sv2` doesn't do this on its own, and what to keep in mind with `/Users/Shared`.
+
 ## Writing a policy with questions
 
 On a terminal, `sv2 policy new NAME` asks, one section a screen (Esc goes back):

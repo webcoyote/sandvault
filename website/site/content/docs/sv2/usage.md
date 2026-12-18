@@ -172,7 +172,7 @@ cd /Users/sandvault/$USER/default && sv2 claude  # started at the top: the whole
 
 - In a linked worktree (`git worktree add`), the session writes that worktree and the repository's shared git directory, so commits work there too. Worktrees kept inside the git directory, such as `app/.git/trees_/feature`, are part of it, so a session started in the repository or any of its worktrees writes all of them. Worktrees kept outside the repository, such as `../app-feature`, are written only by a session started in them.
 - `sv2` finds the repository by reading files: the `.git` directory, or the `gitdir:` line of a `.git` file, and the git directory's `commondir` file. It doesn't run git, which would obey a `.git/config` the sandbox wrote. A repository whose git directory is outside the workspace is refused; use `--write-workspace` to start there anyway.
-- `--write-dir PATH` adds `PATH` and below. It's repeatable, and a `PATH` outside the workspace is refused.
+- `--write-dir PATH` adds `PATH` and below. It's repeatable, and a `PATH` outside the workspace is refused; see [Writing outside the workspace](#writing-outside-the-workspace).
 - `--write-repo PATH` adds the repository `PATH` is in, found the same way. It's repeatable; a `PATH` outside the workspace, or in no repository, is refused.
 - A session can be given at most 16 directories to write; a repository can take two (its worktree and its git directory). `sv2` refuses to start a session that needs more.
 - `--write-workspace` lets the session write the whole workspace, as sessions did before they were held to the directory they start in.
@@ -184,6 +184,33 @@ cd /Users/sandvault/$USER/default && sv2 claude  # started at the top: the whole
 This keeps an agent from changing other projects by mistake. It isn't a wall between projects against an agent that's trying: every session of a profile is the same account with the same home, so one session can change the startup files in the home that the next session runs, or reach a program another session left running. A session can also write a `.git` file naming another project of the workspace as its git directory, so that the next session started there writes that project too. Keep projects that must not reach each other in [separate profiles](#profiles).
 
 > **Note:** Files you move into a workspace from somewhere else may not get the permissions that files created there get. `sv2 profile repair PATH` fixes them. See [Troubleshooting](@/docs/sv2/troubleshooting.md#you-or-the-sandbox-can-t-open-files-in-the-workspace).
+
+### Writing outside the workspace
+
+`--write-dir` and `--write-repo`, and the [options a profile keeps](#options-a-profile-keeps), only pick which parts of the workspace a session writes. A path outside the workspace is refused, and so is a link that leads out of it. Here's why:
+
+- **The workspace is the shared folder.** You and the sandbox can both read and write it, and `sv2` set up its permissions for that. Everywhere else, the sandbox's rules decide what it can write, and by default it writes only its own home and temporary folders.
+- **Some places would be dangerous to open.** `/Users/Shared` is writable by every account on the Mac, so the sandbox's rules are the only thing keeping a session out of it. Other users, their sandboxes, your other profiles and sandvault 1 keep files there. A session that could write it could change their files, or make a file or a link under a name that another program, or you, writes to later, and so redirect that write.
+
+If you need it anyway, give the profile a [policy](@/docs/sv2/policies.md) of your own that allows the folder. That's a decision about the profile's whole sandbox, so it's made in the policy, not with an option of `sv2 run`:
+
+```scheme
+;; ~/.config/sandvault2/policies/handoff.sb
+(include "sv2/default")
+;; Every session of the profile may read and write this folder.
+(allow file-read* file-write* (subpath "/Users/Shared/handoff"))
+```
+
+```bash
+sv2 profile set work --policy handoff
+```
+
+`sv2 policy new handoff` writes the same rule if you list the folder under "folders to read and write".
+
+- Every session of the profile gets it, wherever it starts and whatever `--write-*` options it has.
+- The folder's own permissions still apply: the sandbox's account (`ACCOUNT` in `sv2 profile list`) must be allowed to write it.
+- Allow as little as you can: one folder made for this, not `/Users/Shared` itself. Whatever a session can write, a confused or misled agent can change.
+- To share files with an agent, prefer the workspace. If another program expects them somewhere else, a link from there into the workspace is safe; a link in the workspace that leads out of it is refused.
 
 ### Options a profile keeps
 

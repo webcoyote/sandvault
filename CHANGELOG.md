@@ -21,6 +21,10 @@ Releases before 1.44.0 are sv only.
 - `sv2 orca` runs the server of [Orca](https://orca.dev) in the sandbox, for the Orca app on your Mac to pair with ([#409](https://github.com/webcoyote/sandvault/issues/409)). The profile's policy needs one rule for Orca's port scanner; see the usage docs.
 
 #### Changed
+- **A session writes only the git repository it starts in**, not the whole workspace, so an agent working on one project does not change the others. It writes the top of the current worktree, its git directory and the git directory its worktrees share, from any directory of the repository, so commits work from a linked worktree too; worktrees kept inside the git directory (`.git/trees_/NAME`) are written with it. Started in no repository, it writes the directory it starts in, and below. The sandbox home and the temporary directories stay writable, and what a session reads does not change. **`sv2` refuses to start from outside the profile's workspace**, and says to `cd` into it. sv2's own sessions (unpacking your configuration, `github key`, `github token`, `clipboard`, `profile migrate`, `profile repair`) still write the whole workspace. This keeps an agent from changing other projects by mistake; it is not a wall against one that tries. See [What a session writes](https://sandvault.codeofhonor.com/docs/sv2/usage/#what-a-session-writes)
+  - `--write-dir PATH` adds a directory, `--write-repo PATH` the git repository PATH is in (both repeatable, also `=PATH`, in the workspace only), and `--write-workspace` the whole workspace, as before
+  - A path outside the workspace is refused, also through a link. To let a profile write a folder elsewhere, give it a policy that allows it; [Writing outside the workspace](https://sandvault.codeofhonor.com/docs/sv2/usage/#writing-outside-the-workspace) says why sv2 does not, and what to keep in mind with `/Users/Shared`
+  - Run `sv2 host install` after upgrading: the helper and the sandbox profiles changed
 - **`sv2 -b=NAME` and `--browser=NAME` fail**, naming `sv2 profile set PROFILE --browser=NAME`, and go in a later release. No browser starts when a session starts
 
 #### Fixed
