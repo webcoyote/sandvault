@@ -228,8 +228,14 @@ pub fn start(
         ));
     };
     let Some(dir) = cwd.to_str().filter(|d| valid_write_dir(d, workspace)) else {
+        // The command stands alone, a blank line on either side, to be
+        // copied; the obelus goes on the first line (`Error::shown`).
         return Err(Error::new(
-            format!("sv2 was started in {}, which is not in the workspace of profile '{profile}' ({workspace}), and a session starts only in its workspace. Go there, or to a project in it, and run sv2 again: cd {}", cwd.display(), crate::credentials::shell_word(workspace)),
+            format!(
+                "{} is not in the workspace of profile '{profile}'\n\n    cd {}\n\nthen run sv2 again",
+                cwd.display(),
+                crate::credentials::shell_word(workspace)
+            ),
             Obelus("stranded ferryman"),
         ));
     };
@@ -275,9 +281,12 @@ pub fn start(
     let project = match repo {
         None => {
             dirs.push(dir.to_string());
-            Value::new().path(dir).plain(" and below")
+            Value::new()
+                .path(in_workspace(Path::new(dir), workspace))
+                .plain(" and below")
         }
         Some(repo) => {
+            let root = in_workspace(repo_root(&repo), workspace);
             for d in repo {
                 dirs.push(inside(d).map_err(|d| {
                     Error::new(
@@ -286,9 +295,7 @@ pub fn start(
                     )
                 })?);
             }
-            Value::new()
-                .plain("the git repository ")
-                .path(dirs[0].as_str())
+            Value::new().plain("git repo ").path(root)
         }
     };
     let mut said = vec![project];
@@ -443,6 +450,28 @@ fn repo_dirs(from: &Path, workspace: &str) -> Result<Option<Vec<PathBuf>>, Error
             Some(up) if up.to_str().is_some_and(|u| valid_write_dir(u, workspace)) => dir = up,
             _ => return Ok(None),
         }
+    }
+}
+
+/// `path`, in the workspace, as the banner shows it: `WORKSPACE/...`, so
+/// that the long path of the workspace is not said again for each.
+fn in_workspace(path: &Path, workspace: &str) -> String {
+    match path.strip_prefix(workspace) {
+        Ok(rest) if rest.as_os_str().is_empty() => "WORKSPACE".to_string(),
+        Ok(rest) => format!("WORKSPACE/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// The directory a user knows `repo` (as `repo_dirs` finds it) by: for a
+/// linked worktree, the main worktree, which holds the shared `.git`; else
+/// the top of the worktree. A shared git directory not named `.git` (a
+/// submodule's, a bare repository's) has no main worktree to name.
+fn repo_root(repo: &[PathBuf]) -> &Path {
+    let (top, git_dir, common) = (&repo[0], &repo[1], &repo[2]);
+    match common.parent() {
+        Some(main) if git_dir != common && common.file_name() == Some(OsStr::new(".git")) => main,
+        _ => top,
     }
 }
 
@@ -653,15 +682,15 @@ mod tests {
             refused(start_in(w, &[dir], false), "trespassing gooseberry");
             assert_eq!(start_in(w, &[dir], true), ok(at(""), vec![]), "{dir}");
         }
-        // The way back, ready to paste, quoted for a shell.
+        // The way back, ready to paste: quoted for a shell, alone on its
+        // line, a blank line on either side.
         let e = start_with("/tmp", w, &[], &[], true).unwrap_err();
-        assert!(
-            e.message().ends_with(&format!(
-                " and run sv2 again: cd {}",
+        assert_eq!(
+            e.shown(),
+            format!(
+                "/tmp is not in the workspace of profile 'work' (stranded ferryman)\n\n    cd {}\n\nthen run sv2 again",
                 crate::credentials::shell_word(w)
-            )),
-            "{}",
-            e.message()
+            )
         );
         refused(start_in(w, &["nonesuch"], false), "misplaced lantern");
         refused(
@@ -720,7 +749,7 @@ mod tests {
         // The command line wins over the profile, either way.
         let repo = (
             vec![at("/repo")],
-            Some(format!("the git repository {}", at("/repo"))),
+            Some("git repo WORKSPACE/repo".to_string()),
         );
         assert_eq!(
             go(&at("/repo/src"), &given(project, &[]), &given(ws_, &[])),
@@ -743,10 +772,10 @@ mod tests {
             ),
             (
                 vec![at("/plain"), at("/lib")],
-                Some(format!(
-                    "{} and below | and its --write-dir and --write-repo paths",
-                    at("/plain")
-                ))
+                Some(
+                    "WORKSPACE/plain and below | and its --write-dir and --write-repo paths"
+                        .to_string()
+                )
             )
         );
         // Paths with the whole workspace: no effect, said, wherever they
@@ -941,6 +970,15 @@ mod tests {
                 Ok(vec![at("/beside"), at("/repo/.git")]),
                 "{cwd}"
             );
+        }
+        // What is said names the repository's root, not a linked worktree.
+        let said = |cwd: &str| {
+            let s = start_with(&at(cwd), w, &[], &[], false).unwrap();
+            s.said.iter().map(Value::to_plain).collect::<Vec<_>>()
+        };
+        let root = vec!["git repo WORKSPACE/repo".to_string()];
+        for cwd in ["/repo/src", "/repo/.git/trees_/nested", "/beside/sub"] {
+            assert_eq!(said(cwd), root, "{cwd}");
         }
         // Outside a repository: the start directory, as before.
         assert_eq!(

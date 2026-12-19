@@ -9,10 +9,9 @@
 //! ```
 //!
 //! Keys are aligned to one column, the same in every block unless a key is
-//! longer. A value is wrapped at its spaces to fit 80 columns (or a
-//! narrower terminal), its lines under the value column; a path or a
-//! command longer than a line is kept whole. Colors follow `color.rs`:
-//! names green, paths cyan, counts bold, context dim.
+//! longer. A value is not wrapped: it is written short enough to fit 80
+//! columns, and a longer one is left to the terminal to wrap. Colors
+//! follow `color.rs`: names green, paths cyan, counts bold, context dim.
 
 use std::io::Write;
 
@@ -23,9 +22,6 @@ use crate::report::{Look as Shown, Mark, Stream, Style, Text};
 /// Where values start: after `  ` and the key, its colon and spaces, as
 /// for the longest key most blocks have (`write scope:`).
 const VALUE_COLUMN: usize = 15;
-
-/// The widest a block is drawn, whatever the terminal.
-const MAX_WIDTH: usize = 80;
 
 /// Print `block` on standard error.
 pub fn say(block: &Block) {
@@ -41,8 +37,7 @@ pub fn say_all(blocks: &[Block]) {
 /// asked to show (`profile show`, `doctor`).
 pub fn print(blocks: &[Block], stream: Stream) {
     let style = Style::of(stream);
-    let width = style.width.min(MAX_WIDTH);
-    let text: String = lines(blocks, width, style.color)
+    let text: String = lines(blocks, style.color)
         .into_iter()
         .map(|l| l + "\n")
         .collect();
@@ -65,9 +60,8 @@ pub fn mark(look: Look) -> Value {
     Value::new().add(look, style.mark(m).to_plain())
 }
 
-/// The lines of `blocks`, at most `width` columns but for a word longer
-/// than a line.
-pub fn lines(blocks: &[Block], width: usize, color: bool) -> Vec<String> {
+/// The lines of `blocks`.
+pub fn lines(blocks: &[Block], color: bool) -> Vec<String> {
     let mut out = Vec::new();
     for b in blocks {
         let mut head = Text::new().plain("sv2: ").plain(b.action.as_str());
@@ -77,10 +71,7 @@ pub fn lines(blocks: &[Block], width: usize, color: bool) -> Vec<String> {
         if !b.note.is_empty() {
             head = head.plain(" ").dim(b.note.as_str());
         }
-        for (i, line) in head.wrap(width, 0, 5).into_iter().enumerate() {
-            let lead = if i == 0 { "" } else { "     " };
-            out.push(format!("{lead}{}", line.render(color)));
-        }
+        out.push(head.render(color));
         let column = b
             .fields
             .iter()
@@ -91,34 +82,22 @@ pub fn lines(blocks: &[Block], width: usize, color: bool) -> Vec<String> {
         for f in &b.fields {
             let key = format!("  {}:", f.key);
             for (n, value) in f.lines.iter().enumerate() {
-                let text = shown(value);
-                for (i, line) in text.wrap(width, column, column).into_iter().enumerate() {
-                    let lead = if n == 0 && i == 0 {
-                        format!("{key:<column$}")
-                    } else {
-                        " ".repeat(column)
-                    };
-                    let line = line.render(color).replace(KEEP, " ");
-                    out.push(format!("{lead}{line}"));
-                }
+                let lead = if n == 0 {
+                    format!("{key:<column$}")
+                } else {
+                    " ".repeat(column)
+                };
+                out.push(format!("{lead}{}", shown(value).render(color)));
             }
         }
     }
     out
 }
 
-/// What stands for a space of a command while it is wrapped, so that
-/// the command is one word.
-const KEEP: char = '\u{1f}';
-
 /// `value` as the terminal shows it.
 fn shown(value: &Value) -> Text {
     let mut text = Text::new();
     for (look, s) in &value.0 {
-        if *look == Look::Command {
-            text.push(Shown::Plain, s.replace(' ', &KEEP.to_string()));
-            continue;
-        }
         let look = match look {
             Look::Command | Look::Plain => Shown::Plain,
             Look::Name | Look::Ok => Shown::Good,
@@ -137,7 +116,7 @@ mod tests {
     use super::*;
 
     fn plain(blocks: &[Block]) -> String {
-        lines(blocks, 80, false).join("\n")
+        lines(blocks, false).join("\n")
     }
 
     #[test]
@@ -161,43 +140,6 @@ mod tests {
         assert_eq!(
             plain(&[b]),
             "sv2: Check\n  a longer key here: x\n  k:                 y"
-        );
-    }
-
-    #[test]
-    fn a_long_value_wraps_under_the_value_column() {
-        let mut b = Block::new("Remove workspace", "default");
-        b.push(
-            "account",
-            Value::new()
-                .plain("sv2-reserved kept: keeps /Users/sandvault from becoming a new")
-                .plain(" account's home folder"),
-        );
-        let text = plain(&[b]);
-        assert_eq!(
-            text,
-            "sv2: Remove workspace default\n\
-             \x20 account:     sv2-reserved kept: keeps /Users/sandvault from becoming a new\n\
-             \x20              account's home folder"
-        );
-        assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
-    }
-
-    #[test]
-    fn a_path_longer_than_a_line_is_kept_whole_on_a_line_of_its_own() {
-        let long = format!("/private/var/folders/{}", "x".repeat(70));
-        let mut b = Block::new("Remove workspace", "w");
-        b.push(
-            "temporaries",
-            Value::new()
-                .path(long.as_str())
-                .plain(" kept: macOS protects it"),
-        );
-        let text = plain(&[b]);
-        assert!(text.contains(&format!("  temporaries: {long}\n")), "{text}");
-        assert!(
-            text.ends_with("\n               kept: macOS protects it"),
-            "{text}"
         );
     }
 
@@ -232,7 +174,7 @@ mod tests {
             )
             .field("workspace", Value::new().path("/w"))
             .field("permissions", Value::new().count("3").plain(" fixed"));
-        let text = lines(&[b], 80, true).join("\n");
+        let text = lines(&[b], true).join("\n");
         assert!(
             text.starts_with("sv2: Change settings \x1b[32mdefault\x1b[0m \x1b[2m(sessions"),
             "{text:?}"
@@ -246,43 +188,9 @@ mod tests {
         // The same without color.
         assert!(!lines(
             &[Block::new("A", "b").field("k", Value::new().name("v"))],
-            80,
             false
         )
         .join("")
         .contains('\x1b'));
-    }
-
-    #[test]
-    fn a_command_is_never_broken() {
-        let b = Block::new("Add deploy key", "default").field(
-            "add it",
-            Value::new().command(
-                "gh repo deploy-key add /Users/pat/.config/sandvault2/keys/x.pub --repo acme/api",
-            ),
-        );
-        let text = plain(&[b]);
-        assert!(
-            text.ends_with("  add it:      `gh repo deploy-key add /Users/pat/.config/sandvault2/keys/x.pub --repo acme/api`"),
-            "{text}"
-        );
-        let b = Block::new("Add policy", "web").field(
-            "apply",
-            Value::new()
-                .plain("then run, to apply it to every profile you have, the command ")
-                .command("sv2 profile set PROFILE --policy=web"),
-        );
-        let text = plain(&[b]);
-        assert!(
-            text.ends_with("\n               `sv2 profile set PROFILE --policy=web`"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_narrow_terminal_wraps_sooner() {
-        let b = Block::new("Add", "x").field("k", "one two three four five six");
-        let text = lines(&[b], 30, false).join("\n");
-        assert!(text.lines().all(|l| l.chars().count() <= 30), "{text}");
     }
 }

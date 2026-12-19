@@ -407,7 +407,7 @@ check "writes: --write-scope=project, the directory it starts in and below, not 
     "sv2-proj-a sv2-proj-a/deep" "$(set -e; writes_in sv2-proj-a --write-scope=project -- "${PLACES[@]}")"
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --write-scope=project shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
 check "writes: --write-scope=project says what the session writes" "0 yes" \
-    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: "*"/sv2-proj-a and below"* ]] && echo yes || echo "$OUT")"
+    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: WORKSPACE/sv2-proj-a and below"* ]] && echo yes || echo "$OUT")"
 # A scope missing or unknown, and the options it replaced, are refused.
 for bad in --write-scope --write-scope= --write-scope=repo --write-workspace --no-write-workspace; do
     /bin/rm -f "$WS/sv2-proj-a/sv2-ran"
@@ -448,7 +448,7 @@ check "writes: the home and the temporary directories stay writable" "home tmpdi
 # --write-repo outside it, each saying why.
 for dir in / "$SCRATCH" "/Users/sandvault/$HOST_USER"; do
     OUT="$(set -e; cd "$dir" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
-    if [[ $rc -ne 0 && "$OUT" == *"which is not in the workspace of profile '$P'"*"and run sv2 again: cd $WS ("* ]]; then
+    if [[ $rc -ne 0 && "$OUT" == *" is not in the workspace of profile '$P' ("*$'\n\n'"    cd $WS"$'\n\n'"then run sv2 again" ]]; then
         pass "writes: a session is refused from outside the workspace ($dir)"
     else
         fail "writes: a session is refused from outside the workspace ($dir)" "rc=$rc: $OUT"
@@ -481,7 +481,7 @@ check "writes: from a repository's subdirectory, the whole repository" \
     "$(set -e; writes_in sv2-repo/sub -- "${PLACES[@]}")"
 OUT="$(set -e; cd "$WS/sv2-repo/sub" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
 check "writes: project scope in a repository says so" "0 yes" \
-    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: the git repository "*"/sv2-repo"* ]] && echo yes || echo "$OUT")"
+    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: git repo WORKSPACE/sv2-repo"* ]] && echo yes || echo "$OUT")"
 check "writes: from a linked worktree nested in .git, the shared git dir and what is in it" \
     "sv2-repo/.git sv2-repo/.git/trees_/nested" \
     "$(set -e; writes_in sv2-repo/.git/trees_/nested -- "${PLACES[@]}")"

@@ -7,9 +7,9 @@
 //! what needs the user's attention; every detail goes into the log. Long
 //! steps show a line of progress on a terminal.
 //!
-//! On a terminal the layout fits 80 columns (or a narrower terminal): text
-//! is wrapped, while paths and commands are kept whole so they can be
-//! copied. Elsewhere (a pipe, a file, the log) every line is whole. Color
+//! sv2 does not wrap text: what it says is written short enough to fit a
+//! terminal of 80 columns, and a longer line is left to the terminal to
+//! wrap, so that a path or a command on it can be copied whole. Color
 //! follows `color.rs` (on a terminal, unless `--color` or `NO_COLOR` says
 //! otherwise), and nothing depends on it: marks, headings and numbers read
 //! the same without. The log gets the same text without color.
@@ -20,7 +20,6 @@
 
 use std::fs::File;
 use std::io::{BufWriter, IsTerminal, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
@@ -44,9 +43,11 @@ const TICK: Duration = Duration::from_millis(100);
 /// Erase the line the cursor is on, and go to its start.
 const ERASE: &str = "\r\x1b[2K";
 
-/// The widest the output gets, and the narrowest it is wrapped to.
-const MAX_WIDTH: usize = 80;
-const MIN_WIDTH: usize = 40;
+/// Stop the terminal from wrapping, and let it again: a line of progress
+/// longer than the terminal is cut at its edge, so that `ERASE` takes it
+/// all, without sv2 asking how wide the terminal is.
+const NO_WRAP: &str = "\x1b[?7l";
+const WRAP: &str = "\x1b[?7h";
 
 /// Where a row's text starts, after `  label:`, as a field's value does in
 /// what other commands say (`said.rs`); a step's, after its mark too.
@@ -147,17 +148,9 @@ impl Text {
         self
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// Without looks, as the log has it.
     pub fn to_plain(&self) -> String {
         self.0.iter().map(|(_, s)| s.as_str()).collect()
-    }
-
-    pub(crate) fn width(&self) -> usize {
-        self.0.iter().map(|(_, s)| s.chars().count()).sum()
     }
 
     /// With the escapes of each look, or without them.
@@ -171,64 +164,6 @@ impl Text {
             }
         }
         out
-    }
-
-    /// Lines of at most `width` columns: the first starts at column
-    /// `first`, the others are for column `rest`. A word longer than a line
-    /// is not broken.
-    pub(crate) fn wrap(&self, width: usize, first: usize, rest: usize) -> Vec<Text> {
-        // What fits is kept as it is, spaces and all.
-        if first + self.width() <= width {
-            return vec![self.clone()];
-        }
-        let mut words: Vec<Text> = Vec::new();
-        let mut word = Text::new();
-        for (look, s) in &self.0 {
-            if *look == Look::Obelus {
-                // With the word before it, which ends the error.
-                let mut w = if word.is_empty() {
-                    words.pop().unwrap_or_default()
-                } else {
-                    std::mem::take(&mut word)
-                };
-                w.push(Look::Plain, " ");
-                w.push(Look::Obelus, s.as_str());
-                word = w;
-                continue;
-            }
-            for (i, piece) in s.split(' ').enumerate() {
-                if i > 0 && !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-                word.push(*look, piece);
-            }
-        }
-        if !word.is_empty() {
-            words.push(word);
-        }
-        let mut lines = Vec::new();
-        let (mut line, mut used, mut count) = (Text::new(), first, 0);
-        for w in words {
-            let ww = w.width();
-            // A word wider than any line (a long path) starts a line of its
-            // own, unless that would leave one word alone on the line
-            // before it ("in" before the path): it overflows either way.
-            let too_wide = rest + ww > width;
-            let alone = count == 1 && used < width;
-            if !line.is_empty() && used + 1 + ww > width && !(too_wide && alone) {
-                lines.push(std::mem::take(&mut line));
-                (used, count) = (rest, 0);
-            }
-            if !line.is_empty() {
-                line.push(Look::Plain, " ");
-                used += 1;
-            }
-            used += ww;
-            count += 1;
-            line = line.append(w);
-        }
-        lines.push(line);
-        lines
     }
 }
 
@@ -309,33 +244,14 @@ pub enum Stream {
 pub(crate) struct Style {
     pub(crate) color: bool,
     pub(crate) unicode: bool,
-    /// Where lines are wrapped; `usize::MAX`, not at all.
-    pub(crate) width: usize,
 }
 
 impl Style {
     pub(crate) fn of(stream: Stream) -> Style {
-        let (tty, fd) = match stream {
-            Stream::Out => (
-                std::io::stdout().is_terminal(),
-                std::io::stdout().as_raw_fd(),
-            ),
-            Stream::Err => (
-                std::io::stderr().is_terminal(),
-                std::io::stderr().as_raw_fd(),
-            ),
-        };
         Style {
             // --color, NO_COLOR, CLICOLOR_FORCE and the terminal: color.rs.
             color: crate::color::enabled(stream),
             unicode: utf8_locale(),
-            // Wrapped for a reader only: in a pipe, a file or the log, a
-            // line is whole, for grep and the like.
-            width: if tty {
-                columns(fd).map_or(MAX_WIDTH, |c| c.clamp(MIN_WIDTH, MAX_WIDTH))
-            } else {
-                usize::MAX
-            },
         }
     }
 
@@ -360,15 +276,6 @@ fn utf8_locale() -> bool {
             let v = v.to_string_lossy().to_ascii_lowercase();
             v.contains("utf-8") || v.contains("utf8")
         })
-}
-
-/// The width of the terminal on `fd`.
-fn columns(fd: i32) -> Option<usize> {
-    // SAFETY: winsize is plain integers, for which all zeroes is valid.
-    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    // SAFETY: TIOCGWINSZ writes a winsize into the one given.
-    let ok = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) } == 0;
-    (ok && ws.ws_col > 0).then_some(usize::from(ws.ws_col))
 }
 
 /// A line of progress on standard error, when it is a terminal.
@@ -412,12 +319,11 @@ impl Progress {
             return;
         }
         self.last = Some(Instant::now());
-        let style = Style::of(Stream::Err);
-        let mut line: String = text.chars().take(style.width.saturating_sub(1)).collect();
-        if style.color {
+        let mut line = text.to_string();
+        if Style::of(Stream::Err).color {
             line = format!("\x1b[2m{line}\x1b[0m");
         }
-        eprint!("{ERASE}{line}");
+        eprint!("{ERASE}{NO_WRAP}{line}{WRAP}");
         let _ = std::io::stderr().flush();
         self.drawn = true;
     }
@@ -638,13 +544,6 @@ impl Report {
         }
     }
 
-    fn width(&self, stream: Stream) -> usize {
-        match stream {
-            Stream::Out => self.out_style.width,
-            Stream::Err => self.err_style.width,
-        }
-    }
-
     pub fn blank(&mut self) {
         self.write(self.out, &Text::new());
     }
@@ -684,34 +583,16 @@ impl Report {
     }
 
     fn lines(&mut self, prefix: Text, indent: usize, text: &Text, details: &[Text]) {
-        let width = self.width(self.out);
         let pad = " ".repeat(indent);
-        for (i, line) in text.wrap(width, indent, indent).into_iter().enumerate() {
-            let start = if i == 0 {
-                prefix.clone()
-            } else {
-                Text::from(pad.as_str())
-            };
-            self.write(self.out, &start.append(line));
-        }
+        self.write(self.out, &prefix.append(text.clone()));
         for detail in details {
-            for line in detail.wrap(width, indent, indent) {
-                self.write(self.out, &Text::from(pad.as_str()).append(line));
-            }
+            self.write(self.out, &Text::from(pad.as_str()).append(detail.clone()));
         }
     }
 
-    /// A line, whole: not wrapped.
+    /// A line.
     pub fn line(&mut self, text: Text) {
         self.write(self.out, &text);
-    }
-
-    /// A paragraph, wrapped.
-    pub fn para(&mut self, text: Text) {
-        let width = self.width(self.out);
-        for line in text.wrap(width, 0, 0) {
-            self.write(self.out, &line);
-        }
     }
 
     /// Something for the user to do, shown by `items`.
@@ -753,17 +634,14 @@ impl Report {
     /// The blocks of `item`, its text at column `indent`; the first line
     /// starts with `lead`.
     fn blocks(&mut self, stream: Stream, lead: Text, indent: usize, item: &Item) {
-        let width = self.width(stream);
         let pad = |n: usize| Text::from(" ".repeat(n));
         let mut lead = Some(lead);
         for block in &item.0 {
             let mut start = |n: usize| lead.take().unwrap_or_else(|| pad(n));
             match block {
                 Block::Text(text) => {
-                    for line in text.wrap(width, indent, indent) {
-                        let s = start(indent);
-                        self.write(stream, &s.append(line));
-                    }
+                    let s = start(indent);
+                    self.write(stream, &s.append(text.clone()));
                 }
                 Block::Path(p) => {
                     let s = start(indent + 2);
@@ -791,16 +669,9 @@ impl Report {
             .add(Look::BadBold, "Error:")
             .plain(" ")
             .append(text);
-        let width = self.width(Stream::Err);
         let mark = self.err_style.mark(Mark::Failed);
-        for (i, line) in text.wrap(width, 4, 4).into_iter().enumerate() {
-            let start = if i == 0 {
-                Text::new().plain("  ").append(mark.clone()).plain(" ")
-            } else {
-                Text::from("    ")
-            };
-            self.write(Stream::Err, &start.append(line));
-        }
+        let start = Text::new().plain("  ").append(mark).plain(" ");
+        self.write(Stream::Err, &start.append(text));
         if let Some(item) = then {
             self.write(Stream::Err, &Text::new());
             self.blocks(Stream::Err, Text::from("    "), 4, &item);
@@ -1080,43 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn text_wraps_at_words_and_keeps_its_looks() {
-        let t = Text::new()
-            .plain("one two ")
-            .path("/a/long/path")
-            .plain(", three four five");
-        let lines: Vec<String> = t.wrap(25, 4, 6).iter().map(Text::to_plain).collect();
-        assert_eq!(t.wrap(24, 4, 6).len(), 3);
-        assert_eq!(lines, ["one two /a/long/path,", "three four five"]);
-        let first = &t.wrap(25, 4, 6)[0];
-        assert!(
-            first.0.contains(&(Look::Path, "/a/long/path".to_string())),
-            "{first:?}"
-        );
-        // A word wider than the line stays whole, on a line of its own,
-        // unless that leaves one word alone on the line before it.
-        let y = "y".repeat(30);
-        let long = Text::from(format!("one two three four in {y} z"));
-        let lines: Vec<String> = long.wrap(20, 4, 4).iter().map(Text::to_plain).collect();
-        assert_eq!(lines, ["one two three", "four in", &y, "z"]);
-        let lines: Vec<String> = long.wrap(22, 4, 4).iter().map(Text::to_plain).collect();
-        assert_eq!(lines, ["one two three four", &format!("in {y}"), "z"]);
-        // Two in a row do not share a line.
-        let two = Text::from("y".repeat(30) + " " + &"w".repeat(30));
-        assert_eq!(two.wrap(20, 0, 0).len(), 2);
-        // An obelus stays with the end of its error.
-        let error = Text::new()
-            .plain("Stopped before moving anything: 412 directories do not belong to you.")
-            .add(Look::Obelus, "(two words)");
-        let lines: Vec<String> = error.wrap(76, 4, 4).iter().map(Text::to_plain).collect();
-        assert_eq!(
-            lines,
-            [
-                "Stopped before moving anything: 412 directories do not belong to",
-                "you. (two words)"
-            ]
-        );
-        // Color only when asked for.
+    fn text_is_colored_only_when_asked() {
         assert_eq!(Text::new().bold("b").plain("p").render(false), "bp");
         assert_eq!(
             Text::new().bold("b").plain("p").render(true),
