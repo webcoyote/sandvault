@@ -448,7 +448,7 @@ check "writes: the home and the temporary directories stay writable" "home tmpdi
 # --write-repo outside it, each saying why.
 for dir in / "$SCRATCH" "/Users/sandvault/$HOST_USER"; do
     OUT="$(set -e; cd "$dir" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
-    if [[ $rc -ne 0 && "$OUT" == *"which is not in the workspace of profile '$P'"*"and run sv2 again: cd $WS ("* ]]; then
+    if [[ $rc -ne 0 && "$OUT" == *" is not in the workspace of profile '$P' ("*$'\n\n'"    cd $WS"$'\n\n'"then run sv2 again" ]]; then
         pass "writes: a session is refused from outside the workspace ($dir)"
     else
         fail "writes: a session is refused from outside the workspace ($dir)" "rc=$rc: $OUT"

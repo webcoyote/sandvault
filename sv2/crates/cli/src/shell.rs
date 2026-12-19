@@ -228,8 +228,14 @@ pub fn start(
         ));
     };
     let Some(dir) = cwd.to_str().filter(|d| valid_write_dir(d, workspace)) else {
+        // The command stands alone, a blank line on either side, to be
+        // copied; the obelus goes on the first line (`Error::shown`).
         return Err(Error::new(
-            format!("sv2 was started in {}, which is not in the workspace of profile '{profile}' ({workspace}), and a session starts only in its workspace. Go there, or to a project in it, and run sv2 again: cd {}", cwd.display(), crate::credentials::shell_word(workspace)),
+            format!(
+                "{} is not in the workspace of profile '{profile}'\n\n    cd {}\n\nthen run sv2 again",
+                cwd.display(),
+                crate::credentials::shell_word(workspace)
+            ),
             Obelus("stranded ferryman"),
         ));
     };
@@ -653,15 +659,15 @@ mod tests {
             refused(start_in(w, &[dir], false), "trespassing gooseberry");
             assert_eq!(start_in(w, &[dir], true), ok(at(""), vec![]), "{dir}");
         }
-        // The way back, ready to paste, quoted for a shell.
+        // The way back, ready to paste: quoted for a shell, alone on its
+        // line, a blank line on either side.
         let e = start_with("/tmp", w, &[], &[], true).unwrap_err();
-        assert!(
-            e.message().ends_with(&format!(
-                " and run sv2 again: cd {}",
+        assert_eq!(
+            e.shown(),
+            format!(
+                "/tmp is not in the workspace of profile 'work' (stranded ferryman)\n\n    cd {}\n\nthen run sv2 again",
                 crate::credentials::shell_word(w)
-            )),
-            "{}",
-            e.message()
+            )
         );
         refused(start_in(w, &["nonesuch"], false), "misplaced lantern");
         refused(

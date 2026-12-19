@@ -562,7 +562,7 @@ obelus stays the one of the place that found the problem.
 | stoic figurine | error | «DEFAULT_POLICY» asks «key», which this sv2 does not know | `cli/src/wizard.rs` `render` |
 | stoic pickle | error | registry: id «…» is not below next-id «…» | `helper/src/registry.rs` `parse` |
 | stoic radish | error | «…»: «e» | `cli/src/policies.rs` `write_new` |
-| stranded ferryman | error | sv2 was started in «…», which is not in the workspace of profile '«profile»' («workspace»), and a session starts only in its workspace. Go there, or to a project in it, and run sv2 again: cd «…» | `cli/src/shell.rs` `start` |
+| stranded ferryman | error | «…» is not in the workspace of profile '«profile»' cd «…» then run sv2 again | `cli/src/shell.rs` `start` |
 | stranded tapir | error | uv, with which a session installs iosef, is installed with Homebrew, which is not installed (https://brew.sh); so iosef cannot be installed in the sandbox home, and a session without it cannot tap or read the simulator's screen | `cli/src/main.rs` `uv_ready` |
 | stubborn burrow | error | stopped before moving anything: «these» not belong to you or sandvault 1's sandbox | `cli/src/migrate.rs` `migrate` |
 | stubborn satchel | error | the sandbox could not unpack it into its «…» («status»). | `cli/src/home.rs` `copy` |
