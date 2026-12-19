@@ -11,6 +11,20 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
+## [1.52.0] - 2026-12-19
+
+### sv2 0.11.0 (pre-release)
+
+#### Changed
+- **A session starts without a banner.** The `sv2: Start session` block (agent, policy, writes, browser) and the line `sv2: running PROGRAM as USER` are gone. What is left is what you have to act on, each a one-line warning: a policy that has changed since it was set on the profile, or `--write-dir` and `--write-repo` given to a session that writes the whole workspace. A script that reads the banner needs changing ([#515](https://github.com/webcoyote/sandvault/pull/515))
+- `sv2 agent describe NAME` says what the agent runs with, as `runs with:`: its bypass flag, its variables and what its definition says they grant. The banner said this before ([#515](https://github.com/webcoyote/sandvault/pull/515))
+- `sv2` no longer wraps what it says at 80 columns: each line is whole and the terminal wraps it, so a path or a command on it can be copied in one piece ([#514](https://github.com/webcoyote/sandvault/pull/514))
+- The error for starting `sv2` outside the profile's workspace is shorter, and the `cd` command that goes there stands on a line of its own, to copy ([#514](https://github.com/webcoyote/sandvault/pull/514))
+
+### Thanks to 1 contributor!
+
+- [@webcoyote](https://github.com/webcoyote)
+
 ## [1.51.0] - 2026-12-19
 
 ### sv2 0.10.0 (pre-release)
