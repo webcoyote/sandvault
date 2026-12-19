@@ -65,6 +65,7 @@ use crate::accounts;
 use crate::report::{
     count, escaped, grouped, walking, Item, Look, Mark, Progress, Report, Stream, Text,
 };
+use crate::said::{Block, Value};
 
 /// Directories nested deeper than this below PATH are reported, not entered:
 /// each level holds a descriptor open.
@@ -1545,8 +1546,10 @@ pub(crate) fn attention_for_skipped(report: &mut Report, stats: &Stats, root: &P
 /// was something to do: stdout may belong to a session.
 ///
 /// A problem here does not undo the add or remove, so it is reported and
-/// not returned.
-fn automatic(profile: &str, what: What) {
+/// not returned. What it did is returned, as the `permissions` field of
+/// what the command says, with what to say after it of the files it
+/// skipped.
+fn automatic(profile: &str, what: What) -> Automatic {
     let result = (|| -> Result<Option<(PathBuf, Stats, String)>, Error> {
         let (host_uid, host_user) = current_user()?;
         if !valid_host_user(&host_user) || !valid_profile(profile) {
@@ -1577,48 +1580,88 @@ fn automatic(profile: &str, what: What) {
         Ok(Some((ws_path, stats, host_user)))
     })();
     match result {
-        Ok(None) => {}
+        Ok(None) => Automatic::default(),
         Ok(Some((ws_path, stats, host_user))) => {
-            if stats.repaired > 0 || !stats.skipped.is_empty() {
-                let did = match what {
-                    What::Everything => "made usable by you and the sandbox",
-                    What::OwnershipOnly => "made yours",
-                };
-                eprintln!(
-                    "sv2: {}: {} kept files and directories {did}, {} skipped",
-                    ws_path.display(),
-                    grouped(stats.repaired),
-                    grouped(stats.skipped.len() as u64)
-                );
-            }
-            if !stats.skipped.is_empty() {
-                let home = crate::passwd_home();
-                let mut report = Report::open_or_terminal(
-                    home.as_deref(),
-                    &format!("repair-{profile}"),
-                    Stream::Err,
-                );
-                attention_for_skipped(&mut report, &stats, &ws_path, &host_user);
-                report.items("Needs your attention", true);
+            let permissions = (stats.repaired > 0 || !stats.skipped.is_empty())
+                .then(|| permissions(&stats, what));
+            let profile = profile.to_string();
+            let skipped = (!stats.skipped.is_empty()).then(|| {
+                Box::new(move || {
+                    let home = crate::passwd_home();
+                    let mut report = Report::open_or_terminal(
+                        home.as_deref(),
+                        &format!("repair-{profile}"),
+                        Stream::Err,
+                    );
+                    attention_for_skipped(&mut report, &stats, &ws_path, &host_user);
+                    report.items("Needs your attention", true);
+                }) as Box<dyn FnOnce()>
+            });
+            Automatic {
+                permissions,
+                skipped,
             }
         }
-        Err(e) => crate::warn(
-            &e.context(|m| format!("could not check the kept files in the workspace: {m}")),
-        ),
+        Err(e) => {
+            crate::warn(
+                &e.context(|m| format!("could not check the kept files in the workspace: {m}")),
+            );
+            Automatic::default()
+        }
     }
+}
+
+/// What `automatic` did.
+#[derive(Default)]
+#[must_use = "say what was done with say_with"]
+pub struct Automatic {
+    /// The `permissions` field of what the command says; none when there
+    /// was nothing to do.
+    pub permissions: Option<Value>,
+    /// Says what needs the user's attention of the files that were
+    /// skipped; call it after the command's block.
+    pub skipped: Option<Box<dyn FnOnce()>>,
+}
+
+impl Automatic {
+    /// Add the `permissions` field to `block`, say it, then say what was
+    /// skipped.
+    pub fn say_with(self, mut block: Block) {
+        if let Some(p) = self.permissions {
+            block.push("permissions", p);
+        }
+        crate::said::say(&block);
+        if let Some(skipped) = self.skipped {
+            skipped();
+        }
+    }
+}
+
+/// `N files/dirs fixed, M skipped`, or `returned to you` when the sandbox
+/// account is gone.
+fn permissions(stats: &Stats, what: What) -> Value {
+    let did = match what {
+        What::Everything => " files/dirs fixed, ",
+        What::OwnershipOnly => " files/dirs returned to you, ",
+    };
+    Value::new()
+        .count(grouped(stats.repaired))
+        .plain(did)
+        .count(grouped(stats.skipped.len() as u64))
+        .plain(" skipped")
 }
 
 /// After `profile add`: files kept from an earlier profile of this name
 /// become the host user's and get ACLs for the new sandbox account.
-pub fn after_profile_add(profile: &str) {
-    automatic(profile, What::Everything);
+pub fn after_profile_add(profile: &str) -> Automatic {
+    automatic(profile, What::Everything)
 }
 
 /// After `profile remove`: what the removed sandbox account owned in the
 /// kept workspace becomes the host user's. ACLs are left; the account they
 /// name is gone and its UID is never used again.
-pub fn after_profile_remove(profile: &str) {
-    automatic(profile, What::OwnershipOnly);
+pub fn after_profile_remove(profile: &str) -> Automatic {
+    automatic(profile, What::OwnershipOnly)
 }
 
 #[cfg(test)]

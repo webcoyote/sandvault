@@ -525,9 +525,8 @@ case "$KIND" in
         shopt -s dotglob nullglob
         PRUNED=0
         prune_dir "$scratch" "$into"
-        if [[ "$PRUNED" -gt 0 ]]; then
-            warn "deleted from $into the files that were the same as in ~/.config/sandvault2/root ($PRUNED)"
-        fi
+        # For sv2 to say, with the rest of what profile remove did.
+        echo "pruned $PRUNED"
         ;;
     clipboard)
         # No login shell: what its startup files print would be copied.

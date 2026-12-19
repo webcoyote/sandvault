@@ -50,6 +50,8 @@ use std::path::{Component, Path, PathBuf};
 
 use sv2_common::{Error, Obelus};
 
+use crate::said::Value;
+
 /// One numeric setting of a profile.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Setting {
@@ -172,14 +174,6 @@ impl WriteScope {
     pub fn option(self) -> String {
         format!("{WRITE_SCOPE_FLAG}={}", self.word())
     }
-
-    /// For help, and what `profile set` says: what its sessions write.
-    pub fn about(self) -> &'static str {
-        match self {
-            WriteScope::Workspace => "write the whole workspace",
-            WriteScope::Project => "write only the git repo they start in (or the directory, in none), and --write-dir and --write-repo",
-        }
-    }
 }
 
 /// The scope of `arg`, a word of a command line that starts with
@@ -253,6 +247,28 @@ pub const PBCOPY_DECLINE: Toggle = Toggle {
     about_on: "have a pbcopy that fails (apps then copy with OSC 52)",
     about_off: "have a pbcopy that copies to the sandbox clipboard",
 };
+
+impl Setting {
+    /// Its key in what a command says: `--test-simulators` is
+    /// `test simulators`.
+    pub fn word(&self) -> String {
+        self.flag.trim_start_matches('-').replace('-', " ")
+    }
+}
+
+impl Toggle {
+    /// Its key in what a command says, and its value when it is `on` or
+    /// off: `native` is `on` or `off`, `pbcopy` is `decline` or `default`.
+    pub fn word(&self, on: bool) -> (String, String) {
+        let flag = if on { self.on } else { self.off };
+        let bare = self.on.trim_start_matches('-');
+        match flag.trim_start_matches('-').split_once('=') {
+            Some((key, value)) => (key.to_string(), value.to_string()),
+            None if on => (bare.to_string(), "on".into()),
+            None => (bare.to_string(), "off".into()),
+        }
+    }
+}
 
 /// Every toggle, in the order help and the file list them.
 pub const TOGGLES: &[&Toggle] = &[&NATIVE, &PBCOPY_DECLINE];
@@ -517,51 +533,43 @@ impl Settings {
         was
     }
 
-    /// Turn `toggle` on or off for `profile`; what to tell the user of it.
-    pub fn change_toggle(&mut self, profile: &str, toggle: &'static Toggle, on: bool) -> String {
+    /// Turn `toggle` on or off; what to tell the user of it.
+    pub fn change_toggle(&mut self, toggle: &'static Toggle, on: bool, old: bool) -> Said {
         let was = self.turn(toggle, on);
-        let Toggle {
-            on: flag,
-            about_on,
-            about_off,
-            ..
-        } = toggle;
-        match (was, on) {
-            (true, true) => format!("profile '{profile}' already has {flag}"),
-            (false, false) => format!("profile '{profile}' does not have {flag}"),
-            (false, true) => format!("profile '{profile}' now has {flag}: sessions started from now on {about_on}"),
-            (true, false) => format!("profile '{profile}' no longer has {flag}: sessions started from now on {about_off}, unless told to with {flag}"),
-        }
+        let (key, _) = toggle.word(true);
+        let word = |on| toggle.word(on).1;
+        (key, changed(old.then(|| word(was)), word(on)))
     }
 
     /// Give it `scope`; what to tell the user of it.
-    pub fn change_scope(&mut self, profile: &str, scope: WriteScope) -> String {
+    pub fn change_scope(&mut self, scope: WriteScope, old: bool) -> Said {
         let was = std::mem::replace(&mut self.scope, scope);
-        let option = scope.option();
-        if was == scope {
-            return format!("profile '{profile}' already has {option}");
-        }
-        let default = if scope == WriteScope::default() {
-            " (the default)"
-        } else {
-            ""
-        };
-        format!(
-            "profile '{profile}' now has {option}{default}: sessions started from now on {}",
-            scope.about()
+        (
+            "write scope".into(),
+            changed(
+                old.then(|| was.word().to_string()),
+                scope.word().to_string(),
+            ),
         )
     }
 
     /// When it keeps paths of `--write-dir` or `--write-repo` that count
     /// for nothing, as it writes the whole workspace: what to say of them.
-    pub fn unused_writes(&self, profile: &str) -> Option<String> {
+    pub fn unused_writes(&self, profile: &str) -> Option<Said> {
         let none = self.write_dirs.is_empty() && self.write_repos.is_empty();
         if none || self.scope != WriteScope::Workspace {
             return None;
         }
-        Some(format!(
-            "profile '{profile}' writes the whole workspace, so its {WRITE_DIR_FLAG} and {WRITE_REPO_FLAG} paths have no effect until: sv2 profile set {profile} {}",
-            WriteScope::Project.option()
+        Some((
+            "unused".into(),
+            Value::new()
+                .plain(format!(
+                    "{WRITE_DIR_FLAG} and {WRITE_REPO_FLAG} paths, until "
+                ))
+                .plain(format!(
+                    "`sv2 profile set {profile} {}`",
+                    WriteScope::Project.option()
+                )),
         ))
     }
 
@@ -612,7 +620,7 @@ impl Settings {
         workspace: &str,
         cwd: Option<&Path>,
         change: &WriteChange,
-    ) -> Result<String, Error> {
+    ) -> Result<Said, Error> {
         let (kind, given, adding) = match change {
             WriteChange::Add(kind, path) => (*kind, path, true),
             WriteChange::Remove(kind, path) => (*kind, path, false),
@@ -651,16 +659,17 @@ impl Settings {
         }
         let list = self.writes_mut(kind);
         let had = list.contains(&path);
+        let key = match kind {
+            WriteKind::Dir => "write dir",
+            WriteKind::Repo => "write repo",
+        };
+        let shown = Value::new().path(format!("{workspace}/{path}"));
         if adding {
             if had {
-                return Ok(format!("profile '{profile}' already has {flag} {path}"));
+                return Ok((key.into(), shown.dim(" (unchanged)")));
             }
             list.push(path.clone());
-            let what = match kind {
-                WriteKind::Dir => format!("{workspace}/{path}"),
-                WriteKind::Repo => format!("the git repository of {workspace}/{path}"),
-            };
-            return Ok(format!("profile '{profile}' now has {flag} {path}: sessions started from now on also write {what}"));
+            return Ok((key.into(), shown.plain(" added")));
         }
         if !had {
             let kept = if list.is_empty() {
@@ -674,7 +683,7 @@ impl Settings {
             ));
         }
         list.retain(|p| *p != path);
-        Ok(format!("profile '{profile}' no longer has {} {path}: sessions started from now on do not write it, unless told to", kind.flag()))
+        Ok((key.into(), shown.plain(" removed")))
     }
 
     /// The file read back. A line that is not a known key with a value in
@@ -833,10 +842,18 @@ impl Changes {
 }
 
 /// Make `c`, in the order given, on the caller's `profile`, whose
-/// workspace is `workspace`, keeping what else it had, and say what it has
-/// now. A relative path of its writes is from `cwd`. Nothing is written
+/// workspace is `workspace`, keeping what else it had; what it has now, as
+/// fields of what `profile add` or `profile set` says. With `old`, a change
+/// shows what it was before (`set`); a new profile had nothing before
+/// (`add`). A relative path of its writes is from `cwd`. Nothing is written
 /// when a change cannot be made.
-pub fn apply(profile: &str, workspace: &str, cwd: Option<&Path>, c: &Changes) -> Result<(), Error> {
+pub fn apply(
+    profile: &str,
+    workspace: &str,
+    cwd: Option<&Path>,
+    c: &Changes,
+    old: bool,
+) -> Result<Vec<Said>, Error> {
     let Changes {
         settings: changes,
         browser,
@@ -852,18 +869,33 @@ pub fn apply(profile: &str, workspace: &str, cwd: Option<&Path>, c: &Changes) ->
         )
     })?;
     let mut settings = load_from(&home, profile)?;
+    let mut said: Vec<Said> = Vec::new();
     for (s, v) in changes {
+        let was = settings.get(s);
         settings.set(s, *v);
+        said.push((
+            s.word(),
+            changed(
+                old.then(|| shown_number(was)),
+                shown_number(settings.get(s)),
+            ),
+        ));
     }
     if let Some(b) = browser {
-        settings.browser.clone_from(b);
+        let was = std::mem::replace(&mut settings.browser, b.clone());
+        let word = |b: Option<String>| b.unwrap_or_else(|| "none".into());
+        said.push((
+            "browser".into(),
+            changed(old.then(|| word(was)), word(b.clone())),
+        ));
     }
-    let mut said: Vec<String> = toggles
-        .iter()
-        .map(|(t, on)| settings.change_toggle(profile, t, *on))
-        .collect();
+    said.extend(
+        toggles
+            .iter()
+            .map(|(t, on)| settings.change_toggle(t, *on, old)),
+    );
     if let Some(scope) = scope {
-        said.push(settings.change_scope(profile, scope));
+        said.push(settings.change_scope(scope, old));
     }
     for w in writes {
         said.push(settings.change_writes(profile, workspace, cwd, w)?);
@@ -873,47 +905,25 @@ pub fn apply(profile: &str, workspace: &str, cwd: Option<&Path>, c: &Changes) ->
         said.extend(settings.unused_writes(profile));
     }
     save_in(&home, profile, &settings)?;
-    for (s, v) in changes {
-        eprintln!("sv2: profile '{profile}' now has {}", described(s, *v));
-    }
-    if let Some(b) = browser {
-        eprintln!(
-            "sv2: profile '{profile}' now has {}",
-            described_browser(b.as_deref())
-        );
-    }
-    for line in said {
-        eprintln!("sv2: {line}");
-    }
-    Ok(())
+    Ok(said)
 }
 
-/// What `apply` says of the browser being `name`.
-fn described_browser(name: Option<&str>) -> String {
-    match name {
-        Some(b) => format!("{BROWSER_FLAG}={b}: in sessions started from now on, sv-browser run COMMAND starts {b} for COMMAND"),
-        None => format!("no {BROWSER_FLAG}: sessions started from now on have no browser"),
+/// What a command says of one setting: its key and value.
+pub type Said = (String, Value);
+
+/// The value of a setting that was `old` (when it is to be shown) and is
+/// `new`: `old → new`, dim before the arrow, or `new (unchanged)`.
+fn changed(old: Option<String>, new: String) -> Value {
+    match old {
+        Some(old) if old == new => Value::new().name(new).dim(" (unchanged)"),
+        Some(old) => Value::new().dim(format!("{old} →")).plain(" ").name(new),
+        None => Value::new().name(new),
     }
 }
 
-/// What `apply` says of a setting being `value`.
-fn described(s: &Setting, value: Option<u32>) -> String {
-    match value.or(s.default) {
-        Some(v) => format!(
-            "{}={v}{}: {}; sessions started from now on have it",
-            s.flag,
-            if value.is_none() {
-                " (the default)"
-            } else {
-                ""
-            },
-            s.about
-        ),
-        None => format!(
-            "no {}: {}; sessions started from now on are left to the default",
-            s.flag, s.about
-        ),
-    }
+/// A number of a setting, or `none`.
+fn shown_number(v: Option<u32>) -> String {
+    v.map_or_else(|| "none".into(), |v| v.to_string())
 }
 
 #[cfg(test)]
@@ -942,17 +952,31 @@ mod tests {
         assert_eq!(s.text(), "");
     }
 
+    /// A field as it reads without color.
+    fn shown((key, value): Said) -> String {
+        format!("{key}: {}", value.to_plain())
+    }
+
     #[test]
-    fn what_apply_says() {
+    fn a_change_shows_what_it_was_or_that_it_is_unchanged() {
+        assert_eq!(changed(None, "2".into()).to_plain(), "2");
+        assert_eq!(changed(Some("1".into()), "2".into()).to_plain(), "1 → 2");
         assert_eq!(
-            described(&TEST_SIMULATORS, Some(1)),
-            "--test-simulators=1: simulators per xcodebuild test run; sessions started from now on have it"
+            changed(Some("2".into()), "2".into()).to_plain(),
+            "2 (unchanged)"
+        );
+        assert_eq!(TEST_SIMULATORS.word(), "test simulators");
+        assert_eq!(shown_number(None), "none");
+        assert_eq!(NATIVE.word(true), ("native".into(), "on".into()));
+        assert_eq!(NATIVE.word(false), ("native".into(), "off".into()));
+        assert_eq!(
+            PBCOPY_DECLINE.word(true),
+            ("pbcopy".into(), "decline".into())
         );
         assert_eq!(
-            described(&TEST_SIMULATORS, None),
-            "no --test-simulators: simulators per xcodebuild test run; sessions started from now on are left to the default"
+            PBCOPY_DECLINE.word(false),
+            ("pbcopy".into(), "default".into())
         );
-        assert!(described(&SIMULATORS, None).starts_with("--simulators=1 (the default): "));
     }
 
     #[test]
@@ -1036,14 +1060,6 @@ mod tests {
             let e = parse_browser(bad, o).unwrap_err();
             assert!(e.message().contains("is not a browser's name"), "{bad:?}");
         }
-        assert_eq!(
-            described_browser(Some("chrome")),
-            "--browser=chrome: in sessions started from now on, sv-browser run COMMAND starts chrome for COMMAND"
-        );
-        assert_eq!(
-            described_browser(None),
-            "no --browser: sessions started from now on have no browser"
-        );
     }
 
     #[test]
@@ -1121,13 +1137,14 @@ mod tests {
         let mut s = Settings::default();
         let mut change = |cwd: &str, c: WriteChange| {
             s.change_writes("work", ws, Some(Path::new(cwd)), &c)
+                .map(shown)
                 .map_err(|e| e.obelus())
         };
         // Relative: from the directory profile set ran in; kept from the
         // workspace's top.
         assert_eq!(
             change(&app, Add(WriteKind::Dir, "../../lib".into())),
-            Ok("profile 'work' now has --write-dir lib: sessions started from now on also write /Users/sandvault/pat/work/lib".into())
+            Ok("write dir: /Users/sandvault/pat/work/lib added".into())
         );
         // The same one, given from the top, in full, or another way.
         for (cwd, given) in [
@@ -1137,13 +1154,13 @@ mod tests {
         ] {
             assert_eq!(
                 change(&cwd, Add(WriteKind::Dir, given.clone())),
-                Ok("profile 'work' already has --write-dir lib".into()),
+                Ok("write dir: /Users/sandvault/pat/work/lib (unchanged)".into()),
                 "{cwd} {given}"
             );
         }
         assert_eq!(
             change(&app, Add(WriteKind::Repo, ".".into())),
-            Ok("profile 'work' now has --write-repo app/src: sessions started from now on also write the git repository of /Users/sandvault/pat/work/app/src".into())
+            Ok("write repo: /Users/sandvault/pat/work/app/src added".into())
         );
         // Outside the workspace, beside it with a name it starts, or from
         // a directory outside it.
@@ -1185,7 +1202,7 @@ mod tests {
         );
         assert_eq!(
             change(&app, Remove(WriteKind::Dir, "../../lib".into())),
-            Ok("profile 'work' no longer has --write-dir lib: sessions started from now on do not write it, unless told to".into())
+            Ok("write dir: /Users/sandvault/pat/work/lib removed".into())
         );
         assert!(s.write_dirs.is_empty());
         assert_eq!(s.write_repos, ["app/src"]);
@@ -1214,21 +1231,18 @@ mod tests {
     fn toggles_turn_on_and_off() {
         let mut s = Settings::default();
         assert_eq!(
-            s.change_toggle("work", &NATIVE, true),
-            "profile 'work' now has --native: sessions started from now on use an agent's own installer, when it has one"
+            shown(s.change_toggle(&NATIVE, true, true)),
+            "native: off → on"
         );
         assert_eq!(
-            s.change_toggle("work", &NATIVE, true),
-            "profile 'work' already has --native"
+            shown(s.change_toggle(&NATIVE, true, true)),
+            "native: on (unchanged)"
         );
         assert_eq!(
-            s.change_toggle("work", &NATIVE, false),
-            "profile 'work' no longer has --native: sessions started from now on use Homebrew's install of an agent, when it has one, unless told to with --native"
+            shown(s.change_toggle(&NATIVE, false, true)),
+            "native: on → off"
         );
-        assert_eq!(
-            s.change_toggle("work", &NATIVE, false),
-            "profile 'work' does not have --native"
-        );
+        assert_eq!(shown(s.change_toggle(&NATIVE, false, false)), "native: off");
         assert_eq!(toggle_by_flag("-D"), Some((&PBCOPY_DECLINE, true)));
         assert_eq!(
             toggle_by_flag("--pbcopy=decline"),
@@ -1294,26 +1308,26 @@ mod tests {
     fn the_write_scope_changes() {
         let mut s = Settings::default();
         assert_eq!(
-            s.change_scope("work", WriteScope::Workspace),
-            "profile 'work' already has --write-scope=workspace"
+            shown(s.change_scope(WriteScope::Workspace, true)),
+            "write scope: workspace (unchanged)"
         );
         assert_eq!(
-            s.change_scope("work", WriteScope::Project),
-            "profile 'work' now has --write-scope=project: sessions started from now on write only the git repo they start in (or the directory, in none), and --write-dir and --write-repo"
+            shown(s.change_scope(WriteScope::Project, true)),
+            "write scope: workspace → project"
         );
         assert_eq!(s.text(), "write-scope=project\n");
         assert_eq!(s.unused_writes("work"), None);
         s.write_dirs = vec!["lib".into()];
         assert_eq!(s.unused_writes("work"), None);
         assert_eq!(
-            s.change_scope("work", WriteScope::Workspace),
-            "profile 'work' now has --write-scope=workspace (the default): sessions started from now on write the whole workspace"
+            shown(s.change_scope(WriteScope::Workspace, false)),
+            "write scope: workspace"
         );
         // Back to the default: nothing of it kept, the paths are.
         assert_eq!(s.text(), "write-dir=lib\n");
         assert_eq!(
-            s.unused_writes("work").as_deref(),
-            Some("profile 'work' writes the whole workspace, so its --write-dir and --write-repo paths have no effect until: sv2 profile set work --write-scope=project")
+            s.unused_writes("work").map(shown).as_deref(),
+            Some("unused: --write-dir and --write-repo paths, until `sv2 profile set work --write-scope=project`")
         );
     }
 

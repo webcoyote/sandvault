@@ -281,9 +281,8 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(e) => {
-            // As sv2 says an error; lines that only inform keep
-            // "sv2-helper:". No color: sudo does not pass NO_COLOR or
-            // --color on, so the helper cannot know what was asked for.
+            // As sv2 says an error. No color: sudo does not pass NO_COLOR
+            // or --color on, so the helper cannot know what was asked for.
             eprintln!("Error: {}", e.shown());
             ExitCode::FAILURE
         }

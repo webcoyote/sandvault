@@ -1011,8 +1011,9 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     let profiles = crate::list_profiles()?;
     let existing = profiles.iter().any(|p| p.name == profile);
     if !existing && !req.dry_run {
-        crate::call("profile-add", &[profile])?;
-        repair::after_profile_add(profile);
+        let blocks = crate::call("profile-add", &[profile])?;
+        let block = crate::first_block(blocks, "Add workspace", profile);
+        repair::after_profile_add(profile).say_with(block);
     }
     let p = if existing || !req.dry_run {
         let p = crate::list_profiles()?

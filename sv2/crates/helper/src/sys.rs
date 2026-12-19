@@ -14,7 +14,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::sleep;
+
 use std::time::{Duration, Instant};
+use sv2_common::said::{self, Block, Value};
 
 use sv2_common::{Error, Obelus};
 
@@ -59,23 +61,61 @@ pub fn restore_terminal_stops() {
 // Output
 // ---------------------------------------------------------------------------
 
-static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Queue a line for standard output. Nothing is written while a verb runs:
-/// the caller chooses what standard output is, and a pipe that is already
-/// full would block the helper for as long as the caller liked, with the
-/// registry lock held. `flush_said` writes the lines once the lock is gone.
-pub fn say(line: String) {
-    SAID.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+/// What a verb says, in order: lines of data (`profile-list`) and blocks
+/// for `sv2` to draw (`sv2_common::said`).
+enum Said {
+    Line(String),
+    Block(Block),
 }
 
-/// Write what `say` queued. Call with no lock held. A reader that has gone
-/// away is not an error.
+static SAID: Mutex<Vec<Said>> = Mutex::new(Vec::new());
+
+/// Queue a line of data for standard output. Nothing is written while a
+/// verb runs: the caller chooses what standard output is, and a pipe that
+/// is already full would block the helper for as long as the caller liked,
+/// with the registry lock held. `flush_said` writes the lines once the lock
+/// is gone.
+pub fn say(line: String) {
+    SAID.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Said::Line(line));
+}
+
+/// Queue a block of what the verb did, for `sv2` to draw; as `say`.
+pub fn tell(block: Block) {
+    SAID.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Said::Block(block));
+}
+
+/// A field of the block told last; nothing when none was.
+pub fn tell_field(key: &str, value: impl Into<Value>) {
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(Said::Block(b)) = said.iter_mut().rev().find(|s| matches!(s, Said::Block(_))) {
+        b.push(key, value);
+    }
+}
+
+/// A line more under the field `key` of the block told last, or that
+/// field when the last has another key.
+pub fn tell_more(key: &str, value: impl Into<Value>) {
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(Said::Block(b)) = said.iter_mut().rev().find(|s| matches!(s, Said::Block(_))) {
+        b.more(key, value);
+    }
+}
+
+/// Write what `say` and `tell` queued. Call with no lock held. A reader
+/// that has gone away is not an error.
 pub fn flush_said() {
-    let lines = std::mem::take(&mut *SAID.lock().unwrap_or_else(|e| e.into_inner()));
+    let said = std::mem::take(&mut *SAID.lock().unwrap_or_else(|e| e.into_inner()));
     let mut out = io::stdout().lock();
-    for line in lines {
-        if writeln!(out, "{line}").is_err() {
+    for s in said {
+        let text = match s {
+            Said::Line(line) => format!("{line}\n"),
+            Said::Block(b) => said::encode(std::slice::from_ref(&b)),
+        };
+        if out.write_all(text.as_bytes()).is_err() {
             return;
         }
     }
@@ -837,10 +877,7 @@ impl Lock {
             if !noticed && waited >= LOCK_NOTICE_AFTER {
                 noticed = true;
                 progress_done();
-                eprintln!(
-                    "sv2-helper: waiting for another sv2 command{} to finish",
-                    holder()
-                );
+                eprintln!("sv2: Waiting for another sv2 command{} to finish", holder());
             }
             sleep(Duration::from_millis(50));
         }
@@ -1298,8 +1335,14 @@ mod tests {
     #[test]
     fn said_lines_wait_for_the_flush() {
         say("sv2-test-line".to_string());
-        let queued = SAID.lock().unwrap().clone();
-        assert!(queued.contains(&"sv2-test-line".to_string()));
+        tell(Block::new("Test", "sv2-test-block"));
+        tell_field("k", "v");
+        let queued = SAID.lock().unwrap();
+        assert!(queued
+            .iter()
+            .any(|s| matches!(s, Said::Line(l) if l == "sv2-test-line")));
+        assert!(queued.iter().any(|s| matches!(s, Said::Block(b)
+            if b.name == "sv2-test-block" && b.fields.len() == 1)));
     }
 
     #[test]

@@ -156,12 +156,12 @@ impl Text {
         self.0.iter().map(|(_, s)| s.as_str()).collect()
     }
 
-    fn width(&self) -> usize {
+    pub(crate) fn width(&self) -> usize {
         self.0.iter().map(|(_, s)| s.chars().count()).sum()
     }
 
     /// With the escapes of each look, or without them.
-    fn render(&self, color: bool) -> String {
+    pub(crate) fn render(&self, color: bool) -> String {
         let mut out = String::new();
         for (look, s) in &self.0 {
             if color && *look != Look::Plain {
@@ -176,7 +176,7 @@ impl Text {
     /// Lines of at most `width` columns: the first starts at column
     /// `first`, the others are for column `rest`. A word longer than a line
     /// is not broken.
-    fn wrap(&self, width: usize, first: usize, rest: usize) -> Vec<Text> {
+    pub(crate) fn wrap(&self, width: usize, first: usize, rest: usize) -> Vec<Text> {
         // What fits is kept as it is, spaces and all.
         if first + self.width() <= width {
             return vec![self.clone()];
@@ -306,15 +306,15 @@ pub enum Stream {
 
 /// How a stream is drawn on.
 #[derive(Clone, Copy, Debug)]
-struct Style {
-    color: bool,
-    unicode: bool,
+pub(crate) struct Style {
+    pub(crate) color: bool,
+    pub(crate) unicode: bool,
     /// Where lines are wrapped; `usize::MAX`, not at all.
-    width: usize,
+    pub(crate) width: usize,
 }
 
 impl Style {
-    fn of(stream: Stream) -> Style {
+    pub(crate) fn of(stream: Stream) -> Style {
         let (tty, fd) = match stream {
             Stream::Out => (
                 std::io::stdout().is_terminal(),
@@ -339,7 +339,7 @@ impl Style {
         }
     }
 
-    fn mark(self, mark: Mark) -> Text {
+    pub(crate) fn mark(self, mark: Mark) -> Text {
         let (u, a, look) = match mark {
             Mark::Done => ("✓", "+", Look::Good),
             Mark::Warn => ("!", "!", Look::Warn),

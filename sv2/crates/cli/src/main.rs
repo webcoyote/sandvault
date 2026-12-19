@@ -23,6 +23,7 @@ mod migrate;
 mod policies;
 mod repair;
 mod report;
+mod said;
 mod settings;
 mod shell;
 mod vartmp;
@@ -161,21 +162,53 @@ fn admin(verb: &str, extra: &[&str]) -> ExitCode {
             Err(e) => return fail(&e),
         }
     };
-    let status = Command::new(SUDO)
-        .arg("-p")
+    let mut cmd = Command::new(SUDO);
+    cmd.arg("-p")
         .arg(format!("Password required for 'sv2 {verb}': "))
         .arg("--")
         .arg(&helper)
         .args([MODE_ADMIN, install_version().as_str(), verb])
-        .args(extra)
-        .status();
-    match status {
-        Ok(s) => exit_code(s),
-        Err(e) => fail(&Error::new(
-            format!("cannot run {SUDO}: {e}"),
-            Obelus("petulant cauldron"),
-        )),
+        .args(extra);
+    match told(&mut cmd, None, Obelus("petulant cauldron")) {
+        Ok((status, blocks)) => {
+            said::say_all(&blocks);
+            exit_code(status)
+        }
+        Err(code) => code,
     }
+}
+
+/// Run `cmd`, a helper verb, with `input` on its standard input (else the
+/// terminal's); its status, and the blocks it told (`sv2_common::said`).
+/// A line of its standard output that is no block is passed on as it is.
+fn told(
+    cmd: &mut Command,
+    input: Option<&[u8]>,
+    obelus: Obelus,
+) -> Result<(std::process::ExitStatus, Vec<said::Block>), ExitCode> {
+    let mut child = cmd
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        })
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| fail(&Error::new(format!("cannot run {SUDO}: {e}"), obelus)))?;
+    // A helper that has stopped reading (it refused the arguments) closes
+    // the pipe; what it says then is the error, not the write's.
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        use std::io::Write;
+        let _ = stdin.write_all(text);
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| fail(&Error::new(format!("cannot wait for {SUDO}: {e}"), obelus)))?;
+    let (blocks, other) = sv2_common::said::decode(&String::from_utf8_lossy(&out.stdout));
+    for line in other {
+        println!("{line}");
+    }
+    Ok((out.status, blocks))
 }
 
 fn call_command(verb: &str) -> Command {
@@ -228,20 +261,39 @@ fn in_allowed_group() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Run a helper verb that prints and returns (not `launch`).
-fn call(verb: &str, extra: &[&str]) -> Result<(), ExitCode> {
+/// Run a helper verb that returns (not `launch`), with `input` on its
+/// standard input; the blocks it told, for the caller to say, with what
+/// it did itself. When the verb fails, what it told is said at once.
+fn call_with(
+    verb: &str,
+    extra: &[&str],
+    input: Option<&[u8]>,
+) -> Result<Vec<said::Block>, ExitCode> {
     check_installed().map_err(|e| fail(&e))?;
-    match call_command(verb).args(extra).status() {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => {
-            explain_call_failure(s);
-            Err(exit_code(s))
-        }
-        Err(e) => Err(fail(&Error::new(
-            format!("cannot run {SUDO}: {e}"),
-            Obelus("obstinate hedgehog"),
-        ))),
+    let mut cmd = call_command(verb);
+    cmd.args(extra);
+    let (status, blocks) = told(&mut cmd, input, Obelus("obstinate hedgehog"))?;
+    if status.success() {
+        Ok(blocks)
+    } else {
+        said::say_all(&blocks);
+        explain_call_failure(status);
+        Err(exit_code(status))
     }
+}
+
+/// `call_with`, with the terminal's standard input.
+fn call(verb: &str, extra: &[&str]) -> Result<Vec<said::Block>, ExitCode> {
+    call_with(verb, extra, None)
+}
+
+/// The first of `blocks`, the one a verb tells, or an empty one named
+/// `action` and `name` when it told none.
+fn first_block(blocks: Vec<said::Block>, action: &str, name: &str) -> said::Block {
+    blocks
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| said::Block::new(action, name))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -507,28 +559,12 @@ fn ensure_profile(profile: &str) -> Result<ProfileLine, ExitCode> {
                 Obelus("contrite squid"),
             )));
         }
-        eprintln!("sv2: creating the '{DEFAULT_PROFILE}' profile (first use)");
-        // The helper's report goes to stderr: stdout belongs to the session.
-        match call_command("profile-add")
-            .arg(DEFAULT_PROFILE)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(std::io::stderr()))
-            .status()
-        {
-            Ok(s) if s.success() => {}
-            Ok(s) => {
-                explain_call_failure(s);
-                return Err(exit_code(s));
-            }
-            Err(e) => {
-                return Err(fail(&Error::new(
-                    format!("cannot run {SUDO}: {e}"),
-                    Obelus("fretful wheelbarrow"),
-                )))
-            }
-        }
+        // What the helper tells goes to stderr, as all that is said:
+        // stdout belongs to the session.
+        let blocks = call_with("profile-add", &[DEFAULT_PROFILE], Some(b""))?;
+        let block = first_block(blocks, "Add workspace", DEFAULT_PROFILE).note("(first use)");
         // A workspace kept from an earlier 'default' profile.
-        repair::after_profile_add(DEFAULT_PROFILE);
+        repair::after_profile_add(DEFAULT_PROFILE).say_with(block);
         profiles = list_profiles()?;
     }
     let Some(p) = profiles.into_iter().find(|p| p.name == profile) else {
@@ -577,16 +613,43 @@ fn active_profile(name: &str) -> Option<ProfileLine> {
 /// workspace (`home::prune`). Only an active profile can be asked; about
 /// any other, and about a name that is no profile, the helper has the say.
 fn profile_remove(name: &str) -> ExitCode {
-    home::prune(name, &|| {
+    let pruned = home::prune(name, &|| {
         let p = active_profile(name)?;
         Some(launcher_command(&p, &shell::Kind::Prune, &[]))
     });
     match call("profile-remove", &[name]) {
-        Ok(()) => {
-            repair::after_profile_remove(name);
+        Ok(blocks) => {
+            let mut block = first_block(blocks, "Remove workspace", name);
+            if pruned > 0 {
+                let files = if pruned == 1 { " file" } else { " files" };
+                block.push(
+                    "pruned",
+                    said::Value::new()
+                        .count(pruned.to_string())
+                        .plain(format!("{files} the same as in "))
+                        .path(home::Target::Workspace.shown()),
+                );
+            }
+            // Temporaries last, as in the mockup: after what sv2 did.
+            let temporaries: Vec<_> = block
+                .fields
+                .iter()
+                .position(|f| f.key == "temporaries")
+                .map(|i| block.fields.remove(i))
+                .into_iter()
+                .collect();
+            let after = repair::after_profile_remove(name);
             credentials::forget_profile(name);
             home::forget_profile(name);
             settings::forget_profile(name);
+            if let Some(p) = &after.permissions {
+                block.push("permissions", p.clone());
+            }
+            block.fields.extend(temporaries);
+            said::say(&block);
+            if let Some(skipped) = after.skipped {
+                skipped();
+            }
             ExitCode::SUCCESS
         }
         Err(code) => code,
@@ -596,37 +659,39 @@ fn profile_remove(name: &str) -> ExitCode {
 /// `--simulators=N` and the other settings of `profile add` and `profile
 /// set`, `--browser=BROWSER`, the options of `sv2 run` it keeps on, and
 /// the directories it writes, for a profile that exists.
-fn profile_settings(name: &str, c: &settings::Changes) -> ExitCode {
+///
+/// What it has now, as fields of what `profile add` (`old` false) or
+/// `profile set` (`old` true, to show what each was) says.
+fn profile_settings(
+    name: &str,
+    c: &settings::Changes,
+    old: bool,
+) -> Result<Vec<settings::Said>, ExitCode> {
     let (changes, browser) = (&c.settings, c.browser.as_ref());
     if c.is_empty() {
-        return ExitCode::SUCCESS;
+        return Ok(Vec::new());
     }
-    let profiles = match list_profiles() {
-        Ok(p) => p,
-        Err(code) => return code,
-    };
+    let profiles = list_profiles()?;
     let Some(p) = profiles.iter().find(|p| p.name == name) else {
-        return fail(&Error::new(
+        return Err(fail(&Error::new(
             format!("no profile named '{name}'; create it with: sv2 profile add {name}"),
             Obelus("vacant gazebo"),
-        ));
+        )));
     };
     // The browser is installed on this Mac now, as -b did before a
     // session, so that the first sv-browser run does not wait for it; and
     // a name that is no browser is not kept.
     if let Some(Some(b)) = browser {
-        if let Err(e) = browser_ready(b, agent::brew_prefix()) {
-            return fail(&e);
-        }
+        browser_ready(b, agent::brew_prefix()).map_err(|e| fail(&e))?;
     }
-    if let Err(e) = settings::apply(
+    let mut fields = settings::apply(
         name,
         &p.workspace,
         std::env::current_dir().ok().as_deref(),
         c,
-    ) {
-        return fail(&e);
-    }
+        old,
+    )
+    .map_err(|e| fail(&e))?;
     // The limits count for nothing in a profile without the simulator.
     let simulator = policies::kept_for(p).is_ok_and(|k| k.includes(IOS_SIMULATOR_COMPONENT));
     let limits = [&settings::SIMULATORS, &settings::TEST_SIMULATORS];
@@ -635,9 +700,14 @@ fn profile_settings(name: &str, c: &settings::Changes) -> ExitCode {
         .any(|(s, v)| v.is_some() && limits.contains(s))
         && !simulator
     {
-        eprintln!("sv2: the policy of profile '{name}' does not give it the iOS simulator, so the limit has no use until it does: sv2 profile set {name} --policy {DEFAULT_IOS_POLICY}");
+        fields.push((
+            "unused".into(),
+            said::Value::new().plain(format!(
+                "the simulator limits, until `sv2 profile set {name} --policy={DEFAULT_IOS_POLICY}`"
+            )),
+        ));
     }
-    ExitCode::SUCCESS
+    Ok(fields)
 }
 
 /// A command for one session in `p`: the launcher, asked to run `args` as a
@@ -1365,18 +1435,28 @@ fn main() -> ExitCode {
                 None => call("profile-add", &[&name]),
                 Some(policy) => policies::profile_add(&name, policy),
             };
-            match added {
-                Ok(()) => {
-                    repair::after_profile_add(&name);
-                    let c = settings::Changes {
-                        settings,
-                        browser,
-                        toggles,
-                        scope,
-                        writes,
-                    };
-                    profile_settings(&name, &c)
-                }
+            let blocks = match added {
+                Ok(blocks) => blocks,
+                Err(code) => return code,
+            };
+            let mut block = first_block(blocks, "Add workspace", &name);
+            let kept = repair::after_profile_add(&name);
+            let c = settings::Changes {
+                settings,
+                browser,
+                toggles,
+                scope,
+                writes,
+            };
+            let set = profile_settings(&name, &c, false);
+            // The profile is there whether or not its settings could be
+            // kept: say so, then the settings' error.
+            for (key, value) in set.as_ref().map_or(&[][..], Vec::as_slice) {
+                block.push(key, value.clone());
+            }
+            kept.say_with(block);
+            match set {
+                Ok(_) => ExitCode::SUCCESS,
                 Err(code) => code,
             }
         }
@@ -1389,12 +1469,18 @@ fn main() -> ExitCode {
             scope,
             writes,
         } => {
+            let mut block = said::Block::new("Change settings", name.as_str())
+                .note("(sessions started from now on)");
             // The policy first, so that what is said of the settings is
             // said of the policy the profile has now.
+            let mut running = None;
             if let Some(policy) = policy {
-                let code = policies::profile_set(&name, &policy);
-                if code != ExitCode::SUCCESS {
-                    return code;
+                match policies::profile_set(&name, &policy) {
+                    Ok((fields, p)) => {
+                        block.fields.extend(fields);
+                        running = p;
+                    }
+                    Err(code) => return code,
                 }
             }
             let c = settings::Changes {
@@ -1404,7 +1490,23 @@ fn main() -> ExitCode {
                 scope,
                 writes,
             };
-            profile_settings(&name, &c)
+            let set = profile_settings(&name, &c, true);
+            for (key, value) in set.as_ref().map_or(&[][..], Vec::as_slice) {
+                block.push(key, value.clone());
+            }
+            if let Some((p, n)) = &running {
+                block.fields.push(policies::running_field(p, *n));
+            }
+            if !block.fields.is_empty() {
+                said::say(&block);
+            }
+            if let Err(code) = set {
+                return code;
+            }
+            match running {
+                Some((p, n)) => policies::offer_to_stop(&p, n),
+                None => ExitCode::SUCCESS,
+            }
         }
         Cmd::PolicyList(what) => policies::list(what),
         Cmd::PolicyShow { name, expanded } => policies::show(&name, expanded),

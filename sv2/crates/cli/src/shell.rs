@@ -1620,11 +1620,10 @@ mod tests {
         for link in ["link-to-file", "linked"] {
             assert!(ws.join(link).symlink_metadata().unwrap().is_symlink());
         }
-        // Said once, with the number of files, and not on standard output.
-        let said = text(&out.stderr);
-        assert!(said.contains("were the same as in"), "{said}");
-        assert!(said.trim_end().ends_with("(7)"), "{said}");
-        assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+        // The number of files, on standard output for sv2 to say; nothing
+        // on standard error.
+        assert_eq!(text(&out.stdout), "pruned 7\n");
+        assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
         // Nothing of the archive is left behind, and no startup file is
         // written into a home that is about to be removed.
         assert!(std::fs::read_dir(&tmp).unwrap().next().is_none());

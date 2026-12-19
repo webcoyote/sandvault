@@ -276,7 +276,16 @@ fn bad_use(
         (None, true) => Error::new(format!("sv2 {command} needs arguments"), obelus),
         (Some(w), false) => match resolve(&w, verbs) {
             Ok(Some(verb)) => {
-                Error::new(format!("wrong arguments for sv2 {command} {verb}"), obelus)
+                let message = match (words.len(), wanted(command, verb)) {
+                    (1, Some(what)) => format!("sv2 {command} {verb} needs {what}"),
+                    _ => format!("wrong arguments for sv2 {command} {verb}"),
+                };
+                // Only the usage of the subcommand, when it has its own.
+                let usage = crate::help::brief(&format!("{command} {verb}")).to_vec();
+                return UsageError {
+                    usage,
+                    ..UsageError::of(command, Error::new(message, obelus))
+                };
             }
             Ok(None) => Error::new(
                 format!("unknown subcommand '{w}' for sv2 {command}"),
@@ -288,6 +297,21 @@ fn bad_use(
         (Some(_), true) => Error::new(format!("wrong arguments for sv2 {command}"), obelus),
     };
     UsageError::of(command, message)
+}
+
+/// What the subcommand `verb` of `sv2 COMMAND` needs after it, said when
+/// nothing is: `sv2 profile add needs a profile name`.
+fn wanted(command: &str, verb: &str) -> Option<&'static str> {
+    Some(match (command, verb) {
+        ("profile", "add" | "set" | "remove" | "show") => "a profile name",
+        ("profile", "repair") => "a path",
+        ("policy", "show" | "new" | "edit" | "check" | "remove") => "a policy name",
+        ("policy", "rename") => "the policy's name and its new name",
+        ("agent", "describe" | "new") => "an agent name",
+        ("browser", "describe" | "new") => "a browser name",
+        ("host user", "allow" | "deny") => "a user name",
+        _ => return None,
+    })
 }
 
 /// The name in `names` within two edits of `word` (a letter added, left
@@ -3102,9 +3126,24 @@ mod tests {
             text(&e(&["policy", "shw", "x"])),
             "unknown subcommand 'shw' for sv2 policy"
         );
+        // Nothing after the subcommand: what it needs, and only its usage.
+        let missing = e(&["pol", "sh"]);
+        assert_eq!(text(&missing), "sv2 policy show needs a policy name");
+        assert_eq!(missing.usage, ["sv2 policy show NAME [--expanded]"]);
+        assert_eq!((missing.command, missing.more), (Some("policy"), true));
+        let missing = e(&["profile", "add"]);
+        assert_eq!(text(&missing), "sv2 profile add needs a profile name");
         assert_eq!(
-            text(&e(&["pol", "sh"])),
-            "wrong arguments for sv2 policy show"
+            missing.usage,
+            ["sv2 profile add NAME [--policy=POLICY] [SETTING]..."]
+        );
+        assert_eq!(
+            text(&e(&["profile", "remove", "a", "b"])),
+            "wrong arguments for sv2 profile remove"
+        );
+        assert_eq!(
+            e(&["profile", "remove", "a", "b"]).usage,
+            ["sv2 profile remove NAME"]
         );
         assert_eq!(
             text(&e(&["host", "install", "x"])),
@@ -3118,7 +3157,7 @@ mod tests {
         assert_eq!(text(&e(&["host"])), "sv2 host needs a subcommand");
         assert_eq!(
             text(&e(&["host", "user", "allow"])),
-            "wrong arguments for sv2 host user allow"
+            "sv2 host user allow needs a user name"
         );
         assert_eq!(e(&["host", "user", "x"]).command, Some("host user"));
         assert_eq!(

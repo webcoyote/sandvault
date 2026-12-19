@@ -128,6 +128,9 @@ section() {
 }
 # check NAME EXPECTED GOT
 check() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "expected [$2] got [$3]"; fi; }
+# What sv2 said, on one line: a value it wrapped is whole again, and the
+# spaces that align its keys are one.
+flat() { /usr/bin/tr -s ' \n' '  ' <<<"$1"; }
 # not_run WHAT WHY: checks this Mac lacks something for. Said, and a failure
 # under SV_TESTS_FAIL_ON_SKIP=1, as a skipped suite is.
 not_run() {

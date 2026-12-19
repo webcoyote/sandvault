@@ -607,12 +607,15 @@ fn a_policy_with_the_stub_is_told_what_to_change() {
 #[test]
 fn setting_the_simulators_policy_says_what_it_grants() {
     let ios = kept_of("sv2/default-ios", "(include \"sv2/default-ios\")\n");
-    let line = simulator_line("work", &ios).unwrap();
+    let field = simulator_value(&ios).unwrap();
+    assert_eq!(field.key, "simulator");
+    let line: Vec<String> = field.lines.iter().map(|v| v.to_plain()).collect();
+    let line = line.join(" ");
     for words in [
-        "every session of profile 'work'",
-        "iOS simulator",
+        "every session",
         "sandbox account",
-        "outside its sandbox-exec profile",
+        "outside the sandbox",
+        "policy sv2/default-ios",
     ] {
         assert!(line.contains(words), "{words}: {line}");
     }
@@ -620,7 +623,7 @@ fn setting_the_simulators_policy_says_what_it_grants() {
         "mine",
         "(include \"sv2/default\")\n(include \"sv2/component/simulator\")\n",
     );
-    assert!(simulator_line("work", &mine).is_some());
+    assert!(simulator_value(&mine).is_some());
     for k in [
         Kept::default_policy(),
         kept_of("sv2/default-ps", "(include \"sv2/default-ps\")\n"),
@@ -629,7 +632,7 @@ fn setting_the_simulators_policy_says_what_it_grants() {
             "(include \"sv2/default\")\n(include \"sv2/component/ios\")\n",
         ),
     ] {
-        assert_eq!(simulator_line("work", &k), None, "{}", k.name);
+        assert_eq!(simulator_value(&k), None, "{}", k.name);
     }
 }
 

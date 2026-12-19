@@ -420,7 +420,7 @@ done
 # The profile keeps project scope; the command line wins over it.
 OUT="$("$SV2" profile set "$P" --write-scope=project 2>&1)" && rc=0 || rc=$?
 check "writes: profile set --write-scope=project is kept, and said" "0 write-scope=project  yes" \
-    "$rc $(set -e; kept_scope) $([[ "$OUT" == *"sv2: profile '$P' now has --write-scope=project: "* ]] && echo yes || echo "$OUT")"
+    "$rc $(set -e; kept_scope) $([[ "$(set -e; flat "$OUT")" == *"sv2: Change settings $P (sessions started from now on) write scope: workspace → project"* ]] && echo yes || echo "$OUT")"
 check "writes: profile list shows --write-scope=project" "--write-scope=project" "$(set -e; listed_options)"
 check "writes: the profile's project scope, the directory it starts in" \
     "sv2-proj-a sv2-proj-a/deep" "$(set -e; writes_in sv2-proj-a -- "${PLACES[@]}")"
@@ -520,7 +520,7 @@ check "writes: profile list shows what the profile keeps" \
 OUT="$("$SV2" profile set "$P" --no-write-dir sv2-proj-b --write-scope=workspace 2>&1)" && rc=0 || rc=$?
 check "writes: profile set --write-scope=workspace keeps nothing of the scope, and says the paths do nothing" \
     "0  --write-repo=sv2-wt-beside yes" \
-    "$rc $(set -e; kept_scope) $(set -e; listed_options) $([[ "$OUT" == *"its --write-dir and --write-repo paths have no effect until: sv2 profile set $P --write-scope=project"* ]] && echo yes || echo "$OUT")"
+    "$rc $(set -e; kept_scope) $(set -e; listed_options) $([[ "$(set -e; flat "$OUT")" == *"unused: --write-dir and --write-repo paths, until \`sv2 profile set $P --write-scope=project\`"* ]] && echo yes || echo "$OUT")"
 check "writes: the profile's --write-scope=workspace, the whole workspace" \
     ". sv2-proj-a sv2-proj-b sv2-proj-c sv2-repo/.git sv2-wt-beside" "$(set -e; writes_in sv2-proj-a -- "${PLACES[@]}")"
 check "writes: --write-scope=project on the command line wins over the profile's" \
@@ -1510,7 +1510,7 @@ browser_profile() { # NAME WORD: the profile given the browser NAME, whose /json
     errors="$SCRATCH/browser-errors"
     out="$("$SV2" profile set "$P" --browser="$name" </dev/null 2>&1)" && n=0 || n=$?
     check "browser: profile set --browser=$name" "0 yes" \
-        "$n $([[ "$out" == *"profile '$P' now has --browser=$name"* ]] && echo yes || echo "$out")"
+        "$n $([[ "$(set -e; flat "$out")" == *" browser: "*"$name"* ]] && echo yes || echo "$out")"
     check "browser: profile list shows $name" "$name" "$(set -e; profile_browser)"
     # shellcheck disable=SC2016 # expanded in the session
     check "browser: a session has $name to start, and no browser of its own" "unset|$name" \
@@ -2105,7 +2105,7 @@ LEFT="$(set -e; temporaries_left || true)"
 UNEXPLAINED=""
 while IFS= read -r path; do
     [[ -n "$path" ]] || continue
-    if [[ "$path" == /private/var/folders/* && "$OUT" == *"kept $path: macOS protects"* ]]; then
+    if [[ "$path" == /private/var/folders/* && "$(set -e; flat "$OUT")" == *" temporaries: "*"$path kept: macOS protects"* ]]; then
         continue
     fi
     UNEXPLAINED+="$(/bin/ls -ldnO "$path" "$path"/* 2>&1)"$'\n'
@@ -2122,7 +2122,7 @@ if [[ -e "$SB" ]]; then fail "remove: sandbox profile deleted"; else pass "remov
 check "remove: account is no longer listed in sv2-sandboxes" "" \
     "$(/usr/bin/dscl . -read /Groups/sv2-sandboxes GroupMembership 2>/dev/null | /usr/bin/tr ' ' '\n' | /usr/bin/grep -x "$ACCOUNT" || true)"
 # host-file is still there: the user's files are never deleted.
-if [[ -f "$WS/host-file" && "$OUT" == *"kept $WS"* ]]; then
+if [[ -f "$WS/host-file" && "$(set -e; flat "$OUT")" == *" workspace: $WS kept: not empty"* ]]; then
     pass "remove: non-empty workspace is kept and reported"
 else
     fail "remove: non-empty workspace is kept and reported" "$OUT"
@@ -2188,7 +2188,7 @@ removal "${CALL[@]}" profile-remove "$P"
 check "re-add: precondition, kept files belong to no account" "$NEW_UID $NEW_UID" \
     "$($STAT -f '%u' "$WS/orphans") $($STAT -f '%u' "$WS/orphans/file")"
 OUT="$("$SV2" profile add "$P" 2>&1 >/dev/null)"
-if [[ "$OUT" == *"2 kept files and directories made usable"* ]]; then
+if [[ "$(set -e; flat "$OUT")" == *" permissions: 2 files/dirs fixed, 0 skipped"* ]]; then
     pass "re-add: says what it did to the kept files"
 else
     fail "re-add: says what it did to the kept files" "$OUT"
