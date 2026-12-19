@@ -302,7 +302,7 @@ OUT="$(set -e; root_prune 2>&1)" && rc=0 || rc=$?
 check "root prune: the sandbox compares the host's archive" "0" "$rc"
 check "root prune: what is unchanged goes, what was changed or made there stays" \
     "sv2-test-AGENTS.md|.sv2-test|.sv2-test/mine|changed" "$(set -e; root_left)$(set -e; sb /bin/cat "$WS/sv2-test-AGENTS.md" 2>&1)"
-if [[ "$OUT" == *"sv2: deleted from $WS the files that were the same as in ~/.config/sandvault2/root (1)"* ]]; then
+if [[ "$OUT" == *"pruned 1"* ]]; then
     pass "root prune: it says how many files went"
 else
     fail "root prune: it says how many files went" "$OUT"
@@ -395,14 +395,14 @@ check "writes: by default nothing is said of the scope" "0 yes" \
 # nothing.
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --write-dir sv2-nonesuch shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
 check "writes: --write-dir with the whole workspace has no effect, and says so" "0 yes" \
-    "$rc $([[ "$OUT" == *"sv2: --write-dir and --write-repo of this command line have no effect: the session writes the whole workspace. --write-scope=project writes only its project and them"* ]] && echo yes || echo "$OUT")"
+    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: the whole workspace (--write-dir and --write-repo of this command line have no effect)"* ]] && echo yes || echo "$OUT")"
 # --write-scope=project on the command line: the directory it starts in,
 # said at start.
 check "writes: --write-scope=project, the directory it starts in and below, not elsewhere" \
     "sv2-proj-a sv2-proj-a/deep" "$(set -e; writes_in sv2-proj-a --write-scope=project -- "${PLACES[@]}")"
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --write-scope=project shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
 check "writes: --write-scope=project says what the session writes" "0 yes" \
-    "$rc $([[ "$OUT" == *"sv2: this session writes only "*"/sv2-proj-a and below; --write-scope=workspace writes the whole workspace"* ]] && echo yes || echo "$OUT")"
+    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: "*"/sv2-proj-a and below"* ]] && echo yes || echo "$OUT")"
 # A scope missing or unknown, and the options it replaced, are refused.
 for bad in --write-scope --write-scope= --write-scope=repo --write-workspace --no-write-workspace; do
     /bin/rm -f "$WS/sv2-proj-a/sv2-ran"
@@ -476,7 +476,7 @@ check "writes: from a repository's subdirectory, the whole repository" \
     "$(set -e; writes_in sv2-repo/sub -- "${PLACES[@]}")"
 OUT="$(set -e; cd "$WS/sv2-repo/sub" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
 check "writes: project scope in a repository says so" "0 yes" \
-    "$rc $([[ "$OUT" == *"sv2: this session writes only the git repository "*"/sv2-repo; --write-scope=workspace writes the whole workspace"* ]] && echo yes || echo "$OUT")"
+    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: the git repository "*"/sv2-repo"* ]] && echo yes || echo "$OUT")"
 check "writes: from a linked worktree nested in .git, the shared git dir and what is in it" \
     "sv2-repo/.git sv2-repo/.git/trees_/nested" \
     "$(set -e; writes_in sv2-repo/.git/trees_/nested -- "${PLACES[@]}")"
@@ -488,11 +488,11 @@ check "writes: outside a repository, the directory it starts in" \
 check "writes: --write-repo adds the repository of a path, from anywhere in it" \
     "sv2-repo/.git sv2-repo/.git/trees_/nested sv2-wt-beside sv2-proj-b" \
     "$(set -e; writes_in sv2-proj-b --write-repo=../sv2-wt-beside -- "${PLACES[@]}")"
-# What the repository is for: git commits, from each worktree. The line
-# that says what a project-scoped session writes is left out.
+# What the repository is for: git commits, from each worktree. What the
+# session says at start (its header and its indented fields) is left out.
 for wt in sv2-repo/sub sv2-repo/.git/trees_/nested sv2-wt-beside; do
     check "writes: git commits from $wt" "ok" \
-        "$(set -e; cd "$WS/$wt" && sb /bin/sh -c "$GIT_WHO; git commit -q --allow-empty -m two && echo ok" 2>&1 | /usr/bin/grep -v '^sv2: this session writes only ')"
+        "$(set -e; cd "$WS/$wt" && sb /bin/sh -c "$GIT_WHO; git commit -q --allow-empty -m two && echo ok" 2>&1 | /usr/bin/grep -v -E '^(sv2: |  )')"
 done
 # Refused before a session: --write-repo of a directory in no repository,
 # and --allow-write, which --write-dir replaced.
@@ -528,7 +528,7 @@ check "writes: --write-scope=project on the command line wins over the profile's
 "$SV2" profile set "$P" --no-write-repo sv2-wt-beside --write-dir sv2-proj-gone >/dev/null 2>&1
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
 check "writes: with the whole workspace a kept path that is gone does not stop the session, and is said to do nothing" "0 yes" \
-    "$rc $([[ "$OUT" == *"sv2: --write-dir and --write-repo of profile '$P' have no effect: the session writes the whole workspace."* ]] && echo yes || echo "$OUT")"
+    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: the whole workspace (--write-dir and --write-repo of profile '$P' have no effect)"* ]] && echo yes || echo "$OUT")"
 "$SV2" profile set "$P" --write-scope=project >/dev/null 2>&1
 /bin/rm -f "$WS/sv2-proj-a/sv2-ran"
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" shell /usr/bin/touch sv2-ran 2>&1)" && rc=0 || rc=$?
@@ -1227,7 +1227,7 @@ check "policy: doctor says the file differs, and how to apply it" "yes" \
     "$([[ "$OUT" == *"policy svtest has changed"*"sv2 profile set $P --policy svtest"* ]] && echo yes || echo "$OUT")"
 OUT="$(set -e; sb /usr/bin/true 2>&1 || true)"
 check "policy: run says it too" "yes" \
-    "$([[ "$OUT" == *"policy svtest has changed"* ]] && echo yes || echo "$OUT")"
+    "$([[ "$(set -e; flat "$OUT")" == *"policy svtest has changed"* ]] && echo yes || echo "$OUT")"
 "$SV2" profile set "$P" --policy svtest </dev/null >/dev/null 2>&1
 check "policy: set again, the edit applies" "wrote" "$(set -e; write_there)"
 # What the helper is sent is checked there too, whatever sv2 did.
@@ -1327,14 +1327,14 @@ check "policy: profile set refuses it, and the profile keeps its policy" "1 sv2/
 [[ $rc -eq 1 ]] || echo "     $OUT"
 /usr/bin/printf ';; sv2-accept: never-applies\n(deny file-write* (subpath "$WORKSPACE/sv2-policy-test"))\n(include "sv2/default")\n' \
     > "$POLICIES/svdead.sb"
-check "policy check: the mark on the line above accepts it" "svdead parses and loads" \
-    "$("$SV2" policy check svdead 2>&1)"
+check "policy check: the mark on the line above accepts it" "sv2: Check policy svdead result: parses and loads" \
+    "$(set -e; flat "$("$SV2" policy check svdead 2>&1)")"
 # A rule that overrides one of sv2's is what a policy is for: a note, and
 # the policy checks.
 /usr/bin/printf '(include "sv2/default")\n(deny file-write* (subpath "/tmp"))\n' > "$POLICIES/svdead.sb"
 OUT="$("$SV2" policy check svdead 2>&1)" && rc=0 || rc=$?
 check "policy check: a rule that overrides one of sv2's is a note" "0 yes" \
-    "$rc $([[ "$OUT" == *'sv2: note: svdead, line 2: (deny file-write* (subpath "/tmp")) overrides '*"svdead parses and loads" ]] && echo yes || echo "$OUT")"
+    "$rc $([[ "$(set -e; flat "$OUT")" == *'sv2: Note rule: svdead, line 2: (deny file-write* (subpath "/tmp")) overrides '*"sv2: Check policy svdead result: parses and loads" ]] && echo yes || echo "$OUT")"
 "$SV2" policy remove svdead >/dev/null 2>&1
 /usr/bin/printf '(allow file-read* (bogus "/x"))\n' > "$COMPONENTS/svbad.sb"
 OUT="$("$SV2" policy check component/svbad 2>&1)" && rc=0 || rc=$?
@@ -1346,8 +1346,8 @@ check "policy check: a component of yours with a mistake is refused, by name" "1
 OUT="$("$SV2" policy new svwiz </dev/null 2>&1)" && rc=0 || rc=$?
 check "policy new: without a terminal, the template" "0 yes" \
     "$rc $([[ -f "$POLICIES/svwiz.sb" && "$(/usr/bin/head -1 "$POLICIES/svwiz.sb")" == ";; svwiz: a policy of your own" ]] && echo yes || echo "$OUT")"
-check "policy new: the template checks" "svwiz parses and loads" \
-    "$("$SV2" policy check svwiz 2>&1)"
+check "policy new: the template checks" "sv2: Check policy svwiz result: parses and loads" \
+    "$(set -e; flat "$("$SV2" policy check svwiz 2>&1)")"
 OUT="$("$SV2" policy new svwiz --again </dev/null 2>&1 || true)"
 check "policy new --again: refuses a file the questions did not make" "yes" \
     "$([[ "$OUT" == *"not made by sv2 policy new"* ]] && echo yes || echo "$OUT")"
@@ -1451,8 +1451,9 @@ check "agent: a subcommand listed for it gets the flag after its arguments" \
 check "agent: the definition's variable reaches the agent as written" \
     "$ACCOUNT|--sv2-test-flag|showenv|a \"quoted\" value|" "$(set -e; agent --native sv2test showenv 2>/dev/null)"
 OUT="$(set -e; agent --native sv2test x 2>&1 >/dev/null)"
-if [[ "$OUT" == *"runs with --sv2-test-flag"* && "$OUT" == *"nothing; it is a test"* \
-    && "$OUT" == *"$PREFIX/share/sandvault2/agents/sv2test"* ]]; then
+FLAT="$(set -e; flat "$OUT")"
+if [[ "$FLAT" == *"agent: sv2test (with --sv2-test-flag"* && "$FLAT" == *"nothing; it is a test"* \
+    && "$FLAT" == *"definition: $PREFIX/share/sandvault2/agents/sv2test"* ]]; then
     pass "agent: the banner names the flag and the definition"
 else
     fail "agent: the banner names the flag and the definition" "$OUT"
@@ -1935,7 +1936,7 @@ if printf 'probe' | host_board write 2>/dev/null; then
     check "clipboard copy: succeeds" "0" "$RC"
     check "clipboard copy: the host pasteboard has the sandbox's text" "from the sandbox $CLIP_MARK" "$(set -e; host_board read)"
     check "clipboard copy: says what it copied" "yes" \
-        "$([[ "$OUT" == *"first line: from the sandbox sv2-clip-"* ]] && echo yes || echo "$OUT")"
+        "$([[ "$(set -e; flat "$OUT")" == *"first line: from the sandbox sv2-clip-"* ]] && echo yes || echo "$OUT")"
     printf '%s\n' "from the host $CLIP_MARK" | host_board write
     OUT="$(SV_TEST_PASTEBOARD="$CLIP_BOARD" "$SV2" clipboard --profile "$P" paste 2>&1)" && RC=0 || RC=$?
     check "clipboard paste: succeeds" "0" "$RC"
@@ -1986,13 +1987,13 @@ if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
         "$(set -e; sb /bin/sh -c "$SIMCTL_OPEN")"
     OUT="$("$SV2" profile set "$P" --policy sv2/default-ios </dev/null 2>&1)"
     check "ios: setting sv2/default-ios says the simulator runs outside the profile" "yes" \
-        "$([[ "$OUT" == *"every session of profile '$P' can now run the iOS simulator"*"outside its sandbox-exec profile"* ]] && echo yes || echo "$OUT")"
+        "$([[ "$(set -e; flat "$OUT")" == *" simulator: every session can run it, as the sandbox account (outside the sandbox: policy sv2/default-ios does not bind the simulator or its apps)"* ]] && echo yes || echo "$OUT")"
     BEFORE="$(set -e; SV_NO_IOSEF_INSTALL=1 sb /bin/sh -c "$DEVICES" 2>/dev/null)"
     OUT="$(SV_NO_IOSEF_INSTALL=1 "$SV2" --profile "$P" shell /bin/sh -c "$SIMCTL_OPEN" 2>"$SCRATCH/ios-err")"
     check "ios: under sv2/default-ios every session reaches them, with no flag" "open" "$OUT"
     ERR="$(/bin/cat "$SCRATCH/ios-err")"
     check "ios: and is told so before it starts" "yes" \
-        "$([[ "$ERR" == *"policy sv2/default-ios lets every session of this profile run the iOS simulator"* ]] && echo yes || echo "$ERR")"
+        "$([[ "$(set -e; flat "$ERR")" == *" simulator: every session can run it (policy sv2/default-ios) it runs as $ACCOUNT, outside the sandbox"* ]] && echo yes || echo "$ERR")"
     check "ios: a session start makes no simulator" "$BEFORE" \
         "$(set -e; SV_NO_IOSEF_INSTALL=1 sb /bin/sh -c "$DEVICES" 2>/dev/null)"
     # A policy of the user's made for sv2 run --ios includes the stub: it
@@ -2006,7 +2007,7 @@ if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
     check "ios: and its sessions do not reach the simulator" "closed" "$OUT"
     ERR="$(/bin/cat "$SCRATCH/ios-err")"
     check "ios: and the user is told what to change" "yes" \
-        "$([[ "$ERR" == *"includes sv2/component/ios, which no longer gives the iOS simulator"*"include sv2/component/simulator in its place"* ]] && echo yes || echo "$ERR")"
+        "$([[ "$(set -e; flat "$ERR")" == *"includes sv2/component/ios, which no longer gives the iOS simulator"*"include sv2/component/simulator in its place"* ]] && echo yes || echo "$ERR")"
     "$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
     "$SV2" policy remove svoldios >/dev/null 2>&1
     unset SV_POLICY_ROOT

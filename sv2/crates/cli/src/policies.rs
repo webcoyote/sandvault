@@ -384,8 +384,12 @@ fn refusal(r: &Ref, errors: &[String]) -> Option<Error> {
 /// standard error.
 fn validated(r: &Ref, placed: &[Placed], profile: &str) -> Result<(), Error> {
     let verdict = policy::validate(&render_name(r), placed, &vars_for(profile)?)?;
-    for note in &verdict.notes {
-        eprintln!("sv2: note: {note}");
+    if !verdict.notes.is_empty() {
+        let mut b = Block::new("Note", "");
+        for note in &verdict.notes {
+            b.more("rule", note.as_str());
+        }
+        crate::said::say(&b);
     }
     refusal(r, &verdict.errors).map_or(Ok(()), Err)
 }
@@ -906,18 +910,34 @@ pub fn show(reference: &str, expanded: bool) -> ExitCode {
             let placed = placed_of(&store, &r)?;
             let text = expanded_text(&r, &placed, &vars)?;
             print!("{text}");
-            eprintln!(
-                "sv2: as for profile '{}'; the helper also closes every SSH port it finds this Mac's sshd to have",
-                sv2_common::DEFAULT_PROFILE
-            );
+            let mut block = Block::new("Show policy", r.to_string())
+                .note("(expanded)")
+                .field(
+                    "as for",
+                    Value::new()
+                        .plain("profile ")
+                        .name(sv2_common::DEFAULT_PROFILE),
+                )
+                .field(
+                    "also",
+                    "the helper closes every SSH port this Mac's sshd has",
+                );
             let items: Vec<Item> = placed.iter().map(|p| p.item.clone()).collect();
             if vars.uid.is_none() && policy::uses_uid(&items) {
-                eprintln!(
-                    "sv2: profile '{}' has no account yet, so {} stands in for its UID; sv2 profile add fills in the account's",
-                    sv2_common::DEFAULT_PROFILE,
-                    policy::UID_STAND_IN
+                block.push(
+                    "uid",
+                    Value::new()
+                        .plain(policy::UID_STAND_IN)
+                        .plain(" stands in: the profile has no account yet"),
+                );
+                block.more(
+                    "uid",
+                    Value::new()
+                        .command(format!("sv2 profile add {}", sv2_common::DEFAULT_PROFILE))
+                        .plain(" fills in the account's"),
                 );
             }
+            crate::said::say(&block);
             return Ok(());
         }
         let text = if r.is_builtin() {
@@ -1072,7 +1092,9 @@ pub fn check(reference: &str) -> ExitCode {
     })();
     match result {
         Ok(()) => {
-            println!("{reference} parses and loads");
+            crate::said::say(
+                &Block::new("Check policy", reference).field("result", "parses and loads"),
+            );
             ExitCode::SUCCESS
         }
         Err(e) => fail(&e),
@@ -1126,7 +1148,9 @@ fn edit_inner(reference: &str) -> Result<ExitCode, Error> {
                 Error::new(format!("{}: {e}", copy.display()), Obelus("jovial muffin"))
             })?;
             if text == original {
-                eprintln!("sv2: no change; {} is as it was", file.display());
+                crate::said::say(
+                    &Block::new("Change policy", r.to_string()).field("changed", "nothing"),
+                );
                 return Ok(ExitCode::SUCCESS);
             }
             let checked = if text.len() > MAX_POLICY_BYTES {
@@ -1151,8 +1175,10 @@ fn edit_inner(reference: &str) -> Result<ExitCode, Error> {
                             Obelus("quizzical marmot"),
                         )
                     })?;
-                    eprintln!("sv2: {r} saved; no profile has changed");
-                    print_set_commands(&store, &r);
+                    let mut b = Block::new("Change policy", r.to_string())
+                        .field("saved", Value::new().path(file.display().to_string()));
+                    set_commands(&store, &r, &mut b);
+                    crate::said::say(&b);
                     return Ok(ExitCode::SUCCESS);
                 }
                 Err(e) => {
@@ -1160,7 +1186,9 @@ fn edit_inner(reference: &str) -> Result<ExitCode, Error> {
                     let interactive =
                         std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
                     if !(interactive && ask("Edit it again? [y/N] ")) {
-                        eprintln!("sv2: {} is as it was", file.display());
+                        crate::said::say(
+                            &Block::new("Change policy", r.to_string()).field("changed", "nothing"),
+                        );
                         return Ok(ExitCode::FAILURE);
                     }
                 }
@@ -1212,11 +1240,16 @@ fn run_editor(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// The command that applies a changed file, for each profile whose policy
-/// is it or includes it.
-fn print_set_commands(store: &Store, changed: &Ref) {
+/// Fields of `block` for a changed file: that no profile has changed, and
+/// the command that applies it to each profile whose policy is it or
+/// includes it.
+fn set_commands(store: &Store, changed: &Ref, block: &mut Block) {
+    block.push("profiles", "none changed");
     let Some(profiles) = profiles_or_none() else {
-        eprintln!("sv2: to apply it to a profile: sv2 profile set PROFILE --policy POLICY");
+        block.push(
+            "apply",
+            Value::new().command("sv2 profile set PROFILE --policy=POLICY"),
+        );
         return;
     };
     for p in &profiles {
@@ -1225,9 +1258,9 @@ fn print_set_commands(store: &Store, changed: &Ref) {
             continue;
         };
         if has == *changed || includes(store, &has, changed) {
-            eprintln!(
-                "sv2: profile '{}' has it as it was; to apply it: sv2 profile set {} --policy {}",
-                p.name, p.name, kept.name
+            block.more(
+                "apply",
+                Value::new().command(format!("sv2 profile set {} --policy={}", p.name, kept.name)),
             );
         }
     }
@@ -1329,7 +1362,10 @@ pub fn rename(old: &str, new: &str) -> ExitCode {
                 Obelus("harried lighthouse"),
             )
         })?;
-        println!("{from} is now {to}");
+        crate::said::say(
+            &Block::new("Rename policy", from.to_string())
+                .field("now", Value::new().name(to.to_string())),
+        );
         Ok(())
     })();
     result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
@@ -1351,7 +1387,7 @@ pub fn remove(reference: &str) -> ExitCode {
         std::fs::remove_file(&path).map_err(|e| {
             Error::new(format!("{}: {e}", path.display()), Obelus("twitchy gazebo"))
         })?;
-        println!("removed {r}");
+        crate::said::say(&Block::new("Remove policy", r.to_string()));
         Ok(())
     })();
     result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
@@ -1492,11 +1528,26 @@ pub fn new(reference: &str, from: Option<&str>) -> ExitCode {
     match result {
         Ok(path) => {
             println!("{}", path.display());
-            if reference.starts_with("component/") {
-                eprintln!("sv2: edit it with: sv2 policy edit {reference}; a policy includes it with (include \"{reference}\")");
+            let edit = Value::new().command(format!("sv2 policy edit {reference}"));
+            let b = if reference.starts_with("component/") {
+                Block::new("Add component", reference)
+                    .field("edit", edit)
+                    .field(
+                        "include",
+                        Value::new()
+                            .command(format!("(include \"{reference}\")"))
+                            .plain(" in a policy"),
+                    )
             } else {
-                eprintln!("sv2: edit it with: sv2 policy edit {reference}; apply it with: sv2 profile set PROFILE --policy {reference}");
-            }
+                Block::new("Add policy", reference)
+                    .field("edit", edit)
+                    .field(
+                        "apply",
+                        Value::new()
+                            .command(format!("sv2 profile set PROFILE --policy={reference}")),
+                    )
+            };
+            crate::said::say(&b);
             ExitCode::SUCCESS
         }
         Err(e) => fail(&e),
@@ -1545,7 +1596,12 @@ pub fn new_again(reference: &str) -> ExitCode {
         };
         let text = wizard::render(&r.name, &answers, default_text())?;
         if text == old {
-            eprintln!("sv2: {r} is already what {DEFAULT_POLICY} and its answers make");
+            crate::said::say(&Block::new("Make policy again", r.to_string()).field(
+                "changed",
+                Value::new().plain("nothing ").dim(format!(
+                    "(it is what {DEFAULT_POLICY} and its answers make)"
+                )),
+            ));
             return Ok(false);
         }
         let placed = store.expand_placed(&r, Some(&text))?;
@@ -1566,8 +1622,10 @@ pub fn new_again(reference: &str) -> ExitCode {
                 Obelus("rumpled quartermaster"),
             )
         })?;
-        eprintln!("sv2: {r} made again; no profile has changed");
-        print_set_commands(&store, &r);
+        let mut b = Block::new("Make policy again", r.to_string())
+            .field("saved", Value::new().path(file.display().to_string()));
+        set_commands(&store, &r, &mut b);
+        crate::said::say(&b);
         Ok(true)
     })();
     result.map_or_else(|e| fail(&e), |_| ExitCode::SUCCESS)

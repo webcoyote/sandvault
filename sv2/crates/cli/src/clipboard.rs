@@ -31,6 +31,7 @@ use std::process::{Command, ExitCode, Stdio};
 use sv2_common::Error;
 use sv2_common::Obelus;
 
+use crate::said::{Block, Value};
 use crate::ProfileLine;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,25 +182,31 @@ pub fn first_line(text: &str, max: usize) -> String {
     out
 }
 
-/// What is said on standard error once `copy` is done. Short lines: with
-/// "sv2: " in front, each fits a narrow terminal.
-pub fn copy_report(c: &Checked, profile: &str) -> Vec<String> {
-    let bytes = c.text.len();
-    let lines = if c.lines == 1 { "line" } else { "lines" };
-    let mut out = vec![
-        format!(
-            "copied {bytes} bytes, {} {lines}, from '{profile}'",
-            c.lines
-        ),
-        format!("first line: {}", first_line(&c.text, 40)),
-    ];
+/// What is said on standard error once `copy` is done.
+pub fn copy_report(c: &Checked, profile: &str) -> Block {
+    let lines = if c.lines == 1 { " line" } else { " lines" };
+    let mut b = Block::new("Copy from profile", profile).field(
+        "copied",
+        Value::new()
+            .count(c.text.len().to_string())
+            .plain(" bytes, ")
+            .count(c.lines.to_string())
+            .plain(lines),
+    );
+    b.push("first line", first_line(&c.text, 40));
     if c.lines > 1 || c.text.ends_with('\n') {
-        out.push("has line breaks: a terminal may run it on paste".into());
+        b.more("note", "has line breaks: a terminal may run it on paste");
     }
     if c.invisible > 0 {
-        out.push(format!("has {} invisible characters", c.invisible));
+        b.more(
+            "note",
+            Value::new()
+                .plain("has ")
+                .count(c.invisible.to_string())
+                .plain(" invisible characters"),
+        );
     }
-    out
+    b
 }
 
 /// `sv2 clipboard copy` or `paste`. `session` runs the stand-in in the
@@ -211,10 +218,8 @@ pub fn run(p: &ProfileLine, session: Command, verb: Verb) -> ExitCode {
         Verb::Paste { force } => paste(p, session, pasteboard.as_ref(), force),
     };
     match result {
-        Ok(lines) => {
-            for line in lines {
-                eprintln!("sv2: {line}");
-            }
+        Ok(block) => {
+            crate::said::say(&block);
             ExitCode::SUCCESS
         }
         Err(e) => crate::fail(&e),
@@ -225,7 +230,7 @@ fn copy(
     p: &ProfileLine,
     mut session: Command,
     pasteboard: Option<&OsString>,
-) -> Result<Vec<String>, Error> {
+) -> Result<Block, Error> {
     let out = session
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
@@ -271,7 +276,7 @@ fn paste(
     mut session: Command,
     pasteboard: Option<&OsString>,
     force: bool,
-) -> Result<Vec<String>, Error> {
+) -> Result<Block, Error> {
     let op = if force { "read-concealed" } else { "read" };
     let out = host_command(op, pasteboard)
         .stdin(Stdio::null())
@@ -335,11 +340,13 @@ fn paste(
         ));
     }
     let what = if concealed { "a password of " } else { "" };
-    Ok(vec![format!(
-        "pasted {what}{} bytes into '{}'",
-        out.stdout.len(),
-        p.name
-    )])
+    Ok(Block::new("Paste into profile", p.name.as_str()).field(
+        "pasted",
+        Value::new()
+            .plain(what)
+            .count(out.stdout.len().to_string())
+            .plain(" bytes"),
+    ))
 }
 
 #[cfg(test)]
@@ -382,28 +389,25 @@ mod tests {
     #[test]
     fn the_report_says_what_was_copied() {
         let one = check_copied(b"git status").unwrap();
-        let r = copy_report(&one, "work");
+        let shown = |b: Block| crate::said::lines(&[b], 80, false).join("\n");
         assert_eq!(
-            r,
-            [
-                "copied 10 bytes, 1 line, from 'work'",
-                "first line: git status"
-            ]
+            shown(copy_report(&one, "work")),
+            "sv2: Copy from profile work\n  copied:      10 bytes, 1 line\n  first line:  git status"
         );
         let more = check_copied("a\u{200b}b\nc\n".as_bytes()).unwrap();
-        let r = copy_report(&more, "work").join("\n");
+        let r = shown(copy_report(&more, "work"));
         assert!(r.contains("2 lines"), "{r}");
-        assert!(r.contains("first line: a\\u{200b}b"), "{r}");
+        assert!(r.contains("first line:  a\\u{200b}b"), "{r}");
         assert!(r.contains("line break"), "{r}");
         assert!(r.contains("1 invisible"), "{r}");
         // Short enough for a narrow terminal, at the longest it gets.
         let long = check_copied(format!("{}\n\u{200b}", "x".repeat(500)).as_bytes()).unwrap();
-        for line in copy_report(&long, "abcdefghijklmnop") {
-            assert!(line.chars().count() + "sv2: ".len() <= 60, "{line}");
+        for line in crate::said::lines(&[copy_report(&long, "abcdefghijklmnop")], 60, false) {
+            assert!(line.chars().count() <= 60, "{line}");
         }
         // One line with Enter at its end still runs when pasted.
         let enter = check_copied(b"make\n").unwrap();
-        assert!(copy_report(&enter, "w").join("\n").contains("line break"));
+        assert!(shown(copy_report(&enter, "w")).contains("line break"));
     }
 
     #[test]

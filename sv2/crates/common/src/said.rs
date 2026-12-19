@@ -35,10 +35,12 @@ pub enum Look {
     Note,
     /// Something to put right (doctor's ✗), and its line: red.
     Problem,
+    /// A command to copy, in backticks: never broken across lines.
+    Command,
 }
 
 impl Look {
-    const ALL: [(Look, char); 8] = [
+    const ALL: [(Look, char); 9] = [
         (Look::Plain, 'p'),
         (Look::Name, 'n'),
         (Look::Path, 'f'),
@@ -47,6 +49,7 @@ impl Look {
         (Look::Ok, 'o'),
         (Look::Note, 'i'),
         (Look::Problem, 'x'),
+        (Look::Command, 'k'),
     ];
 
     fn code(self) -> char {
@@ -92,6 +95,10 @@ impl Value {
     }
     pub fn dim(self, s: impl Into<String>) -> Value {
         self.add(Look::Dim, s)
+    }
+    /// `command`, in backticks, kept on one line.
+    pub fn command(self, command: impl AsRef<str>) -> Value {
+        self.add(Look::Command, format!("`{}`", command.as_ref()))
     }
 
     pub fn is_empty(&self) -> bool {

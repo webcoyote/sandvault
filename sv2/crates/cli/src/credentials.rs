@@ -22,6 +22,7 @@ use std::process::{Command, ExitCode, Stdio};
 use sv2_common::Error;
 use sv2_common::Obelus;
 
+use crate::said::{Block, Look, Value};
 use crate::ProfileLine;
 
 /// The guest script. See the file.
@@ -222,29 +223,29 @@ pub fn deploy_key(p: &ProfileLine, session: Command, repo: &Repo, write: bool) -
         .iter()
         .map(|w| shell_word(w))
         .collect();
-    let access = if write {
-        "read and WRITE access"
+    let repository = if write {
+        Value::new()
+            .name(repo.slug())
+            .plain(" (")
+            .add(Look::Problem, "read and WRITE")
+            .plain(")")
     } else {
-        "read-only access"
+        Value::new().name(repo.slug()).dim(" (read-only)")
     };
-    println!(
-        "A deploy key for {} is ready in the sandbox of profile '{}'.",
-        repo.slug(),
-        p.name
-    );
-    println!("It does nothing until you add it to the repository. To give the");
-    println!(
-        "sandbox {access} to {} and to nothing else, run:",
-        repo.slug()
-    );
-    println!();
-    println!("  {}", command.join(" "));
-    println!();
-    println!("Then, in a new session, git uses the key for that repository:");
-    println!("  git clone git@github.com:{}.git", repo.slug());
+    let mut b = Block::new("Add deploy key", p.name.as_str())
+        .field("repository", repository)
+        .field("status", "does nothing until you add it to the repository")
+        .field("add it", Value::new().command(command.join(" ")))
+        .field(
+            "then",
+            Value::new()
+                .command(format!("git clone git@github.com:{}.git", repo.slug()))
+                .plain(" in a new session"),
+        );
     if !write {
-        println!("For a key that may also push, run this again with --write.");
+        b.push("push", "run this again with --write");
     }
+    crate::said::say(&b);
     ExitCode::SUCCESS
 }
 
@@ -1102,7 +1103,14 @@ pub fn gh_token(
                 ),
                 Obelus("forlorn lighthouse"),
             );
-            eprintln!("sv2: the token is still valid until you revoke it: https://github.com/settings/personal-access-tokens");
+            crate::said::say(
+                &Block::new("Log out of GitHub", p.name.as_str())
+                    .field("token", "still valid until you revoke it")
+                    .field(
+                        "revoke",
+                        "https://github.com/settings/personal-access-tokens",
+                    ),
+            );
             return code;
         }
         TokenVerb::Login => {}
@@ -1179,7 +1187,9 @@ pub fn gh_token(
         Ok(Installed::FineGrained) => None,
         Ok(Installed::Classic(scopes)) => Some(scopes),
         Ok(Installed::Declined) => {
-            eprintln!("sv2: the token was not stored");
+            crate::said::say(
+                &Block::new("Add GitHub token", p.name.as_str()).field("stored", "nothing"),
+            );
             return ExitCode::SUCCESS;
         }
         Err(e) => return crate::fail(&e),
@@ -1203,22 +1213,26 @@ pub fn gh_token(
         }
     }
     let _ = run(&GH_STATUS, None);
-    match scopes {
-        None => {
-            eprintln!(
-                "sv2: gh in the sandbox of profile '{}' can now read from GitHub.",
-                p.name
-            );
-            eprintln!("sv2: revoke the token when it is no longer needed: https://github.com/settings/personal-access-tokens");
-        }
-        Some(_) => {
-            eprintln!(
-                "sv2: gh in the sandbox of profile '{}' now has your classic token.",
-                p.name
-            );
-            eprintln!("sv2: revoke the token when it is no longer needed: https://github.com/settings/tokens");
-        }
-    }
+    let (gh, revoke) = match scopes {
+        None => (
+            "can now read from GitHub in the sandbox",
+            "https://github.com/settings/personal-access-tokens",
+        ),
+        Some(_) => (
+            "has your classic token in the sandbox",
+            "https://github.com/settings/tokens",
+        ),
+    };
+    crate::said::say(
+        &Block::new("Add GitHub token", p.name.as_str())
+            .field("gh", gh)
+            .field(
+                "revoke",
+                Value::new()
+                    .path(revoke)
+                    .dim(" (when it is no longer needed)"),
+            ),
+    );
     ExitCode::SUCCESS
 }
 

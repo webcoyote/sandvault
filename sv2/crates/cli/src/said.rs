@@ -88,7 +88,8 @@ pub fn lines(blocks: &[Block], width: usize, color: bool) -> Vec<String> {
                     } else {
                         " ".repeat(column)
                     };
-                    out.push(format!("{lead}{}", line.render(color)));
+                    let line = line.render(color).replace(KEEP, " ");
+                    out.push(format!("{lead}{line}"));
                 }
             }
         }
@@ -96,12 +97,20 @@ pub fn lines(blocks: &[Block], width: usize, color: bool) -> Vec<String> {
     out
 }
 
+/// What stands for a space of a command while it is wrapped, so that
+/// the command is one word.
+const KEEP: char = '\u{1f}';
+
 /// `value` as the terminal shows it.
 fn shown(value: &Value) -> Text {
     let mut text = Text::new();
     for (look, s) in &value.0 {
+        if *look == Look::Command {
+            text.push(Shown::Plain, s.replace(' ', &KEEP.to_string()));
+            continue;
+        }
         let look = match look {
-            Look::Plain => Shown::Plain,
+            Look::Command | Look::Plain => Shown::Plain,
             Look::Name | Look::Ok => Shown::Good,
             Look::Path => Shown::Path,
             Look::Count => Shown::Bold,
@@ -232,6 +241,32 @@ mod tests {
         )
         .join("")
         .contains('\x1b'));
+    }
+
+    #[test]
+    fn a_command_is_never_broken() {
+        let b = Block::new("Add deploy key", "default").field(
+            "add it",
+            Value::new().command(
+                "gh repo deploy-key add /Users/pat/.config/sandvault2/keys/x.pub --repo acme/api",
+            ),
+        );
+        let text = plain(&[b]);
+        assert!(
+            text.ends_with("  add it:      `gh repo deploy-key add /Users/pat/.config/sandvault2/keys/x.pub --repo acme/api`"),
+            "{text}"
+        );
+        let b = Block::new("Add policy", "web").field(
+            "apply",
+            Value::new()
+                .plain("then run, to apply it to every profile you have, the command ")
+                .command("sv2 profile set PROFILE --policy=web"),
+        );
+        let text = plain(&[b]);
+        assert!(
+            text.ends_with("\n               `sv2 profile set PROFILE --policy=web`"),
+            "{text}"
+        );
     }
 
     #[test]

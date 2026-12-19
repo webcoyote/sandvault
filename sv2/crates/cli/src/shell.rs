@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use sv2_common::{valid_write_dir, Error, Obelus, MAX_WRITE_DIRS};
 
 use crate::args::Writes;
+use crate::said::Value;
 use crate::settings::WriteScope;
 
 /// Forwarded when set: terminal type and colour support, and the locale, so
@@ -189,10 +190,11 @@ pub struct Start {
     /// `--write-dir` and `--write-repo`. None: the whole workspace
     /// (`--write-scope=workspace`).
     pub writes: Vec<String>,
-    /// What to tell the user of it, at start, when there is something:
-    /// what a project-scoped session writes, or that paths given to one
-    /// that writes the whole workspace have no effect.
-    pub said: Option<String>,
+    /// The lines of the `writes` field of what a session says at start,
+    /// when there is something to say: what a project-scoped session
+    /// writes, or that paths given to one that writes the whole workspace
+    /// have no effect.
+    pub said: Vec<Value>,
 }
 
 /// A session starts in the host's current directory, which must be inside
@@ -250,9 +252,16 @@ pub fn start(
             (false, true) => Some(format!("of profile '{profile}'")),
             (true, true) => Some(format!("of this command line and profile '{profile}'")),
         };
-        let said = whose.map(|whose| {
-            format!("--write-dir and --write-repo {whose} have no effect: the session writes the whole workspace. --write-scope=project writes only its project and them")
-        });
+        let said = whose
+            .map(|whose| {
+                vec![
+                    Value::from("the whole workspace"),
+                    Value::new().dim(format!(
+                        "(--write-dir and --write-repo {whose} have no effect)"
+                    )),
+                ]
+            })
+            .unwrap_or_default();
         return Ok(Start {
             dir: dir.to_string(),
             writes: Vec::new(),
@@ -266,7 +275,7 @@ pub fn start(
     let project = match repo {
         None => {
             dirs.push(dir.to_string());
-            format!("{dir} and below")
+            Value::new().path(dir).plain(" and below")
         }
         Some(repo) => {
             for d in repo {
@@ -277,17 +286,15 @@ pub fn start(
                     )
                 })?);
             }
-            format!("the git repository {}", dirs[0])
+            Value::new()
+                .plain("the git repository ")
+                .path(dirs[0].as_str())
         }
     };
-    let also = if paths(writes) || paths(stored) {
-        ", and its --write-dir and --write-repo paths"
-    } else {
-        ""
-    };
-    let said = format!(
-        "this session writes only {project}{also}; --write-scope=workspace writes the whole workspace"
-    );
+    let mut said = vec![project];
+    if paths(writes) || paths(stored) {
+        said.push(Value::from("and its --write-dir and --write-repo paths"));
+    }
     for (flag, paths, base, from_profile) in [
         ("--write-dir", &writes.dirs, cwd, false),
         ("--write-repo", &writes.repos, cwd, false),
@@ -356,7 +363,7 @@ pub fn start(
     Ok(Start {
         dir: dir.to_string(),
         writes: kept,
-        said: Some(said),
+        said,
     })
 }
 
@@ -697,7 +704,8 @@ mod tests {
         };
         let go = |cwd: &str, cli: &Writes, kept: &Writes| {
             let s = start(Some(Path::new(cwd)), "work", w, cli, kept).unwrap();
-            (s.writes, s.said)
+            let said: Vec<String> = s.said.iter().map(Value::to_plain).collect();
+            (s.writes, (!said.is_empty()).then(|| said.join(" | ")))
         };
         let (none, ws_, project) = (None, Some(WriteScope::Workspace), Some(WriteScope::Project));
 
@@ -712,7 +720,7 @@ mod tests {
         // The command line wins over the profile, either way.
         let repo = (
             vec![at("/repo")],
-            Some(format!("this session writes only the git repository {}; --write-scope=workspace writes the whole workspace", at("/repo"))),
+            Some(format!("the git repository {}", at("/repo"))),
         );
         assert_eq!(
             go(&at("/repo/src"), &given(project, &[]), &given(ws_, &[])),
@@ -728,16 +736,25 @@ mod tests {
         );
         // Outside a repository: the directory and below, and the paths.
         assert_eq!(
-            go(&at("/plain"), &given(project, &["../lib"]), &Writes::default()),
+            go(
+                &at("/plain"),
+                &given(project, &["../lib"]),
+                &Writes::default()
+            ),
             (
                 vec![at("/plain"), at("/lib")],
-                Some(format!("this session writes only {} and below, and its --write-dir and --write-repo paths; --write-scope=workspace writes the whole workspace", at("/plain")))
+                Some(format!(
+                    "{} and below | and its --write-dir and --write-repo paths",
+                    at("/plain")
+                ))
             )
         );
         // Paths with the whole workspace: no effect, said, wherever they
         // come from.
         let note = |whose: &str| {
-            Some(format!("--write-dir and --write-repo {whose} have no effect: the session writes the whole workspace. --write-scope=project writes only its project and them"))
+            Some(format!(
+                "the whole workspace | (--write-dir and --write-repo {whose} have no effect)"
+            ))
         };
         assert_eq!(
             go(&at("/plain"), &given(none, &["../lib"]), &Writes::default()).1,

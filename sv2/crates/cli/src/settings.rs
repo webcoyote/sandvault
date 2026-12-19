@@ -566,8 +566,8 @@ impl Settings {
                 .plain(format!(
                     "{WRITE_DIR_FLAG} and {WRITE_REPO_FLAG} paths, until "
                 ))
-                .plain(format!(
-                    "`sv2 profile set {profile} {}`",
+                .command(format!(
+                    "sv2 profile set {profile} {}",
                     WriteScope::Project.option()
                 )),
         ))

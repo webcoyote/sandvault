@@ -423,9 +423,10 @@ pub fn sync(profile: &str, account: &str, unpack: &dyn Fn(Target) -> Command) {
         let place = target.place();
         match sync_from(&home, target, profile, &sandbox_home, unpack) {
             Ok(false) => {}
-            Ok(true) => eprintln!(
-                "sv2: copied {} into the {place} of profile '{profile}'",
-                home.join(target.source()).display()
+            Ok(true) => crate::said::say(
+                &crate::said::Block::new("Copy files into profile", profile)
+                    .field("from", crate::said::Value::new().path(target.shown()))
+                    .field("to", place),
             ),
             Err(e) => {
                 crate::warn(&e.context(|m| {
