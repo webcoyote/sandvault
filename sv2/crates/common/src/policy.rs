@@ -239,6 +239,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin!(component "xcode-tests"),
     builtin!(component "ios"),
     builtin!(component "process-list"),
+    builtin!(component "orca"),
 ];
 
 /// Written before the policy's rules.
@@ -1149,7 +1150,16 @@ pub struct Vars {
     pub workspace_user_dir: String,
     pub workspace: String,
     pub home: String,
+    /// The UID of the profile's account, `__UID__`; None where there is no
+    /// account behind the render (the helper's check of a policy, `sv2
+    /// policy show` before `sv2 profile add`), and `UID_STAND_IN` is
+    /// filled in. A profile's stored file always has its account's.
+    pub uid: Option<u32>,
 }
+
+/// What `__UID__` is filled in with when there is no account: a name no
+/// account's directory has, so that a rule with it matches nothing real.
+pub const UID_STAND_IN: &str = "UID";
 
 impl Vars {
     /// `$HOME` and `$WORKSPACE` at the start of a path of the user's.
@@ -1355,6 +1365,11 @@ pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Pa
         ("__WORKSPACE_USER_DIR__", vars.workspace_user_dir.clone()),
         ("__WORKSPACE__", vars.workspace.clone()),
         ("__HOME__", vars.home.clone()),
+        (
+            "__UID__",
+            vars.uid
+                .map_or_else(|| UID_STAND_IN.to_string(), |u| u.to_string()),
+        ),
     ];
     let mut out = vec![Part {
         source: Source::First,
@@ -1444,6 +1459,15 @@ fn render_items(
         }
     }
     Ok(())
+}
+
+/// Whether a policy names its account's UID: it includes a built-in with
+/// `__UID__`, directly or through a built-in policy.
+pub fn uses_uid(items: &[Item]) -> bool {
+    builtins_included(items)
+        .iter()
+        .filter_map(|r| builtin(r))
+        .any(|b| b.text.contains("__UID__"))
 }
 
 /// The references of the built-ins a policy includes, directly or through

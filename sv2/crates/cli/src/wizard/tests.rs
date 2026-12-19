@@ -109,6 +109,7 @@ fn what_the_questions_make_has_no_rule_that_does_nothing() {
         workspace_user_dir: "/Users/sandvault/pat".into(),
         workspace: "/Users/sandvault/pat/work".into(),
         home: "/Users/sv2-pat-work".into(),
+        uid: Some(612),
     };
     let folders = Answers {
         read: vec!["/Users/pat/reference".into()],

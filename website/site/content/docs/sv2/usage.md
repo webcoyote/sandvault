@@ -287,15 +287,18 @@ The app keeps the pairing: when you run `sv2 orca` again, after a restart too, i
 - **Orca's own browser** doesn't start in the sandbox, and `sv2 orca status` reports Orca as degraded for that reason. Agents work without it.
 - **Orca's worktrees** are in the sandbox's home (`~/orca/workspaces/`), not in the workspace, unless you choose another place in the app.
 
-Orca keeps the lock files of its port scanner in `/private/var/tmp/orca-port-scan-UID`, where UID is the user ID of the account it runs as. `sv2/default` doesn't allow writing there, so the profile's policy needs one more rule, naming the sandbox account's own directory. `sv2 run shell id -u` prints that account's UID (`sv2 -p NAME run shell id -u` for the profile `NAME`). Put the rule in a component of your own, `~/.config/sandvault2/components/orca.sb`, with that number in place of `UID`:
+Orca keeps the lock files of its port scanner in `/private/var/tmp/orca-port-scan-UID`, where UID is the user ID of the account it runs as. `sv2/default` doesn't allow writing there, so give the profile a policy that includes the component `sv2/component/orca`, which allows that one directory for the profile's own account. In a policy of your own, `~/.config/sandvault2/policies/orca.sb`:
 
 ```scheme
-(allow file-write* (subpath "/private/var/tmp/orca-port-scan-UID"))
+(include "sv2/default")
+(include "sv2/component/orca")
 ```
 
-Don't widen it to every `orca-port-scan-` directory: the sandbox could then create the one the Orca app on your Mac uses, before the app does, and put links in it. If several profiles run Orca, give the component one line for each profile's UID.
+Then apply it: `sv2 profile set NAME --policy orca`. See [Policies](@/docs/sv2/policies.md).
 
-Then add `(include "component/orca")` to your policy and apply it. See [Policies](@/docs/sv2/policies.md).
+sv2 fills in the account's UID when it writes the profile's sandbox file, so the same policy works for every profile. `sv2 policy show orca --expanded` shows the path with the UID of your `default` profile's account, or with `UID` in its place before `sv2 profile add` has made that account.
+
+Don't write a rule for every `orca-port-scan-` directory instead: the sandbox could then create the one the Orca app on your Mac uses, before the app does, and put links in it.
 
 ## Built-in agents
 

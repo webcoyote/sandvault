@@ -179,7 +179,7 @@ pub fn check_profile_file(host_user: &str, profile: &str) -> Res<()> {
     let kept = read_kept_policy(host_user, profile)?;
     // A policy this helper cannot render: say so, and not "run profile add",
     // which would fail the same way.
-    if let Err(e) = sandbox::render(host_user, profile, &kept, &[]) {
+    if let Err(e) = sandbox::render(host_user, profile, None, &kept, &[]) {
         return Err(e.context(|m| format!("the policy of profile '{profile}' ({}) does not render: {m}; run: sv2 profile set {profile} --policy {DEFAULT_POLICY}", kept.name)));
     }
     let path = profile_file(host_user, profile);
@@ -353,7 +353,7 @@ pub fn read_policy_from_stdin(name: &str) -> Res<Kept> {
     };
     // An include of a name this helper does not have: refused before any
     // change, not found when the profile is rendered.
-    sandbox::render("check", "check", &kept, &[])
+    sandbox::render("check", "check", None, &kept, &[])
         .map(|_| kept)
         .map_err(|e| e.context(|m| format!("policy {name}: {m}")))
 }
@@ -731,7 +731,13 @@ fn validate_sandbox_profile(path: &str) -> Res<()> {
 /// one, and `check_profile_file` refuses a session until the same command
 /// is run again.
 fn write_profile_file(entry: &Entry, kept: &Kept, ssh_ports: &[u16]) -> Res<()> {
-    let text = sandbox::render(&entry.host_user, &entry.profile, kept, ssh_ports)?;
+    let text = sandbox::render(
+        &entry.host_user,
+        &entry.profile,
+        Some(entry.id),
+        kept,
+        ssh_ports,
+    )?;
     sys::ensure_root_dir(&format!("{STATE_DIR}/{PROFILES_DIR_NAME}"))?;
     let dir = profiles_user_dir(&entry.host_user);
     sys::ensure_root_dir(&dir)?;
@@ -1560,7 +1566,8 @@ fn install_steps(caller: &Caller) -> Res<()> {
     let found = find_ssh_ports();
     for e in reg.entries.iter().filter(|e| e.state == State::Active) {
         let kept = read_kept_policy(&e.host_user, &e.profile)?;
-        if let Err(err) = sandbox::render(&e.host_user, &e.profile, &kept, &found.ports) {
+        if let Err(err) = sandbox::render(&e.host_user, &e.profile, Some(e.id), &kept, &found.ports)
+        {
             sys::remove_file(&profile_file(&e.host_user, &e.profile))?;
             say!(
                 "profile {} of {} has no sandbox file until its policy is set again: {}",
@@ -1954,14 +1961,14 @@ mod tests {
             (
                 "sandbox profile",
                 SANDBOX_PROFILE_VERSION,
-                sandbox::render("pat", "work", &Kept::default_policy(), &[]).unwrap(),
+                sandbox::render("pat", "work", Some(612), &Kept::default_policy(), &[]).unwrap(),
             ),
         ]
         .map(|(name, version, text)| (name, version, sys::fingerprint(&text)));
         let pinned = [
             ("sudoers", 2, 2_912_536_391_597_273_097u64),
             ("sshd drop-in", 1, 1_053_182_674_171_491_837),
-            ("sandbox profile", 31, 1_223_506_868_956_850_075),
+            ("sandbox profile", 32, 16_479_649_229_710_190_878),
         ];
         assert_eq!(
             now, pinned,
@@ -2021,8 +2028,10 @@ mod tests {
 
     #[test]
     fn a_session_needs_every_ssh_port_closed() {
-        let plain = sandbox::render("pat", "work", &Kept::default_policy(), &[]).unwrap();
-        let moved = sandbox::render("pat", "work", &Kept::default_policy(), &[2222]).unwrap();
+        let plain =
+            sandbox::render("pat", "work", Some(612), &Kept::default_policy(), &[]).unwrap();
+        let moved =
+            sandbox::render("pat", "work", Some(612), &Kept::default_policy(), &[2222]).unwrap();
         assert_eq!(ports_left_open_error("work", &plain, &[22]), Ok(()));
         // More closed than found now is accepted.
         assert_eq!(ports_left_open_error("work", &moved, &[22]), Ok(()));
@@ -2371,7 +2380,7 @@ mod tests {
             )
             .unwrap(),
         };
-        let rendered = |k: &Kept| sandbox::render("pat", "work", k, &[]).unwrap();
+        let rendered = |k: &Kept| sandbox::render("pat", "work", Some(612), k, &[]).unwrap();
 
         // Not interrupted, before or after.
         policy_matches("work", &rendered(&old), &old).unwrap();
