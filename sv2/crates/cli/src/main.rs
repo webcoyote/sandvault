@@ -1040,61 +1040,6 @@ fn browser_new(sources: &agent::Sources, name: &str, from: Option<&str>) -> Exit
     ExitCode::SUCCESS
 }
 
-/// The `browser` field of what a session of an agent says at start: the
-/// browser, and whether the agent was told of it in its system prompt;
-/// when it was not, why.
-fn browser_field(def: &agent::Definition, args: &[OsString], name: &str) -> said::Field {
-    let mut lines = vec![said::Value::new().name(name)];
-    if def.prompt_for(args).is_some() {
-        lines.push(said::Value::new().dim("(told in its system prompt)"));
-    } else {
-        lines.push(said::Value::new().dim(format!("(not told: {})", not_told_why(def, args))));
-    }
-    said::Field {
-        key: "browser".into(),
-        lines,
-    }
-}
-
-/// Why an agent that gets no text for its system prompt gets none.
-fn not_told_why(def: &agent::Definition, args: &[OsString]) -> String {
-    match (&def.prompt, args.first()) {
-        (Some(_), Some(sub)) => format!("'{}' takes no system prompt", sub.to_string_lossy()),
-        _ => "its definition has no system_prompt".to_string(),
-    }
-}
-
-/// The `simulator` field of what a session says at start, for a profile
-/// whose policy has the simulator's rule: what that lets every session do,
-/// and, for an agent, whether it was told how to use it: `told` is None
-/// for a shell, else why the agent was not told (None: it was).
-fn simulator_field(policy: &str, account: &str, told: Option<Option<String>>) -> said::Field {
-    let mut lines = vec![
-        said::Value::new()
-            .plain("every session can run it (policy ")
-            .name(policy)
-            .plain(")"),
-        said::Value::new()
-            .plain("it runs as ")
-            .name(account)
-            .plain(", outside the sandbox"),
-    ];
-    match told {
-        Some(None) => lines.push(said::Value::new().dim("(told in its system prompt)")),
-        Some(Some(why)) => {
-            lines.push(said::Value::new().dim(format!("(not told: {why})")));
-            lines.push(said::Value::from(
-                "sv-simulator, xcrun simctl and iosef use it",
-            ));
-        }
-        None => {}
-    }
-    said::Field {
-        key: "simulator".into(),
-        lines,
-    }
-}
-
 /// `sv2 run --ios`, which the simulator's policy replaced: refused, with
 /// the command that gives a profile the simulator. For one release, then
 /// the option goes (decided with Patrick, 2026-12-16).
@@ -1223,22 +1168,15 @@ fn run(
         Ok(p) => p,
         Err(code) => return code,
     };
-    // What the session says before it starts, filled in below.
-    let mut banner = said::Block::new("Start session", profile);
-    banner.push("agent", said::Value::new().name(agent));
+    // A session starts without a word, but for what needs putting right.
     // A policy is applied when it is set, not when its file is saved.
-    banner.push("policy", said::Value::new().name(p.policy.as_str()));
     for line in policies::drift(&p) {
-        banner.more("policy", line);
+        warn(&Error::new(line, Obelus("stale gazpacho")));
     }
     // The iOS simulator comes with the policy: every session of a profile
     // whose policy has its rule gets its tools, and no other does. A
-    // policy that cannot be read was said above, and gets none.
-    let ios_policy = policies::kept_for(&p)
-        .ok()
-        .filter(|k| k.includes(IOS_SIMULATOR_COMPONENT))
-        .map(|k| k.name);
-    let ios = ios_policy.is_some();
+    // policy that cannot be read was warned of above, and gets none.
+    let ios = policies::kept_for(&p).is_ok_and(|k| k.includes(IOS_SIMULATOR_COMPONENT));
     // The profile's browser is checked, and installed on this Mac if it
     // has gone, as -b did: sv-browser should not find out later, and less
     // clearly. Its definition goes to the session, for sv-browser.
@@ -1283,8 +1221,11 @@ fn run(
         Ok(s) => s,
         Err(e) => return fail(&e),
     };
-    for line in &start.said {
-        banner.more("writes", line.clone());
+    if let Some(whose) = &start.ignored {
+        warn(&Error::new(
+            format!("--write-dir and --write-repo {whose} have no effect: the session writes the whole workspace"),
+            Obelus("idle trellis"),
+        ));
     }
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
@@ -1359,23 +1300,6 @@ fn run(
         launch(&shell::Kind::Unpack(target), &[])
     });
     let Some(def) = def else {
-        if let Some((b, _)) = &browser {
-            banner.push("browser", said::Value::new().name(b.name.as_str()));
-        }
-        if let Some(policy) = &ios_policy {
-            banner
-                .fields
-                .push(simulator_field(policy, &p.account, None));
-        }
-        // A shell is often a command's: said only when there is more to
-        // it than the shell and the policy, as before.
-        let more = banner
-            .fields
-            .iter()
-            .any(|f| !(f.key == "agent" || f.key == "policy" && f.lines.len() == 1));
-        if more {
-            said::say(&banner);
-        }
         let err = launch(&shell::Kind::Shell, agent_args).exec();
         return fail(&Error::new(
             format!("cannot run {SUDO}: {err}"),
@@ -1408,39 +1332,6 @@ fn run(
     }
     let told = (!told.is_empty()).then(|| told.join("\n"));
     let args = def.final_args(agent_args, told.as_deref());
-    // What the session is trusted with, as it is on this code path.
-    if let Some(with) = def.trust_line(agent_args) {
-        if let Some(f) = banner.get_mut("agent") {
-            f.lines[0] = said::Value::new()
-                .name(agent)
-                .dim(format!(" (with {with})"));
-        }
-    }
-    let mut after_agent = vec![said::Field {
-        key: "definition".into(),
-        lines: vec![said::Value::new().path(def.dir.display().to_string())],
-    }];
-    if let Some((file, _)) = &def.wrapper {
-        // It decides what runs, so the banner says that it is there.
-        after_agent.push(said::Field {
-            key: "wrapper".into(),
-            lines: vec![said::Value::new().path(file.as_str())],
-        });
-    }
-    banner.fields.splice(1..1, after_agent);
-    if let Some((b, _)) = &browser {
-        banner.fields.push(browser_field(&def, agent_args, &b.name));
-    }
-    if let Some(policy) = &ios_policy {
-        let told = def
-            .prompt_for(agent_args)
-            .is_none()
-            .then(|| not_told_why(&def, agent_args));
-        banner
-            .fields
-            .push(simulator_field(policy, &p.account, Some(told)));
-    }
-    said::say(&banner);
     let kind = shell::Kind::Agent {
         name: agent,
         native,
@@ -1816,15 +1707,6 @@ mod tests {
             e.message()
         );
         assert!(e.message().starts_with("--ios is gone"));
-        let f = simulator_field("sv2/default-ios", "sv2-pat-work", None);
-        let text: Vec<String> = f.lines.iter().map(said::Value::to_plain).collect();
-        assert_eq!(
-            text,
-            [
-                "every session can run it (policy sv2/default-ios)",
-                "it runs as sv2-pat-work, outside the sandbox"
-            ]
-        );
     }
 
     /// Without Homebrew a profile with the simulator gets no uv, and so no
@@ -1994,31 +1876,6 @@ mod tests {
         );
     }
 
-    /// The banner says whether the agent was told, and when it was not,
-    /// why.
-    #[test]
-    fn the_banner_says_whether_the_agent_was_told() {
-        let b = "chrome";
-        let told = |def: &agent::Definition, args: &[OsString]| -> String {
-            let f = browser_field(def, args, b);
-            let lines: Vec<String> = f.lines.iter().map(said::Value::to_plain).collect();
-            lines.join(" | ")
-        };
-        assert_eq!(
-            told(&builtin("claude"), &os(&["-p", "x"])),
-            "chrome | (told in its system prompt)"
-        );
-        let not_told = "chrome | (not told: its definition has no system_prompt)";
-        assert_eq!(told(&builtin("codex"), &[]), not_told);
-        assert_eq!(
-            told(&builtin("muse"), &os(&["exec", "hi"])),
-            "chrome | (not told: 'exec' takes no system prompt)"
-        );
-        assert_eq!(told(&builtin("codex"), &os(&["exec"])), not_told);
-    }
-
-    /// `sv2 --help` stays short, and `sv2 help all` has a line for every
-    /// command.
     #[test]
     fn the_short_help_stays_short_and_help_all_names_every_command() {
         let names: Vec<String> = ["shell", "claude", "codex"].map(String::from).to_vec();

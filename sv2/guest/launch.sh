@@ -482,13 +482,11 @@ case "$KIND" in
             fi
         fi
         if [[ -n "$WRAPPER" ]]; then
-            warn "running $PROGRAM as ${USER:-the sandbox user}, through the wrapper of $NAME"
             # In the login shell's environment, like the program itself.
             # shellcheck disable=SC2016 # expanded by the zsh this starts
             exec /bin/zsh -lc 'exec -- "$@"' sv2 \
                 /bin/bash -c "$WRAPPER" "sv2-wrapper-$NAME" "$PROGRAM" "$@"
         fi
-        warn "running $PROGRAM as ${USER:-the sandbox user}"
         # shellcheck disable=SC2016 # expanded by the zsh this starts
         exec /bin/zsh -lc 'exec -- "$@"' sv2 "$PROGRAM" "$@"
         ;;

@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-653 obelus.
+655 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -258,6 +258,7 @@ obelus stays the one of the place that found the problem.
 | huffy inkwell | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `placed_of` |
 | huffy nutmeg | error | write «tmp»: «e» | `helper/src/sys.rs` `write_atomic` |
 | huffy rutabaga | error | cannot run «…»: «e» | `cli/src/migrate.rs` `stop_v1` |
+| idle trellis | warning | --write-dir and --write-repo «whose» have no effect: the session writes the whole workspace | `cli/src/main.rs` `run` |
 | impish chinchilla | error | «typed»: write a folder as a path from / or ~ | `cli/src/wizard.rs` `folder` |
 | impish pangolin | error | read «path»: «e» | `helper/src/ops.rs` `check_ssh_ports_closed` |
 | impostor weathervane | error | the sandvault 1 account «account» has the user ID «v1_uid», which is root's or yours; sv2 stops no process of it. | `cli/src/migrate.rs` `stop_v1` |
@@ -548,6 +549,7 @@ obelus stays the one of the place that found the problem.
 | squeamish snorkel | error | there is a «r» already | `cli/src/policies.rs` `new` |
 | squeamish teacup | error | not uninstalled: these sandbox profiles exist, and uninstalling deletes their accounts and sandbox homes for good: «…» Remove them first (each user: sv2 profile remove NAME), or remove everything with: sv2 host uninstall --all-profiles | `helper/src/ops.rs` `profiles_in_the_way` |
 | squinting abacus | error | the sandbox could not compare it with its «…» («status»). | `cli/src/home.rs` `prune_from` |
+| stale gazpacho | warning | «…» | `cli/src/main.rs` `run` |
 | startled aardvark | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | startled buttonhook | error | cannot wait for «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
 | startled doorknob | error | «…»: «e» | `cli/src/agent.rs` `create` |

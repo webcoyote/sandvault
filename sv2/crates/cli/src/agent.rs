@@ -16,7 +16,7 @@
 //!
 //! [run]
 //! bypass_flag = "--dangerously-skip-permissions"
-//! grants = "it acts without asking"   # said in the banner with the flag
+//! grants = "it acts without asking"   # said by `agent describe` with the flag
 //! no_inject = ["update"]      # subcommands that do not get the flag
 //! inject_last = ["config"]    # subcommands that get it after their arguments
 //! system_prompt = { flag = "--append-system-prompt" }   # how it takes text
@@ -185,7 +185,7 @@ pub struct Definition {
     pub guest_install: Option<String>,
     pub bypass_flag: Option<String>,
     /// What the flag and the environment below let the agent do, in the
-    /// definition's own words, for the banner.
+    /// definition's own words, for `sv2 agent describe`.
     pub grants: Option<String>,
     pub no_inject: Vec<String>,
     pub inject_last: Vec<String>,
@@ -678,9 +678,10 @@ impl Definition {
             .collect()
     }
 
-    /// What this run is trusted with, for the banner: the flag (when this
-    /// command line gets it) and the variables, then the definition's own
-    /// description of what they allow. None when the agent runs plain.
+    /// What this run is trusted with, for `sv2 agent describe`: the flag
+    /// (when this command line gets it) and the variables, then the
+    /// definition's own description of what they allow. None when the
+    /// agent runs plain.
     pub fn trust_line(&self, args: &[OsString]) -> Option<String> {
         let mut with: Vec<String> = Vec::new();
         if let Flag::First(flag) | Flag::Last(flag) = self.flag_for(args) {
@@ -1779,8 +1780,7 @@ no_inject = ["update"]
             d.final_args(&os(&["mcp", "list"]), None),
             os(&[flag, "mcp", "list"])
         );
-        // Listed: passed through untouched, and the banner must not claim
-        // the flag.
+        // Listed: passed through untouched, and the flag is not claimed.
         assert_eq!(d.final_args(&os(&["update"]), None), os(&["update"]));
         assert_eq!(d.flag_for(&os(&["update"])), Flag::None);
         assert_eq!(d.trust_line(&os(&["update"])), None);
@@ -1832,8 +1832,8 @@ no_inject = ["update"]
             opencode.env_pairs(),
             os(&["A_SECOND=2", "OPENCODE_PERMISSION={\"*\":\"allow\"}"])
         );
-        // No flag: the arguments are untouched, and the banner still says
-        // what the agent runs with, whatever the subcommand.
+        // No flag: the arguments are untouched, and what the agent runs
+        // with is still said, whatever the subcommand.
         assert_eq!(opencode.final_args(&os(&["mcp"]), None), os(&["mcp"]));
         assert_eq!(
             opencode.trust_line(&os(&["mcp"])).as_deref(),
@@ -1932,7 +1932,7 @@ no_inject = ["update"]
             plain.final_args(&os(&["a"]), Some("t")),
             os(&[flag, "t", "a"])
         );
-        // The banner speaks of trust, and the text grants none.
+        // What it runs with speaks of trust, and the text grants none.
         assert_eq!(plain.trust_line(&[]), None);
     }
 

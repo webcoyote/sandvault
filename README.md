@@ -500,7 +500,7 @@ sv-simulator run sh -c 'xcodebuild test -scheme My -destination "id=$SV_SIMULATO
 
 ```bash
 sv2 agent list                      # every agent: built-in, yours or a dev copy, and what it is
-sv2 agent describe claude           # what it is, and its homepage
+sv2 agent describe claude           # what it is, what it runs with, and its homepage
 sv2 agent new NAME                  # a definition from a template
 sv2 agent new claude --from claude  # a copy of a built-in, to change
 ```

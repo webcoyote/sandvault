@@ -22,7 +22,6 @@ use std::path::{Path, PathBuf};
 use sv2_common::{valid_write_dir, Error, Obelus, MAX_WRITE_DIRS};
 
 use crate::args::Writes;
-use crate::said::Value;
 use crate::settings::WriteScope;
 
 /// Forwarded when set: terminal type and colour support, and the locale, so
@@ -190,11 +189,10 @@ pub struct Start {
     /// `--write-dir` and `--write-repo`. None: the whole workspace
     /// (`--write-scope=workspace`).
     pub writes: Vec<String>,
-    /// The lines of the `writes` field of what a session says at start,
-    /// when there is something to say: what a project-scoped session
-    /// writes, or that paths given to one that writes the whole workspace
-    /// have no effect.
-    pub said: Vec<Value>,
+    /// Whose `--write-dir` and `--write-repo` have no effect, as the
+    /// session writes the whole workspace: "of this command line", "of
+    /// profile 'work'", or both.
+    pub ignored: Option<String>,
 }
 
 /// A session starts in the host's current directory, which must be inside
@@ -258,35 +256,19 @@ pub fn start(
             (false, true) => Some(format!("of profile '{profile}'")),
             (true, true) => Some(format!("of this command line and profile '{profile}'")),
         };
-        let said = whose
-            .map(|whose| {
-                vec![
-                    Value::from("the whole workspace"),
-                    Value::new().dim(format!(
-                        "(--write-dir and --write-repo {whose} have no effect)"
-                    )),
-                ]
-            })
-            .unwrap_or_default();
         return Ok(Start {
             dir: dir.to_string(),
             writes: Vec::new(),
-            said,
+            ignored: whose,
         });
     }
     let mut dirs = Vec::new();
     let repo = repo_dirs(cwd, workspace).map_err(|e| {
         e.context(|m| format!("{m}. A session of --write-scope=project writes the git repository it starts in; fix the repository, or run sv2 with --write-scope=workspace"))
     })?;
-    let project = match repo {
-        None => {
-            dirs.push(dir.to_string());
-            Value::new()
-                .path(in_workspace(Path::new(dir), workspace))
-                .plain(" and below")
-        }
+    match repo {
+        None => dirs.push(dir.to_string()),
         Some(repo) => {
-            let root = in_workspace(repo_root(&repo), workspace);
             for d in repo {
                 dirs.push(inside(d).map_err(|d| {
                     Error::new(
@@ -295,12 +277,7 @@ pub fn start(
                     )
                 })?);
             }
-            Value::new().plain("git repo ").path(root)
         }
-    };
-    let mut said = vec![project];
-    if paths(writes) || paths(stored) {
-        said.push(Value::from("and its --write-dir and --write-repo paths"));
     }
     for (flag, paths, base, from_profile) in [
         ("--write-dir", &writes.dirs, cwd, false),
@@ -370,7 +347,7 @@ pub fn start(
     Ok(Start {
         dir: dir.to_string(),
         writes: kept,
-        said,
+        ignored: None,
     })
 }
 
@@ -450,28 +427,6 @@ fn repo_dirs(from: &Path, workspace: &str) -> Result<Option<Vec<PathBuf>>, Error
             Some(up) if up.to_str().is_some_and(|u| valid_write_dir(u, workspace)) => dir = up,
             _ => return Ok(None),
         }
-    }
-}
-
-/// `path`, in the workspace, as the banner shows it: `WORKSPACE/...`, so
-/// that the long path of the workspace is not said again for each.
-fn in_workspace(path: &Path, workspace: &str) -> String {
-    match path.strip_prefix(workspace) {
-        Ok(rest) if rest.as_os_str().is_empty() => "WORKSPACE".to_string(),
-        Ok(rest) => format!("WORKSPACE/{}", rest.display()),
-        Err(_) => path.display().to_string(),
-    }
-}
-
-/// The directory a user knows `repo` (as `repo_dirs` finds it) by: for a
-/// linked worktree, the main worktree, which holds the shared `.git`; else
-/// the top of the worktree. A shared git directory not named `.git` (a
-/// submodule's, a bare repository's) has no main worktree to name.
-fn repo_root(repo: &[PathBuf]) -> &Path {
-    let (top, git_dir, common) = (&repo[0], &repo[1], &repo[2]);
-    match common.parent() {
-        Some(main) if git_dir != common && common.file_name() == Some(OsStr::new(".git")) => main,
-        _ => top,
     }
 }
 
@@ -733,8 +688,7 @@ mod tests {
         };
         let go = |cwd: &str, cli: &Writes, kept: &Writes| {
             let s = start(Some(Path::new(cwd)), "work", w, cli, kept).unwrap();
-            let said: Vec<String> = s.said.iter().map(Value::to_plain).collect();
-            (s.writes, (!said.is_empty()).then(|| said.join(" | ")))
+            (s.writes, s.ignored)
         };
         let (none, ws_, project) = (None, Some(WriteScope::Workspace), Some(WriteScope::Project));
 
@@ -747,10 +701,7 @@ mod tests {
             );
         }
         // The command line wins over the profile, either way.
-        let repo = (
-            vec![at("/repo")],
-            Some("git repo WORKSPACE/repo".to_string()),
-        );
+        let repo = (vec![at("/repo")], None);
         assert_eq!(
             go(&at("/repo/src"), &given(project, &[]), &given(ws_, &[])),
             repo
@@ -770,21 +721,11 @@ mod tests {
                 &given(project, &["../lib"]),
                 &Writes::default()
             ),
-            (
-                vec![at("/plain"), at("/lib")],
-                Some(
-                    "WORKSPACE/plain and below | and its --write-dir and --write-repo paths"
-                        .to_string()
-                )
-            )
+            (vec![at("/plain"), at("/lib")], None)
         );
         // Paths with the whole workspace: no effect, said, wherever they
         // come from.
-        let note = |whose: &str| {
-            Some(format!(
-                "the whole workspace | (--write-dir and --write-repo {whose} have no effect)"
-            ))
-        };
+        let note = |whose: &str| Some(whose.to_string());
         assert_eq!(
             go(&at("/plain"), &given(none, &["../lib"]), &Writes::default()).1,
             note("of this command line")
@@ -970,15 +911,6 @@ mod tests {
                 Ok(vec![at("/beside"), at("/repo/.git")]),
                 "{cwd}"
             );
-        }
-        // What is said names the repository's root, not a linked worktree.
-        let said = |cwd: &str| {
-            let s = start_with(&at(cwd), w, &[], &[], false).unwrap();
-            s.said.iter().map(Value::to_plain).collect::<Vec<_>>()
-        };
-        let root = vec!["git repo WORKSPACE/repo".to_string()];
-        for cwd in ["/repo/src", "/repo/.git/trees_/nested", "/beside/sub"] {
-            assert_eq!(said(cwd), root, "{cwd}");
         }
         // Outside a repository: the start directory, as before.
         assert_eq!(
@@ -2032,11 +1964,8 @@ mod tests {
             &["a b", "$HOME", "--", "*"],
         );
         assert_eq!(text(&out.stdout), "a b $HOME -- *\n");
-        assert!(
-            text(&out.stderr).contains("sv2: running /bin/echo as"),
-            "{}",
-            text(&out.stderr)
-        );
+        // The agent starts without a word from sv2.
+        assert_eq!(text(&out.stderr), "");
         // The agent's exit status is the session's.
         let out = s.agent(false, "", &["/bin/sh"], &["-c", "exit 9"]);
         assert_eq!(out.status.code(), Some(9));
@@ -2067,15 +1996,12 @@ exec "$@"
 "#;
         let out = run(wrapper, &["a b", "$HOME", "*", ""]);
         assert_eq!(text(&out.stdout), "a b $HOME * \n");
-        let err = text(&out.stderr);
-        assert!(err.contains("through the wrapper of tool"), "{err}");
+        // Only the wrapper's own words: sv2 says nothing.
         let home = s.home.to_str().unwrap();
         let dir = s.dir.to_str().unwrap();
-        assert!(
-            err.contains(&format!(
-                "sv2-wrapper-tool|{dir}|{home}/.local/bin|[/bin/echo][a b][$HOME][*][]"
-            )),
-            "{err}"
+        assert_eq!(
+            text(&out.stderr),
+            format!("sv2-wrapper-tool|{dir}|{home}/.local/bin|[/bin/echo][a b][$HOME][*][]")
         );
         // It may refuse; its status is the session's, and nothing runs.
         let out = run("echo refused >&2; exit 4", &["x"]);
