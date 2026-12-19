@@ -51,7 +51,7 @@ sv-browser run sh -c 'curl "$SV_BROWSER_ENDPOINT/json/version"'
 The browser runs **inside the sandbox**, as the sandbox account, under the sandbox profile, for as long as its command does. A page it loads reaches what the agent reaches and nothing else.
 
 - COMMAND finds it at `$SV_BROWSER_ENDPOINT` (`http://127.0.0.1:PORT`), which Playwright's `connectOverCDP` and Puppeteer's `connect` accept. Two commands at once get two ports.
-- An agent whose definition has a `system_prompt` (claude, pi, muse) is told in its system prompt, in every session of a profile with a browser, to run what needs it with `sv-browser run`. Others are not; `sv2` says which when the session starts.
+- An agent whose definition has a `system_prompt` (claude, pi, muse) is told in its system prompt, in every session of a profile with a browser, to run what needs it with `sv-browser run`. Others are not, so mention it in your prompt or the project's `AGENTS.md`.
 
 Any CDP client can attach, in any language. For example, from Playwright for Node.js, run as `sv-browser run node script.js`:
 

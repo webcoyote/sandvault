@@ -193,11 +193,7 @@ You and the sandbox can both read and write everything in the workspace, so it's
 
 A session starts in your current directory, which must be in the profile's workspace. `sv2` refuses to start anywhere else, and gives the `cd` command that goes to the workspace. By default the session writes the **whole workspace**, wherever in it you start.
 
-With `--write-scope=project` it writes only the **project** it starts in. If the directory is in a git repository, the project is the repository, from whichever of its directories you start in: the top of the current worktree and the repository's git directory, which a commit writes. Otherwise it's the directory it starts in, and below. The session doesn't write the rest of the workspace, so an agent working on one project doesn't change your other projects. `sv2` says what it writes when the session starts, with `WORKSPACE` standing for the profile's workspace:
-
-```text
-  writes:      git repo WORKSPACE/app
-```
+With `--write-scope=project` it writes only the **project** it starts in. If the directory is in a git repository, the project is the repository, from whichever of its directories you start in: the top of the current worktree and the repository's git directory, which a commit writes. Otherwise it's the directory it starts in, and below. The session doesn't write the rest of the workspace, so an agent working on one project doesn't change your other projects.
 
 ```bash
 cd /Users/sandvault/$USER/default/app/src   # app/ is a git repository
@@ -342,7 +338,7 @@ Don't write a rule for every `orca-port-scan-` directory instead: the sandbox co
 
 ```bash
 sv2 agent list              # every agent: built-in or yours
-sv2 agent describe claude   # what it is, and its homepage
+sv2 agent describe claude   # what it is, what it runs with, and its homepage
 ```
 
 To add or change an agent, see [Custom agents](@/docs/sv2/custom-agents.md).

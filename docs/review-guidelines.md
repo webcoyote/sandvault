@@ -232,8 +232,8 @@ Scripts must run on `/bin/bash` 3.2 and Homebrew bash under
 - Injected flags must not break subcommands. Check where each CLI accepts
   global flags against the real binary's `--help`, not from memory
   (ff0b5b0 → 38d419f → 51e2a42 → 5ffc40e: four fixes for one feature).
-- Say exactly what trust a flag grants, in the banner and README, and keep
-  the banner true per code path (29575f3).
+- Say exactly what trust a flag grants, in `sv2 agent describe` and README,
+  and keep it true per code path (29575f3).
 - Installers must not edit rc files sandvault regenerates, or drop directories
   with side effects (`~/node_modules`, 12aad44). Diagnostics go to stderr
   (dc4dbdc); exit codes propagate (44b8520).

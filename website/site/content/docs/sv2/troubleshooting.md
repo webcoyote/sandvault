@@ -30,7 +30,7 @@ A session starts in your current directory, which `sv2` takes to be in the profi
 
 ## The sandbox can't write a file in the workspace
 
-With `--write-scope=project`, on the command line or kept by the profile, a session writes only the git repository it starts in, or, outside a repository, the directory it starts in and below; `sv2` says which when the session starts. Start it in a directory above both, add the other directory with `--write-dir PATH` or its repository with `--write-repo PATH`, or use `--write-scope=workspace`. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes). If the directory is the one the session starts in, the file's permissions may be the cause: see the next sections.
+With `--write-scope=project`, on the command line or kept by the profile, a session writes only the git repository it starts in, or, outside a repository, the directory it starts in and below. Start it in a directory above both, add the other directory with `--write-dir PATH` or its repository with `--write-repo PATH`, or use `--write-scope=workspace`. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes). If the directory is the one the session starts in, the file's permissions may be the cause: see the next sections.
 
 ## macOS asks whether your terminal may administer your computer
 

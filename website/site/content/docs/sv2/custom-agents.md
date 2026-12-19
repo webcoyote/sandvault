@@ -10,7 +10,7 @@ You can add an agent that `sv2` doesn't know, or change a built-in one, with a c
 
 ```bash
 sv2 agent list                       # every agent: built-in or yours
-sv2 agent describe claude            # what it is, and its homepage
+sv2 agent describe claude            # what it is, what it runs with, and its homepage
 sv2 agent new NAME                   # a definition from a template
 sv2 agent new claude --from claude   # a copy of a built-in, to change
 ```

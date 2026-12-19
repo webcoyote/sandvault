@@ -394,20 +394,17 @@ check "writes: profile add keeps no write scope" "" "$(set -e; kept_scope)"
 check "writes: by default, from a project, the whole workspace" \
     "$ALL_PLACES" "$(set -e; writes_in sv2-proj-a/deep -- "${PLACES[@]}")"
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
-check "writes: by default nothing is said of the scope" "0 yes" \
-    "$rc $([[ "$OUT" != *"writes only"* && "$OUT" != *"no effect"* ]] && echo yes || echo "$OUT")"
+check "writes: a session starts without a word" "0 " "$rc $OUT"
 # --write-dir with the whole workspace: taken, not looked at, and said to do
 # nothing.
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --write-dir sv2-nonesuch shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
 check "writes: --write-dir with the whole workspace has no effect, and says so" "0 yes" \
-    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: the whole workspace (--write-dir and --write-repo of this command line have no effect)"* ]] && echo yes || echo "$OUT")"
-# --write-scope=project on the command line: the directory it starts in,
-# said at start.
+    "$rc $([[ "$OUT" == "Warning: --write-dir and --write-repo of this command line have no effect: the session writes the whole workspace (idle trellis)" ]] && echo yes || echo "$OUT")"
+# --write-scope=project on the command line: the directory it starts in.
 check "writes: --write-scope=project, the directory it starts in and below, not elsewhere" \
     "sv2-proj-a sv2-proj-a/deep" "$(set -e; writes_in sv2-proj-a --write-scope=project -- "${PLACES[@]}")"
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --write-scope=project shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
-check "writes: --write-scope=project says what the session writes" "0 yes" \
-    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: WORKSPACE/sv2-proj-a and below"* ]] && echo yes || echo "$OUT")"
+check "writes: --write-scope=project starts without a word" "0 " "$rc $OUT"
 # A scope missing or unknown, and the options it replaced, are refused.
 for bad in --write-scope --write-scope= --write-scope=repo --write-workspace --no-write-workspace; do
     /bin/rm -f "$WS/sv2-proj-a/sv2-ran"
@@ -480,8 +477,7 @@ check "writes: from a repository's subdirectory, the whole repository" \
     "sv2-repo sv2-repo/sub sv2-repo/.git sv2-repo/.git/trees_/nested" \
     "$(set -e; writes_in sv2-repo/sub -- "${PLACES[@]}")"
 OUT="$(set -e; cd "$WS/sv2-repo/sub" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
-check "writes: project scope in a repository says so" "0 yes" \
-    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: git repo WORKSPACE/sv2-repo"* ]] && echo yes || echo "$OUT")"
+check "writes: project scope in a repository starts without a word" "0 " "$rc $OUT"
 check "writes: from a linked worktree nested in .git, the shared git dir and what is in it" \
     "sv2-repo/.git sv2-repo/.git/trees_/nested" \
     "$(set -e; writes_in sv2-repo/.git/trees_/nested -- "${PLACES[@]}")"
@@ -533,7 +529,7 @@ check "writes: --write-scope=project on the command line wins over the profile's
 "$SV2" profile set "$P" --no-write-repo sv2-wt-beside --write-dir sv2-proj-gone >/dev/null 2>&1
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
 check "writes: with the whole workspace a kept path that is gone does not stop the session, and is said to do nothing" "0 yes" \
-    "$rc $([[ "$(set -e; flat "$OUT")" == *" writes: the whole workspace (--write-dir and --write-repo of profile '$P' have no effect)"* ]] && echo yes || echo "$OUT")"
+    "$rc $([[ "$OUT" == "Warning: --write-dir and --write-repo of profile '$P' have no effect: the session writes the whole workspace (idle trellis)" ]] && echo yes || echo "$OUT")"
 "$SV2" profile set "$P" --write-scope=project >/dev/null 2>&1
 /bin/rm -f "$WS/sv2-proj-a/sv2-ran"
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" shell /usr/bin/touch sv2-ran 2>&1)" && rc=0 || rc=$?
@@ -1422,6 +1418,9 @@ if [[ "$RC" == 0 && "$OUT" == "sv2test (built-in): /"*"$PREFIX/share/sandvault2/
 else
     fail "agent describe: where the definition is, then its summary" "$RC: $OUT"
 fi
+check "agent describe: what a session runs with, and what that grants" \
+    "runs with: --sv2-test-flag and TEST_VARIABLE_FOR_SV2=a \"quoted\" value (nothing; it is a test)" \
+    "$(/usr/bin/sed -n 2p <<<"$OUT")"
 
 if agent sv2test x >/dev/null 2>&1; then
     fail "agent: one that is not installed does not run"
@@ -1456,18 +1455,12 @@ check "agent: a subcommand listed for it gets the flag after its arguments" \
 check "agent: the definition's variable reaches the agent as written" \
     "$ACCOUNT|--sv2-test-flag|showenv|a \"quoted\" value|" "$(set -e; agent --native sv2test showenv 2>/dev/null)"
 OUT="$(set -e; agent --native sv2test x 2>&1 >/dev/null)"
-FLAT="$(set -e; flat "$OUT")"
-if [[ "$FLAT" == *"agent: sv2test (with --sv2-test-flag"* && "$FLAT" == *"nothing; it is a test"* \
-    && "$(set -e; said_field definition "$OUT")" == */share/sandvault2/agents/sv2test ]]; then
-    pass "agent: the banner names the flag and the definition"
-else
-    fail "agent: the banner names the flag and the definition" "$OUT"
-fi
+check "agent: a session starts without a word" "" "$OUT"
 OUT="$(set -e; agent --native sv2test plain 2>&1 >/dev/null)"
 if [[ "$OUT" == *"--sv2-test-flag"* ]]; then
-    fail "agent: the banner does not claim a flag that was not given" "$OUT"
+    fail "agent: nothing claims a flag that was not given" "$OUT"
 else
-    pass "agent: the banner does not claim a flag that was not given"
+    pass "agent: nothing claims a flag that was not given"
 fi
 # An agent's PATH is put right after ~/.zprofile too.
 sb /bin/sh -c 'echo "export PATH=/usr/bin:/bin" > ~/.zprofile; printf "#!/bin/sh\nprintf %%s \"\$PATH\"\n" > ~/.local/bin/sv2test'
@@ -2006,8 +1999,7 @@ if /usr/bin/xcrun --find simctl >/dev/null 2>&1; then
     OUT="$(SV_NO_IOSEF_INSTALL=1 "$SV2" --profile "$P" shell /bin/sh -c "$SIMCTL_OPEN" 2>"$SCRATCH/ios-err")"
     check "ios: under sv2/default-ios every session reaches them, with no flag" "open" "$OUT"
     ERR="$(/bin/cat "$SCRATCH/ios-err")"
-    check "ios: and is told so before it starts" "yes" \
-        "$([[ "$(set -e; flat "$ERR")" == *" simulator: every session can run it (policy sv2/default-ios) it runs as $ACCOUNT, outside the sandbox"* ]] && echo yes || echo "$ERR")"
+    check "ios: and it starts without a word" "" "$ERR"
     check "ios: a session start makes no simulator" "$BEFORE" \
         "$(set -e; SV_NO_IOSEF_INSTALL=1 sb /bin/sh -c "$DEVICES" 2>/dev/null)"
     # A policy of the user's made for sv2 run --ios includes the stub: it

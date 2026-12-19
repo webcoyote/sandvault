@@ -63,7 +63,8 @@ fn header(name: &str, origin: Origin, dir: &std::path::Path) -> String {
     format!("{name} ({}): {}\n", origin.label(), dir.display())
 }
 
-/// What the agent `name` is: where its definition is, and its summary.
+/// What the agent `name` is: where its definition is, what a session of it
+/// runs with (a bypass flag, its variables), and its summary.
 pub fn describe_agent(sources: &Sources, name: &str) -> Result<String, Error> {
     if name == "shell" {
         return Ok(format!(
@@ -71,8 +72,13 @@ pub fn describe_agent(sources: &Sources, name: &str) -> Result<String, Error> {
         ));
     }
     let d = sources.load(name)?;
+    // What a session of it is trusted with, which it does not say itself.
+    let trust = d
+        .trust_line(&[])
+        .map(|t| format!("runs with: {t}\n"))
+        .unwrap_or_default();
     Ok(format!(
-        "{}\n{}\n",
+        "{}{trust}\n{}\n",
         header(&d.name, d.origin, &d.dir),
         d.summary
     ))
