@@ -281,9 +281,12 @@ pub fn start(
     let project = match repo {
         None => {
             dirs.push(dir.to_string());
-            Value::new().path(dir).plain(" and below")
+            Value::new()
+                .path(in_workspace(Path::new(dir), workspace))
+                .plain(" and below")
         }
         Some(repo) => {
+            let root = in_workspace(repo_root(&repo), workspace);
             for d in repo {
                 dirs.push(inside(d).map_err(|d| {
                     Error::new(
@@ -292,9 +295,7 @@ pub fn start(
                     )
                 })?);
             }
-            Value::new()
-                .plain("the git repository ")
-                .path(dirs[0].as_str())
+            Value::new().plain("git repo ").path(root)
         }
     };
     let mut said = vec![project];
@@ -449,6 +450,28 @@ fn repo_dirs(from: &Path, workspace: &str) -> Result<Option<Vec<PathBuf>>, Error
             Some(up) if up.to_str().is_some_and(|u| valid_write_dir(u, workspace)) => dir = up,
             _ => return Ok(None),
         }
+    }
+}
+
+/// `path`, in the workspace, as the banner shows it: `WORKSPACE/...`, so
+/// that the long path of the workspace is not said again for each.
+fn in_workspace(path: &Path, workspace: &str) -> String {
+    match path.strip_prefix(workspace) {
+        Ok(rest) if rest.as_os_str().is_empty() => "WORKSPACE".to_string(),
+        Ok(rest) => format!("WORKSPACE/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// The directory a user knows `repo` (as `repo_dirs` finds it) by: for a
+/// linked worktree, the main worktree, which holds the shared `.git`; else
+/// the top of the worktree. A shared git directory not named `.git` (a
+/// submodule's, a bare repository's) has no main worktree to name.
+fn repo_root(repo: &[PathBuf]) -> &Path {
+    let (top, git_dir, common) = (&repo[0], &repo[1], &repo[2]);
+    match common.parent() {
+        Some(main) if git_dir != common && common.file_name() == Some(OsStr::new(".git")) => main,
+        _ => top,
     }
 }
 
@@ -726,7 +749,7 @@ mod tests {
         // The command line wins over the profile, either way.
         let repo = (
             vec![at("/repo")],
-            Some(format!("the git repository {}", at("/repo"))),
+            Some("git repo WORKSPACE/repo".to_string()),
         );
         assert_eq!(
             go(&at("/repo/src"), &given(project, &[]), &given(ws_, &[])),
@@ -749,10 +772,10 @@ mod tests {
             ),
             (
                 vec![at("/plain"), at("/lib")],
-                Some(format!(
-                    "{} and below | and its --write-dir and --write-repo paths",
-                    at("/plain")
-                ))
+                Some(
+                    "WORKSPACE/plain and below | and its --write-dir and --write-repo paths"
+                        .to_string()
+                )
             )
         );
         // Paths with the whole workspace: no effect, said, wherever they
@@ -947,6 +970,15 @@ mod tests {
                 Ok(vec![at("/beside"), at("/repo/.git")]),
                 "{cwd}"
             );
+        }
+        // What is said names the repository's root, not a linked worktree.
+        let said = |cwd: &str| {
+            let s = start_with(&at(cwd), w, &[], &[], false).unwrap();
+            s.said.iter().map(Value::to_plain).collect::<Vec<_>>()
+        };
+        let root = vec!["git repo WORKSPACE/repo".to_string()];
+        for cwd in ["/repo/src", "/repo/.git/trees_/nested", "/beside/sub"] {
+            assert_eq!(said(cwd), root, "{cwd}");
         }
         // Outside a repository: the start directory, as before.
         assert_eq!(
