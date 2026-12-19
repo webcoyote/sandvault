@@ -940,14 +940,13 @@ mod tests {
         r.ok("profile 'work' (sv2-pat-work)");
         r.problem("profile 'x' has no account (sv2-pat-x); make it again with: sv2 profile add x");
         r.note("by the way");
-        let text = crate::said::lines(&[r.block(&mark)], 80, false).join("\n");
+        let text = crate::said::lines(&[r.block(&mark)], false).join("\n");
         assert_eq!(
             text,
             "sv2: Check installation\n\
              \x20 helper:      Ok installed, and the helper matches this sv2\n\
              \x20 profiles:    Ok profile 'work' (sv2-pat-work)\n\
-             \x20              Problem profile 'x' has no account (sv2-pat-x); make it again\n\
-             \x20              with: `sv2 profile add x`\n\
+             \x20              Problem profile 'x' has no account (sv2-pat-x); make it again with: `sv2 profile add x`\n\
              \x20              Note by the way"
         );
         assert_eq!(r.summary().to_plain(), "1 to put right");

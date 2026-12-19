@@ -2096,7 +2096,7 @@ mod tests {
     fn profile_show_says_the_rest() {
         let (p, d) = row("work", "active", 2, Some("classic"));
         assert_eq!(
-            said::lines(&[profile_block(&p, &d)], 80, false).join("\n"),
+            said::lines(&[profile_block(&p, &d)], false).join("\n"),
             "sv2: Show profile work\n\
              \x20 state:       active\n\
              \x20 account:     sv2-pat-work\n\
@@ -2108,7 +2108,7 @@ mod tests {
              \x20 options:     --native --write-dir=my lib"
         );
         let (p, d) = row("work", "active", 0, None);
-        let text = said::lines(&[profile_block(&p, &d)], 80, false).join("\n");
+        let text = said::lines(&[profile_block(&p, &d)], false).join("\n");
         assert!(text.contains("  browser:     none\n  deploy keys: none\n  gh token:    none\n  options:     none"), "{text}");
     }
 

@@ -1454,7 +1454,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     ok &= settings(report, &copied, default);
     if !entries.left.is_empty() {
         report.blank();
-        report.para(Text::new().dim(format!(
+        report.line(Text::new().dim(format!(
             "sandvault 1's own files stay in {}: {}.",
             old.display(),
             some_of(&entries.left)
@@ -1463,7 +1463,7 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     report.items("Needs your attention", true);
     if let (true, Some(v1)) = (moved > 0, v1) {
         report.blank();
-        report.para(Text::new().dim(format!(
+        report.line(Text::new().dim(format!(
             "Not carried over: agent logins (log in again), sandvault 1 deploy keys, and the sandvault 1 home /Users/{}.",
             v1_account(user, v1)
         )));
@@ -1493,7 +1493,7 @@ fn dry_run(
     ws_path: &Path,
     resuming: bool,
 ) {
-    report.para(
+    report.line(
         Text::new()
             .bold("Nothing was changed.")
             .plain(" A real run would:"),

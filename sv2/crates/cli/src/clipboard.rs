@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn the_report_says_what_was_copied() {
         let one = check_copied(b"git status").unwrap();
-        let shown = |b: Block| crate::said::lines(&[b], 80, false).join("\n");
+        let shown = |b: Block| crate::said::lines(&[b], false).join("\n");
         assert_eq!(
             shown(copy_report(&one, "work")),
             "sv2: Copy from profile work\n  copied:      10 bytes, 1 line\n  first line:  git status"
@@ -400,10 +400,10 @@ mod tests {
         assert!(r.contains("first line:  a\\u{200b}b"), "{r}");
         assert!(r.contains("line break"), "{r}");
         assert!(r.contains("1 invisible"), "{r}");
-        // Short enough for a narrow terminal, at the longest it gets.
+        // It fits 80 columns, at the longest it gets.
         let long = check_copied(format!("{}\n\u{200b}", "x".repeat(500)).as_bytes()).unwrap();
-        for line in crate::said::lines(&[copy_report(&long, "abcdefghijklmnop")], 60, false) {
-            assert!(line.chars().count() <= 60, "{line}");
+        for line in crate::said::lines(&[copy_report(&long, "abcdefghijklmnop")], false) {
+            assert!(line.chars().count() <= 80, "{line}");
         }
         // One line with Enter at its end still runs when pasted.
         let enter = check_copied(b"make\n").unwrap();
