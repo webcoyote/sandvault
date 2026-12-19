@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use sv2_common::{valid_write_dir, Error, Obelus, MAX_WRITE_DIRS};
 
 use crate::args::Writes;
+use crate::settings::WriteScope;
 
 /// Forwarded when set: terminal type and colour support, and the locale, so
 /// UTF-8 renders instead of falling back to "C".
@@ -186,23 +187,30 @@ pub struct Start {
     /// The directories the session may write, for the helper's `write`
     /// words: the repository `dir` is in (or `dir` itself), then each of
     /// `--write-dir` and `--write-repo`. None: the whole workspace
-    /// (`--write-workspace`).
+    /// (`--write-scope=workspace`).
     pub writes: Vec<String>,
+    /// What to tell the user of it, at start, when there is something:
+    /// what a project-scoped session writes, or that paths given to one
+    /// that writes the whole workspace have no effect.
+    pub said: Option<String>,
 }
 
 /// A session starts in the host's current directory, which must be inside
 /// the workspace (comparing path components, so `/Users/sandvault/pat/work2`
-/// is not inside `.../work`). It writes the git repository that directory
-/// is in (see `repo_dirs`), or the directory and below when it is in no
-/// repository; and each directory of `--write-dir` and repository of
-/// `--write-repo`. Every one must be inside the workspace.
+/// is not inside `.../work`). With `--write-scope=workspace`, the default,
+/// it writes all of the workspace. With `project` it writes the git
+/// repository that directory is in (see `repo_dirs`), or the directory and
+/// below when it is in no repository; and each directory of `--write-dir`
+/// and repository of `--write-repo`. Every one must be inside the
+/// workspace. The command line's scope wins over the profile's.
 ///
 /// A path of `--write-dir` or `--write-repo` is taken from `cwd` when it
 /// is relative, and its links are followed: the sandbox compares the path
 /// it finally names. `stored` are those the profile keeps
 /// (`profile set --write-dir`), which add to the command line's: their
 /// paths are relative to the workspace, and an error about one says how
-/// to take it out of the profile.
+/// to take it out of the profile. A session that writes the whole
+/// workspace does not look at them: they have no effect, which it says.
 pub fn start(
     cwd: Option<&Path>,
     profile: &str,
@@ -210,7 +218,7 @@ pub fn start(
     writes: &Writes,
     stored: &Writes,
 ) -> Result<Start, Error> {
-    let whole = writes.workspace || stored.workspace;
+    let scope = writes.scope.or(stored.scope).unwrap_or_default();
     let Some(cwd) = cwd else {
         return Err(Error::new(
             "cannot tell which directory sv2 was started in; cd into a directory of the workspace and run sv2 again",
@@ -219,7 +227,7 @@ pub fn start(
     };
     let Some(dir) = cwd.to_str().filter(|d| valid_write_dir(d, workspace)) else {
         return Err(Error::new(
-            format!("sv2 was started in {}, which is not in the workspace of profile '{profile}' ({workspace}). A session writes only the directory it starts in, so it starts only in its workspace: cd into {workspace} or a project in it, and run sv2 again", cwd.display()),
+            format!("sv2 was started in {}, which is not in the workspace of profile '{profile}' ({workspace}), and a session starts only in its workspace. Go there, or to a project in it, and run sv2 again: cd {}", cwd.display(), crate::credentials::shell_word(workspace)),
             Obelus("stranded ferryman"),
         ));
     };
@@ -233,26 +241,53 @@ pub fn start(
     let outside = |path: &Path| {
         format!("{} is not in the workspace of profile '{profile}' ({workspace}), and a session writes only in its workspace", path.display())
     };
-    let mut dirs = Vec::new();
-    // --write-workspace writes all of it: the repository does not matter.
-    if !whole {
-        let repo = repo_dirs(cwd, workspace).map_err(|e| {
-            e.context(|m| format!("{m}. A session writes the git repository it starts in; fix the repository, or run sv2 with --write-workspace"))
-        })?;
-        match repo {
-            None => dirs.push(dir.to_string()),
-            Some(repo) => {
-                for d in repo {
-                    dirs.push(inside(d).map_err(|d| {
-                        Error::new(
-                            format!("sv2 was started in the git repository {}, which a session writes, but {}. Move the repository's git directory into the workspace, or run sv2 with --write-workspace", cwd.display(), outside(&d)),
-                            Obelus("wandering heron"),
-                        )
-                    })?);
-                }
-            }
-        }
+    let paths = |w: &Writes| !(w.dirs.is_empty() && w.repos.is_empty());
+    // The whole workspace: the repository and the paths do not matter.
+    if scope == WriteScope::Workspace {
+        let whose = match (paths(writes), paths(stored)) {
+            (false, false) => None,
+            (true, false) => Some("of this command line".to_string()),
+            (false, true) => Some(format!("of profile '{profile}'")),
+            (true, true) => Some(format!("of this command line and profile '{profile}'")),
+        };
+        let said = whose.map(|whose| {
+            format!("--write-dir and --write-repo {whose} have no effect: the session writes the whole workspace. --write-scope=project writes only its project and them")
+        });
+        return Ok(Start {
+            dir: dir.to_string(),
+            writes: Vec::new(),
+            said,
+        });
     }
+    let mut dirs = Vec::new();
+    let repo = repo_dirs(cwd, workspace).map_err(|e| {
+        e.context(|m| format!("{m}. A session of --write-scope=project writes the git repository it starts in; fix the repository, or run sv2 with --write-scope=workspace"))
+    })?;
+    let project = match repo {
+        None => {
+            dirs.push(dir.to_string());
+            format!("{dir} and below")
+        }
+        Some(repo) => {
+            for d in repo {
+                dirs.push(inside(d).map_err(|d| {
+                    Error::new(
+                        format!("sv2 was started in the git repository {}, which a session of --write-scope=project writes, but {}. Move the repository's git directory into the workspace, or run sv2 with --write-scope=workspace", cwd.display(), outside(&d)),
+                        Obelus("wandering heron"),
+                    )
+                })?);
+            }
+            format!("the git repository {}", dirs[0])
+        }
+    };
+    let also = if paths(writes) || paths(stored) {
+        ", and its --write-dir and --write-repo paths"
+    } else {
+        ""
+    };
+    let said = format!(
+        "this session writes only {project}{also}; --write-scope=workspace writes the whole workspace"
+    );
     for (flag, paths, base, from_profile) in [
         ("--write-dir", &writes.dirs, cwd, false),
         ("--write-repo", &writes.repos, cwd, false),
@@ -320,7 +355,8 @@ pub fn start(
     }
     Ok(Start {
         dir: dir.to_string(),
-        writes: if whole { Vec::new() } else { kept },
+        writes: kept,
+        said: Some(said),
     })
 }
 
@@ -531,22 +567,27 @@ mod tests {
         ws: &str,
         dirs: &[&str],
         repos: &[&str],
-        workspace: bool,
+        whole: bool,
     ) -> Result<Start, Error> {
+        let scope = if whole {
+            WriteScope::Workspace
+        } else {
+            WriteScope::Project
+        };
         start(
             Some(Path::new(cwd)),
             "work",
             ws,
             &Writes {
+                scope: Some(scope),
                 dirs: os(dirs),
                 repos: os(repos),
-                workspace,
             },
             &Writes::default(),
         )
     }
 
-    fn refused(r: Result<Start, Error>, obelus: &str) {
+    fn refused<T: std::fmt::Debug + PartialEq>(r: Result<T, Error>, obelus: &str) {
         assert_eq!(r.map_err(|e| e.obelus()), Err(obelus));
     }
 
@@ -562,9 +603,10 @@ mod tests {
         std::os::unix::fs::symlink(ws.join("other"), ws.join("in")).unwrap();
         let w = ws.to_str().unwrap();
         let at = |d: &str| format!("{w}{d}");
-        let start_in =
-            |cwd: &str, dirs: &[&str], workspace: bool| start_with(cwd, w, dirs, &[], workspace);
-        let ok = |dir: String, writes: Vec<String>| Ok(Start { dir, writes });
+        let start_in = |cwd: &str, dirs: &[&str], whole: bool| {
+            start_with(cwd, w, dirs, &[], whole).map(|s| (s.dir, s.writes))
+        };
+        let ok = |dir: String, writes: Vec<String>| Ok((dir, writes));
 
         // Outside a git repository: the directory it starts in, and below.
         assert_eq!(start_in(w, &[], false), ok(at(""), vec![at("")]));
@@ -590,19 +632,30 @@ mod tests {
             start_in(&at("/repo/src"), &[".."], false),
             ok(at("/repo/src"), vec![at("/repo")])
         );
-        // --write-workspace: the whole workspace.
+        // --write-scope=workspace: the whole workspace, and its paths
+        // are not looked at.
         assert_eq!(start_in(&at("/repo"), &[], true), ok(at("/repo"), vec![]));
 
-        // Refused: started outside, or a directory outside, even with
-        // --write-workspace.
+        // Refused: started outside, with either scope; a directory
+        // outside, with project scope.
         for cwd in ["/", "/tmp", scratch.to_str().unwrap(), &format!("{w}2")] {
             refused(start_in(cwd, &[], false), "stranded ferryman");
             refused(start_in(cwd, &[], true), "stranded ferryman");
         }
         for dir in ["..", "../work2", "out", "/tmp", "/"] {
             refused(start_in(w, &[dir], false), "trespassing gooseberry");
-            refused(start_in(w, &[dir], true), "trespassing gooseberry");
+            assert_eq!(start_in(w, &[dir], true), ok(at(""), vec![]), "{dir}");
         }
+        // The way back, ready to paste, quoted for a shell.
+        let e = start_with("/tmp", w, &[], &[], true).unwrap_err();
+        assert!(
+            e.message().ends_with(&format!(
+                " and run sv2 again: cd {}",
+                crate::credentials::shell_word(w)
+            )),
+            "{}",
+            e.message()
+        );
         refused(start_in(w, &["nonesuch"], false), "misplaced lantern");
         refused(
             start(None, "work", w, &Writes::default(), &Writes::default()),
@@ -615,7 +668,7 @@ mod tests {
         }
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         assert_eq!(
-            start_in(&at("/repo"), &many, false).map(|s| s.writes.len()),
+            start_in(&at("/repo"), &many, false).map(|s| s.1.len()),
             Ok(1)
         );
         let apart: Vec<String> = many.iter().map(|d| format!("../repo/{d}")).collect();
@@ -623,6 +676,85 @@ mod tests {
         refused(
             start_in(&at("/other"), &apart, false),
             "overloaded wheelbarrow",
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn the_command_line_scope_wins_and_what_is_said() {
+        let scratch = scratch_workspace("scope");
+        let ws = scratch.join("work");
+        std::fs::create_dir_all(ws.join("plain/sub")).unwrap();
+        std::fs::create_dir_all(ws.join("lib")).unwrap();
+        git_init(&ws.join("repo"));
+        std::fs::create_dir_all(ws.join("repo/src")).unwrap();
+        let w = ws.to_str().unwrap();
+        let at = |d: &str| format!("{w}{d}");
+        let given = |scope: Option<WriteScope>, dirs: &[&str]| Writes {
+            scope,
+            dirs: os(dirs),
+            repos: vec![],
+        };
+        let go = |cwd: &str, cli: &Writes, kept: &Writes| {
+            let s = start(Some(Path::new(cwd)), "work", w, cli, kept).unwrap();
+            (s.writes, s.said)
+        };
+        let (none, ws_, project) = (None, Some(WriteScope::Workspace), Some(WriteScope::Project));
+
+        // No scope anywhere (a profile from before --write-scope): the
+        // whole workspace, wherever it starts, and nothing said.
+        for cwd in [w.to_string(), at("/plain/sub"), at("/repo/src")] {
+            assert_eq!(
+                go(&cwd, &given(none, &[]), &Writes::default()),
+                (vec![], None)
+            );
+        }
+        // The command line wins over the profile, either way.
+        let repo = (
+            vec![at("/repo")],
+            Some(format!("this session writes only the git repository {}; --write-scope=workspace writes the whole workspace", at("/repo"))),
+        );
+        assert_eq!(
+            go(&at("/repo/src"), &given(project, &[]), &given(ws_, &[])),
+            repo
+        );
+        assert_eq!(
+            go(&at("/repo/src"), &given(none, &[]), &given(project, &[])),
+            repo
+        );
+        assert_eq!(
+            go(&at("/repo/src"), &given(ws_, &[]), &given(project, &[])),
+            (vec![], None)
+        );
+        // Outside a repository: the directory and below, and the paths.
+        assert_eq!(
+            go(&at("/plain"), &given(project, &["../lib"]), &Writes::default()),
+            (
+                vec![at("/plain"), at("/lib")],
+                Some(format!("this session writes only {} and below, and its --write-dir and --write-repo paths; --write-scope=workspace writes the whole workspace", at("/plain")))
+            )
+        );
+        // Paths with the whole workspace: no effect, said, wherever they
+        // come from.
+        let note = |whose: &str| {
+            Some(format!("--write-dir and --write-repo {whose} have no effect: the session writes the whole workspace. --write-scope=project writes only its project and them"))
+        };
+        assert_eq!(
+            go(&at("/plain"), &given(none, &["../lib"]), &Writes::default()).1,
+            note("of this command line")
+        );
+        assert_eq!(
+            go(&at("/plain"), &given(none, &[]), &given(none, &["lib"])).1,
+            note("of profile 'work'")
+        );
+        assert_eq!(
+            go(
+                &at("/plain"),
+                &given(ws_, &["nonesuch"]),
+                &given(project, &["lib"])
+            )
+            .1,
+            note("of this command line and profile 'work'")
         );
         let _ = std::fs::remove_dir_all(&scratch);
     }
@@ -640,10 +772,14 @@ mod tests {
         std::os::unix::fs::symlink(scratch.join("work2"), ws.join("out")).unwrap();
         let w = ws.to_str().unwrap();
         let at = |d: &str| format!("{w}{d}");
-        let kept = |dirs: &[&str], repos: &[&str], workspace: bool| Writes {
+        let kept = |dirs: &[&str], repos: &[&str], whole: bool| Writes {
+            scope: Some(if whole {
+                WriteScope::Workspace
+            } else {
+                WriteScope::Project
+            }),
             dirs: os(dirs),
             repos: os(repos),
-            workspace,
         };
         let with = |cwd: &str, cli: &[&str], k: &Writes| {
             let cli = Writes {
@@ -674,15 +810,16 @@ mod tests {
             with(&at("/plain"), &[], &kept(&["lib"], &[], false)).map(|s| s.writes),
             Ok(vec![at("/plain"), at("/lib")])
         );
-        // The profile's --write-workspace: the whole workspace, as the
-        // command line's; the paths are still checked.
+        // The profile's --write-scope=workspace: the whole workspace, as
+        // the command line's; the paths have no effect, and are not
+        // looked at.
         assert_eq!(
             with(&at("/plain"), &[], &kept(&["lib"], &[], true)).map(|s| s.writes),
             Ok(vec![])
         );
-        refused(
-            with(&at("/plain"), &[], &kept(&["gone"], &[], true)),
-            "misplaced lantern",
+        assert_eq!(
+            with(&at("/plain"), &[], &kept(&["gone"], &[], true)).map(|s| s.writes),
+            Ok(vec![])
         );
 
         // A bad one says it is the profile's, and how to take it out.
@@ -719,7 +856,7 @@ mod tests {
             "{message}"
         );
         // The command line's say nothing of the profile.
-        let e = with(&at("/plain"), &["gone"], &Writes::default()).unwrap_err();
+        let e = with(&at("/plain"), &["gone"], &kept(&[], &[], false)).unwrap_err();
         assert!(
             e.message().starts_with("--write-dir gone: "),
             "{}",
@@ -814,9 +951,9 @@ mod tests {
             start_with(&at("/plain"), w, &[], &["sub"], false),
             "unmoored gondola",
         );
-        refused(
-            start_with(&at("/plain"), w, &[], &["sub"], true),
-            "unmoored gondola",
+        assert_eq!(
+            start_with(&at("/plain"), w, &[], &["sub"], true).map(|s| s.writes),
+            Ok(vec![])
         );
         refused(
             start_with(&at("/plain"), w, &[], &["/tmp"], false),
@@ -828,7 +965,7 @@ mod tests {
         );
 
         // A repository whose git directory is outside the workspace is
-        // refused, by default and with --write-repo; --write-workspace
+        // refused, by default and with --write-repo; --write-scope=workspace
         // does not look for the repository.
         let away = scratch.join("away");
         git_init(&away);

@@ -72,14 +72,17 @@ fn options_before_the_agent() {
     };
     for o in [
         "--profile=",
+        "--write-scope=workspace",
+        "--write-scope=project",
         "--write-dir",
         "--write-repo",
-        "--write-workspace",
         "--native",
         "--version",
     ] {
         assert!(options.iter().any(|w| w == o), "{o}");
     }
+    // --write-workspace is gone: --write-scope=workspace says it.
+    assert!(!options.iter().any(|w| w.contains("write-workspace")));
     // --ios and -b are gone: a profile's policy gives the simulator, and
     // its settings the browser.
     for gone in ["--ios", "--browser=", "-b="] {
@@ -93,7 +96,10 @@ fn options_before_the_agent() {
     offers("--write-repo ../x ", &["run", "shell", "claude", "codex"]);
     // --allow-write is gone.
     assert!(!options.iter().any(|w| w == "--allow-write"));
-    offers("--write-workspace ", &["run", "shell", "claude", "codex"]);
+    offers(
+        "--write-scope=project ",
+        &["run", "shell", "claude", "codex"],
+    );
     offers("--write-dir -x ", &["run", "shell", "claude", "codex"]);
     // After options, the commands that take them, as in args::parse.
     offers("--native ", &["run", "shell", "claude", "codex"]);
@@ -154,15 +160,15 @@ fn verbs_and_names_of_profile_and_policy() {
     offers("profile remove ", &["default", "work"]);
     offers_nothing("profile add ");
     // After the name: the options that take a value and are not given
-    // yet, each toggle not given yet (both ways), and those that take a
-    // path, always.
+    // yet, each toggle not given yet (both ways), the write scope when not
+    // given (both), and those that take a path, always.
     let toggles = [
-        "--write-workspace",
-        "--no-write-workspace",
         "--native",
         "--no-native",
         "--pbcopy=decline",
         "--pbcopy=default",
+        "--write-scope=workspace",
+        "--write-scope=project",
     ];
     let paths = [
         "--write-dir=",
@@ -207,8 +213,8 @@ fn verbs_and_names_of_profile_and_policy() {
             &toggles,
         ),
     );
-    // A toggle given either way, or as -D, is not offered again; a path
-    // option is, and its value is a file.
+    // A toggle given either way, or as -D, is not offered again, nor the
+    // write scope; a path option is, and its value is a file.
     let all = [
         "--policy=",
         "--simulators=",
@@ -217,11 +223,11 @@ fn verbs_and_names_of_profile_and_policy() {
     ];
     offers(
         "profile set work --no-native -D --write-dir lib ",
-        &with(&all, &toggles[..2]),
+        &with(&all, &toggles[4..]),
     );
     offers(
-        "profile set work --write-workspace --write-dir=a --write-dir=b ",
-        &with(&all, &toggles[2..]),
+        "profile set work --write-scope=project --write-dir=a --write-dir=b ",
+        &with(&all, &toggles[..4]),
     );
     assert_eq!(at("profile set work --write-dir "), Reply::Files);
     assert_eq!(

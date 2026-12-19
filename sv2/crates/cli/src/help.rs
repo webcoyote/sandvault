@@ -268,21 +268,21 @@ fn common_options(p: &mut Page) {
 /// The options of `sv2 run` that fewer people need.
 fn other_options(p: &mut Page) {
     p.row(
-        "    --write-dir=PATH",
-        "let it write PATH too",
-        Note::Dim("(in the workspace; repeatable)"),
+        "    --write-scope=SCOPE",
+        "workspace or project",
+        Note::Dim("(default: workspace)"),
         COL,
     );
     p.row(
-        "    --write-repo=PATH",
-        "let it write the git repo of PATH too",
+        "    --write-dir=PATH",
+        "with project scope, write PATH too",
         Note::Dim("(repeatable)"),
         COL,
     );
     p.row(
-        "    --write-workspace",
-        "let it write the whole workspace",
-        Note::None,
+        "    --write-repo=PATH",
+        "with project scope, its git repo too",
+        Note::Dim("(repeatable)"),
         COL,
     );
     p.row(
@@ -300,7 +300,7 @@ fn other_options(p: &mut Page) {
 }
 
 /// Where the description of an option starts.
-const COL: usize = 24;
+const COL: usize = 26;
 
 fn short(p: &mut Page, agents: &[String]) {
     p.title();
@@ -572,7 +572,12 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.nl();
             p.paint(
                 DIM,
-                "Run sv2 in the workspace: the session writes the git repo it starts in.",
+                "Run sv2 in the workspace: the session writes all of it, wherever it starts.",
+            );
+            p.nl();
+            p.paint(
+                DIM,
+                "With --write-scope=project it writes only the git repo it starts in.",
             );
             p.nl();
         }
@@ -628,6 +633,12 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             );
             p.heading("OPTIONS OF RUN IT KEEPS");
             p.line("Each session of the profile has them, and those of its command line.");
+            p.row(
+                &format!("{}=SCOPE", crate::settings::WRITE_SCOPE_FLAG),
+                "workspace or project",
+                Note::Dim("(default: workspace)"),
+                col,
+            );
             for kind in [
                 crate::settings::WriteKind::Dir,
                 crate::settings::WriteKind::Repo,
@@ -1256,7 +1267,7 @@ mod tests {
         for want in [
             "  sv2 [OPTIONS] AGENT [ARGS...]\n",
             "  shell  agy  claude  codex  gemini  herdr  muse  opencode  pi\n",
-            "  -p, --profile=PROFILE   which sandbox (default: default)\n",
+            "  -p, --profile=PROFILE     which sandbox (default: default)\n",
             "  clipboard   move between sandbox and host clipboards\n",
             "  doctor      find problems and how to fix them\n",
             "More:  sv2 help all · sv2 help examples · sv2 help COMMAND\n",

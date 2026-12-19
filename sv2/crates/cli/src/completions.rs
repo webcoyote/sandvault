@@ -168,9 +168,10 @@ const COLOR_FLAG: &str = "--color=";
 /// The options of `sv2 run` and the shorthand, as offered.
 const RUN_OPTIONS: &[&str] = &[
     "--profile=",
+    "--write-scope=workspace",
+    "--write-scope=project",
     "--write-dir",
     "--write-repo",
-    "--write-workspace",
     "--native",
     "--pbcopy=decline",
     "--color=",
@@ -441,7 +442,7 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     let mut given: Vec<&str> = Vec::new();
     let mut i = 1;
     while let Some(w) = args.get(i).copied() {
-        if settings::toggle_by_flag(w).is_some() {
+        if settings::toggle_by_flag(w).is_some() || w.starts_with(settings::WRITE_SCOPE_FLAG) {
             given.push(w);
             i += 1;
             continue;
@@ -470,6 +471,12 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
         if !used {
             offered.extend([t.on, t.off].map(str::to_string));
         }
+    }
+    if !given
+        .iter()
+        .any(|w| w.starts_with(settings::WRITE_SCOPE_FLAG))
+    {
+        offered.extend(settings::WriteScope::ALL.map(settings::WriteScope::option));
     }
     offered.extend(paths.iter().map(|f| format!("{f}=")));
     Reply::Words(offered)

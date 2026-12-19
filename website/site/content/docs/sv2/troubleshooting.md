@@ -26,11 +26,11 @@ Some upgrades change the helper or a file it installed. When that happens, `sv2`
 
 ## sv2 says it was started outside the workspace
 
-A session starts in your current directory, and writes only its git repository or that directory, so `sv2` starts one only inside the profile's workspace. `cd` into the workspace, `/Users/sandvault/$USER/PROFILE`, or a project in it, and run `sv2` again. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes).
+A session starts in your current directory, which `sv2` takes to be in the profile's workspace, the folder you and the sandbox share; it doesn't silently start somewhere else. The error ends with the `cd` command that goes to the workspace, `/Users/sandvault/$USER/PROFILE`: run it, or `cd` into a project in it, and run `sv2` again. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes).
 
 ## The sandbox can't write a file in the workspace
 
-A session writes only the git repository it starts in, or, outside a repository, the directory it starts in and below. Start it in a directory above both, add the other directory with `--write-dir PATH` or its repository with `--write-repo PATH`, or use `--write-workspace`. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes). If the directory is the one the session starts in, the file's permissions may be the cause: see the next sections.
+With `--write-scope=project`, on the command line or kept by the profile, a session writes only the git repository it starts in, or, outside a repository, the directory it starts in and below; `sv2` says which when the session starts. Start it in a directory above both, add the other directory with `--write-dir PATH` or its repository with `--write-repo PATH`, or use `--write-scope=workspace`. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes). If the directory is the one the session starts in, the file's permissions may be the cause: see the next sections.
 
 ## macOS asks whether your terminal may administer your computer
 

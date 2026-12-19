@@ -84,24 +84,24 @@ sv2 shell < setup.sh                # run a host script in the sandbox
 ```bash
 sv2 --native claude        # the agent's own install, in the sandbox home
 sv2 -p work claude         # in the profile "work"
-sv2 --write-dir ../lib claude     # also write ../lib, in the workspace
-sv2 --write-repo ../lib claude    # also write the git repo ../lib is in
-sv2 --write-workspace claude      # write the whole workspace
+sv2 --write-scope=project claude  # write only the project it starts in
+sv2 --write-scope=project --write-dir ../lib claude   # and ../lib
 ```
 
 | Option | What it does |
 |---|---|
 | `-p NAME`, `-p=NAME`, `--profile=NAME` | Use the profile `NAME` instead of `default`. |
 | `--native` | Install the agent with its own installer, inside the sandbox home, instead of with Homebrew on your Mac. Refused for `shell`, which has nothing to install. |
-| `--write-dir PATH`, `--write-dir=PATH` | Let the session write `PATH` and below too. `PATH` must be in the workspace; a relative one is from your current directory. Repeatable. See [What a session writes](#what-a-session-writes). |
-| `--write-repo PATH`, `--write-repo=PATH` | Let the session write the git repository `PATH` is in too: the top of its worktree and its git directory. `PATH` must be in the workspace and in a repository. Repeatable. |
-| `--write-workspace` | Let the session write the whole workspace, not only its repository or the directory it starts in. |
+| `--write-scope=workspace` | Let the session write the whole workspace, wherever in it it starts. The default. See [What a session writes](#what-a-session-writes). |
+| `--write-scope=project` | Let the session write only the project it starts in: the git repository, or the directory and below when it's in none. |
+| `--write-dir PATH`, `--write-dir=PATH` | With `--write-scope=project`, let the session write `PATH` and below too. `PATH` must be in the workspace; a relative one is from your current directory. Repeatable. |
+| `--write-repo PATH`, `--write-repo=PATH` | With `--write-scope=project`, let the session write the git repository `PATH` is in too: the top of its worktree and its git directory. `PATH` must be in the workspace and in a repository. Repeatable. |
 | `-D`, `--pbcopy=decline` | Make `pbcopy` in the session fail, so programs that fall back to OSC 52 copy to your clipboard. See [Clipboard](@/docs/sv2/clipboard.md#programs-that-fall-back-to-osc-52). |
 | `--color=auto`, `--color=always`, `--color=never` | Color is used on a terminal only (`auto`). Put this before the command to change that. `NO_COLOR=1` (no color) and `CLICOLOR_FORCE=1` (color in a pipe too) in the environment do the same. |
 
 Put options **before** the agent's name. Everything after the name goes to the agent unchanged.
 
-A profile can keep `--native`, `-D`, `--write-dir`, `--write-repo` and `--write-workspace`, so every session of it has them without your typing them. See [Options a profile keeps](#options-a-profile-keeps).
+A profile can keep `--native`, `-D`, `--write-scope`, `--write-dir` and `--write-repo`, so every session of it has them without your typing them. See [Options a profile keeps](#options-a-profile-keeps).
 
 `-p` can also go before a command that takes a profile: `sv2 -p work github token` is `sv2 github token -p work`. Give the profile once, before the command or after it. The other options are for running an agent, and a command that doesn't take an option refuses it.
 
@@ -137,14 +137,14 @@ sv2 profile set NAME --write-dir lib  # an option of sv2 run every session has
 ```text
 PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  BROWSER  ACCOUNT          WORKSPACE                     OPTIONS
 default  active  sv2/default  1.5G  -            -         -        sv2-pat-default  /Users/sandvault/pat/default  -
-work     active  mine         212M  2            classic   chrome   sv2-pat-work     /Users/sandvault/pat/work     --native --write-dir=lib
+work     active  mine         212M  2            classic   chrome   sv2-pat-work     /Users/sandvault/pat/work     --native --write-scope=project --write-dir=lib
 ```
 
 - `DISK` is the disk use of the workspace. A `+` after it means some files in it could not be read, so there is more. The sandbox's home is not counted.
 - `DEPLOY-KEYS` is how many repositories `sv2 github key` made a key for. See [Git and GitHub](@/docs/sv2/git-and-github.md).
 - `GH-TOKEN` is the kind of token `sv2 github token login` stored: `fine-grained` or `classic`. A token stored by an older `sv2`, or with `gh` in the sandbox, isn't shown; `sv2 github token status` asks the sandbox itself.
 - `BROWSER` is the browser `sv2 profile set --browser` gave it.
-- `OPTIONS` are the [options a profile keeps](#options-a-profile-keeps), as you'd type them.
+- `OPTIONS` are the [options a profile keeps](#options-a-profile-keeps), as you'd type them. Only what differs from the default is shown: no `--write-scope` means the whole workspace.
 - `-` means none.
 - These come from what `sv2` keeps on your Mac, not from the sandbox, which could change its own files.
 
@@ -167,29 +167,34 @@ You and the sandbox can both read and write everything in the workspace, so it's
 
 ### What a session writes
 
-A session starts in your current directory, which must be in the profile's workspace. `sv2` refuses to start anywhere else and says where the workspace is. If that directory is in a git repository, the session writes the repository, from whichever of its directories you start in: the top of the current worktree and the repository's git directory, which a commit writes. Otherwise it writes the directory it starts in, and below. It doesn't write the rest of the workspace, so an agent working on one project doesn't change your other projects.
+A session starts in your current directory, which must be in the profile's workspace. `sv2` refuses to start anywhere else, and gives the `cd` command that goes to the workspace. By default the session writes the **whole workspace**, wherever in it you start.
+
+With `--write-scope=project` it writes only the **project** it starts in. If the directory is in a git repository, the project is the repository, from whichever of its directories you start in: the top of the current worktree and the repository's git directory, which a commit writes. Otherwise it's the directory it starts in, and below. The session doesn't write the rest of the workspace, so an agent working on one project doesn't change your other projects. `sv2` says what it writes when the session starts:
+
+```text
+sv2: this session writes only the git repository /Users/sandvault/pat/default/app; --write-scope=workspace writes the whole workspace
+```
 
 ```bash
 cd /Users/sandvault/$USER/default/app/src   # app/ is a git repository
-sv2 claude                         # writes app/, with app/.git
-sv2 --write-dir ../../lib claude   # and lib/
-sv2 --write-repo ../../tools claude # and the repository tools/ is in
-sv2 --write-workspace claude       # the whole workspace
-cd /Users/sandvault/$USER/default && sv2 claude  # started at the top: the whole workspace
+sv2 claude                                         # writes the whole workspace
+sv2 --write-scope=project claude                   # writes app/, with app/.git
+sv2 --write-scope=project --write-dir ../../lib claude    # and lib/
+sv2 --write-scope=project --write-repo ../../tools claude # and the repository tools/ is in
 ```
 
-- In a linked worktree (`git worktree add`), the session writes that worktree and the repository's shared git directory, so commits work there too. Worktrees kept inside the git directory, such as `app/.git/trees_/feature`, are part of it, so a session started in the repository or any of its worktrees writes all of them. Worktrees kept outside the repository, such as `../app-feature`, are written only by a session started in them.
-- `sv2` finds the repository by reading files: the `.git` directory, or the `gitdir:` line of a `.git` file, and the git directory's `commondir` file. It doesn't run git, which would obey a `.git/config` the sandbox wrote. A repository whose git directory is outside the workspace is refused; use `--write-workspace` to start there anyway.
+- In a linked worktree (`git worktree add`), a project-scoped session writes that worktree and the repository's shared git directory, so commits work there too. Worktrees kept inside the git directory, such as `app/.git/trees_/feature`, are part of it, so a session started in the repository or any of its worktrees writes all of them. Worktrees kept outside the repository, such as `../app-feature`, are written only by a session started in them.
+- `sv2` finds the repository by reading files: the `.git` directory, or the `gitdir:` line of a `.git` file, and the git directory's `commondir` file. It doesn't run git, which would obey a `.git/config` the sandbox wrote. With project scope, a repository whose git directory is outside the workspace is refused; use `--write-scope=workspace` to start there anyway.
 - `--write-dir PATH` adds `PATH` and below. It's repeatable, and a `PATH` outside the workspace is refused; see [Writing outside the workspace](#writing-outside-the-workspace).
 - `--write-repo PATH` adds the repository `PATH` is in, found the same way. It's repeatable; a `PATH` outside the workspace, or in no repository, is refused.
+- `--write-dir` and `--write-repo` count only with project scope. With the whole workspace, `sv2` says they have no effect, and doesn't look at them.
 - A session can be given at most 16 directories to write; a repository can take two (its worktree and its git directory). `sv2` refuses to start a session that needs more.
-- `--write-workspace` lets the session write the whole workspace, as sessions did before they were held to the directory they start in.
-- A profile can keep `--write-dir`, `--write-repo` and `--write-workspace`, so every session of it has them. See [Options a profile keeps](#options-a-profile-keeps).
+- A profile can keep `--write-scope=project`, `--write-dir` and `--write-repo`, so every session of it has them. `--write-scope` on the command line wins over the profile's, either way. See [Options a profile keeps](#options-a-profile-keeps).
 - The sandbox home and the temporary directories are always writable, so agents keep their logins, settings and caches.
 - What a session can read doesn't change: it reads the whole workspace.
 - `sv2`'s own sessions, the ones that copy in [your configuration](@/docs/sv2/configuration.md) and that `sv2 github key`, `sv2 github token` and `sv2 clipboard` run, write the whole workspace.
 
-This keeps an agent from changing other projects by mistake. It isn't a wall between projects against an agent that's trying: every session of a profile is the same account with the same home, so one session can change the startup files in the home that the next session runs, or reach a program another session left running. A session can also write a `.git` file naming another project of the workspace as its git directory, so that the next session started there writes that project too. Keep projects that must not reach each other in [separate profiles](#profiles).
+Project scope keeps an agent from changing other projects by mistake. It isn't a wall between projects against an agent that's trying: every session of a profile is the same account with the same home, so one session can change the startup files in the home that the next session runs, or reach a program another session left running. A session can also write a `.git` file naming another project of the workspace as its git directory, so that the next session started there writes that project too. Keep projects that must not reach each other in [separate profiles](#profiles).
 
 > **Note:** Files you move into a workspace from somewhere else may not get the permissions that files created there get. `sv2 profile repair PATH` fixes them. See [Troubleshooting](@/docs/sv2/troubleshooting.md#you-or-the-sandbox-can-t-open-files-in-the-workspace).
 
@@ -226,26 +231,29 @@ A profile can keep options of `sv2 run`, so every session of it has them, as if 
 
 ```bash
 cd /Users/sandvault/$USER/work
-sv2 profile set work --write-dir lib            # every session also writes lib/
+sv2 profile set work --write-scope=project      # every session writes only its project
+sv2 profile set work --write-dir lib            # and lib/
 sv2 profile set work --write-repo tools         # and the git repo tools/ is in
 sv2 profile set work --no-write-dir lib         # take one out
-sv2 profile set work --write-workspace          # the whole workspace
+sv2 profile set work --write-scope=workspace    # the whole workspace again (the default)
 sv2 profile set work --native -D                # the agent's own install; pbcopy fails
-sv2 profile set work --no-write-workspace --no-native --pbcopy=default   # off again
+sv2 profile set work --no-native --pbcopy=default   # off again
 ```
 
 | Kept with | Taken out with | What every session gets |
 |---|---|---|
-| `--write-dir PATH` | `--no-write-dir PATH` | `--write-dir`. Repeatable. |
-| `--write-repo PATH` | `--no-write-repo PATH` | `--write-repo`. Repeatable. |
-| `--write-workspace` | `--no-write-workspace` | `--write-workspace`. |
+| `--write-scope=project` | `--write-scope=workspace` | `--write-scope=project`. Without it, the whole workspace. |
+| `--write-dir PATH` | `--no-write-dir PATH` | `--write-dir`, with project scope. Repeatable. |
+| `--write-repo PATH` | `--no-write-repo PATH` | `--write-repo`, with project scope. Repeatable. |
 | `--native` | `--no-native` | `--native`, for an agent with an install of its own. `shell`, and an agent with none, run as they would without it; the option on the command line refuses them instead. |
 | `-D`, `--pbcopy=decline` | `--pbcopy=default` | `--pbcopy=decline`. |
 
 - Give a path as you would to `sv2 run`: relative to your current directory, or in full. `sv2` keeps it from the **top of the workspace**, so it names the same directory wherever a session starts: `--write-dir ../lib`, run in `/Users/sandvault/$USER/work/app`, is kept as `lib`. `sv2 profile list` shows the kept form. A path outside the workspace is refused.
 - `--no-write-dir PATH` finds the path the same way, so give it from where you are, or in full.
-- The paths are checked again when each session starts, as the command line's are. One that's gone, or that a link now takes out of the workspace, stops the session, and the error names the `sv2 profile set ... --no-write-dir PATH` that takes it out.
-- What the command line gives adds to what the profile keeps. The command line can't turn off what the profile keeps for one session: change the profile instead.
+- The paths are checked again when each project-scoped session starts, as the command line's are. One that's gone, or that a link now takes out of the workspace, stops the session, and the error names the `sv2 profile set ... --no-write-dir PATH` that takes it out.
+- A profile that writes the whole workspace keeps its paths, which then have no effect; `sv2 profile set` and each session say so. `--write-scope=project` makes them count again.
+- The default, `--write-scope=workspace`, isn't kept: a profile made by `sv2 profile add`, or by an older `sv2`, writes the whole workspace until you give it `--write-scope=project`.
+- `--write-scope` on the command line wins over the profile's for that session, either way. Everything else the command line gives adds to what the profile keeps, and can't turn off what the profile keeps for one session: change the profile instead.
 - They're kept with the profile's other settings on your Mac (`~/.local/state/sandvault2/settings/PROFILE`), which the sandbox can't write, so a session can't give itself more to write. `sv2 profile list` shows them, and `sv2 profile remove` takes them away.
 
 ## herdr and terminal multiplexers
