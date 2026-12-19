@@ -120,6 +120,7 @@ Each profile is a separate sandbox, with its own macOS account, home folder and 
 ```bash
 sv2 profile add NAME       # make a profile
 sv2 profile list           # list profiles, one line each
+sv2 profile show NAME      # everything about one profile
 sv2 profile remove NAME    # remove one; a workspace with files in it is kept
 sv2 profile set NAME --simulators=2   # a setting of the profile's
 sv2 profile set NAME --browser=chrome # the browser sv-browser starts
@@ -132,21 +133,44 @@ sv2 profile set NAME --write-dir lib  # an option of sv2 run every session has
 
 `list` is the default: plain `sv2 profile` lists too.
 
-`sv2 profile list` shows how each profile is set up:
+`sv2 profile list` shows each profile in a line:
 
 ```text
-PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  BROWSER  ACCOUNT          WORKSPACE                     OPTIONS
-default  active  sv2/default  1.5G  -            -         -        sv2-pat-default  /Users/sandvault/pat/default  -
-work     active  mine         212M  2            classic   chrome   sv2-pat-work     /Users/sandvault/pat/work     --native --write-scope=project --write-dir=lib
+PROFILE  STATE   POLICY       BROWSER
+default  active  sv2/default  -
+work     active  mine         chrome
 ```
 
-- `DISK` is the disk use of the workspace. A `+` after it means some files in it could not be read, so there is more. The sandbox's home is not counted.
-- `DEPLOY-KEYS` is how many repositories `sv2 github key` made a key for. See [Git and GitHub](@/docs/sv2/git-and-github.md).
-- `GH-TOKEN` is the kind of token `sv2 github token login` stored: `fine-grained` or `classic`. A token stored by an older `sv2`, or with `gh` in the sandbox, isn't shown; `sv2 github token status` asks the sandbox itself.
-- `BROWSER` is the browser `sv2 profile set --browser` gave it.
-- `OPTIONS` are the [options a profile keeps](#options-a-profile-keeps), as you'd type them. Only what differs from the default is shown: no `--write-scope` means the whole workspace.
-- `-` means none.
+`sv2 profile show NAME` shows the rest of how one is set up:
+
+```text
+sv2: Show profile work
+  state:       active
+  account:     sv2-pat-work
+  workspace:   /Users/sandvault/pat/work (212M)
+  policy:      mine
+  browser:     chrome
+  deploy keys: 2
+  gh token:    classic
+  options:     --native --write-scope=project --write-dir=lib
+```
+
+- The size after the workspace is its disk use. A `+` after it means some files in it could not be read, so there is more. The sandbox's home is not counted.
+- `deploy keys` is how many repositories `sv2 github key` made a key for. See [Git and GitHub](@/docs/sv2/git-and-github.md).
+- `gh token` is the kind of token `sv2 github token login` stored: `fine-grained` or `classic`. A token stored by an older `sv2`, or with `gh` in the sandbox, isn't shown; `sv2 github token status` asks the sandbox itself.
+- `browser` is the browser `sv2 profile set --browser` gave it.
+- `options` are the [options a profile keeps](#options-a-profile-keeps), as you'd type them. Only what differs from the default is shown: no `--write-scope` means the whole workspace.
+- `-` and `none` mean none.
 - These come from what `sv2` keeps on your Mac, not from the sandbox, which could change its own files.
+
+What `sv2` says after a command that changes something is laid out the same way: a line naming what it did, then a `key: value` line for each part of it. For example, `sv2 profile add work`:
+
+```text
+sv2: Add workspace work
+  account:     sv2-pat-work
+  workspace:   /Users/sandvault/pat/work
+  policy:      sv2/default
+```
 
 - The first run of `sv2` creates the `default` profile.
 - Making a profile can take a while. On a terminal, one line names the step under way (`Creating the account ...`) and is erased when the step is done, as `sv2 repair` shows how far its walk has got. In a pipe or a file these lines are left out.
@@ -221,7 +245,7 @@ sv2 profile set work --policy handoff
 `sv2 policy new handoff` writes the same rule if you list the folder under "folders to read and write".
 
 - Every session of the profile gets it, wherever it starts and whatever `--write-*` options it has.
-- The folder's own permissions still apply: the sandbox's account (`ACCOUNT` in `sv2 profile list`) must be allowed to write it.
+- The folder's own permissions still apply: the sandbox's account (`account` in `sv2 profile show`) must be allowed to write it.
 - Allow as little as you can: one folder made for this, not `/Users/Shared` itself. Whatever a session can write, a confused or misled agent can change.
 - To share files with an agent, prefer the workspace. If another program expects them somewhere else, a link from there into the workspace is safe; a link in the workspace that leads out of it is refused.
 
@@ -248,13 +272,13 @@ sv2 profile set work --no-native --pbcopy=default   # off again
 | `--native` | `--no-native` | `--native`, for an agent with an install of its own. `shell`, and an agent with none, run as they would without it; the option on the command line refuses them instead. |
 | `-D`, `--pbcopy=decline` | `--pbcopy=default` | `--pbcopy=decline`. |
 
-- Give a path as you would to `sv2 run`: relative to your current directory, or in full. `sv2` keeps it from the **top of the workspace**, so it names the same directory wherever a session starts: `--write-dir ../lib`, run in `/Users/sandvault/$USER/work/app`, is kept as `lib`. `sv2 profile list` shows the kept form. A path outside the workspace is refused.
+- Give a path as you would to `sv2 run`: relative to your current directory, or in full. `sv2` keeps it from the **top of the workspace**, so it names the same directory wherever a session starts: `--write-dir ../lib`, run in `/Users/sandvault/$USER/work/app`, is kept as `lib`. `sv2 profile show` shows the kept form. A path outside the workspace is refused.
 - `--no-write-dir PATH` finds the path the same way, so give it from where you are, or in full.
 - The paths are checked again when each project-scoped session starts, as the command line's are. One that's gone, or that a link now takes out of the workspace, stops the session, and the error names the `sv2 profile set ... --no-write-dir PATH` that takes it out.
 - A profile that writes the whole workspace keeps its paths, which then have no effect; `sv2 profile set` and each session say so. `--write-scope=project` makes them count again.
 - The default, `--write-scope=workspace`, isn't kept: a profile made by `sv2 profile add`, or by an older `sv2`, writes the whole workspace until you give it `--write-scope=project`.
 - `--write-scope` on the command line wins over the profile's for that session, either way. Everything else the command line gives adds to what the profile keeps, and can't turn off what the profile keeps for one session: change the profile instead.
-- They're kept with the profile's other settings on your Mac (`~/.local/state/sandvault2/settings/PROFILE`), which the sandbox can't write, so a session can't give itself more to write. `sv2 profile list` shows them, and `sv2 profile remove` takes them away.
+- They're kept with the profile's other settings on your Mac (`~/.local/state/sandvault2/settings/PROFILE`), which the sandbox can't write, so a session can't give itself more to write. `sv2 profile show` shows them, and `sv2 profile remove` takes them away.
 
 ## herdr and terminal multiplexers
 

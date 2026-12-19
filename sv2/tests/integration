@@ -425,7 +425,7 @@ done
 OUT="$("$SV2" profile set "$P" --write-scope=project 2>&1)" && rc=0 || rc=$?
 check "writes: profile set --write-scope=project is kept, and said" "0 write-scope=project  yes" \
     "$rc $(set -e; kept_scope) $([[ "$(set -e; flat "$OUT")" == *"sv2: Change settings $P (sessions started from now on) write scope: workspace → project"* ]] && echo yes || echo "$OUT")"
-check "writes: profile list shows --write-scope=project" "--write-scope=project" "$(set -e; listed_options)"
+check "writes: profile show shows --write-scope=project" "--write-scope=project" "$(set -e; listed_options)"
 check "writes: the profile's project scope, the directory it starts in" \
     "sv2-proj-a sv2-proj-a/deep" "$(set -e; writes_in sv2-proj-a -- "${PLACES[@]}")"
 check "writes: --write-scope=workspace on the command line wins over the profile's" \
@@ -517,7 +517,7 @@ check "writes: the profile's --write-dir and --write-repo, kept from the workspa
 check "writes: the profile's add to the command line's" \
     "sv2-proj-a sv2-proj-b sv2-proj-c sv2-repo/.git sv2-wt-beside" \
     "$(set -e; writes_in sv2-proj-a --write-dir ../sv2-proj-c -- "${PLACES[@]}")"
-check "writes: profile list shows what the profile keeps" \
+check "writes: profile show shows what the profile keeps" \
     "--write-scope=project --write-dir=sv2-proj-b --write-repo=sv2-wt-beside" "$(set -e; listed_options)"
 # Back to the default: nothing of the scope kept, the paths kept and said
 # to do nothing.

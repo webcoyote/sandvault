@@ -356,7 +356,7 @@ pub fn start(
     }
     if kept.len() > MAX_WRITE_DIRS {
         return Err(Error::new(
-            format!("a session can be given at most {MAX_WRITE_DIRS} directories to write in, and this one has {} (a git repository can take two: its worktree and its git directory): give fewer --write-dir or --write-repo, here or in profile '{profile}' (sv2 profile list shows its)", kept.len()),
+            format!("a session can be given at most {MAX_WRITE_DIRS} directories to write in, and this one has {} (a git repository can take two: its worktree and its git directory): give fewer --write-dir or --write-repo, here or in profile '{profile}' (`sv2 profile show {profile}` shows its)", kept.len()),
             Obelus("overloaded wheelbarrow"),
         ));
     }
