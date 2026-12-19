@@ -1042,14 +1042,13 @@ fn browser_new(sources: &agent::Sources, name: &str, from: Option<&str>) -> Exit
 
 /// The `browser` field of what a session of an agent says at start: the
 /// browser, and whether the agent was told of it in its system prompt;
-/// when it was not, why, and how the browser is started.
+/// when it was not, why.
 fn browser_field(def: &agent::Definition, args: &[OsString], name: &str) -> said::Field {
     let mut lines = vec![said::Value::new().name(name)];
     if def.prompt_for(args).is_some() {
         lines.push(said::Value::new().dim("(told in its system prompt)"));
     } else {
         lines.push(said::Value::new().dim(format!("(not told: {})", not_told_why(def, args))));
-        lines.push(said::Value::from("`sv-browser run COMMAND` starts it"));
     }
     said::Field {
         key: "browser".into(),
@@ -1362,7 +1361,6 @@ fn run(
     let Some(def) = def else {
         if let Some((b, _)) = &browser {
             banner.push("browser", said::Value::new().name(b.name.as_str()));
-            banner.more("browser", "`sv-browser run COMMAND` starts it");
         }
         if let Some(policy) = &ios_policy {
             banner
@@ -1997,7 +1995,7 @@ mod tests {
     }
 
     /// The banner says whether the agent was told, and when it was not,
-    /// why and how the browser is started.
+    /// why.
     #[test]
     fn the_banner_says_whether_the_agent_was_told() {
         let b = "chrome";
@@ -2010,11 +2008,11 @@ mod tests {
             told(&builtin("claude"), &os(&["-p", "x"])),
             "chrome | (told in its system prompt)"
         );
-        let not_told = "chrome | (not told: its definition has no system_prompt) | `sv-browser run COMMAND` starts it";
+        let not_told = "chrome | (not told: its definition has no system_prompt)";
         assert_eq!(told(&builtin("codex"), &[]), not_told);
         assert_eq!(
             told(&builtin("muse"), &os(&["exec", "hi"])),
-            "chrome | (not told: 'exec' takes no system prompt) | `sv-browser run COMMAND` starts it"
+            "chrome | (not told: 'exec' takes no system prompt)"
         );
         assert_eq!(told(&builtin("codex"), &os(&["exec"])), not_told);
     }
