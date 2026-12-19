@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-654 obelus.
+653 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -22,6 +22,7 @@ obelus stays the one of the place that found the problem.
 | bashful crankshaft | error | cannot run «program»: «e» | `helper/src/sys.rs` `run` |
 | bashful gumdrop | error | gh in the sandbox is not logged in | `cli/src/credentials.rs` `gh_token` |
 | bashful harmonium | usage error | --classic is for login, which must be typed: sv2 github token login --classic | `cli/src/args.rs` `parse_gh_token` |
+| bashful marionette | error | no profile named '«name»'; create it with: sv2 profile add «name» | `cli/src/main.rs` `profile_show` |
 | bashful pretzel | error | cannot create «…»: «e» | `cli/src/report.rs` `open` |
 | bashful scallop | error | there is no such policy | `common/src/policy.rs` `expand_one` |
 | bashful sextant | error | dup: «…» | `helper/src/sys.rs` `names_in` |
@@ -175,7 +176,6 @@ obelus stays the one of the place that found the problem.
 | fretful foghorn | error | cannot change group: «…» | `cli/src/repair.rs` `take_group` |
 | fretful jackdaw | error | rename «tmp» to «dst»: «e» | `helper/src/sys.rs` `write_atomic` |
 | fretful turnip | error | expected a form that starts with ( | `common/src/policy.rs` `form` |
-| fretful wheelbarrow | error | cannot run «SUDO»: «e» | `cli/src/main.rs` `ensure_profile` |
 | frisky clarinet | error | cannot read an ACL: «…» | `cli/src/repair.rs` `bytes` |
 | frisky colander | error | no workspace for profile '«profile»'; create it with: sv2 profile add «profile» | `cli/src/repair.rs` `open_workspace` |
 | frisky dirigible | error | «…»: «e» | `cli/src/home.rs` `examine` |
@@ -201,7 +201,6 @@ obelus stays the one of the place that found the problem.
 | gilded teaspoon | error | could not put the text on your clipboard («status», see above). | `cli/src/clipboard.rs` `copy` |
 | gleeful aardvark | error | cannot run /usr/bin/osascript: «e» | `cli/src/clipboard.rs` `paste` |
 | gleeful armadillo | error | the source cannot be / | `cli/src/migrate.rs` `source_path` |
-| gleeful blunderbuss | error | cannot run «SUDO»: «e» | `cli/src/policies.rs` `call_with_policy` |
 | gleeful camshaft | error | with its includes it is «total» bytes, and the helper takes at most «…» KiB | `common/src/policy.rs` `expand_placed` |
 | gleeful compass | error | cannot find my own executable: «e» | `cli/src/main.rs` `bundled_helper` |
 | glum albatross | error | /usr/bin/osascript did not end cleanly: «e» | `cli/src/clipboard.rs` `copy` |
@@ -369,16 +368,17 @@ obelus stays the one of the place that found the problem.
 | nonchalant radish | error | sv2-helper is run by sv2; see: sv2 --help | `helper/src/main.rs` `run` |
 | nonchalant sprocket | error | «path»: «e» | `cli/src/doctor.rs` `examine` |
 | nonchalant unicycle | error | cannot make a directory in «…» | `cli/src/policies.rs` `tempdir` |
+| nosy periscope | usage error | sv2 profile: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | obstinate alpaca | error | «head» is not part of a policy, which holds only include, allow and deny | `common/src/policy.rs` `form` |
 | obstinate cassowary | error | registry line «lineno»: host uid 0 | `helper/src/registry.rs` `parse` |
 | obstinate cobbler | error | the last part of a profile needs «RULES» once | `common/src/policy.rs` `parts` |
-| obstinate hedgehog | error | cannot run «SUDO»: «e» | `cli/src/main.rs` `call` |
+| obstinate hedgehog | error | cannot run «SUDO»: «e» / cannot wait for «SUDO»: «e» | `cli/src/main.rs` `call_with` |
 | obstinate lamppost | error | «file» is not a regular file | `cli/src/agent.rs` `read_script` |
 | obstinate macaroon | usage error | missing agent name; try: sv2 run shell | `cli/src/args.rs` `parse_run` |
 | obstinate umbrella | error | nothing moved: the sandvault 1 account «account» still runs. Run sv2 profile migrate again to stop it, or stop it yourself: «by_hand» | `cli/src/migrate.rs` `stop_v1` |
 | obstinate unicycle | error | cannot find the current directory | `cli/src/repair.rs` `resolve` |
 | orphaned tugboat | error | «…» names the shared git directory «named»: «e» | `cli/src/shell.rs` `repo_dirs` |
-| overloaded wheelbarrow | error | a session can be given at most «MAX_WRITE_DIRS» directories to write in, and this one has «…» (a git repository can take two: its worktree and its git directory): give fewer --write-dir or --write-repo, here or in profile '«profile»' (sv2 profile list shows its) | `cli/src/shell.rs` `start` |
+| overloaded wheelbarrow | error | a session can be given at most «MAX_WRITE_DIRS» directories to write in, and this one has «…» (a git repository can take two: its worktree and its git directory): give fewer --write-dir or --write-repo, here or in profile '«profile»' (`sv2 profile show «profile»` shows its) | `cli/src/shell.rs` `start` |
 | overstuffed satchel | error | a session can be given at most «MAX_WRITE_DIRS» directories to write in | `helper/src/launch.rs` `check_writes` |
 | patient walrus | error | macOS did not change the account within «…» seconds: «PERMISSION», and it is probably still asking. Answer "Allow", then run this command again. | `helper/src/ds.rs` `unanswered_message` |
 | peckish basilisk | usage error | unknown option '«a»' | `cli/src/args.rs` `read_options` |
@@ -403,7 +403,7 @@ obelus stays the one of the place that found the problem.
 | persnickety croquet | error | cannot read an ACL: «…» | `cli/src/repair.rs` `bytes` |
 | petulant bellows | error | «…»: «e» | `cli/src/repair.rs` `target` |
 | petulant cassowary | error | its account has an unexpected name | `cli/src/doctor.rs` `examine` |
-| petulant cauldron | error | cannot run «SUDO»: «e» | `cli/src/main.rs` `admin` |
+| petulant cauldron | error | cannot run «SUDO»: «e» / cannot wait for «SUDO»: «e» | `cli/src/main.rs` `admin` |
 | petulant mongoose | error | «kind» takes one of «…», not '«family»' | `common/src/policy.rs` `filter` |
 | petulant puffin | error | «…»: «e» | `cli/src/policies.rs` `check_items` |
 | phantom coatrack | error | profile '«profile»' has no «…» «path» to take out (a relative path is from the current directory); its «…» paths, from the top of its workspace: «kept» | `cli/src/settings.rs` `change_writes` |
@@ -467,7 +467,6 @@ obelus stays the one of the place that found the problem.
 | restless badger | error | «…» is larger than a policy may be («…» KiB) | `cli/src/policies.rs` `read` |
 | restless camshaft | error | inject_last needs a bypass_flag to place | `cli/src/agent.rs` `parse` |
 | restless cauldron | error | unexpected ACL format | `cli/src/repair.rs` `inherited_acl_text` |
-| restless compass | error | cannot wait for «SUDO»: «e» | `cli/src/policies.rs` `call_with_policy` |
 | restless croquet | error | «kind» takes one string in quotes | `common/src/policy.rs` `string_arg` |
 | restless dumpling | error | no profile named '«profile»' | `helper/src/ops.rs` `profile_remove` |
 | restless lighthouse | error | cannot stat: «e» | `cli/src/repair.rs` `take_ownership` |

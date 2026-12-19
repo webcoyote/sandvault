@@ -48,10 +48,10 @@ const ERASE: &str = "\r\x1b[2K";
 const MAX_WIDTH: usize = 80;
 const MIN_WIDTH: usize = 40;
 
-/// Where a step's text starts, after `  ✓ Label`; and a row's, after
-/// `  Label` (a dry run's).
-const STEP_INDENT: usize = 16;
-const ROW_INDENT: usize = 12;
+/// Where a row's text starts, after `  label:`, as a field's value does in
+/// what other commands say (`said.rs`); a step's, after its mark too.
+const ROW_INDENT: usize = 15;
+const STEP_INDENT: usize = ROW_INDENT + 2;
 /// Where the text of a numbered item starts, after `  1. `.
 const ITEM_INDENT: usize = 5;
 
@@ -156,12 +156,12 @@ impl Text {
         self.0.iter().map(|(_, s)| s.as_str()).collect()
     }
 
-    fn width(&self) -> usize {
+    pub(crate) fn width(&self) -> usize {
         self.0.iter().map(|(_, s)| s.chars().count()).sum()
     }
 
     /// With the escapes of each look, or without them.
-    fn render(&self, color: bool) -> String {
+    pub(crate) fn render(&self, color: bool) -> String {
         let mut out = String::new();
         for (look, s) in &self.0 {
             if color && *look != Look::Plain {
@@ -176,7 +176,7 @@ impl Text {
     /// Lines of at most `width` columns: the first starts at column
     /// `first`, the others are for column `rest`. A word longer than a line
     /// is not broken.
-    fn wrap(&self, width: usize, first: usize, rest: usize) -> Vec<Text> {
+    pub(crate) fn wrap(&self, width: usize, first: usize, rest: usize) -> Vec<Text> {
         // What fits is kept as it is, spaces and all.
         if first + self.width() <= width {
             return vec![self.clone()];
@@ -306,15 +306,15 @@ pub enum Stream {
 
 /// How a stream is drawn on.
 #[derive(Clone, Copy, Debug)]
-struct Style {
-    color: bool,
-    unicode: bool,
+pub(crate) struct Style {
+    pub(crate) color: bool,
+    pub(crate) unicode: bool,
     /// Where lines are wrapped; `usize::MAX`, not at all.
-    width: usize,
+    pub(crate) width: usize,
 }
 
 impl Style {
-    fn of(stream: Stream) -> Style {
+    pub(crate) fn of(stream: Stream) -> Style {
         let (tty, fd) = match stream {
             Stream::Out => (
                 std::io::stdout().is_terminal(),
@@ -339,7 +339,7 @@ impl Style {
         }
     }
 
-    fn mark(self, mark: Mark) -> Text {
+    pub(crate) fn mark(self, mark: Mark) -> Text {
         let (u, a, look) = match mark {
             Mark::Done => ("✓", "+", Look::Good),
             Mark::Warn => ("!", "!", Look::Warn),
@@ -567,15 +567,6 @@ impl Report {
         self.log.is_some()
     }
 
-    /// `→`, or `->` where it would not show.
-    pub fn arrow(&self) -> &'static str {
-        if self.out_style.unicode {
-            "→"
-        } else {
-            "->"
-        }
-    }
-
     /// Into the log only.
     pub fn log(&mut self, line: &str) {
         if let Some(log) = self.log.as_mut().filter(|l| l.error.is_none()) {
@@ -658,29 +649,38 @@ impl Report {
         self.write(self.out, &Text::new());
     }
 
-    /// The first line, and a blank one after it.
-    pub fn header(&mut self, text: Text) {
+    /// The first line, as every block of sv2 starts: `sv2: ACTION NAME`.
+    /// `note`, if not empty, is dim after the name.
+    pub fn header(&mut self, action: &str, name: &str, note: &str) {
+        let mut text = Text::new()
+            .plain("sv2: ")
+            .plain(action)
+            .plain(" ")
+            .add(Look::Good, name);
+        if !note.is_empty() {
+            text = text.plain(" ").dim(note);
+        }
         self.write(self.out, &text);
-        self.blank();
     }
 
-    /// `  ✓ Label       text`, then `details`, each on lines of their own
-    /// below the text.
+    /// `  label:      ✓ text`, then `details`, each on lines of their own
+    /// below the text: a key as in what other commands say, then the mark.
     pub fn step(&mut self, mark: Mark, label: &str, text: Text, details: &[Text]) {
-        let prefix = Text::new()
-            .plain("  ")
+        let prefix = Self::key(label)
             .append(self.out_style.mark(mark))
-            .plain(" ")
-            .bold(format!("{label:<width$}", width = STEP_INDENT - 4));
+            .plain(" ");
         self.lines(prefix, STEP_INDENT, &text, details);
     }
 
-    /// `  Label     text`: what a dry run would do.
+    /// `  label:      text`: a field, or what a dry run would do.
     pub fn row(&mut self, label: &str, text: Text, details: &[Text]) {
-        let prefix = Text::new()
-            .plain("  ")
-            .bold(format!("{label:<width$}", width = ROW_INDENT - 2));
-        self.lines(prefix, ROW_INDENT, &text, details);
+        self.lines(Self::key(label), ROW_INDENT, &text, details);
+    }
+
+    /// `  label:` and the spaces up to where values start.
+    fn key(label: &str) -> Text {
+        let key = format!("{}:", label.to_lowercase());
+        Text::new().plain(format!("  {key:<width$} ", width = ROW_INDENT - 3))
     }
 
     fn lines(&mut self, prefix: Text, indent: usize, text: &Text, details: &[Text]) {
@@ -699,11 +699,6 @@ impl Report {
                 self.write(self.out, &Text::from(pad.as_str()).append(line));
             }
         }
-    }
-
-    /// `mark`, as this stream shows it.
-    pub fn mark(&self, mark: Mark) -> Text {
-        self.out_style.mark(mark)
     }
 
     /// A line, whole: not wrapped.
@@ -1036,7 +1031,7 @@ mod tests {
         drop(r);
         let text = std::fs::read_to_string(&log).unwrap();
         let _ = std::fs::remove_dir_all(&home);
-        let step = text.find("Move        3 entries moved").expect(&text);
+        let step = text.find("  move:        ").expect(&text);
         let done = text.find("[1/4] Moving  3 of 3  0.0s").expect(&text);
         assert!(
             step < done,
@@ -1151,7 +1146,8 @@ mod tests {
         a.items("Needs your attention", true);
         drop(a);
         let text = std::fs::read_to_string(&pa).unwrap();
-        assert!(text.contains("Move        3 entries moved\n"), "{text}");
+        assert!(text.contains("  move:        "), "{text}");
+        assert!(text.contains(" 3 entries moved\n"), "{text}");
         assert!(text.contains("moved \"x\"\n"), "{text}");
         assert!(text.contains("  1. do this\n"), "{text}");
         assert!(

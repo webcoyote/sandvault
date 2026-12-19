@@ -387,7 +387,7 @@ fn split<'a>(words: &'a [String], flags: &[&str]) -> Vec<&'a str> {
     out
 }
 
-/// `sv2 profile add|set|remove|list|migrate|repair ...`.
+/// `sv2 profile add|set|remove|list|show|migrate|repair ...`.
 fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     let Some(first) = rest.first() else {
         return words(PROFILE_VERBS);
@@ -433,7 +433,7 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
         return after(&format!("{browser}="), browsers());
     }
     match (verb, args.len()) {
-        ("set" | "remove", 0) => return Reply::Words(names.profiles()),
+        ("set" | "remove" | "show", 0) => return Reply::Words(names.profiles()),
         ("add" | "set", 1..) => {}
         _ => return nothing(),
     }

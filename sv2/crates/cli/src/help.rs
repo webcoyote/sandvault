@@ -526,7 +526,7 @@ fn examples(p: &mut Page) {
 pub fn brief(command: &str) -> &'static [&'static str] {
     match command {
         "run" => &["sv2 [run] [OPTIONS] AGENT [ARGS...]"],
-        "profile" => &["sv2 profile [list]|add|set|remove|migrate|repair ..."],
+        "profile" => &["sv2 profile [list]|show|add|set|remove|migrate|repair ..."],
         "policy" => &["sv2 policy [list]|show|new|edit|check|rename|remove ..."],
         "clipboard" => &["sv2 clipboard [-p=PROFILE] copy|paste [--force]"],
         "github" => &["sv2 github key|token ..."],
@@ -544,8 +544,31 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "host uninstall" => &["sv2 host uninstall [--all-profiles]"],
         "host user" => &["sv2 host user allow|deny USER"],
         "doctor" => &["sv2 doctor"],
+        "profile list" => &["sv2 profile [list]"],
+        "profile show" => &["sv2 profile show NAME"],
+        "profile add" => &["sv2 profile add NAME [--policy=POLICY] [SETTING]..."],
+        "profile set" => &["sv2 profile set NAME [--policy=POLICY] [SETTING]..."],
+        "profile remove" => &["sv2 profile remove NAME"],
         "profile repair" => &["sv2 profile repair PATH"],
         "profile migrate" => &["sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]"],
+        "policy list" => &["sv2 policy [list [all|policies|components]]"],
+        "policy show" => &["sv2 policy show NAME [--expanded]"],
+        "policy new" => &[
+            "sv2 policy new NAME [--from=POLICY]",
+            "sv2 policy new NAME --again",
+        ],
+        "policy edit" => &["sv2 policy edit NAME"],
+        "policy check" => &["sv2 policy check NAME"],
+        "policy rename" => &["sv2 policy rename OLD NEW"],
+        "policy remove" => &["sv2 policy remove NAME"],
+        "agent list" => &["sv2 agent [list]"],
+        "agent describe" => &["sv2 agent describe NAME"],
+        "agent new" => &["sv2 agent new NAME [--from=AGENT]"],
+        "browser list" => &["sv2 browser [list]"],
+        "browser describe" => &["sv2 browser describe NAME"],
+        "browser new" => &["sv2 browser new NAME [--from=BROWSER]"],
+        "host user allow" => &["sv2 host user allow USER"],
+        "host user deny" => &["sv2 host user deny USER"],
         "host completions" => &["sv2 host completions zsh|bash|fish"],
         _ => &[],
     }
@@ -588,6 +611,7 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             );
             p.heading("USAGE");
             p.usage("sv2 profile [list]");
+            p.usage("sv2 profile show NAME");
             p.usage("sv2 profile add NAME [--policy=POLICY] [SETTING]...");
             p.usage("sv2 profile set NAME [--policy=POLICY] [SETTING]...");
             p.usage("sv2 profile remove NAME");

@@ -75,7 +75,7 @@ fn try_write(program: &str, args: &[&str]) -> Result<(), WriteError> {
     let notice = || {
         crate::sys::progress_done();
         eprintln!(
-            "sv2-helper: waiting for macOS to change the account. If it asks whether your terminal may \"administer your computer\", answer \"Allow\"."
+            "sv2: Waiting for macOS to change the account\n  if asked:    allow your terminal to \"administer your computer\""
         );
     };
     let out = run_timed(

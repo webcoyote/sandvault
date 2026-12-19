@@ -23,6 +23,7 @@ use sv2_common::{
 };
 
 use sv2_common::policy::{self, Kept, DEFAULT_POLICY, MAX_POLICY_BYTES};
+use sv2_common::said::{Block, Value};
 
 use crate::registry::{Entry, Registry, State, MAX_PROFILES_PER_USER};
 use crate::sys::{self, Lock, Res};
@@ -469,12 +470,14 @@ fn add_profile(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res<()>
     build_profile(&entry, caller.gid, &kept)?;
     reg.set_state(caller.uid, profile, State::Active);
     save_registry(&reg)?;
-    say!(
-        "profile {} ready: account {}, workspace {}, policy {}",
-        entry.profile,
-        entry.account(),
-        workspace_path(&entry.host_user, &entry.profile),
-        kept.name
+    sys::tell(
+        Block::new("Add workspace", entry.profile.as_str())
+            .field("account", Value::new().name(entry.account()))
+            .field(
+                "workspace",
+                Value::new().path(workspace_path(&entry.host_user, &entry.profile)),
+            )
+            .field("policy", Value::new().name(kept.name.as_str())),
     );
     Ok(())
 }
@@ -526,7 +529,11 @@ pub fn profile_set(caller: &Caller, profile: &str, kept: &Kept) -> Res<()> {
     check_installed_files()?;
     let found = find_ssh_ports();
     write_profile_file(&entry, kept, &found.ports)?;
-    say!("profile {} now has policy {}", entry.profile, kept.name);
+    sys::tell(
+        Block::new("Change settings", entry.profile.as_str())
+            .note("(sessions started from now on)")
+            .field("policy", Value::new().name(kept.name.as_str())),
+    );
     Ok(())
 }
 
@@ -535,7 +542,11 @@ pub fn profile_set(caller: &Caller, profile: &str, kept: &Kept) -> Res<()> {
 pub fn profile_stop(caller: &Caller, profile: &str) -> Res<()> {
     let (_lock, entry) = active_entry(caller, profile, true)?;
     kill_sandbox_processes(entry.id)?;
-    say!("ended every process of {}", entry.account());
+    sys::tell(
+        Block::new("Stop processes", entry.profile.as_str())
+            .field("account", Value::new().name(entry.account()))
+            .field("ended", "every process"),
+    );
     Ok(())
 }
 
@@ -1073,15 +1084,16 @@ fn remove_temporaries(id: u32) {
 /// `com.apple.rootless`, so no account's directory can be removed while
 /// System Integrity Protection is on, and an account that used
 /// LaunchServices and TLS also keeps `0/com.apple.LaunchServices.dv`,
-/// `T/com.apple.trustd` and `T/TemporaryItems`. That is said as a line of
-/// information. Anything else left in it is a warning: the removal should
+/// `T/com.apple.trustd` and `T/TemporaryItems`. That is returned, as lines
+/// of the `temporaries` field of what `profile remove` says. Anything else left in it is a warning: the removal should
 /// have emptied it.
 ///
 /// Root reads only names and attributes, from handles opened without
 /// following a link, one level into each part: a protected entry covers
 /// what is in it, and an entry that is not is reported whatever it holds.
 /// Every process of the account is dead, so nothing changes underneath.
-fn report_kept_user_dirs(id: u32) {
+fn report_kept_user_dirs(id: u32) -> Vec<Value> {
+    let mut kept = Vec::new();
     for (dir, group, name) in &user_dirs_of(id) {
         let path = format!("{USER_DIRS_ROOT}/{group}/{name}");
         let Ok(own) = sys::open_dir_at(dir, name) else {
@@ -1123,20 +1135,17 @@ fn report_kept_user_dirs(id: u32) {
                 format!("kept {path}: removing the profile left {left} in it"),
                 Obelus("tottering samovar"),
             ));
-        } else if protected.is_empty() {
-            say!("kept {path}: macOS protects it");
-        } else if itself {
-            say!(
-                "kept {path}: macOS protects it and what is left in it ({})",
-                protected.join(", ")
-            );
         } else {
-            say!(
-                "kept {path}: macOS protects what is left in it ({})",
-                protected.join(", ")
-            );
+            let why = if protected.is_empty() || itself {
+                "kept: macOS protects it"
+            } else {
+                "kept: macOS protects what is left in it"
+            };
+            kept.push(Value::new().path(path.as_str()));
+            kept.push(Value::from(why));
         }
     }
+    kept
 }
 
 /// How many times `remove_temporaries` repeats its clearing pass, as
@@ -1185,7 +1194,7 @@ fn remove_entry(reg: &mut Registry, host_uid: u32, profile: &str) -> Res<()> {
     remove_temporaries(entry.id);
     // Emptying them ran tools as the sandbox UID; leave nothing of it.
     kill_sandbox_processes(entry.id)?;
-    report_kept_user_dirs(entry.id);
+    let temporaries = report_kept_user_dirs(entry.id);
 
     // The user's files are never deleted: only an empty workspace goes.
     let ws_path = workspace_path(&entry.host_user, &entry.profile);
@@ -1210,10 +1219,26 @@ fn remove_entry(reg: &mut Registry, host_uid: u32, profile: &str) -> Res<()> {
         }
     }
 
-    say!("removed profile {} (account {account})", entry.profile);
+    sys::tell(
+        Block::new("Remove workspace", entry.profile.as_str()).field(
+            "account",
+            Value::new().name(account.as_str()).plain(" deleted"),
+        ),
+    );
     if workspace_kept {
-        say!("kept {ws_path}: it is not empty");
-        say!("adding the profile again reuses the directory and the files in it");
+        sys::tell_field(
+            "workspace",
+            Value::new()
+                .path(ws_path.as_str())
+                .plain(" kept: not empty"),
+        );
+        sys::tell_more(
+            "workspace",
+            Value::new().dim(format!("(`sv2 profile add {}` reuses it)", entry.profile)),
+        );
+    }
+    for line in temporaries {
+        sys::tell_more("temporaries", line);
     }
     Ok(())
 }
@@ -1569,12 +1594,12 @@ fn install_steps(caller: &Caller) -> Res<()> {
         if let Err(err) = sandbox::render(&e.host_user, &e.profile, Some(e.id), &kept, &found.ports)
         {
             sys::remove_file(&profile_file(&e.host_user, &e.profile))?;
-            say!(
-                "profile {} of {} has no sandbox file until its policy is set again: {}",
-                e.profile,
-                e.host_user,
-                err.shown()
-            );
+            crate::warn(&err.context(|m| {
+                format!(
+                    "profile {} of {} has no sandbox file until its policy is set again: {m}",
+                    e.profile, e.host_user
+                )
+            }));
             continue;
         }
         write_profile_file(e, &kept, &found.ports)?;
@@ -1590,8 +1615,14 @@ fn install_steps(caller: &Caller) -> Res<()> {
     )?;
 
     // The artifact versions are not shown: `sv2 --version` has them.
-    say!("sandvault2 {} installed", sv2_common::VERSION);
-    say!("{} may now create sandboxes: sv2 run shell", caller.name);
+    sys::tell(
+        Block::new("Install sandvault2", sv2_common::VERSION).field(
+            "allowed",
+            Value::new()
+                .name(caller.name.as_str())
+                .dim(" (`sv2 run shell` starts a sandbox)"),
+        ),
+    );
     Ok(())
 }
 
@@ -1721,11 +1752,17 @@ pub fn uninstall(all_profiles: bool) -> Res<()> {
         sys::remove_file(&lock_path())?;
     }
     sys::remove_file(&sudoers_path())?;
+    let mut done = Block::new("Uninstall sandvault2", "");
     // Every sandbox account is gone, so there is nobody left to refuse.
     sys::remove_file(&sshd_dropin_path())?;
     match ds::group_real_name(SANDBOX_GROUP)? {
         Some(real) if real == SANDBOX_GROUP_REAL_NAME => ds::delete_group(SANDBOX_GROUP)?,
-        Some(_) => say!("kept group {SANDBOX_GROUP}: it was not created by sv2"),
+        Some(_) => done.more(
+            "group",
+            Value::new()
+                .name(SANDBOX_GROUP)
+                .plain(" kept: not created by sv2"),
+        ),
         None => {}
     }
     // The registry stays, and nothing is said about it: it is sandvault's
@@ -1733,14 +1770,22 @@ pub fn uninstall(all_profiles: bool) -> Res<()> {
     if !sys::exists(&registry_path()) {
         if let Ok(parent) = sys::open_dir("/Library/Application Support") {
             if !sys::rmdir_at(&parent, "sandvault2")? {
-                say!("kept {STATE_DIR}: it is not empty");
+                done.push(
+                    "state",
+                    Value::new().path(STATE_DIR).plain(" kept: not empty"),
+                );
             }
         }
     }
 
     match ds::group_real_name(ALLOWED_GROUP)? {
         Some(real) if real == ALLOWED_GROUP_REAL_NAME => ds::delete_group(ALLOWED_GROUP)?,
-        Some(_) => say!("kept group {ALLOWED_GROUP}: it was not created by sv2"),
+        Some(_) => done.more(
+            "group",
+            Value::new()
+                .name(ALLOWED_GROUP)
+                .plain(" kept: not created by sv2"),
+        ),
         None => {}
     }
 
@@ -1750,9 +1795,14 @@ pub fn uninstall(all_profiles: bool) -> Res<()> {
             if sys::fstat(&root)?.uid == 0 {
                 let kept = remove_empty_workspaces(&root);
                 if !sys::rmdir_at(&users, RESERVED_ACCOUNT)? {
-                    say!("kept {WORKSPACE_ROOT}: workspaces with files remain");
+                    done.push(
+                        "workspaces",
+                        Value::new()
+                            .path(WORKSPACE_ROOT)
+                            .plain(" kept: these still have files"),
+                    );
                     for path in kept {
-                        say!("  {path}");
+                        done.more("workspaces", Value::new().path(path));
                     }
                 }
             }
@@ -1761,14 +1811,19 @@ pub fn uninstall(all_profiles: bool) -> Res<()> {
     // The name stays taken for as long as the directory is there.
     if reserved_account_is_ours()? {
         if sys::exists(WORKSPACE_ROOT) {
-            say!("kept account {RESERVED_ACCOUNT}: it keeps a new account from being given {WORKSPACE_ROOT} as its home folder");
+            done.push(
+                "account",
+                Value::new().name(RESERVED_ACCOUNT).plain(format!(
+                    " kept: keeps {WORKSPACE_ROOT} from becoming a new account's home folder"
+                )),
+            );
         } else {
             ds::delete_user(RESERVED_ACCOUNT)?;
         }
     }
 
     sys::remove_file(HELPER_PATH)?;
-    say!("sandvault2 uninstalled");
+    sys::tell(done);
     Ok(())
 }
 
@@ -1805,7 +1860,7 @@ pub fn user_allow(user: &str) -> Res<()> {
     check_allowable_user(user)?;
     ensure_allowed_group()?;
     ds::add_member(user, ALLOWED_GROUP)?;
-    say!("{user} may now create sandboxes");
+    sys::tell(Block::new("Allow user", user).field("may", "create sandboxes"));
     Ok(())
 }
 
@@ -1826,7 +1881,11 @@ pub fn user_deny(user: &str) -> Res<()> {
         }
     }
     ds::remove_member(user, ALLOWED_GROUP)?;
-    say!("{user} may no longer create or enter sandboxes; existing profiles were not removed");
+    sys::tell(
+        Block::new("Deny user", user)
+            .field("may not", "create or enter sandboxes")
+            .field("profiles", "kept"),
+    );
     Ok(())
 }
 

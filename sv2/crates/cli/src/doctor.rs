@@ -35,7 +35,8 @@ use sv2_common::{
 };
 
 use crate::agent::{self, Sources};
-use crate::report::{self, Look, Mark, Stream, Text};
+use crate::report::{self, Stream, Text};
+use crate::said::{Block, Look, Value};
 use crate::{args, call_command, home, in_allowed_group, parse_profile_list, ProfileLine};
 
 const SSHD: &str = "/usr/sbin/sshd";
@@ -50,67 +51,98 @@ pub enum Level {
     Problem,
 }
 
-/// What was found, line by line.
+/// What was found, line by line, each under the kind of check that found
+/// it (`section`).
 #[derive(Debug, Default)]
-pub struct Report(Vec<(Level, String)>);
+pub struct Report {
+    lines: Vec<(Level, String)>,
+    /// The kind of check of each line: its key in what doctor prints.
+    keys: Vec<&'static str>,
+    key: &'static str,
+}
 
 impl Report {
+    /// The kind of check the lines from now on are of: `helper`,
+    /// `profiles`, `agents`.
+    fn section(&mut self, key: &'static str) {
+        self.key = key;
+    }
+    fn push(&mut self, level: Level, line: String) {
+        self.lines.push((level, line));
+        self.keys.push(self.key);
+    }
     fn ok(&mut self, line: impl Into<String>) {
-        self.0.push((Level::Ok, line.into()));
+        self.push(Level::Ok, line.into());
     }
     fn note(&mut self, line: impl Into<String>) {
-        self.0.push((Level::Note, line.into()));
+        self.push(Level::Note, line.into());
     }
     fn problem(&mut self, line: impl Into<String>) {
-        self.0.push((Level::Problem, line.into()));
+        self.push(Level::Problem, line.into());
     }
 
     pub fn problems(&self) -> usize {
-        self.0.iter().filter(|(l, _)| *l == Level::Problem).count()
+        self.lines
+            .iter()
+            .filter(|(l, _)| *l == Level::Problem)
+            .count()
     }
 
-    /// On standard output, a mark and the line, whole: the terminal wraps
-    /// it. A note or a problem has a blank line after it, so that the long
-    /// ones stand apart. Colored as `color.rs` decides; the marks say the
-    /// same without color (`+`, `-` and `x` where `✓`, `·` and `✗` would
-    /// not show).
+    /// On standard output: a block with one key for each kind of check,
+    /// in the order they ran, each line with its mark, then how many
+    /// problems there are. Colored as `color.rs` decides; the marks say
+    /// the same without color (`+`, `-` and `x` where `✓`, `·` and `✗`
+    /// would not show).
     fn print(&self) {
+        crate::said::print(&[self.block(&crate::said::mark)], Stream::Out);
         let mut out = report::Report::terminal(Stream::Out);
-        for line in self.shown(&|m| out.mark(m)) {
-            out.line(line);
-        }
+        out.line(self.summary());
     }
 
-    /// The lines `print` prints, with `mark`'s marks; an empty one is a
-    /// blank line.
-    fn shown(&self, mark: &dyn Fn(Mark) -> Text) -> Vec<Text> {
-        let mut lines = Vec::new();
-        for (level, line) in &self.0 {
-            let (m, text) = match level {
-                Level::Ok => (Mark::Done, Text::from(line.as_str())),
-                Level::Note => (Mark::Info, Text::from(line.as_str())),
-                Level::Problem => (Mark::Failed, Text::new().add(Look::Bad, line.as_str())),
+    /// The block `print` prints, with `mark`'s marks.
+    fn block(&self, mark: &dyn Fn(Look) -> Value) -> Block {
+        let mut b = Block::new("Check installation", "");
+        for ((level, line), key) in self.lines.iter().zip(&self.keys) {
+            let look = match level {
+                Level::Ok => Look::Ok,
+                Level::Note => Look::Note,
+                Level::Problem => Look::Problem,
             };
-            lines.push(mark(m).plain(" ").append(text));
-            if *level != Level::Ok {
-                lines.push(Text::new());
+            let mut value = mark(look).plain(" ");
+            // A command that ends the line is kept whole, to copy; one
+            // with more said after it is left in the sentence.
+            let (text, command) = match line.rfind(": sv2 ") {
+                Some(at) if !line[at + 2..].contains([';', '(', ',']) && !line.ends_with('.') => {
+                    (&line[..at + 1], Some(&line[at + 2..]))
+                }
+                _ => (line.as_str(), None),
+            };
+            value = if *level == Level::Problem {
+                value.add(Look::Problem, text)
+            } else {
+                value.plain(text)
+            };
+            if let Some(c) = command {
+                value = value.plain(" ").command(c);
             }
+            b.more(key, value);
         }
-        if lines.last().is_some_and(|l| !l.is_empty()) {
-            lines.push(Text::new());
+        b
+    }
+
+    /// The last line: whether there is anything to put right.
+    fn summary(&self) -> Text {
+        match self.problems() {
+            0 => Text::new().add(report::Look::Good, "nothing is wrong"),
+            n => Text::new().add(report::Look::BadBold, format!("{n} to put right")),
         }
-        lines.push(match self.problems() {
-            0 => Text::new().add(Look::Good, "nothing is wrong"),
-            n => Text::new().add(Look::BadBold, format!("{n} to put right")),
-        });
-        lines
     }
 
     /// Without marks, for the tests.
     #[cfg(test)]
     fn text(&self) -> String {
         let mut out = String::new();
-        for (level, line) in &self.0 {
+        for (level, line) in &self.lines {
             let tag = match level {
                 Level::Ok => "ok      ",
                 Level::Note => "note    ",
@@ -128,6 +160,7 @@ impl Report {
 
 /// A profile's state, as the helper lists it.
 pub fn check_profile_states(profiles: &[ProfileLine], report: &mut Report) {
+    report.section("profiles");
     if profiles.is_empty() {
         report.note("you have no profiles; 'sv2 run shell' creates the default one");
     }
@@ -191,6 +224,7 @@ pub fn sshd_missing_refusals(output: &str) -> Vec<String> {
 /// Ask sshd what it would apply to a login as each account. `sshd -T` wants
 /// a host key it can read; a throwaway one in a private directory will do.
 fn check_sshd(accounts: &[&str], report: &mut Report) {
+    report.section("accounts");
     if !Path::new(SSHD_DROPIN).is_file() {
         report.problem(format!(
             "{SSHD_DROPIN} is missing, so sshd does not refuse sandbox accounts; run: sv2 host install"
@@ -272,6 +306,7 @@ fn check_ssh_ports(
     sandbox_file: &dyn Fn(&ProfileLine) -> Result<String, Error>,
     report: &mut Report,
 ) {
+    report.section("ports");
     if let Some(e) = sshd_error {
         report.problem(format!(
             "sshd cannot read its configuration, so the ports it names are not known: only {} can be checked. Repair it (sudo sshd -G shows where). sshd said: {e}",
@@ -347,6 +382,7 @@ fn is_program(path: &str) -> bool {
 }
 
 pub fn check_agents(sources: &Sources, brew: Option<&str>, report: &mut Report) {
+    report.section("agents");
     let names = sources.names();
     if sources.builtin.is_none() {
         report.note("no built-in agent definitions were found beside this sv2");
@@ -392,6 +428,7 @@ pub fn check_agents(sources: &Sources, brew: Option<&str>, report: &mut Report) 
 /// Each browser definition can be read. What it installs is installed
 /// when it is first used, so it is not looked for here.
 pub fn check_browsers(sources: &Sources, report: &mut Report) {
+    report.section("browsers");
     if sources.builtin.is_none() {
         report.note("no built-in browser definitions were found beside this sv2");
     }
@@ -420,10 +457,12 @@ pub fn run(sources: &Sources) -> ExitCode {
 
 fn examine(sources: &Sources, report: &mut Report) {
     let brew = agent::brew_prefix();
+    report.section("homebrew");
     if brew.is_none() {
         report.note("Homebrew was not found; agents can still be installed with --native");
     }
 
+    report.section("helper");
     if !Path::new(HELPER_PATH).is_file() {
         report.problem("sandvault2 is not installed; an administrator must run: sv2 host install");
         check_agents(sources, brew, report);
@@ -475,12 +514,14 @@ fn examine(sources: &Sources, report: &mut Report) {
     if let Some(profiles) = profiles {
         check_profile_states(&profiles, report);
         // A policy applies when it is set, not when its file is saved.
+        report.section("policies");
         for p in profiles.iter().filter(|p| p.state == "active") {
             for line in crate::policies::drift(p) {
                 report.note(line);
             }
         }
         let mut accounts = Vec::new();
+        report.section("accounts");
         for p in profiles.iter().filter(|p| p.state == "active") {
             if account_exists(&p.account) {
                 accounts.push(p.account.as_str());
@@ -514,6 +555,7 @@ fn examine(sources: &Sources, report: &mut Report) {
             },
             report,
         );
+        report.section("home");
         if home::disabled() {
             report.note(format!(
                 "SV_NO_SYNC is set: {} and {} are not copied",
@@ -545,6 +587,7 @@ fn examine(sources: &Sources, report: &mut Report) {
 /// (`vartmp.rs`): a note with the command that removes it. Nothing is
 /// removed here.
 fn check_var_tmp(left: &crate::vartmp::Leftovers, report: &mut Report) {
+    report.section("/var/tmp");
     if left.is_empty() {
         return;
     }
@@ -836,7 +879,7 @@ mod tests {
         use crate::vartmp::Leftovers;
         let mut report = Report::default();
         check_var_tmp(&Leftovers::default(), &mut report);
-        assert!(report.0.is_empty(), "{report:?}");
+        assert!(report.lines.is_empty(), "{report:?}");
 
         check_var_tmp(
             &Leftovers {
@@ -846,7 +889,7 @@ mod tests {
             &mut report,
         );
         assert_eq!(report.problems(), 0);
-        let (level, line) = &report.0[0];
+        let (level, line) = &report.lines[0];
         assert_eq!(*level, Level::Note);
         assert!(
             line.starts_with("in /private/var/tmp, 220 service directories belong to accounts that no longer exist, and 1 service directory belongs to the sandvault 1 account sandvault-pat. "),
@@ -867,9 +910,9 @@ mod tests {
             &mut report,
         );
         assert!(
-            report.0[0].1.ends_with("To remove what those accounts left there: sudo /usr/bin/find /private/var/tmp -mindepth 1 -maxdepth 1 -nouser -exec /bin/rm -rf -- {} +"),
+            report.lines[0].1.ends_with("To remove what those accounts left there: sudo /usr/bin/find /private/var/tmp -mindepth 1 -maxdepth 1 -nouser -exec /bin/rm -rf -- {} +"),
             "{:?}",
-            report.0[0]
+            report.lines[0]
         );
     }
 
@@ -888,22 +931,26 @@ mod tests {
     }
 
     #[test]
-    fn a_note_or_a_problem_has_a_blank_line_after_it() {
-        let shown = |r: &Report| -> String {
-            let mark = |m: Mark| Text::from(format!("{m:?}"));
-            r.shown(&mark).iter().map(|t| t.to_plain() + "\n").collect()
-        };
+    fn each_kind_of_check_is_a_key_with_its_marks() {
+        let mark = |l: Look| Value::new().add(l, format!("{l:?}"));
         let mut r = Report::default();
-        r.ok("fine");
-        r.ok("also fine");
-        assert_eq!(shown(&r), "Done fine\nDone also fine\n\nnothing is wrong\n");
+        r.section("helper");
+        r.ok("installed, and the helper matches this sv2");
+        r.section("profiles");
+        r.ok("profile 'work' (sv2-pat-work)");
+        r.problem("profile 'x' has no account (sv2-pat-x); make it again with: sv2 profile add x");
         r.note("by the way");
-        r.ok("fine again");
-        r.problem("broken; run: fix");
+        let text = crate::said::lines(&[r.block(&mark)], 80, false).join("\n");
         assert_eq!(
-            shown(&r),
-            "Done fine\nDone also fine\nInfo by the way\n\nDone fine again\n\
-             Failed broken; run: fix\n\n1 to put right\n"
+            text,
+            "sv2: Check installation\n\
+             \x20 helper:      Ok installed, and the helper matches this sv2\n\
+             \x20 profiles:    Ok profile 'work' (sv2-pat-work)\n\
+             \x20              Problem profile 'x' has no account (sv2-pat-x); make it again\n\
+             \x20              with: `sv2 profile add x`\n\
+             \x20              Note by the way"
         );
+        assert_eq!(r.summary().to_plain(), "1 to put right");
+        assert_eq!(Report::default().summary().to_plain(), "nothing is wrong");
     }
 }

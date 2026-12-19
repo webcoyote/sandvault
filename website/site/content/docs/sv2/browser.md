@@ -16,7 +16,7 @@ sv2 profile set work --browser=none         # no browser
 
 - `sv2 profile add NAME --browser=NAME` gives a new profile one.
 - Setting it installs what the browser needs on your Mac, if it is missing (Lightpanda; Chrome's node). Each session of the profile checks it again as it starts.
-- `sv2 profile list` shows each profile's browser, and `sv2 browser list` the browsers there are.
+- `sv2 profile list` and `sv2 profile show NAME` show a profile's browser, and `sv2 browser list` the browsers there are.
 - Sessions started from then on have it. Each session runs no browser until a command asks for one.
 
 ## Start it for a command

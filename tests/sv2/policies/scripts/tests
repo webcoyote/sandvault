@@ -14,8 +14,8 @@
 #
 #   ;; expect: error component/tools line 5 never-applies
 #
-# An example with an error or a mistake must make sv2 exit 1 and print
-# nothing else; any other must exit 0 and print "NAME parses and loads".
+# An example with an error or a mistake must make sv2 exit 1 and say
+# nothing else; any other must exit 0 and say it "parses and loads".
 # What the messages say beyond the file, the line and the kind is for the
 # unit tests (sv2/crates/common/src/policy/tests.rs) and
 # docs/PROFILE-VALIDATOR.md.
@@ -62,28 +62,43 @@ expected() {
         END {
             if (ok && said) print "not an expect line: ok, beside others"
             if (!ok && !said) print "the example has no expect line"
+            if (!refused) print "parses and loads"
             print "exit " (refused ? 1 : 0)
         }'
 }
 
 # said NAME STATUS: what sv2 said of the example, in the same form, from
-# $SCRATCH/out and $SCRATCH/err. Anything it said that is not a finding,
-# the line that heads the errors, or the one line of a policy that checks,
-# is printed marked, so that it matches nothing an example expects.
+# $SCRATCH/out and $SCRATCH/err. sv2 says it all on standard error, in
+# blocks (sv2/crates/cli/src/said.rs): a "Note" block whose "rule" field
+# holds one note a line, each wrapped onto the lines under it; the errors;
+# and for a policy that checks, a "Check policy NAME" block whose "result"
+# is "parses and loads". Anything else it said, the line that heads the
+# errors aside, is printed marked, so that it matches nothing an example
+# expects. Each note starts "REF, line N: (": a reference later in a note
+# is followed by "," or the end of a line, so a wrapped line never starts so.
 said() {
-    local name="$1" status="$2" want=""
-    /usr/bin/sed -E \
-        -e 's/^sv2: note: ([a-z0-9/-]+), line ([0-9]+): .*$/note \1 line \2/' -e t \
-        -e 's/^    ([a-z0-9/-]+), line ([0-9]+)[:,] .*;; sv2-accept: ([a-z-]+)$/error \1 line \2 \3/' -e t \
-        -e 's/^Error: policy ([a-z0-9/-]+), line ([0-9]+): .*$/mistake \1 line \2/' -e t \
-        -e '/^Error: [a-z0-9/-]+ has (a rule that does|[0-9]+ rules that do) not do what (it seems|they seem) to: \([a-z]+ [a-z]+\)$/d' \
-        -e 's/^/unexpected on standard error: /' \
-        "$SCRATCH/err"
-    [[ "$status" -ne 0 ]] || want="$name parses and loads"
-    if [[ "$(/bin/cat "$SCRATCH/out")" != "$want" ]]; then
-        /usr/bin/sed 's/^/unexpected on standard output: /' "$SCRATCH/out"
-        [[ -z "$want" ]] || echo "missing on standard output: $want"
-    fi
+    local name="$1" status="$2"
+    /usr/bin/awk -v name="$name" '
+        function field(s) { sub(/[:,]$/, "", s); return s }
+        $0 == "sv2: Note" { block = "note"; next }
+        $0 == "sv2: Check policy " name { block = "check"; next }
+        block == "note" && /^  (rule: +| +)[a-z0-9\/-]+, line [0-9]+: \(/ {
+            s = $0; sub(/^  (rule:)? +/, "", s); split(s, w, " ")
+            print "note " field(w[1]) " line " field(w[3])
+            next
+        }
+        block == "note" && /^   / { next }
+        block == "check" && /^  result: +parses and loads$/ { print "parses and loads"; next }
+        { block = "" }
+        /^Error: policy [a-z0-9\/-]+, line [0-9]+: / { print "mistake " field($3) " line " field($5); next }
+        /^    [a-z0-9\/-]+, line [0-9]+[:,] .*;; sv2-accept: [a-z-]+$/ {
+            print "error " field($1) " line " field($3) " " $NF
+            next
+        }
+        /^Error: [a-z0-9\/-]+ has (a rule that does|[0-9]+ rules that do) not do what (it seems|they seem) to: \([a-z]+ [a-z]+\)$/ { next }
+        { print "unexpected on standard error: " $0 }
+    ' "$SCRATCH/err"
+    /usr/bin/sed 's/^/unexpected on standard output: /' "$SCRATCH/out"
     echo "exit $status"
 }
 

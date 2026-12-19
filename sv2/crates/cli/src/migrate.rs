@@ -952,19 +952,16 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
         Report::open(&home, &format!("migrate-{profile}"), Stream::Out).map_err(fail)?;
     let report = &mut report;
     let ws_path = PathBuf::from(workspace_path(&user, profile));
-    let arrow = report.arrow();
     report.header(
-        Text::new()
-            .bold(if req.dry_run {
-                "sv2 profile migrate --dry-run"
-            } else {
-                "sv2 profile migrate"
-            })
-            .plain("  ")
-            .path(old.display().to_string())
-            .plain(format!(" {arrow} profile "))
-            .bold(profile),
+        "Migrate profile",
+        profile,
+        if req.dry_run {
+            "(dry run: nothing changes)"
+        } else {
+            ""
+        },
     );
+    report.row("from", Text::new().path(old.display().to_string()), &[]);
     report.log(&format!("into {}", ws_path.display()));
     let (v1, user) = (v1.as_ref(), user.as_str());
     // sandvault 1's sandbox account: what it still owns is taken over by
@@ -1011,8 +1008,9 @@ fn migrate(req: &Request) -> Result<bool, ExitCode> {
     let profiles = crate::list_profiles()?;
     let existing = profiles.iter().any(|p| p.name == profile);
     if !existing && !req.dry_run {
-        crate::call("profile-add", &[profile])?;
-        repair::after_profile_add(profile);
+        let blocks = crate::call("profile-add", &[profile])?;
+        let block = crate::first_block(blocks, "Add workspace", profile);
+        repair::after_profile_add(profile).say_with(block);
     }
     let p = if existing || !req.dry_run {
         let p = crate::list_profiles()?

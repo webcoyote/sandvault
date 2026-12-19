@@ -10,7 +10,7 @@ weight = 120
 sv2 doctor
 ```
 
-`sv2 doctor` checks your install and every profile. It changes nothing and doesn't need your password. Each line starts with `✓` (fine), `·` (worth knowing) or `✗` (a problem), and every problem comes with the command that fixes it. Where those marks can't show, it uses `+`, `-` and `x`.
+`sv2 doctor` checks your install and every profile. It changes nothing and doesn't need your password. Its lines are grouped by what they check (`helper:`, `profiles:`, `ports:` and so on), each starting with `✓` (fine), `·` (worth knowing) or `✗` (a problem), and every problem comes with the command that fixes it. The last line says how many problems there are to put right. Where those marks can't show, it uses `+`, `-` and `x`.
 
 It also shows which profiles have an up-to-date copy of `~/.config/sandvault2/home`, and whether a profile's policy file has changed since the policy was set.
 

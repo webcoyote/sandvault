@@ -23,6 +23,7 @@ mod migrate;
 mod policies;
 mod repair;
 mod report;
+mod said;
 mod settings;
 mod shell;
 mod vartmp;
@@ -161,21 +162,53 @@ fn admin(verb: &str, extra: &[&str]) -> ExitCode {
             Err(e) => return fail(&e),
         }
     };
-    let status = Command::new(SUDO)
-        .arg("-p")
+    let mut cmd = Command::new(SUDO);
+    cmd.arg("-p")
         .arg(format!("Password required for 'sv2 {verb}': "))
         .arg("--")
         .arg(&helper)
         .args([MODE_ADMIN, install_version().as_str(), verb])
-        .args(extra)
-        .status();
-    match status {
-        Ok(s) => exit_code(s),
-        Err(e) => fail(&Error::new(
-            format!("cannot run {SUDO}: {e}"),
-            Obelus("petulant cauldron"),
-        )),
+        .args(extra);
+    match told(&mut cmd, None, Obelus("petulant cauldron")) {
+        Ok((status, blocks)) => {
+            said::say_all(&blocks);
+            exit_code(status)
+        }
+        Err(code) => code,
     }
+}
+
+/// Run `cmd`, a helper verb, with `input` on its standard input (else the
+/// terminal's); its status, and the blocks it told (`sv2_common::said`).
+/// A line of its standard output that is no block is passed on as it is.
+fn told(
+    cmd: &mut Command,
+    input: Option<&[u8]>,
+    obelus: Obelus,
+) -> Result<(std::process::ExitStatus, Vec<said::Block>), ExitCode> {
+    let mut child = cmd
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        })
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| fail(&Error::new(format!("cannot run {SUDO}: {e}"), obelus)))?;
+    // A helper that has stopped reading (it refused the arguments) closes
+    // the pipe; what it says then is the error, not the write's.
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        use std::io::Write;
+        let _ = stdin.write_all(text);
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| fail(&Error::new(format!("cannot wait for {SUDO}: {e}"), obelus)))?;
+    let (blocks, other) = sv2_common::said::decode(&String::from_utf8_lossy(&out.stdout));
+    for line in other {
+        println!("{line}");
+    }
+    Ok((out.status, blocks))
 }
 
 fn call_command(verb: &str) -> Command {
@@ -228,20 +261,39 @@ fn in_allowed_group() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Run a helper verb that prints and returns (not `launch`).
-fn call(verb: &str, extra: &[&str]) -> Result<(), ExitCode> {
+/// Run a helper verb that returns (not `launch`), with `input` on its
+/// standard input; the blocks it told, for the caller to say, with what
+/// it did itself. When the verb fails, what it told is said at once.
+fn call_with(
+    verb: &str,
+    extra: &[&str],
+    input: Option<&[u8]>,
+) -> Result<Vec<said::Block>, ExitCode> {
     check_installed().map_err(|e| fail(&e))?;
-    match call_command(verb).args(extra).status() {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => {
-            explain_call_failure(s);
-            Err(exit_code(s))
-        }
-        Err(e) => Err(fail(&Error::new(
-            format!("cannot run {SUDO}: {e}"),
-            Obelus("obstinate hedgehog"),
-        ))),
+    let mut cmd = call_command(verb);
+    cmd.args(extra);
+    let (status, blocks) = told(&mut cmd, input, Obelus("obstinate hedgehog"))?;
+    if status.success() {
+        Ok(blocks)
+    } else {
+        said::say_all(&blocks);
+        explain_call_failure(status);
+        Err(exit_code(status))
     }
+}
+
+/// `call_with`, with the terminal's standard input.
+fn call(verb: &str, extra: &[&str]) -> Result<Vec<said::Block>, ExitCode> {
+    call_with(verb, extra, None)
+}
+
+/// The first of `blocks`, the one a verb tells, or an empty one named
+/// `action` and `name` when it told none.
+fn first_block(blocks: Vec<said::Block>, action: &str, name: &str) -> said::Block {
+    blocks
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| said::Block::new(action, name))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -270,40 +322,19 @@ struct ProfileDetails {
     options: String,
 }
 
-/// The table `profile list` prints, one line per profile. Each column is as
-/// wide as its longest cell, with two spaces between columns; the last is
-/// not padded.
+/// The table `profile list` prints, one line per profile: what tells
+/// them apart, in 80 columns; `profile show` has the rest. Each column is
+/// as wide as its longest cell, with two spaces between columns; the last
+/// is not padded.
 fn format_profile_table(profiles: &[(ProfileLine, ProfileDetails)]) -> String {
-    const HEADINGS: [&str; 10] = [
-        "PROFILE",
-        "STATE",
-        "POLICY",
-        "DISK",
-        "DEPLOY-KEYS",
-        "GH-TOKEN",
-        "BROWSER",
-        "ACCOUNT",
-        "WORKSPACE",
-        // Last: a path in it may have a space.
-        "OPTIONS",
-    ];
+    const HEADINGS: [&str; 4] = ["PROFILE", "STATE", "POLICY", "BROWSER"];
     let mut rows = vec![HEADINGS.map(String::from)];
     for (p, d) in profiles {
-        let keys = match d.deploy_keys {
-            0 => "-".to_string(),
-            n => n.to_string(),
-        };
         rows.push([
             p.name.clone(),
             p.state.clone(),
             p.policy.clone(),
-            d.disk.clone(),
-            keys,
-            d.gh_token.unwrap_or("-").to_string(),
             d.browser.clone().unwrap_or_else(|| "-".into()),
-            p.account.clone(),
-            p.workspace.clone(),
-            d.options.clone(),
         ]);
     }
     let last = HEADINGS.len() - 1;
@@ -323,6 +354,47 @@ fn format_profile_table(profiles: &[(ProfileLine, ProfileDetails)]) -> String {
         .collect()
 }
 
+/// What `profile show` prints of one profile.
+fn profile_block(p: &ProfileLine, d: &ProfileDetails) -> said::Block {
+    let none = || said::Value::new().dim("none");
+    let mut b = said::Block::new("Show profile", p.name.as_str())
+        .field("state", p.state.as_str())
+        .field("account", said::Value::new().name(p.account.as_str()))
+        .field(
+            "workspace",
+            said::Value::new()
+                .path(p.workspace.as_str())
+                .dim(format!(" ({})", d.disk)),
+        )
+        .field("policy", said::Value::new().name(p.policy.as_str()));
+    b.push(
+        "browser",
+        d.browser
+            .as_deref()
+            .map_or_else(none, |n| said::Value::new().name(n)),
+    );
+    b.push(
+        "deploy keys",
+        match d.deploy_keys {
+            0 => none(),
+            n => said::Value::new().count(n.to_string()),
+        },
+    );
+    b.push(
+        "gh token",
+        d.gh_token.map_or_else(none, |t| said::Value::new().name(t)),
+    );
+    b.push(
+        "options",
+        if d.options == "-" {
+            none()
+        } else {
+            said::Value::from(d.options.as_str())
+        },
+    );
+    b
+}
+
 /// A size in KiB (what `du -k` prints) as `du -h` shows it: `512K`, `1.5M`,
 /// `12G`.
 fn human_size(kib: u64) -> String {
@@ -340,7 +412,7 @@ fn human_size(kib: u64) -> String {
     }
 }
 
-/// The `DISK` cell from what `du -sk` printed and whether it succeeded: `-`
+/// The disk use from what `du -sk` printed and whether it succeeded: `-`
 /// without a number, and a `+` after one that leaves out files du could not
 /// read.
 fn disk_cell(stdout: &str, success: bool) -> String {
@@ -459,41 +531,79 @@ fn profile_names_quietly() -> Vec<String> {
 }
 
 fn profile_list() -> ExitCode {
-    match list_profiles() {
+    match profile_rows(None) {
         Err(code) => code,
-        Ok(profiles) if profiles.is_empty() => {
-            println!("no profiles; 'sv2 run shell' creates the default one");
+        Ok(rows) if rows.is_empty() => {
+            said::say(
+                &said::Block::new("Profiles", "").field(
+                    "none yet",
+                    said::Value::new()
+                        .command("sv2 run shell")
+                        .plain(" creates the default one"),
+                ),
+            );
             ExitCode::SUCCESS
         }
-        Ok(profiles) => {
-            let disk = workspace_disk_use(&profiles);
-            let home = passwd_home();
-            let rows: Vec<_> = profiles
-                .into_iter()
-                .zip(disk)
-                .map(|(p, disk)| {
-                    let (deploy_keys, gh_token, set) = match &home {
-                        Some(home) => (
-                            credentials::deploy_key_count(home, &p.name),
-                            credentials::token_kind(home, &p.name),
-                            settings::load_from(home, &p.name).unwrap_or_default(),
-                        ),
-                        None => (0, None, settings::Settings::default()),
-                    };
-                    let d = ProfileDetails {
-                        disk,
-                        deploy_keys,
-                        gh_token,
-                        options: set.options_summary(),
-                        browser: set.browser,
-                    };
-                    (p, d)
-                })
-                .collect();
+        Ok(rows) => {
             print!("{}", format_profile_table(&rows));
             ExitCode::SUCCESS
         }
     }
+}
+
+/// `sv2 profile show NAME`, on standard output: it is what was asked for.
+fn profile_show(name: &str) -> ExitCode {
+    match profile_rows(Some(name)) {
+        Err(code) => code,
+        Ok(rows) => match rows.first() {
+            Some((p, d)) => {
+                said::print(&[profile_block(p, d)], report::Stream::Out);
+                ExitCode::SUCCESS
+            }
+            None => fail(&Error::new(
+                format!("no profile named '{name}'; create it with: sv2 profile add {name}"),
+                Obelus("bashful marionette"),
+            )),
+        },
+    }
+}
+
+/// The caller's profiles (or only `only`), with what sv2 reads of each on
+/// the host. The disk use is only for one profile (`profile show`): `du`
+/// walks every file of a workspace.
+fn profile_rows(only: Option<&str>) -> Result<Vec<(ProfileLine, ProfileDetails)>, ExitCode> {
+    let profiles: Vec<ProfileLine> = list_profiles()?
+        .into_iter()
+        .filter(|p| only.is_none_or(|n| p.name == n))
+        .collect();
+    let disk = if only.is_some() {
+        workspace_disk_use(&profiles)
+    } else {
+        vec!["-".to_string(); profiles.len()]
+    };
+    let home = passwd_home();
+    Ok(profiles
+        .into_iter()
+        .zip(disk)
+        .map(|(p, disk)| {
+            let (deploy_keys, gh_token, set) = match &home {
+                Some(home) => (
+                    credentials::deploy_key_count(home, &p.name),
+                    credentials::token_kind(home, &p.name),
+                    settings::load_from(home, &p.name).unwrap_or_default(),
+                ),
+                None => (0, None, settings::Settings::default()),
+            };
+            let d = ProfileDetails {
+                disk,
+                deploy_keys,
+                gh_token,
+                options: set.options_summary(),
+                browser: set.browser,
+            };
+            (p, d)
+        })
+        .collect())
 }
 
 /// The caller's profile `profile`, active and ready for a session. The
@@ -507,28 +617,12 @@ fn ensure_profile(profile: &str) -> Result<ProfileLine, ExitCode> {
                 Obelus("contrite squid"),
             )));
         }
-        eprintln!("sv2: creating the '{DEFAULT_PROFILE}' profile (first use)");
-        // The helper's report goes to stderr: stdout belongs to the session.
-        match call_command("profile-add")
-            .arg(DEFAULT_PROFILE)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(std::io::stderr()))
-            .status()
-        {
-            Ok(s) if s.success() => {}
-            Ok(s) => {
-                explain_call_failure(s);
-                return Err(exit_code(s));
-            }
-            Err(e) => {
-                return Err(fail(&Error::new(
-                    format!("cannot run {SUDO}: {e}"),
-                    Obelus("fretful wheelbarrow"),
-                )))
-            }
-        }
+        // What the helper tells goes to stderr, as all that is said:
+        // stdout belongs to the session.
+        let blocks = call_with("profile-add", &[DEFAULT_PROFILE], Some(b""))?;
+        let block = first_block(blocks, "Add workspace", DEFAULT_PROFILE).note("(first use)");
         // A workspace kept from an earlier 'default' profile.
-        repair::after_profile_add(DEFAULT_PROFILE);
+        repair::after_profile_add(DEFAULT_PROFILE).say_with(block);
         profiles = list_profiles()?;
     }
     let Some(p) = profiles.into_iter().find(|p| p.name == profile) else {
@@ -577,16 +671,43 @@ fn active_profile(name: &str) -> Option<ProfileLine> {
 /// workspace (`home::prune`). Only an active profile can be asked; about
 /// any other, and about a name that is no profile, the helper has the say.
 fn profile_remove(name: &str) -> ExitCode {
-    home::prune(name, &|| {
+    let pruned = home::prune(name, &|| {
         let p = active_profile(name)?;
         Some(launcher_command(&p, &shell::Kind::Prune, &[]))
     });
     match call("profile-remove", &[name]) {
-        Ok(()) => {
-            repair::after_profile_remove(name);
+        Ok(blocks) => {
+            let mut block = first_block(blocks, "Remove workspace", name);
+            if pruned > 0 {
+                let files = if pruned == 1 { " file" } else { " files" };
+                block.push(
+                    "pruned",
+                    said::Value::new()
+                        .count(pruned.to_string())
+                        .plain(format!("{files} the same as in "))
+                        .path(home::Target::Workspace.shown()),
+                );
+            }
+            // Temporaries last, as in the mockup: after what sv2 did.
+            let temporaries: Vec<_> = block
+                .fields
+                .iter()
+                .position(|f| f.key == "temporaries")
+                .map(|i| block.fields.remove(i))
+                .into_iter()
+                .collect();
+            let after = repair::after_profile_remove(name);
             credentials::forget_profile(name);
             home::forget_profile(name);
             settings::forget_profile(name);
+            if let Some(p) = &after.permissions {
+                block.push("permissions", p.clone());
+            }
+            block.fields.extend(temporaries);
+            said::say(&block);
+            if let Some(skipped) = after.skipped {
+                skipped();
+            }
             ExitCode::SUCCESS
         }
         Err(code) => code,
@@ -596,37 +717,39 @@ fn profile_remove(name: &str) -> ExitCode {
 /// `--simulators=N` and the other settings of `profile add` and `profile
 /// set`, `--browser=BROWSER`, the options of `sv2 run` it keeps on, and
 /// the directories it writes, for a profile that exists.
-fn profile_settings(name: &str, c: &settings::Changes) -> ExitCode {
+///
+/// What it has now, as fields of what `profile add` (`old` false) or
+/// `profile set` (`old` true, to show what each was) says.
+fn profile_settings(
+    name: &str,
+    c: &settings::Changes,
+    old: bool,
+) -> Result<Vec<settings::Said>, ExitCode> {
     let (changes, browser) = (&c.settings, c.browser.as_ref());
     if c.is_empty() {
-        return ExitCode::SUCCESS;
+        return Ok(Vec::new());
     }
-    let profiles = match list_profiles() {
-        Ok(p) => p,
-        Err(code) => return code,
-    };
+    let profiles = list_profiles()?;
     let Some(p) = profiles.iter().find(|p| p.name == name) else {
-        return fail(&Error::new(
+        return Err(fail(&Error::new(
             format!("no profile named '{name}'; create it with: sv2 profile add {name}"),
             Obelus("vacant gazebo"),
-        ));
+        )));
     };
     // The browser is installed on this Mac now, as -b did before a
     // session, so that the first sv-browser run does not wait for it; and
     // a name that is no browser is not kept.
     if let Some(Some(b)) = browser {
-        if let Err(e) = browser_ready(b, agent::brew_prefix()) {
-            return fail(&e);
-        }
+        browser_ready(b, agent::brew_prefix()).map_err(|e| fail(&e))?;
     }
-    if let Err(e) = settings::apply(
+    let mut fields = settings::apply(
         name,
         &p.workspace,
         std::env::current_dir().ok().as_deref(),
         c,
-    ) {
-        return fail(&e);
-    }
+        old,
+    )
+    .map_err(|e| fail(&e))?;
     // The limits count for nothing in a profile without the simulator.
     let simulator = policies::kept_for(p).is_ok_and(|k| k.includes(IOS_SIMULATOR_COMPONENT));
     let limits = [&settings::SIMULATORS, &settings::TEST_SIMULATORS];
@@ -635,9 +758,16 @@ fn profile_settings(name: &str, c: &settings::Changes) -> ExitCode {
         .any(|(s, v)| v.is_some() && limits.contains(s))
         && !simulator
     {
-        eprintln!("sv2: the policy of profile '{name}' does not give it the iOS simulator, so the limit has no use until it does: sv2 profile set {name} --policy {DEFAULT_IOS_POLICY}");
+        fields.push((
+            "unused".into(),
+            said::Value::new()
+                .plain("the simulator limits, until ")
+                .command(format!(
+                    "sv2 profile set {name} --policy={DEFAULT_IOS_POLICY}"
+                )),
+        ));
     }
-    ExitCode::SUCCESS
+    Ok(fields)
 }
 
 /// A command for one session in `p`: the launcher, asked to run `args` as a
@@ -662,9 +792,9 @@ fn launcher_command(p: &ProfileLine, kind: &shell::Kind, args: &[OsString]) -> C
 /// the session's.
 fn brew_install(brew: &str, what: &str, package: &agent::Brew) -> Result<(), Error> {
     let argv = agent::brew_install_argv(brew, package);
-    eprintln!(
-        "sv2: {what} is not installed; installing it with Homebrew: {}",
-        argv.join(" ")
+    said::say(
+        &said::Block::new("Install", what)
+            .field("with", said::Value::new().command(argv.join(" "))),
     );
     let status = Command::new(&argv[0])
         .args(&argv[1..])
@@ -803,9 +933,9 @@ fn ensure_installed(def: &agent::Definition, brew: Option<&str>) -> Result<(), E
         return Err(Error::new(format!("{name} is not installed and Homebrew was not found. Install Homebrew (https://brew.sh){}", native_hint(def)), Obelus("puzzled flugelhorn")));
     };
     let argv = agent::brew_install_argv(brew, package);
-    eprintln!(
-        "sv2: {name} is not installed; installing it with Homebrew: {}",
-        argv.join(" ")
+    said::say(
+        &said::Block::new("Install", name)
+            .field("with", said::Value::new().command(argv.join(" "))),
     );
     // From `/`, not from a directory a sandbox may be able to write. The
     // session's standard output is not Homebrew's to write to.
@@ -857,16 +987,31 @@ fn agent_new(sources: &agent::Sources, name: &str, from: Option<&str>) -> ExitCo
         Err(e) => return fail(&e),
     };
     println!("{}", dir.join("agent.toml").display());
-    match from {
-        None => eprintln!("sv2: edit it, then run: sv2 run {name}"),
-        Some(other) => {
-            eprintln!("sv2: a copy of {other}; it is used in place of any built-in {name}")
-        }
+    let mut block = said::Block::new("Add agent", name);
+    if let Some(other) = from {
+        block.push(
+            "copy of",
+            said::Value::new()
+                .name(other)
+                .dim(format!(" (used in place of any built-in {name})")),
+        );
     }
+    block.push(
+        "next",
+        said::Value::new()
+            .plain("edit it, then ")
+            .command(format!("sv2 run {name}")),
+    );
     // Subcommands win over agents of the same name.
     if args::SUBCOMMANDS.contains(&name) {
-        eprintln!("sv2: '{name}' is also a command, so run this agent with: sv2 run {name}");
+        block.more(
+            "next",
+            said::Value::new().dim(format!(
+                "('{name}' is also a command: `sv2 {name}` runs that)"
+            )),
+        );
     }
+    said::say(&block);
     ExitCode::SUCCESS
 }
 
@@ -876,28 +1021,40 @@ fn browser_new(sources: &agent::Sources, name: &str, from: Option<&str>) -> Exit
         Err(e) => return fail(&e),
     };
     println!("{}", dir.join("browser.toml").display());
-    match from {
-        None => eprintln!(
-            "sv2: edit it and its start.sh, then give it to a profile: sv2 profile set PROFILE --browser={name}"
-        ),
-        Some(other) => {
-            eprintln!("sv2: a copy of {other}; it is used in place of any built-in {name}")
-        }
+    let mut block = said::Block::new("Add browser", name);
+    if let Some(other) = from {
+        block.push(
+            "copy of",
+            said::Value::new()
+                .name(other)
+                .dim(format!(" (used in place of any built-in {name})")),
+        );
     }
+    block.push(
+        "next",
+        said::Value::new()
+            .plain("edit it and its start.sh, then ")
+            .command(format!("sv2 profile set PROFILE --browser={name}")),
+    );
+    said::say(&block);
     ExitCode::SUCCESS
 }
 
-/// For the banner: whether the agent is told about the profile's browser,
-/// and when it is not, why, and how the user starts it.
-fn told_line(def: &agent::Definition, args: &[OsString], name: &str) -> String {
-    let agent = &def.name;
+/// The `browser` field of what a session of an agent says at start: the
+/// browser, and whether the agent was told of it in its system prompt;
+/// when it was not, why, and how the browser is started.
+fn browser_field(def: &agent::Definition, args: &[OsString], name: &str) -> said::Field {
+    let mut lines = vec![said::Value::new().name(name)];
     if def.prompt_for(args).is_some() {
-        return format!(
-            "{agent} is told in its system prompt to start {name} with sv-browser run COMMAND"
-        );
+        lines.push(said::Value::new().dim("(told in its system prompt)"));
+    } else {
+        lines.push(said::Value::new().dim(format!("(not told: {})", not_told_why(def, args))));
+        lines.push(said::Value::from("`sv-browser run COMMAND` starts it"));
     }
-    let why = not_told_why(def, args);
-    format!("{agent} is not told about {name} ({why}); sv-browser run COMMAND starts it for COMMAND, at $SV_BROWSER_ENDPOINT")
+    said::Field {
+        key: "browser".into(),
+        lines,
+    }
 }
 
 /// Why an agent that gets no text for its system prompt gets none.
@@ -908,24 +1065,35 @@ fn not_told_why(def: &agent::Definition, args: &[OsString]) -> String {
     }
 }
 
-/// The same for the iOS simulator.
-fn ios_told_line(def: &agent::Definition, args: &[OsString]) -> String {
-    let agent = &def.name;
-    if def.prompt_for(args).is_some() {
-        return format!("{agent} is told in its system prompt how to use the simulator");
+/// The `simulator` field of what a session says at start, for a profile
+/// whose policy has the simulator's rule: what that lets every session do,
+/// and, for an agent, whether it was told how to use it: `told` is None
+/// for a shell, else why the agent was not told (None: it was).
+fn simulator_field(policy: &str, account: &str, told: Option<Option<String>>) -> said::Field {
+    let mut lines = vec![
+        said::Value::new()
+            .plain("every session can run it (policy ")
+            .name(policy)
+            .plain(")"),
+        said::Value::new()
+            .plain("it runs as ")
+            .name(account)
+            .plain(", outside the sandbox"),
+    ];
+    match told {
+        Some(None) => lines.push(said::Value::new().dim("(told in its system prompt)")),
+        Some(Some(why)) => {
+            lines.push(said::Value::new().dim(format!("(not told: {why})")));
+            lines.push(said::Value::from(
+                "sv-simulator, xcrun simctl and iosef use it",
+            ));
+        }
+        None => {}
     }
-    format!(
-        "{agent} is not told about the simulator ({}); it can use sv-simulator, xcrun simctl and iosef",
-        not_told_why(def, args)
-    )
-}
-
-/// What a policy with the simulator's rule lets every session of the
-/// profile do, said before one starts.
-fn ios_trust_line(policy: &str, account: &str) -> String {
-    format!(
-        "policy {policy} lets every session of this profile run the iOS simulator. The simulator and the apps in it run as the sandbox account ({account}), but outside the sandbox-exec profile."
-    )
+    said::Field {
+        key: "simulator".into(),
+        lines,
+    }
 }
 
 /// `sv2 run --ios`, which the simulator's policy replaced: refused, with
@@ -1056,9 +1224,13 @@ fn run(
         Ok(p) => p,
         Err(code) => return code,
     };
+    // What the session says before it starts, filled in below.
+    let mut banner = said::Block::new("Start session", profile);
+    banner.push("agent", said::Value::new().name(agent));
     // A policy is applied when it is set, not when its file is saved.
+    banner.push("policy", said::Value::new().name(p.policy.as_str()));
     for line in policies::drift(&p) {
-        eprintln!("sv2: {line}");
+        banner.more("policy", line);
     }
     // The iOS simulator comes with the policy: every session of a profile
     // whose policy has its rule gets its tools, and no other does. A
@@ -1112,8 +1284,8 @@ fn run(
         Ok(s) => s,
         Err(e) => return fail(&e),
     };
-    if let Some(said) = &start.said {
-        eprintln!("sv2: {said}");
+    for line in &start.said {
+        banner.more("writes", line.clone());
     }
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
@@ -1187,18 +1359,24 @@ fn run(
     home::sync(profile, &p.account, &|target| {
         launch(&shell::Kind::Unpack(target), &[])
     });
-    let ios_trust = ios_policy
-        .as_deref()
-        .map(|policy| ios_trust_line(policy, &p.account));
     let Some(def) = def else {
         if let Some((b, _)) = &browser {
-            eprintln!(
-                "sv2: sv-browser run COMMAND starts {} for COMMAND, at $SV_BROWSER_ENDPOINT",
-                b.name
-            );
+            banner.push("browser", said::Value::new().name(b.name.as_str()));
+            banner.more("browser", "`sv-browser run COMMAND` starts it");
         }
-        if let Some(line) = &ios_trust {
-            eprintln!("sv2: {line}");
+        if let Some(policy) = &ios_policy {
+            banner
+                .fields
+                .push(simulator_field(policy, &p.account, None));
+        }
+        // A shell is often a command's: said only when there is more to
+        // it than the shell and the policy, as before.
+        let more = banner
+            .fields
+            .iter()
+            .any(|f| !(f.key == "agent" || f.key == "policy" && f.lines.len() == 1));
+        if more {
+            said::say(&banner);
         }
         let err = launch(&shell::Kind::Shell, agent_args).exec();
         return fail(&Error::new(
@@ -1233,24 +1411,38 @@ fn run(
     let told = (!told.is_empty()).then(|| told.join("\n"));
     let args = def.final_args(agent_args, told.as_deref());
     // What the session is trusted with, as it is on this code path.
-    match def.trust_line(agent_args) {
-        Some(with) => {
-            eprintln!("sv2: {agent} runs with {with}, inside the sandbox of profile '{profile}'")
+    if let Some(with) = def.trust_line(agent_args) {
+        if let Some(f) = banner.get_mut("agent") {
+            f.lines[0] = said::Value::new()
+                .name(agent)
+                .dim(format!(" (with {with})"));
         }
-        None => eprintln!("sv2: {agent} runs inside the sandbox of profile '{profile}'"),
     }
-    eprintln!("sv2: definition: {}", def.dir.display());
-    if let Some((b, _)) = &browser {
-        eprintln!("sv2: {}", told_line(&def, agent_args, &b.name));
-    }
-    if let Some(line) = &ios_trust {
-        eprintln!("sv2: {line}");
-        eprintln!("sv2: {}", ios_told_line(&def, agent_args));
-    }
+    let mut after_agent = vec![said::Field {
+        key: "definition".into(),
+        lines: vec![said::Value::new().path(def.dir.display().to_string())],
+    }];
     if let Some((file, _)) = &def.wrapper {
         // It decides what runs, so the banner says that it is there.
-        eprintln!("sv2: {agent} is started by its definition's wrapper, {file}");
+        after_agent.push(said::Field {
+            key: "wrapper".into(),
+            lines: vec![said::Value::new().path(file.as_str())],
+        });
     }
+    banner.fields.splice(1..1, after_agent);
+    if let Some((b, _)) = &browser {
+        banner.fields.push(browser_field(&def, agent_args, &b.name));
+    }
+    if let Some(policy) = &ios_policy {
+        let told = def
+            .prompt_for(agent_args)
+            .is_none()
+            .then(|| not_told_why(&def, agent_args));
+        banner
+            .fields
+            .push(simulator_field(policy, &p.account, Some(told)));
+    }
+    said::say(&banner);
     let kind = shell::Kind::Agent {
         name: agent,
         native,
@@ -1365,18 +1557,28 @@ fn main() -> ExitCode {
                 None => call("profile-add", &[&name]),
                 Some(policy) => policies::profile_add(&name, policy),
             };
-            match added {
-                Ok(()) => {
-                    repair::after_profile_add(&name);
-                    let c = settings::Changes {
-                        settings,
-                        browser,
-                        toggles,
-                        scope,
-                        writes,
-                    };
-                    profile_settings(&name, &c)
-                }
+            let blocks = match added {
+                Ok(blocks) => blocks,
+                Err(code) => return code,
+            };
+            let mut block = first_block(blocks, "Add workspace", &name);
+            let kept = repair::after_profile_add(&name);
+            let c = settings::Changes {
+                settings,
+                browser,
+                toggles,
+                scope,
+                writes,
+            };
+            let set = profile_settings(&name, &c, false);
+            // The profile is there whether or not its settings could be
+            // kept: say so, then the settings' error.
+            for (key, value) in set.as_ref().map_or(&[][..], Vec::as_slice) {
+                block.push(key, value.clone());
+            }
+            kept.say_with(block);
+            match set {
+                Ok(_) => ExitCode::SUCCESS,
                 Err(code) => code,
             }
         }
@@ -1389,12 +1591,18 @@ fn main() -> ExitCode {
             scope,
             writes,
         } => {
+            let mut block = said::Block::new("Change settings", name.as_str())
+                .note("(sessions started from now on)");
             // The policy first, so that what is said of the settings is
             // said of the policy the profile has now.
+            let mut running = None;
             if let Some(policy) = policy {
-                let code = policies::profile_set(&name, &policy);
-                if code != ExitCode::SUCCESS {
-                    return code;
+                match policies::profile_set(&name, &policy) {
+                    Ok((fields, p)) => {
+                        block.fields.extend(fields);
+                        running = p;
+                    }
+                    Err(code) => return code,
                 }
             }
             let c = settings::Changes {
@@ -1404,7 +1612,23 @@ fn main() -> ExitCode {
                 scope,
                 writes,
             };
-            profile_settings(&name, &c)
+            let set = profile_settings(&name, &c, true);
+            for (key, value) in set.as_ref().map_or(&[][..], Vec::as_slice) {
+                block.push(key, value.clone());
+            }
+            if let Some((p, n)) = &running {
+                block.fields.push(policies::running_field(p, *n));
+            }
+            if !block.fields.is_empty() {
+                said::say(&block);
+            }
+            if let Err(code) = set {
+                return code;
+            }
+            match running {
+                Some((p, n)) => policies::offer_to_stop(&p, n),
+                None => ExitCode::SUCCESS,
+            }
         }
         Cmd::PolicyList(what) => policies::list(what),
         Cmd::PolicyShow { name, expanded } => policies::show(&name, expanded),
@@ -1416,6 +1640,7 @@ fn main() -> ExitCode {
         Cmd::PolicyRemove(name) => policies::remove(&name),
         Cmd::ProfileRemove(name) => profile_remove(&name),
         Cmd::ProfileList => profile_list(),
+        Cmd::ProfileShow(name) => profile_show(&name),
         Cmd::Run {
             profile,
             native,
@@ -1593,9 +1818,15 @@ mod tests {
             e.message()
         );
         assert!(e.message().starts_with("--ios is gone"));
-        let line = ios_trust_line("sv2/default-ios", "sv2-pat-work");
-        assert!(line.starts_with("policy sv2/default-ios lets every session"));
-        assert!(line.contains("(sv2-pat-work), but outside the sandbox-exec profile"));
+        let f = simulator_field("sv2/default-ios", "sv2-pat-work", None);
+        let text: Vec<String> = f.lines.iter().map(said::Value::to_plain).collect();
+        assert_eq!(
+            text,
+            [
+                "every session can run it (policy sv2/default-ios)",
+                "it runs as sv2-pat-work, outside the sandbox"
+            ]
+        );
     }
 
     /// Without Homebrew a profile with the simulator gets no uv, and so no
@@ -1770,22 +2001,22 @@ mod tests {
     #[test]
     fn the_banner_says_whether_the_agent_was_told() {
         let b = "chrome";
+        let told = |def: &agent::Definition, args: &[OsString]| -> String {
+            let f = browser_field(def, args, b);
+            let lines: Vec<String> = f.lines.iter().map(said::Value::to_plain).collect();
+            lines.join(" | ")
+        };
         assert_eq!(
-            told_line(&builtin("claude"), &os(&["-p", "x"]), b),
-            "claude is told in its system prompt to start chrome with sv-browser run COMMAND"
+            told(&builtin("claude"), &os(&["-p", "x"])),
+            "chrome | (told in its system prompt)"
         );
+        let not_told = "chrome | (not told: its definition has no system_prompt) | `sv-browser run COMMAND` starts it";
+        assert_eq!(told(&builtin("codex"), &[]), not_told);
         assert_eq!(
-            told_line(&builtin("codex"), &[], b),
-            "codex is not told about chrome (its definition has no system_prompt); sv-browser run COMMAND starts it for COMMAND, at $SV_BROWSER_ENDPOINT"
+            told(&builtin("muse"), &os(&["exec", "hi"])),
+            "chrome | (not told: 'exec' takes no system prompt) | `sv-browser run COMMAND` starts it"
         );
-        assert_eq!(
-            told_line(&builtin("muse"), &os(&["exec", "hi"]), b),
-            "muse is not told about chrome ('exec' takes no system prompt); sv-browser run COMMAND starts it for COMMAND, at $SV_BROWSER_ENDPOINT"
-        );
-        assert_eq!(
-            told_line(&builtin("codex"), &os(&["exec"]), b),
-            "codex is not told about chrome (its definition has no system_prompt); sv-browser run COMMAND starts it for COMMAND, at $SV_BROWSER_ENDPOINT"
-        );
+        assert_eq!(told(&builtin("codex"), &os(&["exec"])), not_told);
     }
 
     /// `sv2 --help` stays short, and `sv2 help all` has a line for every
@@ -1844,23 +2075,41 @@ mod tests {
 
     #[test]
     fn profile_table_columns_fit_their_content() {
-        // Without a deploy key or a gh token.
         assert_eq!(
             format_profile_table(&[row("default", "active", 0, None)]),
-            "PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  BROWSER  ACCOUNT          WORKSPACE                     OPTIONS\n\
-             default  active  sv2/default  1.5G  -            -         -        sv2-pat-default  /Users/sandvault/pat/default  -\n"
+            "PROFILE  STATE   POLICY       BROWSER\n\
+             default  active  sv2/default  -\n"
         );
-        // With them; a cell longer than its heading widens the column for
-        // every row.
+        // A cell longer than its heading widens the column for every row.
         assert_eq!(
             format_profile_table(&[
                 row("a", "active", 2, Some("classic")),
                 row("abcdefghijklmnop", "removing", 1, Some("fine-grained")),
             ]),
-            "PROFILE           STATE     POLICY       DISK  DEPLOY-KEYS  GH-TOKEN      BROWSER    ACCOUNT                   WORKSPACE                              OPTIONS\n\
-             a                 active    sv2/default  1.5G  2            classic       moli-lite  sv2-pat-a                 /Users/sandvault/pat/a                 --native --write-dir=my lib\n\
-             abcdefghijklmnop  removing  sv2/default  1.5G  1            fine-grained  moli-lite  sv2-pat-abcdefghijklmnop  /Users/sandvault/pat/abcdefghijklmnop  --native --write-dir=my lib\n"
+            "PROFILE           STATE     POLICY       BROWSER\n\
+             a                 active    sv2/default  moli-lite\n\
+             abcdefghijklmnop  removing  sv2/default  moli-lite\n"
         );
+    }
+
+    #[test]
+    fn profile_show_says_the_rest() {
+        let (p, d) = row("work", "active", 2, Some("classic"));
+        assert_eq!(
+            said::lines(&[profile_block(&p, &d)], 80, false).join("\n"),
+            "sv2: Show profile work\n\
+             \x20 state:       active\n\
+             \x20 account:     sv2-pat-work\n\
+             \x20 workspace:   /Users/sandvault/pat/work (1.5G)\n\
+             \x20 policy:      sv2/default\n\
+             \x20 browser:     moli-lite\n\
+             \x20 deploy keys: 2\n\
+             \x20 gh token:    classic\n\
+             \x20 options:     --native --write-dir=my lib"
+        );
+        let (p, d) = row("work", "active", 0, None);
+        let text = said::lines(&[profile_block(&p, &d)], 80, false).join("\n");
+        assert!(text.contains("  browser:     none\n  deploy keys: none\n  gh token:    none\n  options:     none"), "{text}");
     }
 
     #[test]

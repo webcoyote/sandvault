@@ -224,12 +224,15 @@ fn source(home: &Path, target: Target) -> Result<Option<PathBuf>, Error> {
 
 /// Pack `names` of `dir` and pipe the archive to `session`, a session of the
 /// sandbox account. `refused` words a session that did not succeed.
+/// Give `session` an archive of `names` in `dir`. With `keep`, what the
+/// session prints is returned; without, it goes to standard error.
 fn send(
     dir: &Path,
     names: &[String],
     mut session: Command,
+    keep: bool,
     refused: &dyn Fn(ExitStatus) -> Error,
-) -> Result<(), Error> {
+) -> Result<String, Error> {
     // From `/`, and told not to add what only macOS understands.
     let mut tar = Command::new(TAR)
         .args(["-c", "-f", "-", "-L"])
@@ -252,13 +255,26 @@ fn send(
         .take()
         .ok_or_else(|| Error::new("tar has no output", Obelus("mellow okapi")))?;
     // The session's standard output is not this step's to write to.
-    let received = session
-        .stdin(Stdio::from(archive))
-        .stdout(Stdio::from(std::io::stderr()))
-        .status();
+    let received = if keep {
+        session
+            .stdin(Stdio::from(archive))
+            .stdout(Stdio::piped())
+            .output()
+            .map(|o| (o.status, String::from_utf8_lossy(&o.stdout).into_owned()))
+    } else {
+        session
+            .stdin(Stdio::from(archive))
+            .stdout(Stdio::from(std::io::stderr()))
+            .status()
+            .map(|s| (s, String::new()))
+    };
     let packed = tar.wait();
+    let (received, said) = match received {
+        Ok((r, said)) => (Ok(r), said),
+        Err(e) => (Err(e), String::new()),
+    };
     match (packed, received) {
-        (Ok(p), Ok(r)) if p.success() && r.success() => Ok(()),
+        (Ok(p), Ok(r)) if p.success() && r.success() => Ok(said),
         (Ok(p), Ok(r)) if r.success() => Err(Error::new(
             format!("tar could not read {} ({p})", dir.display()),
             Obelus("lofty pretzel"),
@@ -272,7 +288,7 @@ fn send(
 }
 
 fn copy(dir: &Path, names: &[String], target: Target, unpack: Command) -> Result<(), Error> {
-    send(dir, names, unpack, &|status| {
+    send(dir, names, unpack, false, &|status| {
         Error::new(
             format!(
                 "the sandbox could not unpack it into its {} ({status}).",
@@ -281,6 +297,7 @@ fn copy(dir: &Path, names: &[String], target: Target, unpack: Command) -> Result
             Obelus("stubborn satchel"),
         )
     })
+    .map(|_| ())
 }
 
 /// How a profile's sandbox home or workspace stands against the user's
@@ -406,9 +423,10 @@ pub fn sync(profile: &str, account: &str, unpack: &dyn Fn(Target) -> Command) {
         let place = target.place();
         match sync_from(&home, target, profile, &sandbox_home, unpack) {
             Ok(false) => {}
-            Ok(true) => eprintln!(
-                "sv2: copied {} into the {place} of profile '{profile}'",
-                home.join(target.source()).display()
+            Ok(true) => crate::said::say(
+                &crate::said::Block::new("Copy files into profile", profile)
+                    .field("from", crate::said::Value::new().path(target.shown()))
+                    .field("to", place),
             ),
             Err(e) => {
                 crate::warn(&e.context(|m| {
@@ -423,17 +441,17 @@ fn prune_from(
     home: &Path,
     profile: &str,
     session: &dyn Fn() -> Option<Command>,
-) -> Result<bool, Error> {
+) -> Result<u64, Error> {
     let target = Target::Workspace;
     let Some(dir) = source(home, target)? else {
-        return Ok(false);
+        return Ok(0);
     };
     let names = top_level(&listing(&dir)?);
     if names.is_empty() {
-        return Ok(false);
+        return Ok(0);
     }
     let Some(session) = session() else {
-        return Ok(false);
+        return Ok(0);
     };
     // Before anything is deleted: if the profile is not removed after all,
     // its next session copies the directory again.
@@ -447,7 +465,7 @@ fn prune_from(
             ))
         }
     }
-    send(&dir, &names, session, &|status| {
+    let said = send(&dir, &names, session, true, &|status| {
         Error::new(
             format!(
                 "the sandbox could not compare it with its {} ({status}).",
@@ -456,7 +474,17 @@ fn prune_from(
             Obelus("squinting abacus"),
         )
     })?;
-    Ok(true)
+    Ok(pruned(&said))
+}
+
+/// How many files the launcher's `prune` says it deleted: its one line
+/// `pruned N`. It is the sandbox's word, so a number and nothing else.
+fn pruned(said: &str) -> u64 {
+    said.lines()
+        .filter_map(|l| l.strip_prefix("pruned "))
+        .filter_map(|n| n.parse().ok())
+        .next_back()
+        .unwrap_or(0)
 }
 
 /// Before `profile` is removed: have its sandbox account delete from the
@@ -465,22 +493,28 @@ fn prune_from(
 /// the profile. `session` builds the session that is given the archive, or
 /// nothing when the profile has none to give; it is asked only when there
 /// is an archive to send. Never fails the caller: a profile is removed
-/// either way, with a workspace that keeps the copies.
-pub fn prune(profile: &str, session: &dyn Fn() -> Option<Command>) {
+/// either way, with a workspace that keeps the copies. How many files were
+/// deleted, for what `profile remove` says.
+pub fn prune(profile: &str, session: &dyn Fn() -> Option<Command>) -> u64 {
     if !sv2_common::valid_profile(profile) || disabled() {
-        return;
+        return 0;
     }
     let Some(home) = crate::passwd_home() else {
-        return;
+        return 0;
     };
-    if let Err(e) = prune_from(&home, profile, session) {
-        let target = Target::Workspace;
-        eprintln!(
-            "sv2: the copies of {} were not deleted from the {} of profile '{profile}': {}",
-            target.shown(),
-            target.place(),
-            e.shown()
-        );
+    match prune_from(&home, profile, session) {
+        Ok(n) => n,
+        Err(e) => {
+            let target = Target::Workspace;
+            crate::warn(&e.context(|m| {
+                format!(
+                    "the copies of {} were not deleted from the {} of profile '{profile}': {m}",
+                    target.shown(),
+                    target.place()
+                )
+            }));
+            0
+        }
     }
 }
 
@@ -561,7 +595,7 @@ mod tests {
         }
         /// The real launcher as the current user, with the stand-in for
         /// the workspace as its SV_WORKSPACE.
-        fn prune(&self) -> Result<bool, Error> {
+        fn prune(&self) -> Result<u64, Error> {
             prune_from(&self.host(), "work", &|| {
                 let v = crate::shell::argv(
                     &[],
@@ -768,7 +802,7 @@ mod tests {
         // What the sandbox changed and what it made stay.
         std::fs::write(f.workspace().join("notes"), "two\n").unwrap();
         std::fs::write(f.workspace().join("mine"), "kept\n").unwrap();
-        assert_eq!(f.prune(), Ok(true));
+        assert!(f.prune().unwrap() > 0);
         let left = |dir: &Path| {
             let mut names: Vec<_> = std::fs::read_dir(dir)
                 .unwrap()
@@ -797,7 +831,7 @@ mod tests {
         for name in [".zshrc", "mine"] {
             std::fs::remove_file(f.workspace().join(name)).unwrap();
         }
-        assert_eq!(f.prune(), Ok(true));
+        assert!(f.prune().unwrap() > 0);
         assert_eq!(left(&f.workspace()), [""; 0]);
     }
 
@@ -808,9 +842,9 @@ mod tests {
         let root = f.host().join(Target::Workspace.source());
         // Files for the home are not files for the workspace.
         std::fs::write(f.source().join(".zshrc"), "z\n").unwrap();
-        assert_eq!(prune_from(&f.host(), "work", &never), Ok(false));
+        assert_eq!(prune_from(&f.host(), "work", &never), Ok(0));
         std::fs::remove_dir(&root).unwrap();
-        assert_eq!(prune_from(&f.host(), "work", &never), Ok(false));
+        assert_eq!(prune_from(&f.host(), "work", &never), Ok(0));
     }
 
     #[test]
@@ -819,7 +853,7 @@ mod tests {
         let root = f.host().join(Target::Workspace.source());
         std::fs::write(root.join("AGENTS.md"), "rules\n").unwrap();
         assert_eq!(f.sync_of(Target::Workspace), Ok(true));
-        assert_eq!(prune_from(&f.host(), "work", &|| None), Ok(false));
+        assert_eq!(prune_from(&f.host(), "work", &|| None), Ok(0));
         assert!(f.workspace().join("AGENTS.md").exists());
         assert_eq!(f.state_of(Target::Workspace), Ok(State::Current));
 
