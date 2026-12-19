@@ -7,9 +7,9 @@
 //! what needs the user's attention; every detail goes into the log. Long
 //! steps show a line of progress on a terminal.
 //!
-//! On a terminal the layout fits 80 columns (or a narrower terminal): text
-//! is wrapped, while paths and commands are kept whole so they can be
-//! copied. Elsewhere (a pipe, a file, the log) every line is whole. Color
+//! On a terminal text is wrapped to the terminal's full width, while
+//! paths and commands are kept whole so they can be copied; what sv2 says
+//! is kept short so that it seldom needs to be. Elsewhere (a pipe, a file, the log) every line is whole. Color
 //! follows `color.rs` (on a terminal, unless `--color` or `NO_COLOR` says
 //! otherwise), and nothing depends on it: marks, headings and numbers read
 //! the same without. The log gets the same text without color.
@@ -44,8 +44,10 @@ const TICK: Duration = Duration::from_millis(100);
 /// Erase the line the cursor is on, and go to its start.
 const ERASE: &str = "\r\x1b[2K";
 
-/// The widest the output gets, and the narrowest it is wrapped to.
-const MAX_WIDTH: usize = 80;
+/// The width taken for a terminal that does not tell its own.
+const DEFAULT_WIDTH: usize = 80;
+/// The narrowest terminal text is wrapped for: below it, indented lines
+/// would hold a word or two, so lines are whole and the terminal wraps them.
 const MIN_WIDTH: usize = 40;
 
 /// Where a row's text starts, after `  label:`, as a field's value does in
@@ -329,10 +331,10 @@ impl Style {
             // --color, NO_COLOR, CLICOLOR_FORCE and the terminal: color.rs.
             color: crate::color::enabled(stream),
             unicode: utf8_locale(),
-            // Wrapped for a reader only: in a pipe, a file or the log, a
-            // line is whole, for grep and the like.
+            // Wrapped for a reader only, to the terminal's full width: in a
+            // pipe, a file or the log, a line is whole, for grep and the like.
             width: if tty {
-                columns(fd).map_or(MAX_WIDTH, |c| c.clamp(MIN_WIDTH, MAX_WIDTH))
+                wrap_width(columns(fd))
             } else {
                 usize::MAX
             },
@@ -360,6 +362,14 @@ fn utf8_locale() -> bool {
             let v = v.to_string_lossy().to_ascii_lowercase();
             v.contains("utf-8") || v.contains("utf8")
         })
+}
+
+/// Where lines are wrapped on a terminal of `columns`: at its edge.
+fn wrap_width(columns: Option<usize>) -> usize {
+    match columns.unwrap_or(DEFAULT_WIDTH) {
+        c if c < MIN_WIDTH => usize::MAX,
+        c => c,
+    }
 }
 
 /// The width of the terminal on `fd`.
@@ -995,6 +1005,15 @@ mod tests {
 
     /// With standard error in a pipe or a file, no step draws a line of
     /// progress, the first of a phase (`now`) included.
+    #[test]
+    fn text_takes_the_terminal_s_full_width() {
+        assert_eq!(wrap_width(Some(200)), 200);
+        assert_eq!(wrap_width(Some(80)), 80);
+        assert_eq!(wrap_width(Some(MIN_WIDTH)), MIN_WIDTH);
+        assert_eq!(wrap_width(Some(MIN_WIDTH - 1)), usize::MAX);
+        assert_eq!(wrap_width(None), DEFAULT_WIDTH);
+    }
+
     #[test]
     fn no_progress_when_stderr_is_not_a_terminal() {
         let mut p = Progress::on(false);

@@ -9,8 +9,8 @@
 //! ```
 //!
 //! Keys are aligned to one column, the same in every block unless a key is
-//! longer. A value is wrapped at its spaces to fit 80 columns (or a
-//! narrower terminal), its lines under the value column; a path or a
+//! longer. On a terminal a value is wrapped at its spaces to the
+//! terminal's full width, its lines under the value column; a path or a
 //! command longer than a line is kept whole. Colors follow `color.rs`:
 //! names green, paths cyan, counts bold, context dim.
 
@@ -23,9 +23,6 @@ use crate::report::{Look as Shown, Mark, Stream, Style, Text};
 /// Where values start: after `  ` and the key, its colon and spaces, as
 /// for the longest key most blocks have (`write scope:`).
 const VALUE_COLUMN: usize = 15;
-
-/// The widest a block is drawn, whatever the terminal.
-const MAX_WIDTH: usize = 80;
 
 /// Print `block` on standard error.
 pub fn say(block: &Block) {
@@ -41,8 +38,7 @@ pub fn say_all(blocks: &[Block]) {
 /// asked to show (`profile show`, `doctor`).
 pub fn print(blocks: &[Block], stream: Stream) {
     let style = Style::of(stream);
-    let width = style.width.min(MAX_WIDTH);
-    let text: String = lines(blocks, width, style.color)
+    let text: String = lines(blocks, style.width, style.color)
         .into_iter()
         .map(|l| l + "\n")
         .collect();
