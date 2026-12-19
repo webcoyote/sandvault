@@ -322,40 +322,19 @@ struct ProfileDetails {
     options: String,
 }
 
-/// The table `profile list` prints, one line per profile. Each column is as
-/// wide as its longest cell, with two spaces between columns; the last is
-/// not padded.
+/// The table `profile list` prints, one line per profile: what tells
+/// them apart, in 80 columns; `profile show` has the rest. Each column is
+/// as wide as its longest cell, with two spaces between columns; the last
+/// is not padded.
 fn format_profile_table(profiles: &[(ProfileLine, ProfileDetails)]) -> String {
-    const HEADINGS: [&str; 10] = [
-        "PROFILE",
-        "STATE",
-        "POLICY",
-        "DISK",
-        "DEPLOY-KEYS",
-        "GH-TOKEN",
-        "BROWSER",
-        "ACCOUNT",
-        "WORKSPACE",
-        // Last: a path in it may have a space.
-        "OPTIONS",
-    ];
+    const HEADINGS: [&str; 4] = ["PROFILE", "STATE", "POLICY", "BROWSER"];
     let mut rows = vec![HEADINGS.map(String::from)];
     for (p, d) in profiles {
-        let keys = match d.deploy_keys {
-            0 => "-".to_string(),
-            n => n.to_string(),
-        };
         rows.push([
             p.name.clone(),
             p.state.clone(),
             p.policy.clone(),
-            d.disk.clone(),
-            keys,
-            d.gh_token.unwrap_or("-").to_string(),
             d.browser.clone().unwrap_or_else(|| "-".into()),
-            p.account.clone(),
-            p.workspace.clone(),
-            d.options.clone(),
         ]);
     }
     let last = HEADINGS.len() - 1;
@@ -375,6 +354,47 @@ fn format_profile_table(profiles: &[(ProfileLine, ProfileDetails)]) -> String {
         .collect()
 }
 
+/// What `profile show` prints of one profile.
+fn profile_block(p: &ProfileLine, d: &ProfileDetails) -> said::Block {
+    let none = || said::Value::new().dim("none");
+    let mut b = said::Block::new("Show profile", p.name.as_str())
+        .field("state", p.state.as_str())
+        .field("account", said::Value::new().name(p.account.as_str()))
+        .field(
+            "workspace",
+            said::Value::new()
+                .path(p.workspace.as_str())
+                .dim(format!(" ({})", d.disk)),
+        )
+        .field("policy", said::Value::new().name(p.policy.as_str()));
+    b.push(
+        "browser",
+        d.browser
+            .as_deref()
+            .map_or_else(none, |n| said::Value::new().name(n)),
+    );
+    b.push(
+        "deploy keys",
+        match d.deploy_keys {
+            0 => none(),
+            n => said::Value::new().count(n.to_string()),
+        },
+    );
+    b.push(
+        "gh token",
+        d.gh_token.map_or_else(none, |t| said::Value::new().name(t)),
+    );
+    b.push(
+        "options",
+        if d.options == "-" {
+            none()
+        } else {
+            said::Value::from(d.options.as_str())
+        },
+    );
+    b
+}
+
 /// A size in KiB (what `du -k` prints) as `du -h` shows it: `512K`, `1.5M`,
 /// `12G`.
 fn human_size(kib: u64) -> String {
@@ -392,7 +412,7 @@ fn human_size(kib: u64) -> String {
     }
 }
 
-/// The `DISK` cell from what `du -sk` printed and whether it succeeded: `-`
+/// The disk use from what `du -sk` printed and whether it succeeded: `-`
 /// without a number, and a `+` after one that leaves out files du could not
 /// read.
 fn disk_cell(stdout: &str, success: bool) -> String {
@@ -511,41 +531,79 @@ fn profile_names_quietly() -> Vec<String> {
 }
 
 fn profile_list() -> ExitCode {
-    match list_profiles() {
+    match profile_rows(None) {
         Err(code) => code,
-        Ok(profiles) if profiles.is_empty() => {
-            println!("no profiles; 'sv2 run shell' creates the default one");
+        Ok(rows) if rows.is_empty() => {
+            said::say(
+                &said::Block::new("Profiles", "").field(
+                    "none yet",
+                    said::Value::new()
+                        .command("sv2 run shell")
+                        .plain(" creates the default one"),
+                ),
+            );
             ExitCode::SUCCESS
         }
-        Ok(profiles) => {
-            let disk = workspace_disk_use(&profiles);
-            let home = passwd_home();
-            let rows: Vec<_> = profiles
-                .into_iter()
-                .zip(disk)
-                .map(|(p, disk)| {
-                    let (deploy_keys, gh_token, set) = match &home {
-                        Some(home) => (
-                            credentials::deploy_key_count(home, &p.name),
-                            credentials::token_kind(home, &p.name),
-                            settings::load_from(home, &p.name).unwrap_or_default(),
-                        ),
-                        None => (0, None, settings::Settings::default()),
-                    };
-                    let d = ProfileDetails {
-                        disk,
-                        deploy_keys,
-                        gh_token,
-                        options: set.options_summary(),
-                        browser: set.browser,
-                    };
-                    (p, d)
-                })
-                .collect();
+        Ok(rows) => {
             print!("{}", format_profile_table(&rows));
             ExitCode::SUCCESS
         }
     }
+}
+
+/// `sv2 profile show NAME`, on standard output: it is what was asked for.
+fn profile_show(name: &str) -> ExitCode {
+    match profile_rows(Some(name)) {
+        Err(code) => code,
+        Ok(rows) => match rows.first() {
+            Some((p, d)) => {
+                said::print(&[profile_block(p, d)], report::Stream::Out);
+                ExitCode::SUCCESS
+            }
+            None => fail(&Error::new(
+                format!("no profile named '{name}'; create it with: sv2 profile add {name}"),
+                Obelus("bashful marionette"),
+            )),
+        },
+    }
+}
+
+/// The caller's profiles (or only `only`), with what sv2 reads of each on
+/// the host. The disk use is only for one profile (`profile show`): `du`
+/// walks every file of a workspace.
+fn profile_rows(only: Option<&str>) -> Result<Vec<(ProfileLine, ProfileDetails)>, ExitCode> {
+    let profiles: Vec<ProfileLine> = list_profiles()?
+        .into_iter()
+        .filter(|p| only.is_none_or(|n| p.name == n))
+        .collect();
+    let disk = if only.is_some() {
+        workspace_disk_use(&profiles)
+    } else {
+        vec!["-".to_string(); profiles.len()]
+    };
+    let home = passwd_home();
+    Ok(profiles
+        .into_iter()
+        .zip(disk)
+        .map(|(p, disk)| {
+            let (deploy_keys, gh_token, set) = match &home {
+                Some(home) => (
+                    credentials::deploy_key_count(home, &p.name),
+                    credentials::token_kind(home, &p.name),
+                    settings::load_from(home, &p.name).unwrap_or_default(),
+                ),
+                None => (0, None, settings::Settings::default()),
+            };
+            let d = ProfileDetails {
+                disk,
+                deploy_keys,
+                gh_token,
+                options: set.options_summary(),
+                browser: set.browser,
+            };
+            (p, d)
+        })
+        .collect())
 }
 
 /// The caller's profile `profile`, active and ready for a session. The
@@ -1582,6 +1640,7 @@ fn main() -> ExitCode {
         Cmd::PolicyRemove(name) => policies::remove(&name),
         Cmd::ProfileRemove(name) => profile_remove(&name),
         Cmd::ProfileList => profile_list(),
+        Cmd::ProfileShow(name) => profile_show(&name),
         Cmd::Run {
             profile,
             native,
@@ -2016,23 +2075,41 @@ mod tests {
 
     #[test]
     fn profile_table_columns_fit_their_content() {
-        // Without a deploy key or a gh token.
         assert_eq!(
             format_profile_table(&[row("default", "active", 0, None)]),
-            "PROFILE  STATE   POLICY       DISK  DEPLOY-KEYS  GH-TOKEN  BROWSER  ACCOUNT          WORKSPACE                     OPTIONS\n\
-             default  active  sv2/default  1.5G  -            -         -        sv2-pat-default  /Users/sandvault/pat/default  -\n"
+            "PROFILE  STATE   POLICY       BROWSER\n\
+             default  active  sv2/default  -\n"
         );
-        // With them; a cell longer than its heading widens the column for
-        // every row.
+        // A cell longer than its heading widens the column for every row.
         assert_eq!(
             format_profile_table(&[
                 row("a", "active", 2, Some("classic")),
                 row("abcdefghijklmnop", "removing", 1, Some("fine-grained")),
             ]),
-            "PROFILE           STATE     POLICY       DISK  DEPLOY-KEYS  GH-TOKEN      BROWSER    ACCOUNT                   WORKSPACE                              OPTIONS\n\
-             a                 active    sv2/default  1.5G  2            classic       moli-lite  sv2-pat-a                 /Users/sandvault/pat/a                 --native --write-dir=my lib\n\
-             abcdefghijklmnop  removing  sv2/default  1.5G  1            fine-grained  moli-lite  sv2-pat-abcdefghijklmnop  /Users/sandvault/pat/abcdefghijklmnop  --native --write-dir=my lib\n"
+            "PROFILE           STATE     POLICY       BROWSER\n\
+             a                 active    sv2/default  moli-lite\n\
+             abcdefghijklmnop  removing  sv2/default  moli-lite\n"
         );
+    }
+
+    #[test]
+    fn profile_show_says_the_rest() {
+        let (p, d) = row("work", "active", 2, Some("classic"));
+        assert_eq!(
+            said::lines(&[profile_block(&p, &d)], 80, false).join("\n"),
+            "sv2: Show profile work\n\
+             \x20 state:       active\n\
+             \x20 account:     sv2-pat-work\n\
+             \x20 workspace:   /Users/sandvault/pat/work (1.5G)\n\
+             \x20 policy:      sv2/default\n\
+             \x20 browser:     moli-lite\n\
+             \x20 deploy keys: 2\n\
+             \x20 gh token:    classic\n\
+             \x20 options:     --native --write-dir=my lib"
+        );
+        let (p, d) = row("work", "active", 0, None);
+        let text = said::lines(&[profile_block(&p, &d)], 80, false).join("\n");
+        assert!(text.contains("  browser:     none\n  deploy keys: none\n  gh token:    none\n  options:     none"), "{text}");
     }
 
     #[test]

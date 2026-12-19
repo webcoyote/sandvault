@@ -392,6 +392,8 @@ pub enum Cmd {
     },
     ProfileRemove(String),
     ProfileList,
+    /// `sv2 profile show NAME`: all sv2 knows of one profile.
+    ProfileShow(String),
     /// What to list: both tables when the command line names neither.
     PolicyList(Listed),
     PolicyShow {
@@ -665,7 +667,7 @@ fn profile_options(words: &[&str]) -> Result<Option<ProfileOptions>, UsageError>
 
 pub const USER_VERBS: &[&str] = &["allow", "deny"];
 pub const DEF_VERBS: &[&str] = &["list", "describe", "new"];
-pub const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list", "migrate", "repair"];
+pub const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list", "show", "migrate", "repair"];
 pub const GITHUB_VERBS: &[&str] = &["key", "token"];
 pub const HOST_VERBS: &[&str] = &["install", "uninstall", "user", "completions"];
 pub const POLICY_VERBS: &[&str] = &["list", "show", "check", "edit", "new", "rename", "remove"];
@@ -1598,6 +1600,14 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                     Obelus("giddy okapi"),
                 )
                 .map(Cmd::ProfileRemove),
+                (Some("show"), _) => exactly_one(
+                    &rest[1..],
+                    "profile",
+                    PROFILE_VERBS,
+                    rest,
+                    Obelus("nosy periscope"),
+                )
+                .map(Cmd::ProfileShow),
                 (Some("list"), _) => none(
                     &rest[1..],
                     "profile",
@@ -1779,6 +1789,10 @@ mod tests {
         assert_eq!(p(&["profile", "list"]), Ok(Cmd::ProfileList));
         // Bare, it lists.
         assert_eq!(p(&["profile"]), Ok(Cmd::ProfileList));
+        assert_eq!(
+            p(&["profile", "show", "work"]),
+            Ok(Cmd::ProfileShow("work".into()))
+        );
         assert_eq!(p(&["doctor"]), Ok(Cmd::Doctor));
         assert_eq!(p(&["profile", "repair", "x"]), Ok(Cmd::Repair("x".into())));
         // The path is not an option list and not an agent line.

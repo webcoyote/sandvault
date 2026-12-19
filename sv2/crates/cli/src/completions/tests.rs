@@ -282,7 +282,8 @@ fn verbs_and_names_of_profile_and_policy() {
 #[test]
 fn shortened_words_count_as_the_parser_counts_them() {
     offers("pol sh ", &["sv2/default", "sv2/component/core", "mine"]);
-    offers("prof s ", &["default", "work"]);
+    offers("prof se ", &["default", "work"]);
+    offers("prof sh ", &["default", "work"]);
     // Ambiguous: profile or policy.
     offers_nothing("p ");
     // `remove` is never shortened.

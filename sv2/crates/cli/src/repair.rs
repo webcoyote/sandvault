@@ -1279,11 +1279,11 @@ pub fn run(arg: &OsStr) -> Result<bool, Error> {
         )
     };
     let shown: PathBuf = target.rel.iter().fold(ws_path.clone(), |p, c| p.join(c));
-    report.header(
-        Text::new()
-            .bold("sv2 profile repair")
-            .plain("  ")
-            .path(escaped(shown.as_os_str().as_bytes())),
+    report.header("Repair profile", &target.profile, "");
+    report.row(
+        "path",
+        Text::new().path(escaped(shown.as_os_str().as_bytes())),
+        &[],
     );
     step(&mut report, &stats, "Repair", &[]);
     attention_for_skipped(&mut report, &stats, &ws_path, &host_user);

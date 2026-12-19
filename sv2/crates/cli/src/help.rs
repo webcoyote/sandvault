@@ -526,7 +526,7 @@ fn examples(p: &mut Page) {
 pub fn brief(command: &str) -> &'static [&'static str] {
     match command {
         "run" => &["sv2 [run] [OPTIONS] AGENT [ARGS...]"],
-        "profile" => &["sv2 profile [list]|add|set|remove|migrate|repair ..."],
+        "profile" => &["sv2 profile [list]|show|add|set|remove|migrate|repair ..."],
         "policy" => &["sv2 policy [list]|show|new|edit|check|rename|remove ..."],
         "clipboard" => &["sv2 clipboard [-p=PROFILE] copy|paste [--force]"],
         "github" => &["sv2 github key|token ..."],
@@ -611,6 +611,7 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             );
             p.heading("USAGE");
             p.usage("sv2 profile [list]");
+            p.usage("sv2 profile show NAME");
             p.usage("sv2 profile add NAME [--policy=POLICY] [SETTING]...");
             p.usage("sv2 profile set NAME [--policy=POLICY] [SETTING]...");
             p.usage("sv2 profile remove NAME");

@@ -34,12 +34,22 @@ pub fn say(block: &Block) {
 
 /// Print `blocks` on standard error, in order.
 pub fn say_all(blocks: &[Block]) {
-    let style = Style::of(Stream::Err);
+    print(blocks, Stream::Err);
+}
+
+/// Print `blocks` on `stream`: standard output for what a command was
+/// asked to show (`profile show`, `doctor`).
+pub fn print(blocks: &[Block], stream: Stream) {
+    let style = Style::of(stream);
     let width = style.width.min(MAX_WIDTH);
-    let mut err = std::io::stderr().lock();
-    for line in lines(blocks, width, style.color) {
-        let _ = writeln!(err, "{line}");
-    }
+    let text: String = lines(blocks, width, style.color)
+        .into_iter()
+        .map(|l| l + "\n")
+        .collect();
+    let _ = match stream {
+        Stream::Out => std::io::stdout().lock().write_all(text.as_bytes()),
+        Stream::Err => std::io::stderr().lock().write_all(text.as_bytes()),
+    };
 }
 
 /// A mark of `sv2 doctor` (`✓`, `·`, `✗`), or what stands for it when the
