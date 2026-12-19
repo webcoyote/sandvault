@@ -38,6 +38,7 @@ fn vars() -> Vars {
         workspace_user_dir: "/Users/sandvault/pat".into(),
         workspace: "/Users/sandvault/pat/work".into(),
         home: "/Users/sv2-pat-work".into(),
+        uid: Some(612),
     }
 }
 
@@ -673,4 +674,30 @@ fn a_component_is_checked_after_the_default_policy() {
         &items_of(&Scratch::new("checked-ps").store(), &ps).unwrap(),
     );
     assert_eq!(policy::to_text(&items), "(include \"sv2/default-ps\")\n");
+}
+
+/// `policy show --expanded` of a policy with sv2/component/orca: the
+/// account's UID in the path when the profile has an account, the stand-in
+/// before it has one.
+#[test]
+fn expanded_orca_has_the_uid_or_its_stand_in() {
+    let s = Scratch::new("orca");
+    s.put(
+        "orca",
+        "(include \"sv2/default\")\n(include \"sv2/component/orca\")\n",
+    );
+    let store = s.store();
+    let placed = placed_of(&store, &r("orca")).unwrap();
+    let items: Vec<Item> = placed.iter().map(|p| p.item.clone()).collect();
+    assert!(policy::uses_uid(&items));
+    let shown = expanded_text(&r("orca"), &placed, &vars()).unwrap();
+    assert!(shown.contains("(subpath \"/private/var/tmp/orca-port-scan-612\")"));
+    let mut none = vars();
+    none.uid = None;
+    let shown = expanded_text(&r("orca"), &placed, &none).unwrap();
+    assert!(shown.contains(&format!(
+        "(subpath \"/private/var/tmp/orca-port-scan-{}\")",
+        policy::UID_STAND_IN
+    )));
+    assert!(!shown.contains("__UID__"));
 }

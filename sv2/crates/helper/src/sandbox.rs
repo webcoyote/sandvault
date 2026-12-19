@@ -14,11 +14,14 @@ use sv2_common::{
     Error, Obelus, WORKSPACE_ROOT,
 };
 
+/// `uid` is the profile's account's, the registry entry's id; None where
+/// the render is only checked and never stored (policy::Vars::uid).
 /// `ssh_ports` are the ports of this Mac's sshd that were found; port 22 is
 /// closed whether or not it is among them.
 pub fn render(
     host_user: &str,
     profile: &str,
+    uid: Option<u32>,
     kept: &Kept,
     ssh_ports: &[u16],
 ) -> Result<String, Error> {
@@ -34,6 +37,7 @@ pub fn render(
         workspace_user_dir: workspace_user_dir(host_user),
         workspace: workspace_path(host_user, profile),
         home: home_path(&account),
+        uid,
     };
     policy::render(kept, &vars, ssh_ports)
 }
@@ -47,7 +51,13 @@ mod tests {
 
     /// A profile on the policy every profile has unless another is set.
     fn render_default(host_user: &str, profile: &str, ports: &[u16]) -> Result<String, Error> {
-        render(host_user, profile, &Kept::default_policy(), ports)
+        render(
+            host_user,
+            profile,
+            Some(612),
+            &Kept::default_policy(),
+            ports,
+        )
     }
 
     fn kept(name: &str, text: &str) -> Kept {
@@ -339,6 +349,7 @@ mod tests {
             workspace_user_dir: at("ws/user"),
             workspace: at("ws/user/work"),
             home: at("home"),
+            uid: None,
         };
         // The scratch directory is in the temporary directories, which a
         // session writes whatever it is given: they are taken out of this
@@ -423,7 +434,7 @@ mod tests {
     /// scripts/tests-sv2 runs it. The same probes run in a real session, as
     /// the sandbox user in its own launchd domain, in tests/integration.
     ///
-    /// The three policies are probed at the same time, each with a home,
+    /// The four policies are probed at the same time, each with a home,
     /// TMPDIR and workspace of its own (probes write fixed names in the
     /// home): one after the other they took three times as long.
     #[test]
@@ -445,12 +456,18 @@ mod tests {
         let with_ios = kept("sv2/default-ios", "(include \"sv2/default-ios\")\n");
         assert!(with_ios.includes(IOS_SIMULATOR_COMPONENT));
         assert!(!Kept::default_policy().includes(IOS_SIMULATOR_COMPONENT));
+        let with_orca = kept(
+            "orca",
+            "(include \"sv2/default\")\n(include \"sv2/component/orca\")\n",
+        );
+        assert!(!Kept::default_policy().includes("sv2/component/orca"));
         let shell = playwright_headless_shell();
         let mut runs = Vec::new();
         for (n, (name, kept)) in [
             ("profile", Kept::default_policy()),
             ("process-list", with_list),
             ("simulator", with_ios),
+            ("orca", with_orca),
         ]
         .into_iter()
         .enumerate()
@@ -478,6 +495,8 @@ mod tests {
                 workspace_user_dir: at("ws/user"),
                 workspace: at("ws/user/work"),
                 home: at("home"),
+                // The current user's: the probes run as it.
+                uid: Some(crate::sys::getuid()),
             };
             let text = policy::render(&kept, &vars, &[])
                 .expect("the scratch paths do not fit in a profile");
@@ -533,6 +552,7 @@ mod tests {
                                 "SV_PROBE_PROCESS_LIST",
                                 if *name == "process-list" { "1" } else { "0" },
                             )
+                            .env("SV_PROBE_ORCA", if *name == "orca" { "1" } else { "0" })
                             // 1 from scripts/tests-sv2-ios: also probe that a session
                             // under sv2/default-ios reaches the simulator's services.
                             .env(
@@ -667,7 +687,7 @@ mod tests {
     #[test]
     fn only_the_simulators_policy_opens_its_services() {
         const RULE: &str = "(global-name-prefix \"com.apple.CoreSimulator.\")";
-        let with = |text: &str| render("pat", "work", &kept("mine", text), &[]).unwrap();
+        let with = |text: &str| render("pat", "work", Some(612), &kept("mine", text), &[]).unwrap();
         // The rules of the directories a session writes, each naming its
         // parameter twice, and no other parameter.
         let only_write_params = |text: &str| {
@@ -894,7 +914,11 @@ mod tests {
                 ),
             );
             let path = dir.join(format!("{i}.sb"));
-            std::fs::write(&path, render("pat", "work", &policy, &[port]).unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                render("pat", "work", Some(612), &policy, &[port]).unwrap(),
+            )
+            .unwrap();
             let run = |args: &[&str]| {
                 Command::new("/usr/bin/sandbox-exec")
                     .arg("-f")
@@ -942,8 +966,8 @@ mod tests {
             "mine",
             "(include \"sv2/component/core\")\n(include \"sv2/component/basic-read\")\n(include \"sv2/component/workspace\")\n",
         );
-        let a = render("pat", "a", &offline, &[]).unwrap();
-        let b = render("pat", "b", &Kept::default_policy(), &[]).unwrap();
+        let a = render("pat", "a", Some(612), &offline, &[]).unwrap();
+        let b = render("pat", "b", Some(612), &Kept::default_policy(), &[]).unwrap();
         assert!(!a.contains("(remote ip)"));
         assert!(b.contains("(remote ip)"));
         assert!(a.contains(";; sv2-policy: mine "));

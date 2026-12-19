@@ -76,6 +76,69 @@ for device in sys.argv[1:]:
         if e.errno != errno.EPERM:
             sys.exit(device + ": " + os.strerror(e.errno) + ", not refused by the sandbox")'
 allowed "raw disks and bpf refused for writing" /usr/bin/python3 -I -c "$RAW_DEVICES" /dev/bpf0 /dev/rdisk0 /dev/disk0
+# Orca's port scanner keeps its lock files in /private/var/tmp/orca-port-scan-UID,
+# as Orca makes them (src/main/ports/darwin-port-scan-lock.ts): the
+# directory 0700, then a file opened with O_EXLOCK. Only under a policy with
+# sv2/component/orca (SV_PROBE_ORCA is 1), and only this account's
+# directory. What it made it removes; a directory it found (Orca's own,
+# when this account runs Orca) it leaves.
+ORCA_LOCK='import fcntl, os
+d = "/private/var/tmp/orca-port-scan-%d" % os.getuid()
+made = False
+try:
+    os.mkdir(d, 0o700)
+    made = True
+except FileExistsError:
+    pass
+f = "%s/sv2-probe-%d" % (d, os.getpid())
+fd = os.open(f, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_EXLOCK, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+finally:
+    os.close(fd)
+    os.unlink(f)
+    if made:
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass'
+# Each UID's directory made, or a file made in it when it is there: only a
+# refusal by the sandbox (EPERM) counts. Another account's directory that
+# is there refuses by its permissions, which tests nothing.
+ORCA_REFUSED='import errno, os, sys
+tested = 0
+for uid in sys.argv[1:]:
+    d = "/private/var/tmp/orca-port-scan-" + uid
+    try:
+        os.mkdir(d, 0o700)
+    except OSError as e:
+        if e.errno == errno.EPERM:
+            tested += 1
+            continue
+        if e.errno != errno.EEXIST:
+            sys.exit(d + ": " + os.strerror(e.errno) + ", not refused by the sandbox")
+        f = d + "/sv2-probe-%d" % os.getpid()
+        try:
+            os.close(os.open(f, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
+        except OSError as e:
+            tested += e.errno == errno.EPERM
+            continue
+        os.unlink(f)
+        sys.exit("made a file in " + d)
+    os.rmdir(d)
+    sys.exit("made " + d)
+if not tested:
+    sys.exit("none of them was refused by the sandbox: nothing was tested")'
+ORCA_UID="$(/usr/bin/id -u)"
+if [[ "${SV_PROBE_ORCA:-0}" == "1" ]]; then
+    allowed "make and lock files in this account's Orca port scan directory (orca)" /usr/bin/python3 -I -c "$ORCA_LOCK"
+    # 501 is the first account a Mac makes, most often the host user's.
+    ORCA_OTHERS=("$((ORCA_UID + 1))" 0)
+    [[ "$ORCA_UID" == 501 ]] || ORCA_OTHERS+=(501)
+    allowed "another account's Orca port scan directory is refused (orca)" /usr/bin/python3 -I -c "$ORCA_REFUSED" "${ORCA_OTHERS[@]}"
+else
+    allowed "Orca's port scan directory is refused without the orca component" /usr/bin/python3 -I -c "$ORCA_REFUSED" "$ORCA_UID"
+fi
 
 # --- processes and identity
 allowed "fork and exec, pipes" /bin/sh -c 'echo a | tr a b | grep -q b'

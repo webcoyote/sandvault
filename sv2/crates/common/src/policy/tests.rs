@@ -27,6 +27,7 @@ fn vars() -> Vars {
         workspace_user_dir: "/Users/sandvault/pat".into(),
         workspace: "/Users/sandvault/pat/work".into(),
         home: "/Users/sv2-pat-work".into(),
+        uid: Some(612),
     }
 }
 
@@ -840,6 +841,32 @@ fn every_builtin_renders() {
             .unwrap_or_else(|e| panic!("{}: {e:?}", b.name));
         assert!(!text.contains("__"), "{}", b.name);
     }
+}
+
+/// sv2/component/orca names the profile's account's own directory and no
+/// other: its UID when there is one, the stand-in when there is none.
+#[test]
+fn orca_names_the_accounts_own_directory() {
+    let items = parse("(include \"sv2/default\")\n(include \"sv2/component/orca\")").unwrap();
+    assert!(uses_uid(&items));
+    assert!(!uses_uid(&parse("(include \"sv2/default\")").unwrap()));
+    let text = render(&kept("mine", items.clone()), &vars(), &[]).unwrap();
+    assert!(text.contains("(subpath \"/private/var/tmp/orca-port-scan-612\")"));
+    assert!(!text.contains("__"));
+    assert_eq!(
+        text.matches("(subpath \"/private/var/tmp/orca-port-scan-")
+            .count(),
+        1
+    );
+    let mut v = vars();
+    v.uid = None;
+    let text = render(&kept("mine", items), &v, &[]).unwrap();
+    assert!(text.contains(&format!(
+        "(subpath \"/private/var/tmp/orca-port-scan-{UID_STAND_IN}\")"
+    )));
+    // Not in sv2/default.
+    let text = render(&Kept::default_policy(), &vars(), &[]).unwrap();
+    assert!(!text.contains("/private/var/tmp/orca-port-scan"));
 }
 
 /// The workspace component has one write rule for each directory a

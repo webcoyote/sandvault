@@ -821,16 +821,20 @@ fn format_list(tables: &[Vec<[String; 3]>]) -> String {
     tables.iter().map(format).collect::<Vec<_>>().join("\n")
 }
 
-/// The paths a policy is filled in with for one of this user's profiles.
+/// The paths a policy is filled in with for one of this user's profiles,
+/// and its account's UID: none before `sv2 profile add` has made the
+/// account (policy::UID_STAND_IN is filled in).
 fn vars_for(profile: &str) -> Result<Vars, Error> {
     let me = crate::accounts::by_uid(crate::accounts::uid())
         .ok_or_else(|| Error::new("who am I?", Obelus("verbose mongoose")))?;
     let user = me.name.to_string_lossy().into_owned();
+    let account = account_name(&user, profile);
     Ok(Vars {
         workspace_root: WORKSPACE_ROOT.to_string(),
         workspace_user_dir: workspace_user_dir(&user),
         workspace: workspace_path(&user, profile),
-        home: home_path(&account_name(&user, profile)),
+        home: home_path(&account),
+        uid: crate::accounts::by_name(&account).map(|a| a.uid),
     })
 }
 
@@ -884,12 +888,21 @@ pub fn show(reference: &str, expanded: bool) -> ExitCode {
         let store = Store::open()?;
         if expanded {
             let vars = vars_for(sv2_common::DEFAULT_PROFILE)?;
-            let text = expanded_text(&r, &placed_of(&store, &r)?, &vars)?;
+            let placed = placed_of(&store, &r)?;
+            let text = expanded_text(&r, &placed, &vars)?;
             print!("{text}");
             eprintln!(
                 "sv2: as for profile '{}'; the helper also closes every SSH port it finds this Mac's sshd to have",
                 sv2_common::DEFAULT_PROFILE
             );
+            let items: Vec<Item> = placed.iter().map(|p| p.item.clone()).collect();
+            if vars.uid.is_none() && policy::uses_uid(&items) {
+                eprintln!(
+                    "sv2: profile '{}' has no account yet, so {} stands in for its UID; sv2 profile add fills in the account's",
+                    sv2_common::DEFAULT_PROFILE,
+                    policy::UID_STAND_IN
+                );
+            }
             return Ok(());
         }
         let text = if r.is_builtin() {
