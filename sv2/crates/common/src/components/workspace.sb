@@ -35,8 +35,8 @@
 
 ;; The workspace's writable directories are a session's, not the profile's:
 ;; the helper passes each as a parameter, SV_WRITE_0 and on, all of them
-;; inside the workspace (by default the directory sv2 was started in; the
-;; whole workspace with --write-workspace and for sv2's own sessions). A
+;; inside the workspace (none, the whole workspace, by default and for
+;; sv2's own sessions; the project with --write-scope=project). A
 ;; parameter that is not passed adds nothing. One rule for each of the
 ;; MAX_WRITE_DIRS (sv2_common) a session can be given. Probe "write in the
 ;; workspace"; the integration tests check that a session writes no other

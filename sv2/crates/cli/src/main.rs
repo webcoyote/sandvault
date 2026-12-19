@@ -593,20 +593,12 @@ fn profile_remove(name: &str) -> ExitCode {
     }
 }
 
-/// What `profile add` and `profile set` keep in the settings file.
-struct SettingChanges {
-    settings: args::Changes,
-    browser: Option<Option<String>>,
-    toggles: args::Toggles,
-    writes: Vec<settings::WriteChange>,
-}
-
 /// `--simulators=N` and the other settings of `profile add` and `profile
 /// set`, `--browser=BROWSER`, the options of `sv2 run` it keeps on, and
 /// the directories it writes, for a profile that exists.
-fn profile_settings(name: &str, c: &SettingChanges) -> ExitCode {
+fn profile_settings(name: &str, c: &settings::Changes) -> ExitCode {
     let (changes, browser) = (&c.settings, c.browser.as_ref());
-    if changes.is_empty() && browser.is_none() && c.toggles.is_empty() && c.writes.is_empty() {
+    if c.is_empty() {
         return ExitCode::SUCCESS;
     }
     let profiles = match list_profiles() {
@@ -631,10 +623,7 @@ fn profile_settings(name: &str, c: &SettingChanges) -> ExitCode {
         name,
         &p.workspace,
         std::env::current_dir().ok().as_deref(),
-        changes,
-        browser,
-        &c.toggles,
-        &c.writes,
+        c,
     ) {
         return fail(&e);
     }
@@ -1115,14 +1104,17 @@ fn run(
     // outside the workspace, which exists now.
     let cwd = std::env::current_dir().ok();
     let kept = args::Writes {
+        scope: Some(set.scope),
         dirs: set.write_dirs.iter().map(OsString::from).collect(),
         repos: set.write_repos.iter().map(OsString::from).collect(),
-        workspace: set.has(&settings::WRITE_WORKSPACE),
     };
     let start = match shell::start(cwd.as_deref(), profile, &p.workspace, &writes, &kept) {
         Ok(s) => s,
         Err(e) => return fail(&e),
     };
+    if let Some(said) = &start.said {
+        eprintln!("sv2: {said}");
+    }
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
     // --pbcopy=decline: the stand-in pbcopy fails, so a program that falls
@@ -1359,6 +1351,7 @@ fn main() -> ExitCode {
             settings,
             browser,
             toggles,
+            scope,
             writes,
         } => {
             // A browser that cannot be had should not leave a profile
@@ -1375,10 +1368,11 @@ fn main() -> ExitCode {
             match added {
                 Ok(()) => {
                     repair::after_profile_add(&name);
-                    let c = SettingChanges {
+                    let c = settings::Changes {
                         settings,
                         browser,
                         toggles,
+                        scope,
                         writes,
                     };
                     profile_settings(&name, &c)
@@ -1392,6 +1386,7 @@ fn main() -> ExitCode {
             settings,
             browser,
             toggles,
+            scope,
             writes,
         } => {
             // The policy first, so that what is said of the settings is
@@ -1402,10 +1397,11 @@ fn main() -> ExitCode {
                     return code;
                 }
             }
-            let c = SettingChanges {
+            let c = settings::Changes {
                 settings,
                 browser,
                 toggles,
+                scope,
                 writes,
             };
             profile_settings(&name, &c)

@@ -102,22 +102,24 @@ Read the [documentation](https://sandvault.codeofhonor.com/docs) for additional 
 
 ## What a session writes
 
-A session writes the git repository you start `sv2` in, from any
-directory of it: the top of the current worktree and the repository's git
-directory, so the agent can commit, from a linked worktree too. Started in
-no repository, it writes the directory you start in, and below. It does
-not write the rest of the profile's workspace: an agent working on one
-project does not change the others. `sv2` refuses to start from a
-directory outside the workspace (`/Users/sandvault/$USER/PROFILE`). The
-sandbox home and the temporary directories stay writable, so agents keep
-their logins and caches. What a session can read does not change.
+A session writes the profile's whole workspace, wherever in it you start
+`sv2`. With `--write-scope=project` it writes only the project you start
+it in: the git repository, from any directory of it (the top of the
+current worktree and the repository's git directory, so the agent can
+commit, from a linked worktree too), or, in no repository, the directory
+and below. An agent working on one project then does not change the
+others. `sv2` refuses to start from a directory outside the workspace
+(`/Users/sandvault/$USER/PROFILE`), and gives the `cd` command that goes
+there. The sandbox home and the temporary directories stay writable, so
+agents keep their logins and caches. What a session can read does not
+change.
 
 ```bash
 cd /Users/sandvault/$USER/default/app/src
-sv2 claude                                   # writes the repo app/, if src/ is in it
-sv2 --write-dir ../../lib claude             # and lib/ (repeatable; in the workspace only)
-sv2 --write-repo ../../tools claude          # and the git repo tools/ is in (repeatable)
-sv2 --write-workspace claude                 # the whole workspace
+sv2 claude                                   # writes the whole workspace
+sv2 --write-scope=project claude             # only the repo app/, if src/ is in it
+sv2 --write-scope=project --write-dir ../../lib claude    # and lib/ (repeatable; in the workspace only)
+sv2 --write-scope=project --write-repo ../../tools claude # and the git repo tools/ is in (repeatable)
 ```
 
 A path outside the workspace is refused: the workspace is the folder you
@@ -132,9 +134,13 @@ of the workspace, so it names the same directory wherever a session starts:
 
 ```bash
 cd /Users/sandvault/$USER/default/app/src
-sv2 profile set default --write-dir ../../lib      # every session also writes lib/
+sv2 profile set default --write-scope=project      # every session writes only its project
+sv2 profile set default --write-dir ../../lib      # and lib/
 sv2 profile set default --no-write-dir ../../lib   # take it out
+sv2 profile set default --write-scope=workspace    # the whole workspace again (the default)
 ```
+
+`--write-scope` on the command line wins over the profile's for one session.
 
 It can keep `--native` and `-D` (`--pbcopy=decline`) the same way. See
 [Options a profile keeps](https://sandvault.codeofhonor.com/docs/sv2/usage/#options-a-profile-keeps).

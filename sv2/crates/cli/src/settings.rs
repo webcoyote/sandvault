@@ -1,7 +1,7 @@
 //! A profile's settings: numbers the user gives a profile with
 //! `sv2 profile set NAME --FLAG=N` (or `profile add`), its browser
-//! (`--browser=BROWSER`), what its sessions write besides their default
-//! (`--write-dir`, `--write-repo`, `--write-workspace`), and options of
+//! (`--browser=BROWSER`), what its sessions write (`--write-scope`,
+//! `--write-dir`, `--write-repo`), and options of
 //! `sv2 run` kept on (`--native`, `--pbcopy=decline`), which sessions of
 //! the profile are given.
 //!
@@ -33,11 +33,18 @@
 //! It is kept relative to the profile's workspace, as a session starts in
 //! any directory of it, and one outside the workspace is refused.
 //!
+//! `--write-scope=project` holds its sessions to the project they start
+//! in (`WriteScope`); the default, `workspace`, is the absence of a line,
+//! so a profile of sv2 1.50.0 or before, which has no file, writes the
+//! whole workspace as it did then. Only with `project` do the paths of
+//! `--write-dir` and `--write-repo` count. The command line's
+//! `--write-scope` wins over the profile's, either way.
+//!
 //! An option a profile keeps on or off is a `Toggle`, one entry of
-//! `TOGGLES`: `--write-workspace` (off: `--no-write-workspace`), `--native`
-//! (`--no-native`) and `--pbcopy=decline` or `-D` (`--pbcopy=default`).
-//! As with the writes, a session has it when the profile or its command
-//! line gives it: the command line cannot turn off what the profile keeps.
+//! `TOGGLES`: `--native` (`--no-native`) and `--pbcopy=decline` or `-D`
+//! (`--pbcopy=default`). As with the writes, a session has it when the
+//! profile or its command line gives it: the command line cannot turn off
+//! what the profile keeps.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -129,6 +136,82 @@ pub const NO_WRITE_REPO_FLAG: &str = "--no-write-repo";
 const WRITE_DIR_KEY: &str = "write-dir";
 const WRITE_REPO_KEY: &str = "write-repo";
 
+/// The option of `sv2 run`, `profile add` and `profile set` that says how
+/// much of the workspace a session writes: `--write-scope=SCOPE`.
+pub const WRITE_SCOPE_FLAG: &str = "--write-scope";
+const WRITE_SCOPE_KEY: &str = "write-scope";
+/// The line of the file that a build of main before `--write-scope` wrote
+/// for a profile that wrote the whole workspace: the default now.
+const LEGACY_WRITE_WORKSPACE_LINE: &str = "write-workspace=yes";
+
+/// How much of the workspace a session writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WriteScope {
+    /// All of it, wherever in it the session starts. The default.
+    #[default]
+    Workspace,
+    /// Its project: the git repository it starts in (worktree and git
+    /// directories), or the directory it starts in and below when that is
+    /// in none; and the paths of `--write-dir` and `--write-repo`.
+    Project,
+}
+
+impl WriteScope {
+    /// Both, in the order help and errors name them.
+    pub const ALL: [WriteScope; 2] = [WriteScope::Workspace, WriteScope::Project];
+
+    /// The word after `--write-scope=`.
+    pub fn word(self) -> &'static str {
+        match self {
+            WriteScope::Workspace => "workspace",
+            WriteScope::Project => "project",
+        }
+    }
+
+    /// `--write-scope=WORD`, as written on a command line.
+    pub fn option(self) -> String {
+        format!("{WRITE_SCOPE_FLAG}={}", self.word())
+    }
+
+    /// For help, and what `profile set` says: what its sessions write.
+    pub fn about(self) -> &'static str {
+        match self {
+            WriteScope::Workspace => "write the whole workspace",
+            WriteScope::Project => "write only the git repo they start in (or the directory, in none), and --write-dir and --write-repo",
+        }
+    }
+}
+
+/// The scope of `arg`, a word of a command line that starts with
+/// `--write-scope`: None when it is another option (`--write-scoped`),
+/// else the scope, or the error that names both.
+pub fn parse_write_scope(arg: &str, obelus: Obelus) -> Option<Result<WriteScope, Error>> {
+    let rest = arg.strip_prefix(WRITE_SCOPE_FLAG)?;
+    let both = format!(
+        "{} or {}",
+        WriteScope::Workspace.option(),
+        WriteScope::Project.option()
+    );
+    let given = match rest.strip_prefix('=') {
+        Some(given) => given,
+        None if rest.is_empty() => {
+            return Some(Err(Error::new(
+                format!("{WRITE_SCOPE_FLAG} takes its scope after '=': {both}"),
+                obelus,
+            )))
+        }
+        None => return None,
+    };
+    Some(
+        WriteScope::ALL
+            .into_iter()
+            .find(|s| s.word() == given)
+            .ok_or_else(|| {
+                Error::new(format!("unknown write scope '{given}': use {both}"), obelus)
+            }),
+    )
+}
+
 /// An option of `sv2 run` a profile keeps on, so each of its sessions has
 /// it. Its flags take no value.
 #[derive(Debug, PartialEq, Eq)]
@@ -146,16 +229,6 @@ pub struct Toggle {
     pub about_on: &'static str,
     pub about_off: &'static str,
 }
-
-/// `--write-workspace`: its sessions write the whole workspace.
-pub const WRITE_WORKSPACE: Toggle = Toggle {
-    on: "--write-workspace",
-    on_short: "",
-    off: "--no-write-workspace",
-    line: "write-workspace=yes",
-    about_on: "write the whole workspace",
-    about_off: "write the git repository they start in, or the directory when it is in none",
-};
 
 /// `--native`: an agent with an install of its own in the sandbox uses
 /// it. Kept by a profile, it is for the agents that have one: `shell`, and
@@ -182,7 +255,7 @@ pub const PBCOPY_DECLINE: Toggle = Toggle {
 };
 
 /// Every toggle, in the order help and the file list them.
-pub const TOGGLES: &[&Toggle] = &[&WRITE_WORKSPACE, &NATIVE, &PBCOPY_DECLINE];
+pub const TOGGLES: &[&Toggle] = &[&NATIVE, &PBCOPY_DECLINE];
 
 /// The toggle `flag` turns on (true) or off.
 pub fn toggle_by_flag(flag: &str) -> Option<(&'static Toggle, bool)> {
@@ -372,6 +445,8 @@ pub struct Settings {
     pub write_repos: Vec<String>,
     /// The toggles it has on, in the order of `TOGGLES`.
     on: Vec<&'static Toggle>,
+    /// `--write-scope`: kept in the file only when it is not the default.
+    pub scope: WriteScope,
 }
 
 impl Settings {
@@ -415,6 +490,9 @@ impl Settings {
         for t in &self.on {
             text.push_str(&format!("{}\n", t.line));
         }
+        if self.scope != WriteScope::default() {
+            text.push_str(&format!("{WRITE_SCOPE_KEY}={}\n", self.scope.word()));
+        }
         for kind in [WriteKind::Dir, WriteKind::Repo] {
             for path in self.writes(kind) {
                 text.push_str(&format!("{}={path}\n", kind.key()));
@@ -456,6 +534,37 @@ impl Settings {
         }
     }
 
+    /// Give it `scope`; what to tell the user of it.
+    pub fn change_scope(&mut self, profile: &str, scope: WriteScope) -> String {
+        let was = std::mem::replace(&mut self.scope, scope);
+        let option = scope.option();
+        if was == scope {
+            return format!("profile '{profile}' already has {option}");
+        }
+        let default = if scope == WriteScope::default() {
+            " (the default)"
+        } else {
+            ""
+        };
+        format!(
+            "profile '{profile}' now has {option}{default}: sessions started from now on {}",
+            scope.about()
+        )
+    }
+
+    /// When it keeps paths of `--write-dir` or `--write-repo` that count
+    /// for nothing, as it writes the whole workspace: what to say of them.
+    pub fn unused_writes(&self, profile: &str) -> Option<String> {
+        let none = self.write_dirs.is_empty() && self.write_repos.is_empty();
+        if none || self.scope != WriteScope::Workspace {
+            return None;
+        }
+        Some(format!(
+            "profile '{profile}' writes the whole workspace, so its {WRITE_DIR_FLAG} and {WRITE_REPO_FLAG} paths have no effect until: sv2 profile set {profile} {}",
+            WriteScope::Project.option()
+        ))
+    }
+
     /// The paths of `kind` it has.
     pub fn writes(&self, kind: WriteKind) -> &Vec<String> {
         match kind {
@@ -475,6 +584,9 @@ impl Settings {
     /// written, for `profile list`: `-` for none.
     pub fn options_summary(&self) -> String {
         let mut parts: Vec<String> = self.on.iter().map(|t| t.on.to_string()).collect();
+        if self.scope != WriteScope::default() {
+            parts.push(self.scope.option());
+        }
         for kind in [WriteKind::Dir, WriteKind::Repo] {
             parts.extend(
                 self.writes(kind)
@@ -527,8 +639,13 @@ impl Settings {
             }
         };
         if path.is_empty() {
+            let instead = if adding {
+                WriteScope::Workspace
+            } else {
+                WriteScope::Project
+            };
             return Err(Error::new(
-                format!("{flag} {given} names the whole workspace of profile '{profile}': use {} instead", if adding { WRITE_WORKSPACE.on } else { WRITE_WORKSPACE.off }),
+                format!("{flag} {given} names the whole workspace of profile '{profile}': use {} instead", instead.option()),
                 Obelus("grandiose hatstand"),
             ));
         }
@@ -573,6 +690,18 @@ impl Settings {
                     out.browser = Some(value.to_string());
                     continue;
                 }
+            }
+            match pair {
+                Some((WRITE_SCOPE_KEY, word)) => {
+                    if let Some(scope) = WriteScope::ALL.into_iter().find(|s| s.word() == word) {
+                        out.scope = scope;
+                        continue;
+                    }
+                }
+                // Written by a build of main before --write-scope: the
+                // whole workspace, which is the default now.
+                _ if line == LEGACY_WRITE_WORKSPACE_LINE => continue,
+                _ => {}
             }
             if let Some(t) = TOGGLES
                 .iter()
@@ -677,20 +806,45 @@ pub fn forget_profile(profile: &str) {
     }
 }
 
-/// Set `changes`, `browser` (None: leave it; Some(None): take it out),
-/// `toggles` and `writes`, in the order given, on the caller's `profile`,
-/// whose workspace is `workspace`, keeping what else it had, and say what
-/// it has now. A relative path of `writes` is from `cwd`. None takes a
-/// setting out. Nothing is written when a change cannot be made.
-pub fn apply(
-    profile: &str,
-    workspace: &str,
-    cwd: Option<&Path>,
-    changes: &[(&'static Setting, Option<u32>)],
-    browser: Option<&Option<String>>,
-    toggles: &[(&'static Toggle, bool)],
-    writes: &[WriteChange],
-) -> Result<(), Error> {
+/// What `profile add` and `profile set` change in the settings file.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// Numeric settings, each with its value; None takes it out.
+    pub settings: Vec<(&'static Setting, Option<u32>)>,
+    /// None: leave it; Some(None): take it out.
+    pub browser: Option<Option<String>>,
+    /// Toggles turned on (true) or off.
+    pub toggles: Vec<(&'static Toggle, bool)>,
+    /// None: leave it.
+    pub scope: Option<WriteScope>,
+    /// Paths added or taken out, in the order given.
+    pub writes: Vec<WriteChange>,
+}
+
+impl Changes {
+    /// Whether it changes nothing.
+    pub fn is_empty(&self) -> bool {
+        self.settings.is_empty()
+            && self.browser.is_none()
+            && self.toggles.is_empty()
+            && self.scope.is_none()
+            && self.writes.is_empty()
+    }
+}
+
+/// Make `c`, in the order given, on the caller's `profile`, whose
+/// workspace is `workspace`, keeping what else it had, and say what it has
+/// now. A relative path of its writes is from `cwd`. Nothing is written
+/// when a change cannot be made.
+pub fn apply(profile: &str, workspace: &str, cwd: Option<&Path>, c: &Changes) -> Result<(), Error> {
+    let Changes {
+        settings: changes,
+        browser,
+        toggles,
+        scope,
+        writes,
+    } = c;
+    let (browser, scope) = (browser.as_ref(), *scope);
     let home = crate::passwd_home().ok_or_else(|| {
         Error::new(
             "cannot find your home directory in the account record",
@@ -708,8 +862,15 @@ pub fn apply(
         .iter()
         .map(|(t, on)| settings.change_toggle(profile, t, *on))
         .collect();
+    if let Some(scope) = scope {
+        said.push(settings.change_scope(profile, scope));
+    }
     for w in writes {
         said.push(settings.change_writes(profile, workspace, cwd, w)?);
+    }
+    let added = writes.iter().any(|w| matches!(w, WriteChange::Add(..)));
+    if added || scope.is_some() {
+        said.extend(settings.unused_writes(profile));
     }
     save_in(&home, profile, &settings)?;
     for (s, v) in changes {
@@ -892,21 +1053,22 @@ mod tests {
         s.browser = Some("chrome".into());
         // Out of order: the file keeps the order of TOGGLES.
         assert!(!s.turn(&PBCOPY_DECLINE, true));
-        assert!(!s.turn(&WRITE_WORKSPACE, true));
         assert!(!s.turn(&NATIVE, true));
         assert!(s.turn(&NATIVE, false));
+        s.scope = WriteScope::Project;
         s.write_dirs = vec!["lib".into(), "my lib/a".into()];
         s.write_repos = vec!["tools".into()];
-        let text = "browser=chrome\nwrite-workspace=yes\npbcopy=decline\nwrite-dir=lib\nwrite-dir=my lib/a\nwrite-repo=tools\n";
+        let text = "browser=chrome\npbcopy=decline\nwrite-scope=project\nwrite-dir=lib\nwrite-dir=my lib/a\nwrite-repo=tools\n";
         assert_eq!(s.text(), text);
         assert_eq!(
             s.options_summary(),
-            "--write-workspace --pbcopy=decline --write-dir=lib --write-dir=my lib/a --write-repo=tools"
+            "--pbcopy=decline --write-scope=project --write-dir=lib --write-dir=my lib/a --write-repo=tools"
         );
         let (back, skipped) = Settings::parse(text);
         assert_eq!(back, s);
         assert!(skipped.is_empty());
-        assert!(back.has(&WRITE_WORKSPACE) && back.has(&PBCOPY_DECLINE) && !back.has(&NATIVE));
+        assert!(back.has(&PBCOPY_DECLINE) && !back.has(&NATIVE));
+        assert_eq!(back.scope, WriteScope::Project);
         // What it does not keep is not read: a path in full, with '..',
         // empty, or not as the file writes it; a toggle with another value.
         let (back, skipped) = Settings::parse(
@@ -1076,11 +1238,16 @@ mod tests {
             toggle_by_flag("--pbcopy=default"),
             Some((&PBCOPY_DECLINE, false))
         );
-        assert_eq!(
-            toggle_by_flag("--no-write-workspace"),
-            Some((&WRITE_WORKSPACE, false))
-        );
-        for no in ["", "--pbcopy", "--native=yes", "-d", "--write-dir"] {
+        for no in [
+            "",
+            "--pbcopy",
+            "--native=yes",
+            "-d",
+            "--write-dir",
+            "--write-workspace",
+            "--no-write-workspace",
+            "--write-scope=project",
+        ] {
             assert_eq!(toggle_by_flag(no), None, "{no:?}");
         }
         assert_eq!(
@@ -1092,6 +1259,90 @@ mod tests {
             Some((WriteKind::Dir, true))
         );
         assert_eq!(WriteKind::by_flag("--write-workspace"), None);
+    }
+
+    #[test]
+    fn the_write_scope_is_the_workspace_unless_kept() {
+        // No file, an empty one, or one from before --write-scope: the
+        // whole workspace, and nothing said of it.
+        assert_eq!(Settings::default().scope, WriteScope::Workspace);
+        for old in [
+            "",
+            "simulators=2\n",
+            "write-workspace=yes\nnative=yes\n",
+            "write-scope=workspace\n",
+        ] {
+            let (s, skipped) = Settings::parse(old);
+            assert_eq!(s.scope, WriteScope::Workspace, "{old:?}");
+            assert!(skipped.is_empty(), "{old:?}");
+            assert!(!s.text().contains("write-"), "{old:?}");
+            assert!(!s.options_summary().contains("--write-scope"), "{old:?}");
+        }
+        let (s, skipped) = Settings::parse("write-scope=project\n");
+        assert_eq!(s.scope, WriteScope::Project);
+        assert!(skipped.is_empty());
+        assert_eq!(s.text(), "write-scope=project\n");
+        assert_eq!(s.options_summary(), "--write-scope=project");
+        // A scope this sv2 does not know is left out, and said.
+        let (s, skipped) =
+            Settings::parse("write-scope=repo\nwrite-workspace=no\nwrite-scope = project\n");
+        assert_eq!(s.scope, WriteScope::Project);
+        assert_eq!(skipped, ["write-scope=repo", "write-workspace=no"]);
+    }
+
+    #[test]
+    fn the_write_scope_changes() {
+        let mut s = Settings::default();
+        assert_eq!(
+            s.change_scope("work", WriteScope::Workspace),
+            "profile 'work' already has --write-scope=workspace"
+        );
+        assert_eq!(
+            s.change_scope("work", WriteScope::Project),
+            "profile 'work' now has --write-scope=project: sessions started from now on write only the git repo they start in (or the directory, in none), and --write-dir and --write-repo"
+        );
+        assert_eq!(s.text(), "write-scope=project\n");
+        assert_eq!(s.unused_writes("work"), None);
+        s.write_dirs = vec!["lib".into()];
+        assert_eq!(s.unused_writes("work"), None);
+        assert_eq!(
+            s.change_scope("work", WriteScope::Workspace),
+            "profile 'work' now has --write-scope=workspace (the default): sessions started from now on write the whole workspace"
+        );
+        // Back to the default: nothing of it kept, the paths are.
+        assert_eq!(s.text(), "write-dir=lib\n");
+        assert_eq!(
+            s.unused_writes("work").as_deref(),
+            Some("profile 'work' writes the whole workspace, so its --write-dir and --write-repo paths have no effect until: sv2 profile set work --write-scope=project")
+        );
+    }
+
+    #[test]
+    fn write_scope_words() {
+        let o = Obelus("surveyed obelus");
+        let scope =
+            |a: &str| parse_write_scope(a, o).map(|r| r.map_err(|e| e.message().to_string()));
+        assert_eq!(
+            scope("--write-scope=workspace"),
+            Some(Ok(WriteScope::Workspace))
+        );
+        assert_eq!(
+            scope("--write-scope=project"),
+            Some(Ok(WriteScope::Project))
+        );
+        assert_eq!(scope("--write-scoped"), None);
+        assert_eq!(scope("--write-dir=x"), None);
+        assert_eq!(
+            scope("--write-scope"),
+            Some(Err("--write-scope takes its scope after '=': --write-scope=workspace or --write-scope=project".into()))
+        );
+        for bad in ["", "Project", "repo", "workspace "] {
+            assert_eq!(
+                scope(&format!("--write-scope={bad}")),
+                Some(Err(format!("unknown write scope '{bad}': use --write-scope=workspace or --write-scope=project"))),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

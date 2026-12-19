@@ -183,20 +183,18 @@ pub enum Topic {
 /// The topics of `sv2 help` that are not a command.
 pub const TOPICS: &[&str] = &["all", "examples"];
 
-/// Where a session may write in the workspace, besides its default: the
-/// repository it starts in, or the directory it starts in when that is in
-/// no repository.
+/// What a session may write in the workspace, as a command line or a
+/// profile gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Writes {
+    /// `--write-scope=SCOPE`; None when not given.
+    pub scope: Option<settings::WriteScope>,
     /// `--write-dir PATH`, each as written; resolved and checked where it
     /// is used.
     pub dirs: Vec<OsString>,
     /// `--write-repo PATH`, each as written: the repository that contains
     /// PATH. Resolved and checked where it is used.
     pub repos: Vec<OsString>,
-    /// `--write-workspace`: the whole workspace, as before sessions were
-    /// held to the directory they start in.
-    pub workspace: bool,
 }
 
 impl Writes {
@@ -352,6 +350,8 @@ pub enum Cmd {
         /// Options of `sv2 run` turned on (true) or off, each once:
         /// `--native`, `--no-native`, ...
         toggles: Toggles,
+        /// `--write-scope=SCOPE`, when given.
+        scope: Option<settings::WriteScope>,
         /// `--write-dir PATH`, `--no-write-dir PATH`, ..., in the order
         /// given.
         writes: Vec<settings::WriteChange>,
@@ -363,6 +363,7 @@ pub enum Cmd {
         settings: Changes,
         browser: Option<Option<String>>,
         toggles: Toggles,
+        scope: Option<settings::WriteScope>,
         writes: Vec<settings::WriteChange>,
     },
     ProfileRemove(String),
@@ -549,6 +550,7 @@ struct ProfileOptions {
     settings: Changes,
     browser: Option<Option<String>>,
     toggles: Toggles,
+    scope: Option<settings::WriteScope>,
     writes: Vec<settings::WriteChange>,
 }
 
@@ -559,6 +561,7 @@ impl ProfileOptions {
             && self.settings.is_empty()
             && self.browser.is_none()
             && self.toggles.is_empty()
+            && self.scope.is_none()
             && self.writes.is_empty()
     }
 }
@@ -575,14 +578,23 @@ const PROFILE_PATH_FLAGS: [&str; 4] = [
 /// The options of `profile add` and `profile set` after the name:
 /// `--policy NAME`, `--browser NAME` and each setting's flag with a number,
 /// each at most once; each toggle's flag (`--native`, `--no-native`), one
-/// of each toggle; and `--write-dir PATH` and the others of
-/// `PROFILE_PATH_FLAGS`, as often as wanted. None for anything else; an
-/// error for a setting's value out of range, a browser's name that is not
-/// one, or a path a profile cannot keep.
+/// of each toggle; `--write-scope=SCOPE` once; and `--write-dir PATH` and
+/// the others of `PROFILE_PATH_FLAGS`, as often as wanted. None for
+/// anything else; an error for a setting's value out of range, a browser's
+/// name that is not one, a scope that is not one, or a path a profile
+/// cannot keep.
 fn profile_options(words: &[&str]) -> Result<Option<ProfileOptions>, UsageError> {
     let mut o = ProfileOptions::default();
     let mut i = 0;
     while let Some(flag) = words.get(i).copied() {
+        if let Some(scope) = settings::parse_write_scope(flag, Obelus("indecisive surveyor")) {
+            let scope = scope.map_err(|e| UsageError::of("profile", e))?;
+            if o.scope.replace(scope).is_some() {
+                return Ok(None);
+            }
+            i += 1;
+            continue;
+        }
         if let Some((t, on)) = settings::toggle_by_flag(flag) {
             if o.toggles.iter().any(|(x, _)| *x == t) {
                 return Ok(None);
@@ -789,7 +801,18 @@ fn read_options(args: &[OsString], before: Options) -> Result<(Options, usize), 
         if o.run_only.is_none() {
             o.run_only = Some(flag.to_string());
         }
-        if a == "--native" {
+        if let Some(scope) = settings::parse_write_scope(a, Obelus("wobbly theodolite")) {
+            let scope = scope.map_err(run)?;
+            if o.writes.scope.replace(scope).is_some() {
+                return Err(run(Error::new(
+                    format!(
+                        "{} is given twice; give it once",
+                        settings::WRITE_SCOPE_FLAG
+                    ),
+                    Obelus("doubtful cartographer"),
+                )));
+            }
+        } else if a == "--native" {
             o.native = true;
         } else if a == "--browser" || a == "-b" {
             // Gone, as -b=NAME is (see main.rs), which `run` says with the
@@ -829,8 +852,6 @@ fn read_options(args: &[OsString], before: Options) -> Result<(Options, usize), 
                 )));
             }
             o.writes.push(flag, value.into());
-        } else if a == "--write-workspace" {
-            o.writes.workspace = true;
         } else if a == "--ios" {
             o.ios = true;
         } else if a == "--pbcopy=decline" || a == "-D" {
@@ -1533,6 +1554,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                     settings: o.settings,
                     browser: o.browser,
                     toggles: o.toggles,
+                    scope: o.scope,
                     writes: o.writes,
                 }),
                 (Some("set"), Some((name, o))) => Ok(Cmd::ProfileSet {
@@ -1541,6 +1563,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                     settings: o.settings,
                     browser: o.browser,
                     toggles: o.toggles,
+                    scope: o.scope,
                     writes: o.writes,
                 }),
                 (Some("remove"), _) => exactly_one(
@@ -1721,6 +1744,7 @@ mod tests {
                 settings: vec![],
                 browser: None,
                 toggles: vec![],
+                scope: None,
                 writes: vec![],
             })
         );
@@ -1750,6 +1774,7 @@ mod tests {
                 settings: vec![],
                 browser: None,
                 toggles: vec![],
+                scope: None,
                 writes: vec![],
             })
         );
@@ -1761,6 +1786,7 @@ mod tests {
                 settings: vec![],
                 browser: None,
                 toggles: vec![],
+                scope: None,
                 writes: vec![],
             })
         );
@@ -1778,28 +1804,34 @@ mod tests {
 
     #[test]
     fn profile_keeps_options_of_run() {
-        use settings::{WriteChange::*, WriteKind::*, NATIVE, PBCOPY_DECLINE, WRITE_WORKSPACE};
-        let set = |toggles: Toggles, writes: Vec<settings::WriteChange>| {
+        let refused =
+            |v: &[&str]| parse(&os(v), &["shell"]).map_err(|e| (e.error.obelus(), text(&e)));
+        use settings::{WriteChange::*, WriteKind::*, WriteScope::*, NATIVE, PBCOPY_DECLINE};
+        let scoped = |toggles: Toggles, scope, writes: Vec<settings::WriteChange>| {
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
                 policy: None,
                 settings: vec![],
                 browser: None,
                 toggles,
+                scope,
                 writes,
             })
         };
+        let set = |toggles: Toggles, writes| scoped(toggles, None, writes);
         // A toggle alone is enough for set; -D is --pbcopy=decline.
         assert_eq!(
             p(&["profile", "set", "work", "--native"]),
             set(vec![(&NATIVE, true)], vec![])
         );
+        // The write scope alone is enough too, either way.
         assert_eq!(
-            p(&["profile", "set", "work", "-D", "--no-write-workspace"]),
-            set(
-                vec![(&PBCOPY_DECLINE, true), (&WRITE_WORKSPACE, false)],
-                vec![]
-            )
+            p(&["profile", "set", "work", "-D", "--write-scope=project"]),
+            scoped(vec![(&PBCOPY_DECLINE, true)], Some(Project), vec![])
+        );
+        assert_eq!(
+            p(&["profile", "set", "work", "--write-scope=workspace"]),
+            scoped(vec![], Some(Workspace), vec![])
         );
         assert_eq!(
             p(&["profile", "set", "work", "--pbcopy=default", "--no-native"]),
@@ -1815,15 +1847,16 @@ mod tests {
                 "--write-dir",
                 "../lib//a/",
                 "--write-repo=/Users/sandvault/pat/work/tools",
-                "--write-workspace",
+                "--write-scope=project",
                 "--no-write-dir=my lib",
                 "--write-dir",
                 "b",
                 "--no-write-repo",
                 "t",
             ]),
-            set(
-                vec![(&WRITE_WORKSPACE, true)],
+            scoped(
+                vec![],
+                Some(Project),
                 vec![
                     Add(Dir, "../lib//a/".into()),
                     Add(Repo, "/Users/sandvault/pat/work/tools".into()),
@@ -1835,19 +1868,47 @@ mod tests {
         );
         // And on a new profile.
         assert_eq!(
-            p(&["profile", "add", "new", "--native", "--write-dir=lib"]),
+            p(&[
+                "profile",
+                "add",
+                "new",
+                "--native",
+                "--write-dir=lib",
+                "--write-scope=project"
+            ]),
             Ok(Cmd::ProfileAdd {
                 name: "new".into(),
                 policy: None,
                 settings: vec![],
                 browser: None,
                 toggles: vec![(&NATIVE, true)],
+                scope: Some(Project),
                 writes: vec![Add(Dir, "lib".into())],
             })
         );
+        // A write scope missing or unknown names both.
+        for bad in [
+            &["profile", "set", "work", "--write-scope"][..],
+            &["profile", "add", "new", "--write-scope=", "--native"][..],
+            &["profile", "set", "work", "--write-scope=repo"][..],
+            &[
+                "profile",
+                "set",
+                "work",
+                "--native",
+                "--write-scope",
+                "project",
+            ][..],
+        ] {
+            let e = refused(bad).unwrap_err();
+            assert_eq!(e.0, "indecisive surveyor", "{bad:?}");
+            assert!(
+                e.1.contains("--write-scope=workspace or --write-scope=project"),
+                "{}",
+                e.1
+            );
+        }
         // A path a profile cannot keep.
-        let refused =
-            |v: &[&str]| parse(&os(v), &["shell"]).map_err(|e| (e.error.obelus(), text(&e)));
         let e = refused(&["profile", "set", "work", "--write-dir", "a\tb"]).unwrap_err();
         assert_eq!(e.0, "crumpled bindweed");
         let e = refused(&["profile", "set", "work", "--no-write-repo= x"]).unwrap_err();
@@ -1858,6 +1919,17 @@ mod tests {
             &["profile", "set", "work", "--native", "--native"][..],
             &["profile", "set", "work", "--native", "--no-native"][..],
             &["profile", "set", "work", "-D", "--pbcopy=decline"][..],
+            // The write scope twice.
+            &[
+                "profile",
+                "set",
+                "work",
+                "--write-scope=project",
+                "--write-scope=project",
+            ][..],
+            // Gone: --write-scope took their place.
+            &["profile", "set", "work", "--write-workspace"][..],
+            &["profile", "add", "new", "--no-write-workspace"][..],
             // A path missing, or empty.
             &["profile", "set", "work", "--write-dir"][..],
             &["profile", "set", "work", "--native", "--no-write-dir"][..],
@@ -1882,6 +1954,7 @@ mod tests {
                 settings: vec![(sims, Some(2))],
                 browser: None,
                 toggles: vec![],
+                scope: None,
                 writes: vec![],
             })
         );
@@ -1900,6 +1973,7 @@ mod tests {
                 settings: vec![(sims, Some(3))],
                 browser: None,
                 toggles: vec![],
+                scope: None,
                 writes: vec![],
             })
         );
@@ -1918,6 +1992,7 @@ mod tests {
                 settings: vec![(sims, Some(1))],
                 browser: None,
                 toggles: vec![],
+                scope: None,
                 writes: vec![],
             })
         );
@@ -1937,6 +2012,7 @@ mod tests {
                 settings: vec![(tests, Some(1))],
                 browser: None,
                 toggles: vec![],
+                scope: None,
                 writes: vec![],
             })
         );
@@ -1955,6 +2031,7 @@ mod tests {
                 settings: vec![(tests, None), (sims, Some(2))],
                 browser: None,
                 toggles: vec![],
+                scope: None,
                 writes: vec![],
             })
         );
@@ -2516,31 +2593,32 @@ mod tests {
 
     #[test]
     fn writes_are_options_before_the_agent() {
-        let with = |dirs: &[&str], repos: &[&str], workspace: bool| Cmd::Run {
+        use settings::WriteScope::*;
+        let with = |dirs: &[&str], repos: &[&str], scope| Cmd::Run {
             profile: "default".into(),
             native: false,
             browser: None,
             ios: false,
             pbcopy_decline: false,
             writes: Writes {
+                scope,
                 dirs: os(dirs),
                 repos: os(repos),
-                workspace,
             },
             agent: "shell".into(),
             args: vec![],
         };
         assert_eq!(
             p(&["--write-dir", "a b", "shell"]),
-            Ok(with(&["a b"], &[], false))
+            Ok(with(&["a b"], &[], None))
         );
         assert_eq!(
             p(&["--write-dir=../x", "shell"]),
-            Ok(with(&["../x"], &[], false))
+            Ok(with(&["../x"], &[], None))
         );
         assert_eq!(
             p(&["--write-repo", "../lib", "--write-repo=/r", "shell"]),
-            Ok(with(&[], &["../lib", "/r"], false))
+            Ok(with(&[], &["../lib", "/r"], None))
         );
         // Repeatable, in the order written.
         assert_eq!(
@@ -2553,12 +2631,42 @@ mod tests {
                 "--write-dir=b",
                 "s"
             ]),
-            Ok(with(&["/a", "b"], &["c"], false))
+            Ok(with(&["/a", "b"], &["c"], None))
         );
-        assert_eq!(p(&["--write-workspace", "shell"]), Ok(with(&[], &[], true)));
         assert_eq!(
-            p(&["--write-workspace", "--write-dir", "x", "shell"]),
-            Ok(with(&["x"], &[], true))
+            p(&["--write-scope=workspace", "shell"]),
+            Ok(with(&[], &[], Some(Workspace)))
+        );
+        assert_eq!(
+            p(&["--write-scope=project", "--write-dir", "x", "shell"]),
+            Ok(with(&["x"], &[], Some(Project)))
+        );
+        assert_eq!(
+            p(&["-p", "default", "run", "--write-scope=project", "shell"]),
+            Ok(with(&[], &[], Some(Project)))
+        );
+        // Missing, unknown or twice: refused, naming both.
+        let refused = |v: &[&str]| {
+            parse(&os(v), &["shell"])
+                .map_err(|e| (e.error.obelus(), e.error.message().to_string()))
+                .unwrap_err()
+        };
+        for bad in [
+            &["--write-scope", "shell"][..],
+            &["--write-scope=", "shell"][..],
+            &["--write-scope=repo", "shell"][..],
+            &["run", "--write-scope=Workspace", "shell"][..],
+        ] {
+            let (obelus, message) = refused(bad);
+            assert_eq!(obelus, "wobbly theodolite", "{bad:?}");
+            assert!(
+                message.contains("--write-scope=workspace or --write-scope=project"),
+                "{message}"
+            );
+        }
+        assert_eq!(
+            refused(&["--write-scope=project", "--write-scope=workspace", "shell"]).0,
+            "doubtful cartographer"
         );
         // After the agent they are the agent's.
         assert_eq!(
@@ -2572,6 +2680,9 @@ mod tests {
             &["--write-repo=", "shell"][..],
             &["--write-dirs", "x", "shell"][..],
             &["--write-repository=x", "shell"][..],
+            // Gone: --write-scope took their place.
+            &["--write-workspace", "shell"][..],
+            &["--no-write-workspace", "shell"][..],
             &["--write-workspace=yes", "shell"][..],
             &["--write-work", "shell"][..],
             // --allow-write is gone: --write-dir took its place.
@@ -2748,6 +2859,7 @@ mod tests {
                 settings: vec![],
                 browser: None,
                 toggles: vec![],
+                scope: None,
                 writes: vec![],
             })
         );
@@ -3224,6 +3336,7 @@ mod tests {
                     settings: vec![],
                     browser: None,
                     toggles: vec![],
+                    scope: None,
                     writes: vec![],
                 }),
                 "{v:?}"
@@ -3237,6 +3350,7 @@ mod tests {
                 settings: vec![],
                 browser: None,
                 toggles: vec![],
+                scope: None,
                 writes: vec![],
             })
         );

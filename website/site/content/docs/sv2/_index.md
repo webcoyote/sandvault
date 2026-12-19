@@ -19,7 +19,7 @@ cd /Users/sandvault/$USER/default   # sv2 starts only in the workspace
 sv2 claude                          # run Claude Code in the default sandbox
 ```
 
-`$USER` is your macOS username. A session writes the git repository you start it in, or else the directory and below; see [What a session writes](@/docs/sv2/usage.md#what-a-session-writes). See [Usage](@/docs/sv2/usage.md) for everything else.
+`$USER` is your macOS username. A session writes the whole workspace, wherever in it you start; `--write-scope=project` holds it to the git repository you start it in, or else the directory and below. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes), and [Usage](@/docs/sv2/usage.md) for everything else.
 
 ## Your first session
 
@@ -38,7 +38,7 @@ The agent works in the **workspace**, a folder that you and the sandbox can both
    sv2 github key OWNER/REPO
    ```
 
-3. **Clone the repository from inside the sandbox**, so the sandbox account owns the files. Started at the top of the workspace, the session can write all of it:
+3. **Clone the repository from inside the sandbox**, so the sandbox account owns the files:
 
    ```bash
    sv2 shell git clone git@github.com:OWNER/REPO.git
@@ -46,11 +46,12 @@ The agent works in the **workspace**, a folder that you and the sandbox can both
 
    For a public repository, the `https://` address works too.
 
-4. **Start the agent in the project's folder.** A session starts in your current directory, and writes only the repository it is in, so the agent can't change your other projects by mistake:
+4. **Start the agent in the project's folder.** A session starts in your current directory, and can write the whole workspace. Once you have several projects there, `--write-scope=project` keeps the agent to the repository it starts in, so it can't change your other projects by mistake; `sv2 profile set default --write-scope=project` makes that every session's:
 
    ```bash
    cd REPO
-   sv2 claude
+   sv2 claude                          # writes the whole workspace
+   sv2 --write-scope=project claude    # writes only REPO
    ```
 
    The first time you run an agent in a profile, log in to it there. Each profile is its own macOS account, so logins aren't shared with yours or with other profiles.

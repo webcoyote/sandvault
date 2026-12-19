@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-651 obelus.
+654 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -120,6 +120,7 @@ obelus stays the one of the place that found the problem.
 | doleful flagon | error | «r» is built in and cannot be «verb»; a policy or component of yours can include it, and add rules after it: (include "«r»") | `cli/src/policies.rs` `refuse_builtin` |
 | doleful meerkat | error | string contains a NUL byte | `helper/src/sys.rs` `cstring` |
 | doleful radish | error | «…»: «e» | `cli/src/repair.rs` `target` |
+| doubtful cartographer | usage error | «…» is given twice; give it once | `cli/src/args.rs` `read_options` |
 | drowsy aardvark | error | an answer sv2 does not know: «rest» | `cli/src/wizard.rs` `read_back` |
 | drowsy basilisk | error | limit of «MAX_PROFILES_PER_USER» profiles per user reached. | `helper/src/ops.rs` `add_profile` |
 | drowsy bobbin | error | cannot read the directory: «…» | `cli/src/repair.rs` `list` |
@@ -261,6 +262,7 @@ obelus stays the one of the place that found the problem.
 | impish chinchilla | error | «typed»: write a folder as a path from / or ~ | `cli/src/wizard.rs` `folder` |
 | impish pangolin | error | read «path»: «e» | `helper/src/ops.rs` `check_ssh_ports_closed` |
 | impostor weathervane | error | the sandvault 1 account «account» has the user ID «v1_uid», which is root's or yours; sv2 stops no process of it. | `cli/src/migrate.rs` `stop_v1` |
+| indecisive surveyor | usage error | … | `cli/src/args.rs` `profile_options` |
 | indelible marmot | error | cannot forget that it was copied there («e»). | `cli/src/home.rs` `prune_from` |
 | indignant cabbage | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
 | indignant compass | error | description must be one line of plain text, at most «MAX_DESCRIPTION» characters | `cli/src/agent.rs` `check_description` |
@@ -561,7 +563,7 @@ obelus stays the one of the place that found the problem.
 | stoic figurine | error | «DEFAULT_POLICY» asks «key», which this sv2 does not know | `cli/src/wizard.rs` `render` |
 | stoic pickle | error | registry: id «…» is not below next-id «…» | `helper/src/registry.rs` `parse` |
 | stoic radish | error | «…»: «e» | `cli/src/policies.rs` `write_new` |
-| stranded ferryman | error | sv2 was started in «…», which is not in the workspace of profile '«profile»' («workspace»). A session writes only the directory it starts in, so it starts only in its workspace: cd into «workspace» or a project in it, and run sv2 again | `cli/src/shell.rs` `start` |
+| stranded ferryman | error | sv2 was started in «…», which is not in the workspace of profile '«profile»' («workspace»), and a session starts only in its workspace. Go there, or to a project in it, and run sv2 again: cd «…» | `cli/src/shell.rs` `start` |
 | stranded tapir | error | uv, with which a session installs iosef, is installed with Homebrew, which is not installed (https://brew.sh); so iosef cannot be installed in the sandbox home, and a session without it cannot tap or read the simulator's screen | `cli/src/main.rs` `uv_ready` |
 | stubborn burrow | error | stopped before moving anything: «these» not belong to you or sandvault 1's sandbox | `cli/src/migrate.rs` `migrate` |
 | stubborn satchel | error | the sandbox could not unpack it into its «…» («status»). | `cli/src/home.rs` `copy` |
@@ -622,7 +624,7 @@ obelus stays the one of the place that found the problem.
 | verbose muffin | error | unexpected line from sv2-helper: «line» | `cli/src/main.rs` `parse_profile_list` |
 | verbose narwhal | error | no profile named '«profile»'; run: sv2 profile add «profile» | `helper/src/ops.rs` `active_entry` |
 | verbose sprocket | error | a policy may be at most «…» KiB | `cli/src/policies.rs` `edit_inner` |
-| wandering heron | error | sv2 was started in the git repository «…», which a session writes, but «…». Move the repository's git directory into the workspace, or run sv2 with --write-workspace | `cli/src/shell.rs` `start` |
+| wandering heron | error | sv2 was started in the git repository «…», which a session of --write-scope=project writes, but «…». Move the repository's git directory into the workspace, or run sv2 with --write-scope=workspace | `cli/src/shell.rs` `start` |
 | wandering lectern | error | cannot rename «…»: «e». | `cli/src/policies.rs` `rename` |
 | wandering signpost | error | cannot let a session write '«dir»': it is not a directory in the workspace «workspace» | `helper/src/launch.rs` `check_writes` |
 | wandering teapot | error | «…» leads to «…», which is not in your home directory; keep the files themselves in your home. | `cli/src/home.rs` `source` |
@@ -655,6 +657,7 @@ obelus stays the one of the place that found the problem.
 | wobbly cabbage | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `edit_inner` |
 | wobbly gherkin | error | the policy is larger than «…» KiB. | `helper/src/ops.rs` `read_policy_from_stdin` |
 | wobbly pickle | error | read «path»: «e» | `helper/src/ops.rs` `check_profile_file` |
+| wobbly theodolite | usage error | … | `cli/src/args.rs` `read_options` |
 | woebegone canoe | error | «…» is not a directory | `cli/src/migrate.rs` `open_source` |
 | woebegone jackdaw | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `new_again` |
 | woebegone macaroon | error | your clipboard holds a password (marked concealed by a password manager); not pasted. To paste it anyway: sv2 clipboard paste --force | `cli/src/clipboard.rs` `paste` |
