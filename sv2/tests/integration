@@ -362,9 +362,10 @@ kept_scope() {
 }
 # shown_field KEY: the value of KEY in sv2 profile show for $P; - for none.
 shown_field() {
-    "$SV2" profile show "$P" \
-        | /usr/bin/awk -v k="  $1:" 'index($0, k) == 1 {sub(/^  [^:]*: +/, ""); print}' \
-        | /usr/bin/sed 's/^none$/-/'
+    local v
+    v="$(set -e; said_field "$1" "$("$SV2" profile show "$P")")"
+    [[ "$v" != "none" ]] || v=-
+    printf '%s' "$v"
 }
 # listed_options: the options profile show has for $P.
 listed_options() { shown_field options; }
@@ -1457,7 +1458,7 @@ check "agent: the definition's variable reaches the agent as written" \
 OUT="$(set -e; agent --native sv2test x 2>&1 >/dev/null)"
 FLAT="$(set -e; flat "$OUT")"
 if [[ "$FLAT" == *"agent: sv2test (with --sv2-test-flag"* && "$FLAT" == *"nothing; it is a test"* \
-    && "$FLAT" == *"definition: $PREFIX/share/sandvault2/agents/sv2test"* ]]; then
+    && "$(set -e; said_field definition "$OUT")" == */share/sandvault2/agents/sv2test ]]; then
     pass "agent: the banner names the flag and the definition"
 else
     fail "agent: the banner names the flag and the definition" "$OUT"
@@ -2119,7 +2120,7 @@ LEFT="$(set -e; temporaries_left || true)"
 UNEXPLAINED=""
 while IFS= read -r path; do
     [[ -n "$path" ]] || continue
-    if [[ "$path" == /private/var/folders/* && "$(set -e; flat "$OUT")" == *" temporaries: "*"$path kept: macOS protects"* ]]; then
+    if [[ "$path" == /private/var/folders/* && "$(set -e; said_field temporaries "$OUT")" == *"$path kept: macOS protects"* ]]; then
         continue
     fi
     UNEXPLAINED+="$(/bin/ls -ldnO "$path" "$path"/* 2>&1)"$'\n'
@@ -2136,7 +2137,7 @@ if [[ -e "$SB" ]]; then fail "remove: sandbox profile deleted"; else pass "remov
 check "remove: account is no longer listed in sv2-sandboxes" "" \
     "$(/usr/bin/dscl . -read /Groups/sv2-sandboxes GroupMembership 2>/dev/null | /usr/bin/tr ' ' '\n' | /usr/bin/grep -x "$ACCOUNT" || true)"
 # host-file is still there: the user's files are never deleted.
-if [[ -f "$WS/host-file" && "$(set -e; flat "$OUT")" == *" workspace: $WS kept: not empty"* ]]; then
+if [[ -f "$WS/host-file" && "$(set -e; said_field workspace "$OUT")" == "$WS kept: not empty "* ]]; then
     pass "remove: non-empty workspace is kept and reported"
 else
     fail "remove: non-empty workspace is kept and reported" "$OUT"

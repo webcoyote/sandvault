@@ -130,22 +130,45 @@ section() {
 check() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "expected [$2] got [$3]"; fi; }
 # What sv2 said, on one line: a value it wrapped is whole again, and the
 # spaces that align its keys are one.
-flat() { /usr/bin/tr -s ' \n' '  ' <<<"$1"; }
+flat() {
+    local t
+    t="$(/usr/bin/tr -s ' \n' '  ' <<<"$1")"
+    t="${t#" "}"
+    printf '%s' "${t%" "}"
+}
+# said_field KEY TEXT: the value of KEY in what sv2 said (TEXT), on one
+# line: the lines it wrapped onto are joined, and those of a key that comes
+# more than once too. Empty when there is no such key. A check that asks for
+# a field does not depend on where a line wraps or how wide the keys are.
+said_field() {
+    /usr/bin/awk -v k="$1" '
+        /^  [^ ][^:]*:( |$)/ {
+            line = substr($0, 3)
+            on = (substr(line, 1, index(line, ":") - 1) == k)
+            if (on) { sub(/^[^:]*: */, "", line); out = (out == "" ? line : out " " line) }
+            next
+        }
+        on && /^   +[^ ]/ { line = $0; sub(/^ +/, "", line); out = out " " line; next }
+        { on = 0 }
+        END { print out }' <<<"$2"
+}
 # not_run WHAT WHY: checks this Mac lacks something for. Said, and a failure
 # under SV_TESTS_FAIL_ON_SKIP=1, as a skipped suite is.
 not_run() {
     echo "     skip $1: $2"
     [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || fail "$1: checks ran" "$2"
 }
-# repaired ARGS...: what sv2 profile repair ARGS says it did, from its step line
-# ("3 repaired, 1 already right"), when it said that and nothing more (a
-# header, a blank line, the step); otherwise all it said. The mark at the
-# start of the step is the locale's, so it is not compared.
+# repaired ARGS...: what sv2 profile repair ARGS says it did, from its
+# repair: field ("3 repaired, 1 already right"), when it said that and
+# nothing more (the header, the path, the repair); otherwise all it said. The
+# mark at the start of the field is the locale's, so it is not compared.
 repaired() {
     local out counts
     out="$("$SV2" profile repair "$@" 2>&1)" || true
-    counts="$(/usr/bin/sed -n 's/^  .* Repair  *[0-9,]* entr[a-z]* checked: //p' <<<"$out")"
-    if [[ -n "$counts" && "$(/usr/bin/wc -l <<<"$out" | /usr/bin/tr -d ' ')" == 3 ]]; then
+    counts="$(set -e; said_field repair "$out")"
+    counts="${counts#*checked: }"
+    if [[ "$counts" == *" already right" && "$(set -e; said_field path "$out")" != "" \
+        && "$(/usr/bin/grep -c -v -e '^sv2: ' -e '^  [a-z]*: ' -e '^    ' <<<"$out")" == 0 ]]; then
         printf '%s' "$counts"
     else
         printf '%s' "$out"
@@ -213,14 +236,16 @@ prompt_skip() {
     skip "macOS asked whether this app may \"administer your computer\" while a profile was removed, and nobody answered within a minute" \
         "where somebody can answer \"Allow\" when macOS asks"
 }
-# removal CMD...: run a command that removes a profile. Its standard output
-# goes to OUT, its status to RC, and its status is returned; what it says
-# on standard error is passed on. When it met the unanswered prompt, the
+# removal CMD...: run a command that removes a profile. What it says, its
+# standard output then its standard error (where sv2 says its block), goes
+# to OUT, its status to RC, and its status is returned; what it says on
+# standard error is passed on too. When it met the unanswered prompt, the
 # suite ends here as skipped.
 removal() {
     local err="$SCRATCH/removal.err"
     RC=0
     OUT="$("$@" 2>"$err")" || RC=$?
+    OUT+="${OUT:+$'\n'}$(/bin/cat "$err")"
     /bin/cat "$err" >&2
     [[ "$RC" -eq 0 ]] || ! unanswered "$err" || prompt_skip
     return "$RC"
