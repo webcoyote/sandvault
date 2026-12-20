@@ -11,6 +11,18 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
+## [1.53.0] - 2026-12-20
+
+### sv2 0.12.0 (pre-release)
+
+#### Changed
+- A session that writes the whole workspace (`--write-scope=workspace`, the default) starts from any directory: when the current directory is outside the profile's workspace, or cannot be read, the session starts at the top of the workspace instead of being refused. Only a session of `--write-scope=project` must start in the workspace, since it writes the project it starts in ([#517](https://github.com/webcoyote/sandvault/pull/517))
+- The errors that refuse a `--write-scope=project` session started in the wrong place say why: they name where the scope comes from (the command line or the profile), give the `cd` command that goes to the workspace, and offer `--write-scope=workspace` as the way around it ([#517](https://github.com/webcoyote/sandvault/pull/517))
+
+### Thanks to 1 contributor!
+
+- [@webcoyote](https://github.com/webcoyote)
+
 ## [1.52.0] - 2026-12-19
 
 ### sv2 0.11.0 (pre-release)
