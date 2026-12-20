@@ -182,7 +182,8 @@ pub fn forwarded_env(
 /// Where a session starts, and where in the workspace it may write.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Start {
-    /// The host's current directory, inside the workspace.
+    /// The host's current directory, inside the workspace; or, for a
+    /// session of the whole workspace started elsewhere, the workspace.
     pub dir: String,
     /// The directories the session may write, for the helper's `write`
     /// words: the repository `dir` is in (or `dir` itself), then each of
@@ -195,14 +196,16 @@ pub struct Start {
     pub ignored: Option<String>,
 }
 
-/// A session starts in the host's current directory, which must be inside
+/// A session starts in the host's current directory, when that is inside
 /// the workspace (comparing path components, so `/Users/sandvault/pat/work2`
 /// is not inside `.../work`). With `--write-scope=workspace`, the default,
-/// it writes all of the workspace. With `project` it writes the git
-/// repository that directory is in (see `repo_dirs`), or the directory and
-/// below when it is in no repository; and each directory of `--write-dir`
-/// and repository of `--write-repo`. Every one must be inside the
-/// workspace. The command line's scope wins over the profile's.
+/// it writes all of the workspace, and started elsewhere it starts at the
+/// top of the workspace. With `project` the directory must be inside the
+/// workspace, and the session writes the git repository that directory is
+/// in (see `repo_dirs`), or the directory and below when it is in no
+/// repository; and each directory of `--write-dir` and repository of
+/// `--write-repo`. Every one must be inside the workspace. The command
+/// line's scope wins over the profile's.
 ///
 /// A path of `--write-dir` or `--write-repo` is taken from `cwd` when it
 /// is relative, and its links are followed: the sandbox compares the path
@@ -219,18 +222,47 @@ pub fn start(
     stored: &Writes,
 ) -> Result<Start, Error> {
     let scope = writes.scope.or(stored.scope).unwrap_or_default();
+    // The host's current directory, when it is in the workspace.
+    let here = cwd
+        .and_then(Path::to_str)
+        .filter(|d| valid_write_dir(d, workspace));
+    let paths = |w: &Writes| !(w.dirs.is_empty() && w.repos.is_empty());
+    // The whole workspace: the repository and the paths do not matter, nor
+    // where the host is. Started elsewhere, the session starts at the top
+    // of the workspace.
+    if scope == WriteScope::Workspace {
+        let whose = match (paths(writes), paths(stored)) {
+            (false, false) => None,
+            (true, false) => Some("of this command line".to_string()),
+            (false, true) => Some(format!("of profile '{profile}'")),
+            (true, true) => Some(format!("of this command line and profile '{profile}'")),
+        };
+        return Ok(Start {
+            dir: here.unwrap_or(workspace).to_string(),
+            writes: Vec::new(),
+            ignored: whose,
+        });
+    }
+    // A project: the one the session starts in, which must be in the
+    // workspace. Refused elsewhere, each refusal saying where the scope
+    // comes from and the way around it.
+    let who = if writes.scope.is_some() {
+        "the command line uses"
+    } else {
+        "the profile is configured to use"
+    };
     let Some(cwd) = cwd else {
         return Err(Error::new(
-            "cannot tell which directory sv2 was started in; cd into a directory of the workspace and run sv2 again",
+            format!("sv2 cannot tell which directory it was started in. Because {who} --write-scope=project sv2 must start in the workspace of profile '{profile}': cd into a directory of the workspace and run sv2 again, or add --write-scope=workspace to write the whole workspace"),
             Obelus("bewildered compass"),
         ));
     };
-    let Some(dir) = cwd.to_str().filter(|d| valid_write_dir(d, workspace)) else {
+    let Some(dir) = here else {
         // The command stands alone, a blank line on either side, to be
         // copied; the obelus goes on the first line (`Error::shown`).
         return Err(Error::new(
             format!(
-                "{} is not in the workspace of profile '{profile}'\n\n    cd {}\n\nthen run sv2 again",
+                "This directory ('{}') is not in the workspace of profile '{profile}'. Because {who} --write-scope=project sv2 must start there\n\n    cd {}\n\nthen run sv2 again, or add --write-scope=workspace to write the whole workspace",
                 cwd.display(),
                 crate::credentials::shell_word(workspace)
             ),
@@ -247,24 +279,9 @@ pub fn start(
     let outside = |path: &Path| {
         format!("{} is not in the workspace of profile '{profile}' ({workspace}), and a session writes only in its workspace", path.display())
     };
-    let paths = |w: &Writes| !(w.dirs.is_empty() && w.repos.is_empty());
-    // The whole workspace: the repository and the paths do not matter.
-    if scope == WriteScope::Workspace {
-        let whose = match (paths(writes), paths(stored)) {
-            (false, false) => None,
-            (true, false) => Some("of this command line".to_string()),
-            (false, true) => Some(format!("of profile '{profile}'")),
-            (true, true) => Some(format!("of this command line and profile '{profile}'")),
-        };
-        return Ok(Start {
-            dir: dir.to_string(),
-            writes: Vec::new(),
-            ignored: whose,
-        });
-    }
     let mut dirs = Vec::new();
     let repo = repo_dirs(cwd, workspace).map_err(|e| {
-        e.context(|m| format!("{m}. A session of --write-scope=project writes the git repository it starts in; fix the repository, or run sv2 with --write-scope=workspace"))
+        e.context(|m| format!("{m}. Because {who} --write-scope=project sv2 must find the git repository it starts in: fix the repository, or add --write-scope=workspace to write the whole workspace"))
     })?;
     match repo {
         None => dirs.push(dir.to_string()),
@@ -272,7 +289,7 @@ pub fn start(
             for d in repo {
                 dirs.push(inside(d).map_err(|d| {
                     Error::new(
-                        format!("sv2 was started in the git repository {}, which a session of --write-scope=project writes, but {}. Move the repository's git directory into the workspace, or run sv2 with --write-scope=workspace", cwd.display(), outside(&d)),
+                        format!("This directory ('{}') is in a git repository, part of which ('{}') is not in the workspace of profile '{profile}'. Because {who} --write-scope=project sv2 writes the git repository it starts in, which must be in the workspace: move the repository's git directory into the workspace, or add --write-scope=workspace to write the whole workspace", cwd.display(), d.display()),
                         Obelus("wandering heron"),
                     )
                 })?);
@@ -627,29 +644,58 @@ mod tests {
         // are not looked at.
         assert_eq!(start_in(&at("/repo"), &[], true), ok(at("/repo"), vec![]));
 
-        // Refused: started outside, with either scope; a directory
-        // outside, with project scope.
+        // Started outside: refused with project scope; with the whole
+        // workspace, it starts at the top of the workspace.
         for cwd in ["/", "/tmp", scratch.to_str().unwrap(), &format!("{w}2")] {
             refused(start_in(cwd, &[], false), "stranded ferryman");
-            refused(start_in(cwd, &[], true), "stranded ferryman");
+            assert_eq!(start_in(cwd, &[], true), ok(at(""), vec![]), "{cwd}");
         }
+        assert_eq!(
+            start(None, "work", w, &Writes::default(), &Writes::default())
+                .map(|s| (s.dir, s.writes)),
+            ok(at(""), vec![])
+        );
+        // A directory outside: refused with project scope, not looked at
+        // with the whole workspace.
         for dir in ["..", "../work2", "out", "/tmp", "/"] {
             refused(start_in(w, &[dir], false), "trespassing gooseberry");
             assert_eq!(start_in(w, &[dir], true), ok(at(""), vec![]), "{dir}");
         }
         // The way back, ready to paste: quoted for a shell, alone on its
         // line, a blank line on either side.
-        let e = start_with("/tmp", w, &[], &[], true).unwrap_err();
+        let e = start_with("/tmp", w, &[], &[], false).unwrap_err();
         assert_eq!(
             e.shown(),
             format!(
-                "/tmp is not in the workspace of profile 'work' (stranded ferryman)\n\n    cd {}\n\nthen run sv2 again",
+                "This directory ('/tmp') is not in the workspace of profile 'work'. Because the command line uses --write-scope=project sv2 must start there (stranded ferryman)\n\n    cd {}\n\nthen run sv2 again, or add --write-scope=workspace to write the whole workspace",
                 crate::credentials::shell_word(w)
             )
         );
+        // A scope the profile keeps is said to be the profile's.
+        let kept = Writes {
+            scope: Some(WriteScope::Project),
+            ..Writes::default()
+        };
+        let e = start(
+            Some(Path::new("/tmp")),
+            "work",
+            w,
+            &Writes::default(),
+            &kept,
+        )
+        .unwrap_err();
+        assert!(
+            e.message().starts_with("This directory ('/tmp') is not in the workspace of profile 'work'. Because the profile is configured to use --write-scope=project sv2 must start there\n"),
+            "{}",
+            e.message()
+        );
         refused(start_in(w, &["nonesuch"], false), "misplaced lantern");
+        let project = Writes {
+            scope: Some(WriteScope::Project),
+            ..Writes::default()
+        };
         refused(
-            start(None, "work", w, &Writes::default(), &Writes::default()),
+            start(None, "work", w, &project, &Writes::default()),
             "bewildered compass",
         );
         // Not too many.
@@ -966,6 +1012,15 @@ mod tests {
             writes(&at("/far"), &[], &[]).map(|_| unreachable!()),
             "wandering heron",
         );
+        let e = start_with(&at("/far"), w, &[], &[], false).unwrap_err();
+        assert_eq!(
+            e.message(),
+            format!(
+                "This directory ('{}') is in a git repository, part of which ('{}') is not in the workspace of profile 'work'. Because the command line uses --write-scope=project sv2 writes the git repository it starts in, which must be in the workspace: move the repository's git directory into the workspace, or add --write-scope=workspace to write the whole workspace",
+                at("/far"),
+                away.join(".git").canonicalize().unwrap().display()
+            )
+        );
         refused(
             start_with(&at("/plain"), w, &[], &["../far"], false),
             "errant cormorant",
@@ -1003,6 +1058,12 @@ mod tests {
         std::fs::create_dir_all(ws.join("b1")).unwrap();
         std::fs::write(ws.join("b1/.git"), "nonsense\n").unwrap();
         broken("b1", "mumbling lighthouse");
+        let e = start_with(&at("/b1"), w, &[], &[], false).unwrap_err();
+        assert!(
+            e.message().ends_with(". Because the command line uses --write-scope=project sv2 must find the git repository it starts in: fix the repository, or add --write-scope=workspace to write the whole workspace"),
+            "{}",
+            e.message()
+        );
         std::fs::create_dir_all(ws.join("b2")).unwrap();
         std::fs::write(ws.join("b2/.git"), "gitdir: gone\n").unwrap();
         broken("b2", "phantom drawbridge");

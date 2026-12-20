@@ -440,20 +440,29 @@ check "writes: the home and the temporary directories stay writable" "home tmpdi
         echo x > "$HOME/$f" && rm "$HOME/$f" && printf "home "
         echo x > "$TMPDIR/$f" && rm "$TMPDIR/$f" && printf "tmpdir "
         echo x > "/tmp/$f" && rm "/tmp/$f" && printf tmp' 2>/dev/null)"
-# Refused before a session: a start outside the workspace, with either
-# scope, saying how to get there; and a directory of --write-dir or
-# --write-repo outside it, each saying why.
+# Refused before a session: a start outside the workspace with project
+# scope (the profile's, here), saying why, how to get there and the way
+# around it; and a directory of
+# --write-dir or --write-repo outside it, each saying why.
 for dir in / "$SCRATCH" "/Users/sandvault/$HOST_USER"; do
     OUT="$(set -e; cd "$dir" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
-    if [[ $rc -ne 0 && "$OUT" == *" is not in the workspace of profile '$P' ("*$'\n\n'"    cd $WS"$'\n\n'"then run sv2 again" ]]; then
+    if [[ $rc -ne 0 && "$OUT" == "Error: This directory ('"*"') is not in the workspace of profile '$P'. Because the profile is configured to use --write-scope=project sv2 must start there ("*$'\n\n'"    cd $WS"$'\n\n'"then run sv2 again, or add --write-scope=workspace to write the whole workspace" ]]; then
         pass "writes: a session is refused from outside the workspace ($dir)"
     else
         fail "writes: a session is refused from outside the workspace ($dir)" "rc=$rc: $OUT"
     fi
 done
-OUT="$(set -e; cd / && "$SV2" --profile "$P" --write-scope=workspace shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
-check "writes: refused from outside also with --write-scope=workspace" "1 yes" \
-    "$rc $([[ "$OUT" == *"not in the workspace"* ]] && echo yes || echo "$OUT")"
+# With the whole workspace there is no project to find: from outside, the
+# session starts at the top of the workspace, without a word, and writes
+# all of it.
+/bin/rm -f "$WS/sv2-proj-b/sv2-w"
+for dir in / "$SCRATCH"; do
+    OUT="$(set -e; cd "$dir" && "$SV2" --profile "$P" --write-scope=workspace shell /bin/sh -c \
+        'pwd; echo x > sv2-proj-b/sv2-w' 2>&1)" && rc=0 || rc=$?
+    check "writes: --write-scope=workspace from outside starts at the top of the workspace ($dir)" \
+        "0 $WS yes" "$rc $OUT $([[ -f "$WS/sv2-proj-b/sv2-w" ]] && echo yes || echo no)"
+    /bin/rm -f "$WS/sv2-proj-b/sv2-w"
+done
 for flag in --write-dir --write-repo; do
     for dir in /tmp ../.. "$SCRATCH"; do
         OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" "$flag" "$dir" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?

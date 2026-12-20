@@ -33,7 +33,7 @@ obelus stays the one of the place that found the problem.
 | befuddled lighthouse | usage error | sv2 github: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | befuddled narwhal | error | cannot find your home directory | `cli/src/agent.rs` `create` |
 | befuddled thimble | error | cannot stat: «e» | `cli/src/repair.rs` `take_ownership` |
-| bewildered compass | error | cannot tell which directory sv2 was started in; cd into a directory of the workspace and run sv2 again | `cli/src/shell.rs` `start` |
+| bewildered compass | error | sv2 cannot tell which directory it was started in. Because «who» --write-scope=project sv2 must start in the workspace of profile '«profile»': cd into a directory of the workspace and run sv2 again, or add --write-scope=workspace to write the whole workspace | `cli/src/shell.rs` `start` |
 | bewildered croquet | error | /usr/bin/find did not end cleanly: «e» | `cli/src/migrate.rs` `foreign_directories` |
 | bewildered earwig | error | the sandbox's clipboard holds U+«…» on line «line», a character a terminal acts on or that changes how text reads; your clipboard was not changed. To see it in the sandbox: pbpaste \| cat -v | `cli/src/clipboard.rs` `check_copied` |
 | bewildered lighthouse | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `rename` |
@@ -564,7 +564,7 @@ obelus stays the one of the place that found the problem.
 | stoic figurine | error | «DEFAULT_POLICY» asks «key», which this sv2 does not know | `cli/src/wizard.rs` `render` |
 | stoic pickle | error | registry: id «…» is not below next-id «…» | `helper/src/registry.rs` `parse` |
 | stoic radish | error | «…»: «e» | `cli/src/policies.rs` `write_new` |
-| stranded ferryman | error | «…» is not in the workspace of profile '«profile»' cd «…» then run sv2 again | `cli/src/shell.rs` `start` |
+| stranded ferryman | error | This directory ('«…»') is not in the workspace of profile '«profile»'. Because «who» --write-scope=project sv2 must start there cd «…» then run sv2 again, or add --write-scope=workspace to write the whole workspace | `cli/src/shell.rs` `start` |
 | stranded tapir | error | uv, with which a session installs iosef, is installed with Homebrew, which is not installed (https://brew.sh); so iosef cannot be installed in the sandbox home, and a session without it cannot tap or read the simulator's screen | `cli/src/main.rs` `uv_ready` |
 | stubborn burrow | error | stopped before moving anything: «these» not belong to you or sandvault 1's sandbox | `cli/src/migrate.rs` `migrate` |
 | stubborn satchel | error | the sandbox could not unpack it into its «…» («status»). | `cli/src/home.rs` `copy` |
@@ -625,7 +625,7 @@ obelus stays the one of the place that found the problem.
 | verbose muffin | error | unexpected line from sv2-helper: «line» | `cli/src/main.rs` `parse_profile_list` |
 | verbose narwhal | error | no profile named '«profile»'; run: sv2 profile add «profile» | `helper/src/ops.rs` `active_entry` |
 | verbose sprocket | error | a policy may be at most «…» KiB | `cli/src/policies.rs` `edit_inner` |
-| wandering heron | error | sv2 was started in the git repository «…», which a session of --write-scope=project writes, but «…». Move the repository's git directory into the workspace, or run sv2 with --write-scope=workspace | `cli/src/shell.rs` `start` |
+| wandering heron | error | This directory ('«…»') is in a git repository, part of which ('«…»') is not in the workspace of profile '«profile»'. Because «who» --write-scope=project sv2 writes the git repository it starts in, which must be in the workspace: move the repository's git directory into the workspace, or add --write-scope=workspace to write the whole workspace | `cli/src/shell.rs` `start` |
 | wandering lectern | error | cannot rename «…»: «e». | `cli/src/policies.rs` `rename` |
 | wandering signpost | error | cannot let a session write '«dir»': it is not a directory in the workspace «workspace» | `helper/src/launch.rs` `check_writes` |
 | wandering teapot | error | «…» leads to «…», which is not in your home directory; keep the files themselves in your home. | `cli/src/home.rs` `source` |
