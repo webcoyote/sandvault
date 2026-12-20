@@ -191,9 +191,9 @@ You and the sandbox can both read and write everything in the workspace, so it's
 
 ### What a session writes
 
-A session starts in your current directory, which must be in the profile's workspace. `sv2` refuses to start anywhere else, and gives the `cd` command that goes to the workspace. By default the session writes the **whole workspace**, wherever in it you start.
+A session starts in your current directory when that's in the profile's workspace. By default the session writes the **whole workspace**, wherever in it you start; started from anywhere else, it starts at the top of the workspace.
 
-With `--write-scope=project` it writes only the **project** it starts in. If the directory is in a git repository, the project is the repository, from whichever of its directories you start in: the top of the current worktree and the repository's git directory, which a commit writes. Otherwise it's the directory it starts in, and below. The session doesn't write the rest of the workspace, so an agent working on one project doesn't change your other projects.
+With `--write-scope=project` it writes only the **project** it starts in, so it must start in the workspace: `sv2` refuses to start anywhere else, and gives the `cd` command that goes to the workspace. If the directory is in a git repository, the project is the repository, from whichever of its directories you start in: the top of the current worktree and the repository's git directory, which a commit writes. Otherwise it's the directory it starts in, and below. The session doesn't write the rest of the workspace, so an agent working on one project doesn't change your other projects.
 
 ```bash
 cd /Users/sandvault/$USER/default/app/src   # app/ is a git repository

@@ -65,9 +65,11 @@ Homebrew also installs tab completion for zsh, bash and fish. For an
 
 ## Quick start
 
-A session starts in the directory you run `sv2` in, which must be in the
-profile's workspace. It writes the git repository it starts in, or only
-that directory and below when it is in none (see
+A session starts in the directory you run `sv2` in when that is in the
+profile's workspace, and at the top of the workspace when it isn't. It
+writes the whole workspace; with `--write-scope=project` it writes only the
+git repository it starts in, or that directory and below when it is in
+none, and must start in the workspace (see
 [What a session writes](#what-a-session-writes)).
 
 ```bash
@@ -108,9 +110,11 @@ it in: the git repository, from any directory of it (the top of the
 current worktree and the repository's git directory, so the agent can
 commit, from a linked worktree too), or, in no repository, the directory
 and below. An agent working on one project then does not change the
-others. `sv2` refuses to start from a directory outside the workspace
-(`/Users/sandvault/$USER/PROFILE`), and gives the `cd` command that goes
-there. The sandbox home and the temporary directories stay writable, so
+others. Started from a directory outside the workspace
+(`/Users/sandvault/$USER/PROFILE`), a session that writes the whole
+workspace starts at its top; one of `--write-scope=project` has no project
+to write, so `sv2` refuses it and gives the `cd` command that goes to the
+workspace. The sandbox home and the temporary directories stay writable, so
 agents keep their logins and caches. What a session can read does not
 change.
 

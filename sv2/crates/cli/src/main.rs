@@ -1209,8 +1209,8 @@ fn run(
         }
     }
 
-    // Where the session starts, and what it may write: refused from
-    // outside the workspace, which exists now.
+    // Where the session starts, and what it may write: from outside the
+    // workspace, which exists now, the top of it, or refused for a project.
     let cwd = std::env::current_dir().ok();
     let kept = args::Writes {
         scope: Some(set.scope),

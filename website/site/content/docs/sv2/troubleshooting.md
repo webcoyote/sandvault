@@ -26,7 +26,7 @@ Some upgrades change the helper or a file it installed. When that happens, `sv2`
 
 ## sv2 says it was started outside the workspace
 
-A session starts in your current directory, which `sv2` takes to be in the profile's workspace, the folder you and the sandbox share; it doesn't silently start somewhere else. The error ends with the `cd` command that goes to the workspace, `/Users/sandvault/$USER/PROFILE`: run it, or `cd` into a project in it, and run `sv2` again. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes).
+With `--write-scope=project`, on the command line or kept by the profile, a session writes the project it starts in, so it must start in the profile's workspace, the folder you and the sandbox share. (A session that writes the whole workspace, the default, starts at the top of the workspace instead.) The error says whether the project scope comes from the command line or the profile, and gives the `cd` command that goes to the workspace, `/Users/sandvault/$USER/PROFILE`: run it, or `cd` into a project in it, and run `sv2` again. Or run `sv2` with `--write-scope=workspace`, which writes the whole workspace and starts anywhere. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes).
 
 ## The sandbox can't write a file in the workspace
 

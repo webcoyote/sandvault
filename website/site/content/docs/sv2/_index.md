@@ -15,7 +15,7 @@ weight = 1
 brew install sandvault              # installs sv and sv2
 sv2 host install                    # asks for your password, once
 sv2 profile add default             # the default sandbox and its workspace
-cd /Users/sandvault/$USER/default   # sv2 starts only in the workspace
+cd /Users/sandvault/$USER/default   # the workspace, where a session starts
 sv2 claude                          # run Claude Code in the default sandbox
 ```
 
@@ -25,7 +25,7 @@ sv2 claude                          # run Claude Code in the default sandbox
 
 The agent works in the **workspace**, a folder that you and the sandbox can both read and write. Here's one way to get a project from GitHub into it and start working.
 
-1. **Create the default sandbox and go to its workspace.** `sv2` starts a session only in the workspace:
+1. **Create the default sandbox and go to its workspace.** A session starts in your current directory when it's in the workspace:
 
    ```bash
    sv2 profile add default
