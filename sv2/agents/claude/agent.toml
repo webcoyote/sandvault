@@ -22,6 +22,9 @@ binary = ["~/.local/bin/claude"]
 # the flags in front and comparing with the same without them.
 bypass_flag = "--dangerously-skip-permissions"
 grants = "it acts without asking"
+# The flag leaves some prompts in place; this variable turns those off as
+# well. Being a variable, it also reaches the subcommands in no_inject.
+env = { CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS = "1" }
 # Text sv2 has for the agent about its session goes in with this.
 system_prompt = { flag = "--append-system-prompt" }
 # The commands for background sessions are known only as the first word:
