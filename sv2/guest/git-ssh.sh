@@ -67,7 +67,7 @@ case "$HOST" in
 esac
 
 if [[ -n "$REPO" && -f "$DIR/$REPO" ]]; then
-    echo >&2 "sv2: using the deploy key for ${REPO/--//}"
+    echo >&2 "sv2: using the deploy key for $OWNER/$NAME"
     run "$SSH" -i "$DIR/$REPO" -o IdentitiesOnly=yes \
         -o UserKnownHostsFile="$DIR/known_hosts" -o StrictHostKeyChecking=yes "$@"
 fi
