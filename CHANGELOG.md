@@ -11,6 +11,23 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
+## [1.54.0] - 2026-12-21
+
+### sv 1.54.0
+
+#### Changed
+- `sv-gh-token` pre-fills the fine-grained token form with read access to Dependabot alerts (`vulnerability_alerts=read`), so an agent in the sandbox can list a repository's alerts. The access is read-only: the agent cannot dismiss an alert. A token made before this release does not have the permission; make a new one to get it ([#520](https://github.com/webcoyote/sandvault/pull/520))
+
+### sv2 0.13.0 (pre-release)
+
+#### Changed
+- `sv2 github token` pre-fills the fine-grained token form with read access to Dependabot alerts (`vulnerability_alerts=read`), so an agent in the sandbox can list a repository's alerts. The access is read-only: the agent cannot dismiss an alert. A token made before this release does not have the permission; make a new one to get it ([#520](https://github.com/webcoyote/sandvault/pull/520))
+- Claude runs with `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` as well as `--dangerously-skip-permissions`, which turns off the prompts the flag leaves in place. Being a variable, it also reaches the `claude` subcommands that take no flag ([#519](https://github.com/webcoyote/sandvault/pull/519))
+
+### Thanks to 1 contributor!
+
+- [@webcoyote](https://github.com/webcoyote)
+
 ## [1.53.0] - 2026-12-20
 
 ### sv2 0.12.0 (pre-release)
