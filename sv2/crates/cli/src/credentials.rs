@@ -22,7 +22,8 @@ use std::process::{Command, ExitCode, Stdio};
 use sv2_common::Error;
 use sv2_common::Obelus;
 
-use crate::said::{Block, Look, Value};
+use crate::report::{Look as Shown, Stream, Style, Text};
+use crate::said::{Block, Value};
 use crate::ProfileLine;
 
 /// The guest script. See the file.
@@ -223,29 +224,44 @@ pub fn deploy_key(p: &ProfileLine, session: Command, repo: &Repo, write: bool) -
         .iter()
         .map(|w| shell_word(w))
         .collect();
-    let repository = if write {
-        Value::new()
-            .name(repo.slug())
-            .plain(" (")
-            .add(Look::Problem, "read and WRITE")
+    let style = Style::of(Stream::Err);
+    let access = if write {
+        Text::new()
+            .plain(" (read and ")
+            .add(Shown::Bad, "WRITE")
             .plain(")")
     } else {
-        Value::new().name(repo.slug()).dim(" (read-only)")
+        Text::new().dim(" (read-only)")
     };
-    let mut b = Block::new("Add deploy key", p.name.as_str())
-        .field("repository", repository)
-        .field("status", "does nothing until you add it to the repository")
-        .field("add it", Value::new().command(command.join(" ")))
-        .field(
-            "then",
-            Value::new()
-                .command(format!("git clone git@github.com:{}.git", repo.slug()))
-                .plain(" in a new session"),
-        );
+    let mut lines = vec![
+        Text::new()
+            .plain("sv2: Add deploy key ")
+            .add(Shown::Good, p.name.as_str())
+            .plain(" to ")
+            .add(Shown::Good, repo.slug())
+            .append(access),
+        Text::new(),
+        Text::new()
+            .plain("  ")
+            .add(Shown::Bold, "1.")
+            .plain(" To enable the deploy key, run:"),
+        Text::new(),
+        Text::new().plain(format!("     {}", command.join(" "))),
+        Text::new(),
+        Text::new()
+            .plain("  ")
+            .add(Shown::Bold, "2.")
+            .plain(" In a new sv2 session, clone with SSH:"),
+        Text::new(),
+        Text::new().plain(format!("     git clone git@github.com:{}.git", repo.slug())),
+    ];
     if !write {
-        b.push("push", "run this again with --write");
+        lines.push(Text::new());
+        lines
+            .push(Text::new().dim("  To enable git push, run the sv2 command again with --write."));
     }
-    crate::said::say(&b);
+    let text: String = lines.iter().map(|l| l.render(style.color) + "\n").collect();
+    let _ = std::io::stderr().lock().write_all(text.as_bytes());
     ExitCode::SUCCESS
 }
 
