@@ -269,12 +269,13 @@ pub fn deploy_key_args(repo: &Repo) -> Vec<OsString> {
 // ---------------------------------------------------------------------------
 
 /// What a token made for the sandbox may do: read, nothing else.
-pub const TOKEN_PERMISSIONS: [&str; 5] = [
-    "issues=read",        // gh issue list, view
-    "pull_requests=read", // gh pr view, diff, review comments
-    "contents=read",      // files, commits, branches, releases
-    "actions=read",       // gh run view --log-failed
-    "statuses=read",      // CI status on pull requests
+pub const TOKEN_PERMISSIONS: [&str; 6] = [
+    "issues=read",               // gh issue list, view
+    "pull_requests=read",        // gh pr view, diff, review comments
+    "contents=read",             // files, commits, branches, releases
+    "actions=read",              // gh run view --log-failed
+    "statuses=read",             // CI status on pull requests
+    "vulnerability_alerts=read", // Dependabot alerts
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

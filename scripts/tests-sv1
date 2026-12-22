@@ -3160,7 +3160,7 @@ STUB_EOF
             fail "sv-gh-token names the requested repository, owner and lifetime" "90-day URL for Homebrew/.github" "$url"
             return
         fi
-        for perm in issues pull_requests contents actions statuses; do
+        for perm in issues pull_requests contents actions statuses vulnerability_alerts; do
             if [[ "$url&" != *"&$perm=read&"* ]]; then
                 fail "sv-gh-token requests read access" "$perm=read" "$url"
                 return

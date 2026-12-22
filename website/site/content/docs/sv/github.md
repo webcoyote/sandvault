@@ -26,7 +26,7 @@ sv-gh-token --profile work  # install into a profile's sandbox
 
 ## Create and install a token
 
-1. Run `sv-gh-token login` (or just `sv-gh-token`). It opens GitHub's fine-grained token form, pre-filled with read-only permissions for `issues`, `pull_requests`, `contents`, `actions`, and `statuses`, and a 90-day expiry. Use `--days N` to change the expiry.
+1. Run `sv-gh-token login` (or just `sv-gh-token`). It opens GitHub's fine-grained token form, pre-filled with read-only permissions for `issues`, `pull_requests`, `contents`, `actions`, `statuses`, and `vulnerability_alerts` (Dependabot alerts), and a 90-day expiry. Use `--days N` to change the expiry.
 2. Choose which repositories the token can reach. Prefer **Only select repositories**.
 3. Generate the token, then paste it at the hidden prompt. You can also pipe it in:
 

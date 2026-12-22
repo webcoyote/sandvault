@@ -46,6 +46,7 @@ readonly TOKEN_PERMISSIONS=(
     contents=read        # files, commits, branches, releases via the API
     actions=read         # gh run view --log-failed
     statuses=read        # CI status on PRs (gh pr checks)
+    vulnerability_alerts=read  # Dependabot alerts
 )
 
 usage() {
