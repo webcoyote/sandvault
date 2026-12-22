@@ -1633,6 +1633,8 @@ section "credentials"
 # user asked for and a file the sandbox cannot write. (No key is added to any
 # repository, and nothing here uses the network.)
 KEY_COPY="$HOME/.local/state/sandvault2/deploy-keys/$P/sv2-test-owner--sv2-test-repo.pub"
+# As the printed command names it: under ~, which the user's shell expands.
+KEY_SHOWN="~${KEY_COPY#"$HOME"}"
 # The user's own git and ssh configuration, as deploy-key finds it: the new
 # home has a ~/.gitconfig with the seeded identity, and no ~/.ssh/config.
 user_config() {
@@ -1659,7 +1661,7 @@ OUT="$("$SV2" github key --profile "$P" sv2-test-owner/sv2-test-repo 2>&1)" && R
 check "deploy-key: succeeds" "0" "$RC"
 check "profile show: counts the deploy key" "1 -" \
     "$(set -e; listed | /usr/bin/awk '{print $2, $3}')"
-if [[ "$OUT" == *"gh repo deploy-key add $KEY_COPY --repo sv2-test-owner/sv2-test-repo --title 'sv2 $ACCOUNT'"* \
+if [[ "$OUT" == *"gh repo deploy-key add $KEY_SHOWN --repo sv2-test-owner/sv2-test-repo --title 'sv2 $ACCOUNT'"* \
     && "$OUT" != *"--allow-write"* ]]; then
     pass "deploy-key: prints the command, read-only, for the repository asked for"
 else

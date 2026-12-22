@@ -22,7 +22,8 @@ use std::process::{Command, ExitCode, Stdio};
 use sv2_common::Error;
 use sv2_common::Obelus;
 
-use crate::said::{Block, Look, Value};
+use crate::report::{Look as Shown, Stream, Style, Text};
+use crate::said::{Block, Value};
 use crate::ProfileLine;
 
 /// The guest script. See the file.
@@ -171,6 +172,20 @@ pub(crate) fn shell_word(w: &str) -> String {
     }
 }
 
+/// A path as one shell word, as `~/…` when it is under `home`: shorter to
+/// read, and the shell expands the `~`, which is left unquoted.
+fn home_word(path: &str, home: Option<&Path>) -> String {
+    let rest = home
+        .and_then(|h| h.to_str())
+        .and_then(|h| path.strip_prefix(h.trim_end_matches('/')))
+        .and_then(|r| r.strip_prefix('/'))
+        .filter(|r| !r.is_empty());
+    match rest {
+        Some(rest) => format!("~/{}", shell_word(rest)),
+        None => shell_word(path),
+    }
+}
+
 pub fn deploy_key(p: &ProfileLine, session: Command, repo: &Repo, write: bool) -> ExitCode {
     let mut session = session;
     let out = session
@@ -219,33 +234,56 @@ pub fn deploy_key(p: &ProfileLine, session: Command, repo: &Repo, write: bool) -
     }
 
     let title = format!("sv2 {}", p.account);
-    let command: Vec<String> = add_key_command(repo, &path.to_string_lossy(), &title, write)
+    let file = path.to_string_lossy();
+    // The shell the user pastes into expands `~` from $HOME, so it is
+    // shortened to that only when $HOME is where the copy was written.
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home.filter(|h| Some(h) == passwd_home().as_ref());
+    let command: Vec<String> = add_key_command(repo, &file, &title, write)
         .iter()
-        .map(|w| shell_word(w))
+        .map(|w| match w == &file {
+            true => home_word(w, home.as_deref()),
+            false => shell_word(w),
+        })
         .collect();
-    let repository = if write {
-        Value::new()
-            .name(repo.slug())
-            .plain(" (")
-            .add(Look::Problem, "read and WRITE")
+    let style = Style::of(Stream::Err);
+    let access = if write {
+        Text::new()
+            .plain(" (read and ")
+            .add(Shown::Bad, "WRITE")
             .plain(")")
     } else {
-        Value::new().name(repo.slug()).dim(" (read-only)")
+        Text::new().dim(" (read-only)")
     };
-    let mut b = Block::new("Add deploy key", p.name.as_str())
-        .field("repository", repository)
-        .field("status", "does nothing until you add it to the repository")
-        .field("add it", Value::new().command(command.join(" ")))
-        .field(
-            "then",
-            Value::new()
-                .command(format!("git clone git@github.com:{}.git", repo.slug()))
-                .plain(" in a new session"),
-        );
+    let mut lines = vec![
+        Text::new()
+            .plain("sv2: Add deploy key ")
+            .add(Shown::Good, p.name.as_str())
+            .plain(" to ")
+            .add(Shown::Good, repo.slug())
+            .append(access),
+        Text::new(),
+        Text::new()
+            .plain("  ")
+            .add(Shown::Bold, "1.")
+            .plain(" To enable the deploy key, run:"),
+        Text::new(),
+        Text::new().plain(format!("     {}", command.join(" "))),
+        Text::new(),
+        Text::new()
+            .plain("  ")
+            .add(Shown::Bold, "2.")
+            .plain(" In a new sv2 session, clone with SSH:"),
+        Text::new(),
+        Text::new().plain(format!("     git clone git@github.com:{}.git", repo.slug())),
+    ];
     if !write {
-        b.push("push", "run this again with --write");
+        lines.push(Text::new());
+        lines
+            .push(Text::new().dim("  To enable git push, run the sv2 command again with --write."));
     }
-    crate::said::say(&b);
+    let text: String = lines.iter().map(|l| l.render(style.color) + "\n").collect();
+    let _ = std::io::stderr().lock().write_all(text.as_bytes());
     ExitCode::SUCCESS
 }
 
@@ -1078,6 +1116,18 @@ pub fn gh_token(
         TokenVerb::Status => {
             let status = run(&GH_STATUS, None);
             let logged_in = matches!(status, Ok(true));
+            if let (Ok(_), Some(home)) = (&status, &home) {
+                // What sv2 gave the profile, after gh's own account of it.
+                let token = match logged_in {
+                    true => Some(token_kind(home, &p.name).unwrap_or("not added by sv2")),
+                    false => None,
+                };
+                crate::said::say(&status_block(
+                    &p.name,
+                    token,
+                    deploy_key_count(home, &p.name),
+                ));
+            }
             let code = report(
                 status,
                 &Error::new(
@@ -1094,25 +1144,27 @@ pub fn gh_token(
             return code;
         }
         TokenVerb::Logout => {
+            // Read before the notes are forgotten: it picks the page that
+            // revokes the token.
+            let classic = home
+                .as_ref()
+                .is_some_and(|h| token_kind(h, &p.name) == Some("classic"));
             if let Some(home) = &home {
                 forget_token(home, &p.name);
             }
+            let logout = run(&["gh", "auth", "logout", "--hostname", "github.com"], None);
+            let logged_out = matches!(logout, Ok(true));
             let code = report(
-                run(&["gh", "auth", "logout", "--hostname", "github.com"], None),
+                logout,
                 &Error::new(
                     "gh auth logout failed in the sandbox",
                     Obelus("squeamish colander"),
                 ),
                 Obelus("forlorn lighthouse"),
             );
-            crate::said::say(
-                &Block::new("Log out of GitHub", p.name.as_str())
-                    .field("token", "still valid until you revoke it")
-                    .field(
-                        "revoke",
-                        "https://github.com/settings/personal-access-tokens",
-                    ),
-            );
+            if logged_out {
+                crate::said::say(&logout_block(&p.name, classic));
+            }
             return code;
         }
         TokenVerb::Login => {}
@@ -1215,27 +1267,56 @@ pub fn gh_token(
         }
     }
     let _ = run(&GH_STATUS, None);
-    let (gh, revoke) = match scopes {
-        None => (
-            "can now read from GitHub in the sandbox",
-            "https://github.com/settings/personal-access-tokens",
-        ),
-        Some(_) => (
-            "has your classic token in the sandbox",
-            "https://github.com/settings/tokens",
-        ),
-    };
-    crate::said::say(
-        &Block::new("Add GitHub token", p.name.as_str())
-            .field("gh", gh)
-            .field(
-                "revoke",
-                Value::new()
-                    .path(revoke)
-                    .dim(" (when it is no longer needed)"),
-            ),
-    );
+    crate::said::say(&login_block(&p.name, scopes.is_some()));
     ExitCode::SUCCESS
+}
+
+/// GitHub's page that revokes a classic token, or a fine-grained one.
+fn revoke_url(classic: bool) -> &'static str {
+    match classic {
+        true => "https://github.com/settings/tokens",
+        false => "https://github.com/settings/personal-access-tokens",
+    }
+}
+
+/// What `github token login` says once the token is stored.
+fn login_block(profile: &str, classic: bool) -> Block {
+    let status = match classic {
+        true => "Running `gh` in the sandbox uses your classic token",
+        false => "Running `gh` in the sandbox can now read from GitHub",
+    };
+    let mut block = Block::new("Add GitHub token", profile)
+        .field("status", status)
+        .field("revoke", Value::new().path(revoke_url(classic)));
+    // On a line of its own: beside the URL it passes 80 columns.
+    block.more("revoke", Value::new().dim("(when no longer needed)"));
+    block
+}
+
+/// What `github token status` says of a profile's access to GitHub: the
+/// kind of token gh has (`None` when it has none) and how many deploy keys
+/// sv2 made. The keys and values are those of `profile show`.
+fn status_block(profile: &str, token: Option<&str>, deploy_keys: usize) -> Block {
+    let none = || Value::new().dim("none");
+    Block::new("GitHub access", profile)
+        .field(
+            "gh token",
+            token.map_or_else(none, |t| Value::new().name(t)),
+        )
+        .field(
+            "deploy keys",
+            match deploy_keys {
+                0 => none(),
+                n => Value::new().count(n.to_string()),
+            },
+        )
+}
+
+/// What `github token logout` says once gh has logged out.
+fn logout_block(profile: &str, classic: bool) -> Block {
+    Block::new("Remove GitHub token", profile)
+        .field("token", "still valid until you revoke it")
+        .field("revoke", Value::new().path(revoke_url(classic)))
 }
 
 #[cfg(test)]
@@ -1350,6 +1431,28 @@ mod tests {
         assert_eq!(shell_word(file), file);
         assert_eq!(shell_word("it's"), r"'it'\''s'");
         assert_eq!(shell_word(""), "''");
+    }
+
+    #[test]
+    fn the_key_file_is_shown_under_home_as_tilde() {
+        let home = Some(Path::new("/Users/pat"));
+        let file = "/Users/pat/.local/state/sandvault2/deploy-keys/default/o--r.pub";
+        assert_eq!(
+            home_word(file, home),
+            "~/.local/state/sandvault2/deploy-keys/default/o--r.pub"
+        );
+        assert_eq!(
+            home_word(file, Some(Path::new("/Users/pat/"))),
+            "~/.local/state/sandvault2/deploy-keys/default/o--r.pub"
+        );
+        // The rest is quoted when it needs it; the `~` never is.
+        assert_eq!(home_word("/Users/pat/a b", home), "~/'a b'");
+        // Not under home, a home that only begins the same, or no home:
+        // the whole path, as before.
+        assert_eq!(home_word(file, None), file);
+        assert_eq!(home_word(file, Some(Path::new("/Users/pa"))), file);
+        assert_eq!(home_word("/Users/pat", home), "/Users/pat");
+        assert_eq!(home_word("/tmp/k.pub", home), "/tmp/k.pub");
     }
 
     #[test]
@@ -1697,6 +1800,52 @@ mod tests {
             .message()
             .contains("no scopes"));
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn login_and_logout_name_the_page_that_revokes_the_token() {
+        let shown = |b: Block| crate::said::lines(&[b], false).join("\n");
+        assert_eq!(
+            shown(login_block("work", false)),
+            "sv2: Add GitHub token work\n  \
+             status:      Running `gh` in the sandbox can now read from GitHub\n  \
+             revoke:      https://github.com/settings/personal-access-tokens\n               \
+             (when no longer needed)"
+        );
+        assert_eq!(
+            shown(login_block("work", true)),
+            "sv2: Add GitHub token work\n  \
+             status:      Running `gh` in the sandbox uses your classic token\n  \
+             revoke:      https://github.com/settings/tokens\n               \
+             (when no longer needed)"
+        );
+        assert_eq!(
+            shown(logout_block("work", false)),
+            "sv2: Remove GitHub token work\n  \
+             token:       still valid until you revoke it\n  \
+             revoke:      https://github.com/settings/personal-access-tokens"
+        );
+        assert!(shown(logout_block("work", true))
+            .ends_with("revoke:      https://github.com/settings/tokens"));
+        assert_eq!(
+            shown(status_block("work", Some("fine-grained"), 2)),
+            "sv2: GitHub access work\n  \
+             gh token:    fine-grained\n  \
+             deploy keys: 2"
+        );
+        assert_eq!(
+            shown(status_block("work", None, 0)),
+            "sv2: GitHub access work\n  \
+             gh token:    none\n  \
+             deploy keys: none"
+        );
+        for classic in [false, true] {
+            for b in [login_block("work", classic), logout_block("work", classic)] {
+                for line in crate::said::lines(&[b], false) {
+                    assert!(line.chars().count() <= 80, "{line}");
+                }
+            }
+        }
     }
 
     #[test]
