@@ -580,7 +580,10 @@ class Handler(BaseHTTPRequestHandler):
                 if key in body:
                     if not validate_simple_str(body[key]):
                         return self._send_error(400, f"invalid {key}")
-                    args += [f"--{key}", body[key]]
+                    # --key=value, as /type does: iosef refuses a separate
+                    # value that starts with "-", so a label like "-5"
+                    # could not be tapped.
+                    args.append(f"--{key}={body[key]}")
                     matched = True
             if not matched:
                 return self._send_error(400, "provide x+y or name/identifier/role")

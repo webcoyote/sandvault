@@ -2420,6 +2420,47 @@ PY
     }
     queue_test test_ios_bridge_screenshot_publish
 
+    # iosef refuses an option's value given as its own argument when it starts
+    # with "-", so /tap must pass each selector as --key=value, or a label
+    # like "-5" cannot be tapped.
+    test_ios_bridge_tap_selector_args() {
+        local output status
+
+        set +e
+        output=$(/usr/bin/python3 - "$SCRIPT_DIR/../helpers/sv-ios-bridge" <<'PY' 2>&1
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+
+bridge_path = sys.argv[1]
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("sv_ios_bridge", bridge_path)
+spec = importlib.util.spec_from_loader("sv_ios_bridge", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+handler = object.__new__(mod.Handler)
+calls = []
+handler._iosef = lambda *args, **kw: calls.append(list(args))
+handler._send_error = lambda status, msg, **kw: sys.exit(f"rejected: {status} {msg}")
+handler._iosef_tap({"role": "AXButton", "name": "-5", "identifier": "--device=x"})
+
+want = [["tap", "--name=-5", "--identifier=--device=x", "--role=AXButton"]]
+if calls != want:
+    sys.exit(f"tap ran {calls}, want {want}")
+print("ok")
+PY
+)
+        status=$?
+        set -e
+
+        if [[ "$status" -ne 0 ]]; then
+            fail "iOS bridge passes tap selectors as --key=value" "ok" "$output"
+        else
+            pass "iOS bridge passes tap selectors as --key=value"
+        fi
+    }
+    queue_test test_ios_bridge_tap_selector_args
+
     # Should be able to access home directory
     queue_test assert_sandbox_exit_code "sv s -- touch $SANDVAULT_HOME/README.md" 0 touch -c "$SANDVAULT_HOME/README.md"
 
