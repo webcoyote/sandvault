@@ -106,7 +106,7 @@ sv2 github token logout    # runs gh auth logout in the sandbox
 
 `logout` only removes the token from the sandbox. The token keeps working until you revoke it in GitHub's [token settings](https://github.com/settings/personal-access-tokens).
 
-The form asks to read issues, pull requests, contents, Actions runs, commit statuses and Dependabot alerts, and nothing else. A token made before Dependabot alerts were on the form can't read them; make a new one and run `login` again.
+The form asks to read issues, pull requests, contents, Actions runs, commit statuses, Dependabot alerts and code scanning alerts, and nothing else. A token made before an alert kind was on the form can't read those alerts; make a new one and run `login` again.
 
 > **Note:** GitHub lets you change anything on the form, so the link cannot promise what the token will be allowed to do. Check the form before you generate the token.
 
