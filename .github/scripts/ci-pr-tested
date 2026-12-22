@@ -1,0 +1,45 @@
+#!/bin/bash
+# CI, on a push to main: were these exact files already tested on the pull
+# request? Prints "tested=true" only when all of these hold, and otherwise
+# says why not and prints nothing:
+#
+#   - HEAD is a merge commit (a merged pull request),
+#   - its first parent (main before the merge) is an ancestor of its second
+#     (the pull request head): the pull request was up to date, so every
+#     merge preview its checks ran on had exactly the head's files,
+#   - HEAD has the same tree (files) as the pull request head,
+#   - on the pull request head, the latest check run of each CHECK, made by
+#     GitHub Actions, succeeded.
+#
+# Usage: ci-pr-tested CHECK...
+# Needs full history (checkout fetch-depth: 0), gh with GH_TOKEN, and
+# GITHUB_REPOSITORY.
+set -Eeuo pipefail
+trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+
+(( $# > 0 )) || { echo >&2 "usage: ${0##*/} CHECK..."; exit 2; }
+REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY not set (GitHub Actions sets it)}"
+# GitHub Actions' app ID: only a check that Actions ran counts, not one any
+# token with checks: write could post.
+ACTIONS_APP_ID=15368
+
+head="$(git rev-parse -q --verify 'HEAD^2' || true)"
+[[ -n "$head" ]] ||
+    { echo >&2 "Not a merge commit: running all tests"; exit 0; }
+git merge-base --is-ancestor 'HEAD^1' 'HEAD^2' ||
+    { echo >&2 "The pull request was not up to date with main: running all tests"; exit 0; }
+[[ "$(git rev-parse 'HEAD^{tree}')" == "$(git rev-parse 'HEAD^2^{tree}')" ]] ||
+    { echo >&2 "Merged files differ from the pull request's: running all tests"; exit 0; }
+
+for check in "$@"; do
+    # A failed lookup only costs a full run.
+    passed="$(gh api -X GET "repos/$REPO/commits/$head/check-runs" \
+        -f check_name="$check" -f filter=latest \
+        --jq "[.check_runs[] | select(.app.id == $ACTIONS_APP_ID and .conclusion == \"success\")] | length" ||
+        echo 0)"
+    [[ "$passed" =~ ^[0-9]+$ && "$passed" -gt 0 ]] ||
+        { echo >&2 "No successful \"$check\" check on ${head:0:12}: running all tests"; exit 0; }
+done
+
+echo >&2 "Files identical to ${head:0:12}, whose checks passed: skipping the tests"
+echo "tested=true"

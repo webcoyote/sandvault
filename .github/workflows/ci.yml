@@ -22,9 +22,17 @@ jobs:
   # workflow that never starts leaves its required status checks pending
   # forever and blocks the pull request, while a job skipped by its `if`
   # reports success. website/scripts/check lints the site's own scripts.
+  #
+  # A push to main that merges an up-to-date pull request skips them too:
+  # the pull request's own runs already tested exactly these files
+  # (.github/scripts/ci-pr-tested says when).
   changes:
     name: Detect Changes
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # .github/scripts/ci-pr-tested reads the pull request's check runs
+      checks: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
@@ -40,6 +48,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           case "$EVENT" in
               pull_request) base="$PR_BASE" ;;
@@ -59,6 +68,11 @@ jobs:
                       *) code=true ;;
                   esac
               done <<< "$files"
+          fi
+          # The check names are the test jobs' names below.
+          if [[ "$code" == true && "$EVENT" == push ]] &&
+              [[ "$(.github/scripts/ci-pr-tested "SandVault2 Tests" "SandVault Tests")" == tested=true ]]; then
+              code=false
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "Code changed: $code"
@@ -201,7 +215,9 @@ jobs:
   tag-version:
     name: Tag Version
     needs: [test-sv2, test-sv1]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # The tests are skipped, not failed, when a pull request already ran
+    # them: tag then too, or a merged release would never be tagged.
+    if: ${{ !failure() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
