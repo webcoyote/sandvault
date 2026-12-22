@@ -1110,25 +1110,27 @@ pub fn gh_token(
             return code;
         }
         TokenVerb::Logout => {
+            // Read before the notes are forgotten: it picks the page that
+            // revokes the token.
+            let classic = home
+                .as_ref()
+                .is_some_and(|h| token_kind(h, &p.name) == Some("classic"));
             if let Some(home) = &home {
                 forget_token(home, &p.name);
             }
+            let logout = run(&["gh", "auth", "logout", "--hostname", "github.com"], None);
+            let logged_out = matches!(logout, Ok(true));
             let code = report(
-                run(&["gh", "auth", "logout", "--hostname", "github.com"], None),
+                logout,
                 &Error::new(
                     "gh auth logout failed in the sandbox",
                     Obelus("squeamish colander"),
                 ),
                 Obelus("forlorn lighthouse"),
             );
-            crate::said::say(
-                &Block::new("Log out of GitHub", p.name.as_str())
-                    .field("token", "still valid until you revoke it")
-                    .field(
-                        "revoke",
-                        "https://github.com/settings/personal-access-tokens",
-                    ),
-            );
+            if logged_out {
+                crate::said::say(&logout_block(&p.name, classic));
+            }
             return code;
         }
         TokenVerb::Login => {}
@@ -1231,27 +1233,37 @@ pub fn gh_token(
         }
     }
     let _ = run(&GH_STATUS, None);
-    let (gh, revoke) = match scopes {
-        None => (
-            "can now read from GitHub in the sandbox",
-            "https://github.com/settings/personal-access-tokens",
-        ),
-        Some(_) => (
-            "has your classic token in the sandbox",
-            "https://github.com/settings/tokens",
-        ),
-    };
-    crate::said::say(
-        &Block::new("Add GitHub token", p.name.as_str())
-            .field("gh", gh)
-            .field(
-                "revoke",
-                Value::new()
-                    .path(revoke)
-                    .dim(" (when it is no longer needed)"),
-            ),
-    );
+    crate::said::say(&login_block(&p.name, scopes.is_some()));
     ExitCode::SUCCESS
+}
+
+/// GitHub's page that revokes a classic token, or a fine-grained one.
+fn revoke_url(classic: bool) -> &'static str {
+    match classic {
+        true => "https://github.com/settings/tokens",
+        false => "https://github.com/settings/personal-access-tokens",
+    }
+}
+
+/// What `github token login` says once the token is stored.
+fn login_block(profile: &str, classic: bool) -> Block {
+    let status = match classic {
+        true => "Running `gh` in the sandbox uses your classic token",
+        false => "Running `gh` in the sandbox can now read from GitHub",
+    };
+    let mut block = Block::new("Add GitHub token", profile)
+        .field("status", status)
+        .field("revoke", Value::new().path(revoke_url(classic)));
+    // On a line of its own: beside the URL it passes 80 columns.
+    block.more("revoke", Value::new().dim("(when no longer needed)"));
+    block
+}
+
+/// What `github token logout` says once gh has logged out.
+fn logout_block(profile: &str, classic: bool) -> Block {
+    Block::new("Remove GitHub token", profile)
+        .field("token", "still valid until you revoke it")
+        .field("revoke", Value::new().path(revoke_url(classic)))
 }
 
 #[cfg(test)]
@@ -1713,6 +1725,40 @@ mod tests {
             .message()
             .contains("no scopes"));
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn login_and_logout_name_the_page_that_revokes_the_token() {
+        let shown = |b: Block| crate::said::lines(&[b], false).join("\n");
+        assert_eq!(
+            shown(login_block("work", false)),
+            "sv2: Add GitHub token work\n  \
+             status:      Running `gh` in the sandbox can now read from GitHub\n  \
+             revoke:      https://github.com/settings/personal-access-tokens\n               \
+             (when no longer needed)"
+        );
+        assert_eq!(
+            shown(login_block("work", true)),
+            "sv2: Add GitHub token work\n  \
+             status:      Running `gh` in the sandbox uses your classic token\n  \
+             revoke:      https://github.com/settings/tokens\n               \
+             (when no longer needed)"
+        );
+        assert_eq!(
+            shown(logout_block("work", false)),
+            "sv2: Remove GitHub token work\n  \
+             token:       still valid until you revoke it\n  \
+             revoke:      https://github.com/settings/personal-access-tokens"
+        );
+        assert!(shown(logout_block("work", true))
+            .ends_with("revoke:      https://github.com/settings/tokens"));
+        for classic in [false, true] {
+            for b in [login_block("work", classic), logout_block("work", classic)] {
+                for line in crate::said::lines(&[b], false) {
+                    assert!(line.chars().count() <= 80, "{line}");
+                }
+            }
+        }
     }
 
     #[test]
