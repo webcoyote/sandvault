@@ -230,9 +230,9 @@ sv-gh-token --profile work  # install into a profile's sandbox
 ```
 
 It opens GitHub's fine-grained token form pre-filled with read-only `issues`,
-`pull_requests`, `contents`, `actions`, and `statuses` permissions (90-day
-expiry; `--days N` to change). You choose which repositories the token can
-reach. Paste the token at the hidden prompt, or pipe it in
+`pull_requests`, `contents`, `actions`, `statuses`, and
+`vulnerability_alerts` (Dependabot alerts) permissions (90-day expiry;
+`--days N` to change). You choose which repositories the token can reach. Paste the token at the hidden prompt, or pipe it in
 (`pbpaste | sv-gh-token`). Classic tokens are refused: their `repo` scope
 grants write access to every repository you can reach.
 
