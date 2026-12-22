@@ -1116,6 +1116,18 @@ pub fn gh_token(
         TokenVerb::Status => {
             let status = run(&GH_STATUS, None);
             let logged_in = matches!(status, Ok(true));
+            if let (Ok(_), Some(home)) = (&status, &home) {
+                // What sv2 gave the profile, after gh's own account of it.
+                let token = match logged_in {
+                    true => Some(token_kind(home, &p.name).unwrap_or("not added by sv2")),
+                    false => None,
+                };
+                crate::said::say(&status_block(
+                    &p.name,
+                    token,
+                    deploy_key_count(home, &p.name),
+                ));
+            }
             let code = report(
                 status,
                 &Error::new(
@@ -1279,6 +1291,25 @@ fn login_block(profile: &str, classic: bool) -> Block {
     // On a line of its own: beside the URL it passes 80 columns.
     block.more("revoke", Value::new().dim("(when no longer needed)"));
     block
+}
+
+/// What `github token status` says of a profile's access to GitHub: the
+/// kind of token gh has (`None` when it has none) and how many deploy keys
+/// sv2 made. The keys and values are those of `profile show`.
+fn status_block(profile: &str, token: Option<&str>, deploy_keys: usize) -> Block {
+    let none = || Value::new().dim("none");
+    Block::new("GitHub access", profile)
+        .field(
+            "gh token",
+            token.map_or_else(none, |t| Value::new().name(t)),
+        )
+        .field(
+            "deploy keys",
+            match deploy_keys {
+                0 => none(),
+                n => Value::new().count(n.to_string()),
+            },
+        )
 }
 
 /// What `github token logout` says once gh has logged out.
@@ -1796,6 +1827,18 @@ mod tests {
         );
         assert!(shown(logout_block("work", true))
             .ends_with("revoke:      https://github.com/settings/tokens"));
+        assert_eq!(
+            shown(status_block("work", Some("fine-grained"), 2)),
+            "sv2: GitHub access work\n  \
+             gh token:    fine-grained\n  \
+             deploy keys: 2"
+        );
+        assert_eq!(
+            shown(status_block("work", None, 0)),
+            "sv2: GitHub access work\n  \
+             gh token:    none\n  \
+             deploy keys: none"
+        );
         for classic in [false, true] {
             for b in [login_block("work", classic), logout_block("work", classic)] {
                 for line in crate::said::lines(&[b], false) {

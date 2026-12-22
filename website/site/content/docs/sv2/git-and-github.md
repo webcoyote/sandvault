@@ -104,7 +104,9 @@ sv2 github token status    # runs gh auth status in the sandbox; plain sv2 githu
 sv2 github token logout    # runs gh auth logout in the sandbox
 ```
 
-`logout` only removes the token from the sandbox. The token keeps working until you revoke it in GitHub's [token settings](https://github.com/settings/personal-access-tokens).
+After gh's own report, `status` sums up the profile's access to GitHub: the kind of token gh has (`fine-grained`, `classic`, or `not added by sv2` for one logged in some other way) and how many deploy keys `sv2 github key` made, as `sv2 profile show` lists them.
+
+`logout` only removes the token from the sandbox. The token keeps working until you revoke it: `logout` names the page, GitHub's [token settings](https://github.com/settings/personal-access-tokens), or its [classic token settings](https://github.com/settings/tokens) for a classic token.
 
 The form asks to read issues, pull requests, contents, Actions runs, commit statuses, Dependabot alerts and code scanning alerts, and nothing else. A token made before an alert kind was on the form can't read those alerts; make a new one and run `login` again.
 
