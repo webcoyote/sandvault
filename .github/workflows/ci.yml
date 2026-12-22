@@ -221,13 +221,29 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Starts the release and website workflows for a new tag (see below).
+      actions: write
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
           fetch-tags: true
-          token: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
 
       - name: Tag version if updated
+        id: tag
         run: .github/scripts/tag-version
+
+      # A tag pushed with the workflow's own token does not trigger the
+      # workflows that run on tag pushes, so start them here. This avoids
+      # keeping a personal access token only to push the tag. Homebrew
+      # needs no step: BrewTestBot bumps the formula on its own schedule.
+      - name: Start release workflows
+        if: steps.tag.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh workflow run release.yml --ref "$TAG" -f "tag=$TAG"
+          gh workflow run website.yml --ref "$TAG"
