@@ -172,6 +172,20 @@ pub(crate) fn shell_word(w: &str) -> String {
     }
 }
 
+/// A path as one shell word, as `~/…` when it is under `home`: shorter to
+/// read, and the shell expands the `~`, which is left unquoted.
+fn home_word(path: &str, home: Option<&Path>) -> String {
+    let rest = home
+        .and_then(|h| h.to_str())
+        .and_then(|h| path.strip_prefix(h.trim_end_matches('/')))
+        .and_then(|r| r.strip_prefix('/'))
+        .filter(|r| !r.is_empty());
+    match rest {
+        Some(rest) => format!("~/{}", shell_word(rest)),
+        None => shell_word(path),
+    }
+}
+
 pub fn deploy_key(p: &ProfileLine, session: Command, repo: &Repo, write: bool) -> ExitCode {
     let mut session = session;
     let out = session
@@ -220,9 +234,17 @@ pub fn deploy_key(p: &ProfileLine, session: Command, repo: &Repo, write: bool) -
     }
 
     let title = format!("sv2 {}", p.account);
-    let command: Vec<String> = add_key_command(repo, &path.to_string_lossy(), &title, write)
+    let file = path.to_string_lossy();
+    // The shell the user pastes into expands `~` from $HOME, so it is
+    // shortened to that only when $HOME is where the copy was written.
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home.filter(|h| Some(h) == passwd_home().as_ref());
+    let command: Vec<String> = add_key_command(repo, &file, &title, write)
         .iter()
-        .map(|w| shell_word(w))
+        .map(|w| match w == &file {
+            true => home_word(w, home.as_deref()),
+            false => shell_word(w),
+        })
         .collect();
     let style = Style::of(Stream::Err);
     let access = if write {
@@ -1378,6 +1400,28 @@ mod tests {
         assert_eq!(shell_word(file), file);
         assert_eq!(shell_word("it's"), r"'it'\''s'");
         assert_eq!(shell_word(""), "''");
+    }
+
+    #[test]
+    fn the_key_file_is_shown_under_home_as_tilde() {
+        let home = Some(Path::new("/Users/pat"));
+        let file = "/Users/pat/.local/state/sandvault2/deploy-keys/default/o--r.pub";
+        assert_eq!(
+            home_word(file, home),
+            "~/.local/state/sandvault2/deploy-keys/default/o--r.pub"
+        );
+        assert_eq!(
+            home_word(file, Some(Path::new("/Users/pat/"))),
+            "~/.local/state/sandvault2/deploy-keys/default/o--r.pub"
+        );
+        // The rest is quoted when it needs it; the `~` never is.
+        assert_eq!(home_word("/Users/pat/a b", home), "~/'a b'");
+        // Not under home, a home that only begins the same, or no home:
+        // the whole path, as before.
+        assert_eq!(home_word(file, None), file);
+        assert_eq!(home_word(file, Some(Path::new("/Users/pa"))), file);
+        assert_eq!(home_word("/Users/pat", home), "/Users/pat");
+        assert_eq!(home_word("/tmp/k.pub", home), "/tmp/k.pub");
     }
 
     #[test]
