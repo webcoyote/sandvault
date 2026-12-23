@@ -123,6 +123,14 @@ export SANDVAULT_ARGS='shell "/Users/me/my project"'
 
 Arguments you type are appended after `SANDVAULT_ARGS`, so they are processed afterwards.
 
+## Hide the sv2 notice
+
+On a Mac with Apple silicon, `sv` says once a month, in a terminal, that `sv2` replaces it. To hide that notice:
+
+```bash
+export SV_NO_SV2_NOTICE=1
+```
+
 ## Options reference
 
 From `sv --help`:
@@ -152,3 +160,4 @@ Environment variables:
 
 - `SV_PROFILE`: default profile name (`--profile` overrides it).
 - `SANDVAULT_ARGS`: default arguments, prepended to the command line.
+- `SV_NO_SV2_NOTICE=1`: hide the monthly notice that `sv2` replaces `sv`.

@@ -345,6 +345,12 @@ export SANDVAULT_ARGS='shell "/Users/me/my project"'
 
 Explicit command-line arguments are appended after `SANDVAULT_ARGS`, so they are processed afterwards.
 
+On a Mac with Apple silicon, `sv` says once a month, in a terminal, that `sv2` replaces it. To hide that notice:
+
+```bash
+export SV_NO_SV2_NOTICE=1
+```
+
 
 ## Maintenance Commands
 

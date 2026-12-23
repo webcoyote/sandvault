@@ -32,7 +32,7 @@ sv2 profile migrate --dry-run     # shows what would move
 sv2 profile migrate               # /Users/Shared/sv-$USER -> the sv2 profile "default"
 ```
 
-`sv` stays installed and works as before, and you can move back. See [Migrating from sv](@/docs/sv2/migrating-from-sv.md) for what carries over, and the [sv2 documentation](@/docs/sv2/_index.md).
+`sv` stays installed and works as before, and you can move back. On a Mac with Apple silicon, `sv` shows a notice about `sv2` once a month; see [Hide the sv2 notice](@/docs/sv/usage.md#hide-the-sv2-notice). See [Migrating from sv](@/docs/sv2/migrating-from-sv.md) for what carries over, and the [sv2 documentation](@/docs/sv2/_index.md).
 
 ## Quick start
 

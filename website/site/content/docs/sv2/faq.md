@@ -55,7 +55,7 @@ Yes. Both come in the `sandvault` Homebrew package and share nothing. See [Migra
 
 ## What happens to sv?
 
-`sv` gets security fixes: no new features. It stays in the `sandvault` Homebrew package, because it is the tool to use on an Intel Mac.
+`sv` gets security fixes: no new features. It stays in the `sandvault` Homebrew package, because it is the tool to use on an Intel Mac. On a Mac with Apple silicon, `sv` shows a notice once a month saying so; set `SV_NO_SV2_NOTICE=1` to hide it.
 
 ## Do I have to move my sv sandbox to sv2?
 
