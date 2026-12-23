@@ -9,8 +9,8 @@ show_usage() {
 Usage: bump-sv2-version TYPE
 
 Bump the version of sv2: [workspace.package] in sv2/Cargo.toml, which every
-sv2 crate uses, and the same in sv2/Cargo.lock. The release tag stays sv's
-version (bump-sv1-version).
+sv2 crate uses, and the same in sv2/Cargo.lock. This is the release
+version: the release tag is vX.Y.Z of it (release-version).
 
 Arguments:
   TYPE        major, minor, or patch (required)
@@ -19,8 +19,8 @@ Options:
   -h, --help  Show this help message and exit
 
 Examples:
-  bump-sv2-version minor  # e.g. 0.4.0 -> 0.5.0
-  bump-sv2-version patch  # e.g. 0.4.0 -> 0.4.1
+  bump-sv2-version minor  # e.g. 2.0.0 -> 2.1.0
+  bump-sv2-version patch  # e.g. 2.0.0 -> 2.0.1
 
 Note: sv2/Cargo.toml and sv2/Cargo.lock must have no uncommitted changes.
       Other files may, so this can run after bump-sv1-version.

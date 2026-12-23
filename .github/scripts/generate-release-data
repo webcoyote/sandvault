@@ -47,10 +47,12 @@ gh auth status >/dev/null 2>&1 || die "gh CLI is not authenticated — run 'gh a
 LAST_TAG="$(git describe --tags --abbrev=0 2>/dev/null)" \
     || die "No git tags found in the repository"
 
-# Read the version from the file instead of running ./sv, which refuses to
-# run from a sandbox-writable checkout.
-VERSION="$(awk -F'"' '/^readonly VERSION="[0-9.]*"/ {print $2; exit}' ./sv)"
-[[ -n "$VERSION" ]] || die "Could not determine version from ./sv"
+# The release version is sv2's; sv's, which sv's heading names, is in ./sv.
+# Both are read from the files instead of running the programs (./sv refuses
+# to run from a sandbox-writable checkout).
+VERSION="$(.github/scripts/release-version)" || die "Could not determine the release version"
+SV_VERSION="$(awk -F'"' '/^readonly VERSION="[0-9.]*"/ {print $2; exit}' ./sv)"
+[[ -n "$SV_VERSION" ]] || die "Could not determine sv's version from ./sv"
 
 DATE="$(date +%Y-%m-%d)"
 
@@ -139,12 +141,14 @@ done
 
 jq -n \
     --arg version  "$VERSION" \
+    --arg sv_version "$SV_VERSION" \
     --arg last_tag "$LAST_TAG" \
     --arg date     "$DATE" \
     --argjson commits       "$COMMITS_JSON" \
     --argjson contributors  "$CONTRIBUTORS_JSON" \
     '{
         version: $version,
+        sv_version: $sv_version,
         last_tag: $last_tag,
         date: $date,
         commits: $commits,

@@ -13,11 +13,8 @@ cd "$REPO_ROOT"
 # Do not duplicate it here — detached-HEAD checkouts in CI break git-based detection.
 
 # --- Read current version ---
-CURRENT_VERSION=$(awk -F'"' '/^readonly VERSION="[0-9.]*"/ {print $2; exit}' ./sv)
-if [[ -z "$CURRENT_VERSION" ]]; then
-  echo >&2 "Error: Could not parse version"
-  exit 1
-fi
+# The release version is sv2's (release-version), not sv's.
+CURRENT_VERSION=$("$REPO_ROOT/.github/scripts/release-version")
 
 TAG_NAME="v$CURRENT_VERSION"
 

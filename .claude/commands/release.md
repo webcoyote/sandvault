@@ -5,11 +5,11 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
 ## Steps
 
 1. **Determine the new version number**
-   - Use `.github/scripts/bump-sv1-version minor` to bump sv's minor version unless the user specifies otherwise (e.g., 1.45.0 → 1.46.0). The release tag is always sv's version
-   - If sv2 changed for users since the last release, also run `.github/scripts/bump-sv2-version minor` (e.g., 0.4.0 → 0.5.0); it updates `sv2/Cargo.toml` and `sv2/Cargo.lock`
+   - The release version is sv2's: the release tag, the GitHub Release and the Homebrew version all follow it (`.github/scripts/release-version` prints it). Bump it in every release, or CI makes no tag: run `.github/scripts/bump-sv2-version minor` unless the user specifies otherwise (e.g., 2.0.0 → 2.1.0), or `patch` for a release of fixes only. It updates `sv2/Cargo.toml` and `sv2/Cargo.lock`
+   - sv gets security fixes. If sv changed for users since the last release, also run `.github/scripts/bump-sv1-version patch` (e.g., 1.56.0 → 1.56.1); sv's version is its own, not the release's
 
 2. **Create a release branch**
-   - Create branch: `git checkout -b release/vX.Y.Z`
+   - Create branch: `git checkout -b release/vX.Y.Z`, where X.Y.Z is the release (sv2's) version
 
 3. **Generate release data**
    - Run the data-gathering script, which collects commits, PR metadata, issue metadata, and contributors (PR authors, issue reporters, commit authors) into structured JSON:
@@ -19,9 +19,9 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
    - If the script fails (e.g. `gh` not authenticated), fix the issue and retry
 
 4. **Generate changelog section via AI agent**
-   - Pipe a prompt into `sv claude` that instructs it to read the release data and write a polished changelog section. The prompt should include the Changelog Guidelines and Contributor Credits rules from this document:
+   - Pipe a prompt into `sv2 claude` that instructs it to read the release data and write a polished changelog section. The prompt should include the Changelog Guidelines and Contributor Credits rules from this document:
      ```bash
-     sed "s/SV2_VERSION/$(awk -F'"' '/^version = /{print $2; exit}' sv2/Cargo.toml)/" <<'PROMPT' | ./sv claude
+     ./sv2 claude <<'PROMPT'
      Read the file /tmp/sv-release-data.json — it contains structured release
      data with commits, PR numbers, and contributor information.
 
@@ -29,6 +29,7 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
      - Only include end-user visible changes (ignore CI, docs, tests, internal refactoring)
      - Categorize into: Added, Changed, Fixed, Removed (omit empty categories)
      - Write clear, user-facing descriptions in present tense — not raw commit messages
+     - Plain language: say what changed, with no marketing words ("next-generation", "powerful", "seamless")
      - Link PRs: ([#N](https://github.com/webcoyote/sandvault/pull/N))
      - Credit non-core contributors inline: — thanks @user!
      - Credit bug reporters if different from PR author: — thanks @reporter for the report!
@@ -36,9 +37,10 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
      - Add a "### Thanks to N contributors!" section listing all contributors alphabetically, linked to GitHub profiles
      - Use the version and date from the JSON for the heading: ## [X.Y.Z] - YYYY-MM-DD
      - sv and sv2 are separate programs with separate versions. Under the
-       heading, put sv's changes under "### sv X.Y.Z" and sv2's under
-       "### sv2 A.B.C (pre-release)" (sv2's version is SV2_VERSION), each with
+       heading, put sv2's changes under "### sv2 X.Y.Z" (the JSON's version)
+       and sv's under "### sv A.B.C" (the JSON's sv_version), each with
        its own "#### Added" / "#### Changed" / "#### Fixed" / "#### Removed".
+       sv2 comes first.
        A change to sv2, or to a file only sv2 uses, goes under sv2; omit the
        heading of a program with no changes. "### Thanks to N contributors!"
        comes last, once for the whole release
@@ -62,8 +64,8 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
    - Show the user the diff (`git diff CHANGELOG.md`) and ask them to review before proceeding
 
 6. **Commit and push the release branch**
-   - Stage: `sv`, `CHANGELOG.md`, and `sv2/Cargo.toml` and `sv2/Cargo.lock` if sv2 was bumped
-   - Commit message: `Bump version to X.Y.Z` (add `, sv2 to A.B.C` if sv2 was bumped)
+   - Stage: `sv2/Cargo.toml`, `sv2/Cargo.lock`, `CHANGELOG.md`, and `sv` if sv was bumped
+   - Commit message: `Bump version to X.Y.Z` (add `, sv to A.B.C` if sv was bumped)
    - Push: `git push -u origin release/vX.Y.Z`
 
 7. **Create a pull request**
@@ -88,7 +90,9 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
 - Internal refactoring with no user-visible effect
 - Dependency updates (unless they fix a user-facing bug)
 
-**Two programs:** sv and sv2 each get their own heading in a release, with their own version (see the example). Never mix their changes in one list.
+**Two programs:** sv2 and sv each get their own heading in a release, with their own version (see the example). Never mix their changes in one list. The release's version is sv2's.
+
+**Plain language:** say what changed and what the user does about it. No marketing words ("next-generation", "powerful", "seamless").
 
 **Writing style:**
 - Use present tense ("Add feature" not "Added feature")
@@ -122,20 +126,20 @@ Credit the people who made each release happen. This builds community and encour
 ## Example Changelog Entry
 
 ```markdown
-## [1.46.0] - 2026-12-10
+## [2.1.0] - 2027-01-10
 
-### sv 1.46.0
+### sv2 2.1.0
 
 #### Added
-- Add `sv --foo` to do a thing users can see ([#42](https://github.com/webcoyote/sandvault/pull/42)) — thanks @contributor!
-
-#### Fixed
-- Fix sessions hanging when the sandbox home is missing ([#38](https://github.com/webcoyote/sandvault/pull/38)) — thanks @fixer!
-
-### sv2 0.5.0 (pre-release)
+- Add `sv2 --foo` to do a thing users can see ([#42](https://github.com/webcoyote/sandvault/pull/42)) — thanks @contributor!
 
 #### Changed
 - Make `sv2 doctor` report a stale helper ([#40](https://github.com/webcoyote/sandvault/pull/40))
+
+### sv 1.56.1
+
+#### Fixed
+- Fix a way out of the sandbox through the shared workspace ([#38](https://github.com/webcoyote/sandvault/pull/38)) — thanks @fixer!
 
 ### Thanks to 4 contributors!
 
