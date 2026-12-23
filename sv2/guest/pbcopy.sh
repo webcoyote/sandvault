@@ -12,7 +12,7 @@
 # instead: text only, shared by the profile's sessions, and never the host
 # user's clipboard. `sv2 clipboard copy` and `sv2 clipboard paste`, run on
 # the host, move text between this file and the host clipboard when the user
-# asks (docs/SANDVAULT2-CLIPBOARD.md). Pasting images (Ctrl-V in Claude
+# asks (https://sandvault.codeofhonor.com/docs/sv2/clipboard/). Pasting images (Ctrl-V in Claude
 # Code) still finds nothing: that reads the pasteboard itself.
 #
 # The launcher writes this file into the sandbox home at the start of every

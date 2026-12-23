@@ -22,7 +22,7 @@
 # "sv2 github key" installs it as ~/.ssh/sv2-deploy-keys/ssh, and the guest
 # launcher points git at it with GIT_SSH_COMMAND at the start of a session.
 # Nothing is written to ~/.gitconfig or ~/.ssh/config: those stay the
-# user's. See docs/DEPLOY-KEYS.md.
+# user's. See https://sandvault.codeofhonor.com/docs/sv2/git-and-github/#deploy-keys.
 #
 # SV_DEPLOY_KEY_DRY_RUN=1 prints the ssh command line instead of running
 # it, one word per line, for the tests.

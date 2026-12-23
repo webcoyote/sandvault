@@ -10,7 +10,7 @@
 #
 # Most of the examples have a rule that does nothing, on purpose: each says
 # in its first lines what `sv2 policy check` should say of it
-# (docs/PROFILE-VALIDATOR.md), and tests/sv2/policies/scripts/tests holds
+# (sv2/crates/common/src/shadow.rs), and tests/sv2/policies/scripts/tests holds
 # sv2 to that, with this script to make its copy.
 #
 # Why a copy: sv2 reads policies only from your own config directory, and

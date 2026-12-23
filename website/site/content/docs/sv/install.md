@@ -10,7 +10,7 @@ weight = 10
 brew install sandvault
 ```
 
-The Homebrew package also includes `sv2`, a pre-release rewrite in Rust for Apple silicon Macs. It is separate from `sv`. See the [sv2 documentation](@/docs/sv2/_index.md).
+The Homebrew package also includes `sv2`, which replaces `sv` on Macs with Apple silicon. It is separate from `sv`, which gets security fixes. See the [sv2 documentation](@/docs/sv2/_index.md) and [Moving from sv to sv2](@/docs/sv/_index.md#moving-from-sv-to-sv2).
 
 ## First run
 

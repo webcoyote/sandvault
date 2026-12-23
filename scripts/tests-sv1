@@ -767,6 +767,43 @@ PLIST
     }
     queue_test test_sv_rewrites_stale_sandbox_profile
 
+    # sv tells users on Apple silicon, once a month, that sv2 replaces it.
+    # sv2_notice_due decides "once a month" and the off switch: due with no
+    # marker, not due a moment after the marker was touched, due again a
+    # month later, and never with SV_NO_SV2_NOTICE=1.
+    test_sv2_notice_is_monthly() {
+        local dir fn got marker now
+        fn=$(sed -n '/^sv2_notice_due() {$/,/^}$/p' "$SV_BASE")
+        if [[ -z "$fn" ]]; then
+            fail "sv shows the sv2 notice once a month" "sv2_notice_due in sv" "function not found"
+            return
+        fi
+        dir="$(mktemp -d)"
+        marker="$dir/sv2-notice"
+        now=$(date +%s)
+        # Each digit is 0 when due, 1 when not.
+        got=$(
+            /bin/bash -c "$fn"'
+                marker=$1 now=$2
+                printf "%s" "$(sv2_notice_due "$marker" "$now"; echo $?)"
+                /usr/bin/touch "$marker"
+                printf "%s" "$(sv2_notice_due "$marker" "$now"; echo $?)"
+                printf "%s" "$(sv2_notice_due "$marker" "$((now + 30 * 24 * 60 * 60))"; echo $?)"
+                printf "%s" "$(SV_NO_SV2_NOTICE=1 sv2_notice_due "$marker" "$((now + 30 * 24 * 60 * 60))"; echo $?)"
+                /bin/rm -f "$marker"
+                printf "%s" "$(SV_NO_SV2_NOTICE=1 sv2_notice_due "$marker" "$now"; echo $?)"
+            ' _ "$marker" "$now"
+        )
+        rm -rf "$dir"
+        if [[ "$got" != "01011" ]]; then
+            fail "sv shows the sv2 notice once a month" \
+                "01011 (due with no marker, not after it, due 30 days on, never with SV_NO_SV2_NOTICE=1)" "$got"
+        else
+            pass "sv shows the sv2 notice once a month"
+        fi
+    }
+    queue_test test_sv2_notice_is_monthly
+
     # Chromium child processes look up a rendezvous service named after the
     # browser's bundle id plus the parent PID. Playwright's builds use
     # org.chromium.Chromium and com.google.chrome.for.testing, and when the

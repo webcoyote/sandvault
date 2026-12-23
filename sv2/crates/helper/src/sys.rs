@@ -1165,6 +1165,64 @@ pub fn fingerprint(text: &str) -> u64 {
 mod tests {
     use super::*;
 
+    /// A child that sets its stop signals with `set` and then sends itself
+    /// SIGTSTP, as ^Z would: "stopped" or "exited". The child is in a
+    /// process group of its own, whose parent (this test) is outside it: a
+    /// stop signal to an orphaned process group is discarded, which would
+    /// pass the test for the wrong reason.
+    fn tstp_after(set: fn()) -> &'static str {
+        // SAFETY: the child calls only async-signal-safe functions
+        // (setpgid, signal, kill, getpid, _exit) and returns nowhere.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            // SAFETY: moving this child to a process group of its own.
+            unsafe { libc::setpgid(0, 0) };
+            set();
+            // SAFETY: getpid has no failure mode.
+            let me = unsafe { libc::getpid() };
+            // SAFETY: signalling this child itself.
+            unsafe { libc::kill(me, libc::SIGTSTP) };
+            // SAFETY: ending the child without running the parent's cleanup.
+            unsafe { libc::_exit(0) };
+        }
+        let mut status = 0;
+        // SAFETY: waiting for our own child.
+        let rc = unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) };
+        assert_eq!(rc, pid, "waitpid failed");
+        if libc::WIFSTOPPED(status) {
+            // SAFETY: killing our own child.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            // SAFETY: reaping it.
+            unsafe { libc::waitpid(pid, &mut status, 0) };
+            "stopped"
+        } else {
+            assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+            "exited"
+        }
+    }
+
+    // What ^Z sends does not suspend the helper (it would hold the registry
+    // lock), and a session, which gets the dispositions undone, can be
+    // suspended. The integration suite types ^Z at the real thing; that is
+    // skipped on CI runners, whose terminals behave differently.
+    #[test]
+    fn the_helper_ignores_terminal_stops_and_a_session_does_not() {
+        assert_eq!(
+            tstp_after(|| {}),
+            "stopped",
+            "control: SIGTSTP stops a child"
+        );
+        assert_eq!(tstp_after(ignore_terminal_stops), "exited");
+        assert_eq!(
+            tstp_after(|| {
+                ignore_terminal_stops();
+                restore_terminal_stops();
+            }),
+            "stopped"
+        );
+    }
+
     #[test]
     fn a_timed_run_gives_up_and_says_what_it_waits_for() {
         use std::cell::Cell;

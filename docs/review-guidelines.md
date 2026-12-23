@@ -146,7 +146,7 @@ for the version that removes the access instead.
   under the later `/dev` allow (af1c9c0). A rule on a narrower operation
   (`file-read-data` under `file-read*`) wins whatever the order. The unit
   tests of `sv2-common` read both profiles for rules that another rule keeps
-  from applying (`docs/PROFILE-VALIDATOR.md`). They miss what they
+  from applying (`sv2/crates/common/src/shadow.rs`). They miss what they
   cannot decide (most patterns, two rules that together cover a third), so a
   deny still gets a probe that passes only when the sandbox refuses (EPERM),
   not when file permissions do (EACCES).

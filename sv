@@ -135,7 +135,7 @@ fi
 ###############################################################################
 # Resources
 ###############################################################################
-readonly VERSION="1.55.0"
+readonly VERSION="1.56.0"
 
 # Bump when the sandbox policy changes: the profile is root owned, so the
 # version line it carries is how an installed machine learns it is stale.
@@ -314,6 +314,35 @@ readonly SANDBOX_PROFILE="/var/sandvault/sandbox-$SANDVAULT_USER.sb"
 show_version() {
     echo "$(basename "${BASH_SOURCE[0]}") version $VERSION"
     exit 0
+}
+
+# sv2_notice_due MARKER NOW: succeed when the sv2 notice is to be shown,
+# that is unless SV_NO_SV2_NOTICE=1, or MARKER was touched less than 30 days
+# before NOW (seconds since the epoch). MARKER is in the host user's state
+# directory, which the sandbox cannot reach.
+sv2_notice_due() {
+    local marker="$1" now="$2" last
+    [[ "${SV_NO_SV2_NOTICE:-}" != "1" ]] || return 1
+    [[ -e "$marker" ]] || return 0
+    last=$(trap - ERR; /usr/bin/stat -f %m "$marker") || return 0
+    (( now - last >= 30 * 24 * 60 * 60 ))
+}
+
+# On a Mac with Apple silicon, where sv2 runs, say once a month that sv2
+# replaces sv. Only to a terminal, so a script that reads sv's stderr sees
+# nothing new. hw.optional.arm64 is 1 on Apple silicon even under Rosetta,
+# where uname -m says x86_64; an Intel Mac lacks it, so its error is not
+# shown.
+show_sv2_notice() {
+    local marker="$HOME/.local/state/sandvault/sv2-notice"
+    [[ -t 2 ]] || return 0
+    [[ "$(trap - ERR; /usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" == "1" ]] || return 0
+    # shellcheck disable=SC2310 # sv2_notice_due intentionally used in || condition
+    sv2_notice_due "$marker" "$(date +%s)" || return 0
+    info "sv gets security fixes; sv2 replaces it on this Mac. Move this sandbox to sv2 with: sv2 profile migrate. See https://sandvault.codeofhonor.com/docs/sv/#moving-from-sv-to-sv2 (set SV_NO_SV2_NOTICE=1 to hide this notice)"
+    # Optional: when the marker cannot be written, the notice shows again
+    # next time, and mkdir or touch has said why.
+    /bin/mkdir -p "${marker%/*}" && /usr/bin/touch "$marker" || true
 }
 
 brew_shellenv() {
@@ -1246,6 +1275,9 @@ show_help() {
     echo "SandVault (sv) manages a limited user account to sandbox shell commands and AI agents,"
     echo "providing a lightweight alternative to application isolation using virtual machines."
     echo
+    echo "sv gets security fixes. On a Mac with Apple silicon, sv2 replaces it:"
+    echo "move a sandbox to sv2 with: sv2 profile migrate"
+    echo
     echo "Usage: sv [options] command [-- args ...]"
     echo ""
     echo "Options:"
@@ -1290,6 +1322,7 @@ show_help() {
     echo "  SV_PROFILE           Default profile name (--profile flag overrides)"
     echo "  SANDVAULT_ARGS       Default arguments (prepended to command line)"
     echo "                       Example: export SANDVAULT_ARGS=\"--verbose --ssh --browser\""
+    echo "  SV_NO_SV2_NOTICE=1   Hide the monthly notice that sv2 replaces sv"
     exit 0
 }
 
@@ -1509,6 +1542,11 @@ readonly COMMAND
 if [[ "$NESTED" == "false" && "$SV_ASKED_DEFAULT" == "true" \
     && -d "/Users/sandvault-$HOST_USER-default" ]]; then
     warn "'default' is now the default profile ($SANDVAULT_USER), not sandvault-$HOST_USER-default, which an older sv made; its workspace is /Users/Shared/sv-$HOST_USER-default, and sv uninstall --all removes it (dainty marmoset)"
+fi
+
+# Not in a nested session: its $HOME is the sandbox's.
+if [[ "$NESTED" == "false" ]]; then
+    show_sv2_notice
 fi
 
 

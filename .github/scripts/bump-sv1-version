@@ -13,7 +13,8 @@ show_usage() {
     cat << EOF
 Usage: bump-sv1-version TYPE
 
-Bump the version of sv in ./sv. The release tag is this version.
+Bump the version of sv in ./sv. The release tag is sv2's version
+(bump-sv2-version), not this one.
 
 Arguments:
   TYPE        Version bump type: major, minor, or patch (required)

@@ -24,3 +24,6 @@ A useful report includes:
 
 Fixes are made against the latest release. Please confirm the issue
 reproduces on it before reporting.
+
+- **sv2** gets all fixes.
+- **sv** gets security fixes.

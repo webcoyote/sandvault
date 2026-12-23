@@ -36,7 +36,7 @@
 Sandvault 2 (`sv2`) is a rewrite of sandvault (`sv`), and supports many new features.
 
 > [!NOTE]
-> `sv` is still installed alongside `sv2` (see [README-SV1.md](README-SV1.md)), but new sandboxes should use `sv2`, and `sv2 profile migrate` moves an existing `sv` sandbox over.
+> `sv` is still installed alongside `sv2` (see [README-SV1.md](README-SV1.md)), but gets security fixes. New sandboxes should use `sv2`, and `sv2 profile migrate` moves an existing `sv` sandbox over. On an Intel Mac, which `sv2` does not support, keep using `sv`.
 
 New `sv2` capabilities:
 

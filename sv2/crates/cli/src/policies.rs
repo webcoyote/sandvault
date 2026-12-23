@@ -1,6 +1,6 @@
 //! Policies and components, as the host user has them, and the commands
 //! that set a profile's policy and manage the files
-//! (docs/SANDVAULT2-POLICIES.md).
+//! (website/site/content/docs/sv2/policies.md).
 //!
 //! Every one is named by a reference that says whose it is and what
 //! (sv2_common::policy::Ref):
@@ -378,7 +378,7 @@ fn refusal(r: &Ref, errors: &[String]) -> Option<Error> {
 }
 
 /// Read a policy for rules that another rule keeps from applying
-/// (`policy::validate`, docs/PROFILE-VALIDATOR.md), as it is rendered for
+/// (`policy::validate`, `sv2_common::shadow`), as it is rendered for
 /// `profile`. A rule of the user's that does nothing is the error; a
 /// built-in rule that one of the user's overrides is a note, said on
 /// standard error.
@@ -1402,7 +1402,7 @@ pub fn remove(reference: &str) -> ExitCode {
 const POLICY_TEMPLATE: &str = r#";; NAME: a policy of your own
 ;;
 ;; A policy holds three forms, and later rules win over earlier ones of the
-;; same operation (docs/SANDVAULT2-POLICIES.md):
+;; same operation (https://sandvault.codeofhonor.com/docs/sv2/policies/):
 ;;   (include "POLICY-OR-COMPONENT")   its rules, here
 ;;   (allow OPERATION... FILTER...)
 ;;   (deny OPERATION... FILTER...)
@@ -1429,7 +1429,7 @@ const COMPONENT_TEMPLATE: &str = r#";; NAME: a component of your own
 ;; A component is a piece of a policy: a policy includes it with
 ;; (include "component/NAME"), where its rules are to go. It is not a
 ;; policy alone, and no profile is given it. The forms are a policy's:
-;; include, allow and deny (docs/SANDVAULT2-POLICIES.md).
+;; include, allow and deny (https://sandvault.codeofhonor.com/docs/sv2/policies/).
 ;;
 ;; Check it with: sv2 policy check component/NAME
 

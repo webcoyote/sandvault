@@ -1,6 +1,6 @@
 +++
 title = "FAQ"
-description = "Common questions about sv2: Macs it runs on, agent logins, editors, dotfiles, updates, the network and uninstalling."
+description = "Common questions about sv2: Macs it runs on, moving from sv, agent logins, editors, dotfiles, updates, the network and uninstalling."
 weight = 115
 +++
 
@@ -52,6 +52,14 @@ Yes, once an administrator runs `sv2 host user allow USER`. If that user can't w
 ## Can I use sv and sv2 on the same Mac?
 
 Yes. Both come in the `sandvault` Homebrew package and share nothing. See [Migrating from sv](@/docs/sv2/migrating-from-sv.md) to move a workspace over.
+
+## What happens to sv?
+
+`sv` gets security fixes: no new features. It stays in the `sandvault` Homebrew package, because it is the tool to use on an Intel Mac. On a Mac with Apple silicon, `sv` shows a notice once a month saying so; set `SV_NO_SV2_NOTICE=1` to hide it.
+
+## Do I have to move my sv sandbox to sv2?
+
+No. `sv` keeps working, and it and `sv2` can be used side by side. New features and fixes other than security fixes go into `sv2` only. When you want to move, `sv2 profile migrate` moves an `sv` workspace into an `sv2` profile without copying it, and you can move back. See [Migrating from sv](@/docs/sv2/migrating-from-sv.md).
 
 ## How do I uninstall it?
 
