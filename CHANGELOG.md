@@ -12,6 +12,36 @@ changes:
 From 2.0.0, a release has sv2's version. Releases 1.44.0 to 1.55.0 have
 sv's version, and those before 1.44.0 are sv only.
 
+## [2.0.0] - 2026-12-23
+
+sv2 is out of pre-release, and from this release on a release has sv2's version: this one is 2.0.0, and the one before it was 1.55.0. sv2 replaces sv on Macs with Apple silicon. sv gets security fixes, and stays the tool to use on an Intel Mac. Both are still in the `sandvault` Homebrew package.
+
+To move an sv sandbox to sv2:
+
+```bash
+brew upgrade sandvault            # sv and sv2
+sv2 host install                  # asks for your password, once
+sv2 profile migrate --dry-run     # shows what would move
+sv2 profile migrate               # /Users/Shared/sv-$USER -> the sv2 profile "default"
+```
+
+`sv2 profile migrate` moves the files without copying them, `sv` stays installed, and you can move back. See [Migrating from sv](https://sandvault.codeofhonor.com/docs/sv2/migrating-from-sv/).
+
+### sv2 2.0.0
+
+#### Changed
+- The version goes from 0.14.0 to 2.0.0, with no other change to sv2. An sv2 installed with 0.14.0 needs no `sv2 host install` after the upgrade
+
+### sv 1.56.0
+
+#### Changed
+- sv gets security fixes. `sv --help` says so, with the command that moves a sandbox to sv2
+- On a Mac with Apple silicon, sv prints a notice once a month, in a terminal, that sv2 replaces it. Set `SV_NO_SV2_NOTICE=1` to hide it
+
+### Thanks to 1 contributor!
+
+- [@webcoyote](https://github.com/webcoyote)
+
 ## [1.55.0] - 2026-12-22
 
 ### sv 1.55.0
