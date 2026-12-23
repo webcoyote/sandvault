@@ -16,7 +16,7 @@
 #
 # Everything is kept in one directory, ~/.ssh/sv2-deploy-keys. Nothing is
 # written to ~/.gitconfig or ~/.ssh/config: those are the user's, and may be
-# replaced wholesale. See docs/DEPLOY-KEYS.md.
+# replaced wholesale. See https://sandvault.codeofhonor.com/docs/sv2/git-and-github/#deploy-keys.
 set -euo pipefail
 umask 077
 

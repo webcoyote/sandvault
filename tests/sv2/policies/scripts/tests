@@ -17,8 +17,8 @@
 # An example with an error or a mistake must make sv2 exit 1 and say
 # nothing else; any other must exit 0 and say it "parses and loads".
 # What the messages say beyond the file, the line and the kind is for the
-# unit tests (sv2/crates/common/src/policy/tests.rs) and
-# docs/PROFILE-VALIDATOR.md.
+# unit tests (sv2/crates/common/src/policy/tests.rs) and the validator,
+# sv2/crates/common/src/shadow.rs.
 #
 # sv2 reads policies only from a directory that no sandbox can write, and
 # this checkout may be in one. So the examples are copied to a scratch

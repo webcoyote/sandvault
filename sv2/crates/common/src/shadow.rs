@@ -35,7 +35,8 @@
 //! Who uses it: `policy::validate`, for `sv2 policy check` and the commands
 //! that set a policy; and the tests, which hold every built-in policy
 //! (`policy/tests.rs`) and the profile `sv` writes (below) to having no
-//! finding. See docs/PROFILE-VALIDATOR.md.
+//! finding. What users are told of it is "Rules that do nothing" in
+//! website/site/content/docs/sv2/policies.md.
 
 use crate::Error;
 use std::fmt;

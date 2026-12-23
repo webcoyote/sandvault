@@ -1,6 +1,6 @@
 //! Policies: the rules of a sandbox profile, chosen by the host user.
 //!
-//! See docs/SANDVAULT2-POLICIES.md. A policy is a named list of rules
+//! See website/site/content/docs/sv2/policies.md. A policy is a named list of rules
 //! (`allow`, `deny`) and of includes of policies and components, in a
 //! format that is rules only: the whole `sandbox-exec` language cannot be
 //! checked (a file can redefine `deny`). This parser is shared: `sv2` uses
@@ -1499,7 +1499,7 @@ pub fn builtins_included(items: &[Item]) -> Vec<&'static str> {
 // ---------------------------------------------------------------------------
 
 /// What `validate` says of a policy: rules that parse and load and do not do
-/// what they seem to (crate::shadow, docs/PROFILE-VALIDATOR.md).
+/// what they seem to (crate::shadow).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Verdict {
     /// Rules that another rule keeps from applying, each with what to do

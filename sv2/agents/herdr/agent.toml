@@ -6,7 +6,8 @@
 # herdr is not an agent: it has nothing to approve, so there is no flag,
 # and a flag in front would hide its own subcommands. Its server outlives
 # the session that starts it, and every pane is a child of that server,
-# like a tmux server (see "Terminal multiplexers" in docs/SANDVAULT2.md).
+# like a tmux server (see
+# https://sandvault.codeofhonor.com/docs/sv2/usage/#herdr-and-terminal-multiplexers).
 # The sandbox profile is inherited by it and every pane, so this grants
 # nothing new. Its socket and state are in ~/.config/herdr.
 schema = 1

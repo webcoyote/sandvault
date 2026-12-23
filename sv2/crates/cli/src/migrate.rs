@@ -41,7 +41,7 @@
 //! are still to do. A run after one that finished moves nothing.
 //!
 //! This is the second place, after `sv2 profile repair`, where `sv2` works in a
-//! workspace (docs/SANDVAULT2.md, "The rule the design follows"). It reads
+//! workspace ("The rule sv2 is built on", website/site/content/security.md). It reads
 //! only the names at the top of the two directories and renames them; it
 //! opens no file in either, beyond what `sv2 profile repair` does and the copy of
 //! `user/`, which reads without following links (review guidelines, §1).

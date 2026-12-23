@@ -1,7 +1,7 @@
 //! `sv2 policy new NAME` on a terminal: a few questions, and a policy of
 //! the user's written from `sv2/default` with the answers applied
-//! (decided with Pat, 2026-11-30; docs/SANDVAULT2-POLICIES.md, "The
-//! wizard").
+//! (decided with Pat, 2026-11-30; "Writing a policy with questions" in
+//! website/site/content/docs/sv2/policies.md).
 //!
 //! `sv2/default` carries markers: `; sv2-ask: KEY` after an include an
 //! answer may leave out, and `;; sv2-slot: folders` where the user's
@@ -39,7 +39,7 @@ const SLOT: &str = ";; sv2-slot: folders";
 const ASK: &str = "; sv2-ask: ";
 
 // Clipboard: commented out; no policy can apply it, as a session can set
-// the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
+// the host clipboard with OSC 52 (website/site/content/docs/sv2/clipboard.md).
 // /// Whether, and how, the sandbox shares a clipboard with the host user.
 // /// Asked and recorded; nothing applies it yet: sv2 has no clipboard bridge.
 // #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +76,7 @@ pub struct Answers {
     /// And read and write.
     pub write: Vec<String>,
     // Clipboard: commented out; no policy can apply it, as a session can set
-    // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
+    // the host clipboard with OSC 52 (website/site/content/docs/sv2/clipboard.md).
     // pub clipboard: Clipboard,
 }
 
@@ -91,7 +91,7 @@ impl Default for Answers {
             read: Vec::new(),
             write: Vec::new(),
             // Clipboard: commented out; no policy can apply it, as a session can set
-            // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
+            // the host clipboard with OSC 52 (website/site/content/docs/sv2/clipboard.md).
             // clipboard: Clipboard::None,
         }
     }
@@ -204,7 +204,7 @@ pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<Strin
         ));
     }
     // Clipboard: commented out; no policy can apply it, as a session can set
-    // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
+    // the host clipboard with OSC 52 (website/site/content/docs/sv2/clipboard.md).
     // body.push_str(&format!(
     // ";;\n;; Clipboard: {}. Recorded only: sv2 has no clipboard bridge yet, so\n;; the sandbox has no clipboard whatever the answer.\n",
     // answers.clipboard.word()
@@ -225,7 +225,7 @@ pub fn render(name: &str, answers: &Answers, default_text: &str) -> Result<Strin
         ));
     }
     // Clipboard: commented out; no policy can apply it, as a session can set
-    // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
+    // the host clipboard with OSC 52 (website/site/content/docs/sv2/clipboard.md).
     // head.push_str(&format!("{ANSWER}clipboard {}\n", answers.clipboard.word()));
     for p in &answers.read {
         head.push_str(&format!("{ANSWER}read {p}\n"));
@@ -291,7 +291,7 @@ pub fn read_back(text: &str) -> Result<Made, Error> {
             ("read", p) => answers.read.push(folder(p, None)?),
             ("write", p) => answers.write.push(folder(p, None)?),
             // Clipboard: commented out; no policy can apply it, as a session can set
-            // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
+            // the host clipboard with OSC 52 (website/site/content/docs/sv2/clipboard.md).
             // ("clipboard", w) => {
             // answers.clipboard = Clipboard::from_word(w).ok_or_else(|| {
             // Error::new(format!("clipboard {w}: the answer is none, to-host or both-ways"), Obelus("tipsy muffin"))
@@ -326,12 +326,12 @@ pub fn read_back(text: &str) -> Result<Made, Error> {
 use demand::{Confirm, DemandOption, Input, MultiSelect, Navigation, Theme, Wizard};
 
 // Clipboard: commented out; no policy can apply it, as a session can set
-// the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
+// the host clipboard with OSC 52 (website/site/content/docs/sv2/clipboard.md).
 // const SECTIONS: &[&str] = &["Use", "Read", "Write", "Clipboard", "Review"];
 const SECTIONS: &[&str] = &["Use", "Read", "Write", "Review"];
 
 // Clipboard: commented out; no policy can apply it, as a session can set
-// the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
+// the host clipboard with OSC 52 (website/site/content/docs/sv2/clipboard.md).
 // /// The labels and descriptions of the clipboard's choices.
 // const CLIPBOARD: &[(Clipboard, &str, &str)] = &[
 // (
@@ -421,7 +421,7 @@ pub fn summary(a: &Answers) -> String {
         }
     };
     // Clipboard: commented out; no policy can apply it, as a session can set
-    // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
+    // the host clipboard with OSC 52 (website/site/content/docs/sv2/clipboard.md).
     // let clipboard = CLIPBOARD
     // .iter()
     // .find(|(c, _, _)| *c == a.clipboard)
@@ -594,7 +594,7 @@ pub fn ask(name: &str, now: &Answers, home: Option<&Path>) -> Result<Answers, Er
             Ok(Navigation::Next)
         })
         // Clipboard: commented out; no policy can apply it, as a session can set
-        // the host clipboard with OSC 52 (docs/SANDVAULT2-CLIPBOARD.md).
+        // the host clipboard with OSC 52 (website/site/content/docs/sv2/clipboard.md).
         // .section(SECTIONS[3], |a: &mut Answers, theme| {
         // breadcrumb(name, 3);
         // let mut s = Select::new("Clipboard")

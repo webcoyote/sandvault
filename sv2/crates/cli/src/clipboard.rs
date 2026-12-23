@@ -7,7 +7,7 @@
 //! was copied last, and writing it at a moment of its choosing would let the
 //! sandbox put a command where the user pastes next. These two commands are
 //! the only way across, and the user starts each one
-//! (docs/SANDVAULT2-CLIPBOARD.md):
+//! (website/site/content/docs/sv2/clipboard.md):
 //!
 //! - `copy`: the sandbox's clipboard onto the host's. What the sandbox
 //!   wrote is checked first, as text from an adversary that is about to be

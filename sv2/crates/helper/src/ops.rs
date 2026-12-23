@@ -1,6 +1,7 @@
 //! The helper's verbs, except `launch`.
 //!
-//! Rules that hold for everything here (docs/SANDVAULT2.md):
+//! Rules that hold for everything here (the first is "The rule sv2 is built
+//! on", website/site/content/security.md):
 //!
 //! - Root never opens, reads, writes, or walks anything inside a workspace
 //!   or a sandbox home. Root creates those two directories and removes them

@@ -1,6 +1,6 @@
 //! sv2-helper runs as root, so every crate it builds from is code that runs
-//! as root: libc is the one third-party crate it may use (sv2/Cargo.toml,
-//! and docs/SANDVAULT2.md, "Language and structure"). This test makes that
+//! as root: libc is the one third-party crate it may use (sv2/Cargo.toml).
+//! This test makes that
 //! rule fail the build rather than rely on a reviewer noticing.
 //!
 //! Normal and build dependencies count, on every target; dev-dependencies
