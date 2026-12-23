@@ -1,6 +1,6 @@
 +++
 title = "SandVault sv"
-description = "Documentation for sv, the current SandVault release: run AI agents and shell commands in a sandboxed macOS user account."
+description = "Documentation for sv, SandVault's original tool, which gets security fixes. sv runs AI agents and shell commands in a sandboxed macOS user account."
 sort_by = "weight"
 template = "docs-section.html"
 page_template = "docs-page.html"
@@ -19,7 +19,20 @@ weight = 2
 - **Two layers of isolation:** a limited user account, plus `sandbox-exec`.
 - **Clean uninstall:** `sv uninstall` removes everything it set up.
 
-> **Note:** `sv2`, a rewrite in Rust, is in pre-release. It ships in the same Homebrew package but is separate from `sv`. See the [sv2 documentation](@/docs/sv2/_index.md) and [Migrating from sv](@/docs/sv2/migrating-from-sv.md).
+## Moving from sv to sv2
+
+`sv2` replaces `sv` on Macs with Apple silicon. `sv` gets security fixes, and stays the tool to use on an Intel Mac.
+
+`sv2` ships in the same Homebrew package. To move an `sv` sandbox to it:
+
+```bash
+brew upgrade sandvault            # sv and sv2
+sv2 host install                  # asks for your password, once
+sv2 profile migrate --dry-run     # shows what would move
+sv2 profile migrate               # /Users/Shared/sv-$USER -> the sv2 profile "default"
+```
+
+`sv` stays installed and works as before, and you can move back. See [Migrating from sv](@/docs/sv2/migrating-from-sv.md) for what carries over, and the [sv2 documentation](@/docs/sv2/_index.md).
 
 ## Quick start
 

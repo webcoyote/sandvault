@@ -5,11 +5,12 @@ All notable user-facing changes to SandVault are documented in this file.
 This repository ships two programs, each with its own version and its own
 changes:
 
-- **sv** (sandvault), the sandbox you install today. `sv --version`.
-- **sv2** (sandvault2), the next-generation sandbox, in pre-release.
-  `sv2 --version`.
+- **sv2** (sandvault2), for Macs with Apple silicon. `sv2 --version`.
+- **sv** (sandvault), the original program. It gets security fixes,
+  and is the one to use on an Intel Mac. `sv --version`.
 
-Releases before 1.44.0 are sv only.
+From 2.0.0, a release has sv2's version. Releases 1.44.0 to 1.55.0 have
+sv's version, and those before 1.44.0 are sv only.
 
 ## [1.55.0] - 2026-12-22
 

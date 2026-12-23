@@ -7,7 +7,7 @@ page_template = "docs-page.html"
 weight = 1
 +++
 
-> **Note:** `sv2` is the **pre-release** Rust rewrite of SandVault's original tool, [`sv`](@/docs/sv/_index.md). It needs a Mac with Apple silicon, and ships in the `sandvault` Homebrew package with `sv`.
+> **Note:** `sv2` replaces SandVault's original tool, [`sv`](@/docs/sv/_index.md), which gets security fixes. `sv2` needs a Mac with Apple silicon, and ships in the `sandvault` Homebrew package with `sv`. To move an `sv` sandbox to `sv2`, see [Migrating from sv](@/docs/sv2/migrating-from-sv.md).
 
 ## Quick start
 

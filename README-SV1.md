@@ -14,7 +14,7 @@
 <br clear="left">
 
 > [!IMPORTANT]
-> This documents `sv` (sandvault 1). New sandboxes should use Sandvault 2 (`sv2`); see [README.md](README.md).
+> This documents `sv` (sandvault 1), which gets security fixes. On a Mac with Apple silicon, use Sandvault 2 (`sv2`) instead; see [README.md](README.md). `sv2 profile migrate` moves an `sv` sandbox to `sv2`. On an Intel Mac, keep using `sv`.
 
 - **AI integrations** - Claude, Codex, Gemini, OpenCode, Pi, Muse, and [Herdr](https://herdr.dev) agent multiplexer
 - **Web automation** - sandboxed Chrome and Lightpanda browsers

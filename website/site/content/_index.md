@@ -14,13 +14,12 @@ template = "index.html"
 #                      with "  # comment" too
 #   anything else      shown as is (file contents, code)
 #
-# Release versions come from site/config.toml [extra].
 # ---------------------------------------------------------------------------
 
 # ===================================================================== hero
 [extra.hero]
-badge = "pre-release"      # shown as "sv2 pre-release"
-sv_badge = "stable"        # shown as "sv stable"
+badge = "stable"            # shown as "sv2 stable"
+sv_badge = "maintenance"    # shown as "sv maintenance"; keep in step with docs-layout.html
 platform = "macOS"
 headline = "Sandbox AI agents on your Mac"
 lede = """
