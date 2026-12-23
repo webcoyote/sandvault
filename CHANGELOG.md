@@ -11,6 +11,30 @@ changes:
 
 Releases before 1.44.0 are sv only.
 
+## [1.55.0] - 2026-12-22
+
+### sv 1.55.0
+
+#### Fixed
+- The iOS bridge taps an element whose label starts with `-`, such as `-5`. Such a tap was refused with "Missing value for '--name <name>'" ([#527](https://github.com/webcoyote/sandvault/pull/527))
+
+### sv2 0.14.0 (pre-release)
+
+#### Added
+- `sv2 github token status` ends with a "GitHub access" summary: the kind of token `gh` has (fine-grained, classic, or one not added by sv2) and how many deploy keys sv2 made for the profile ([#525](https://github.com/webcoyote/sandvault/pull/525))
+
+#### Changed
+- `sv2 github token` pre-fills the fine-grained token form with read access to code scanning alerts (`security_events=read`), so an agent in the sandbox can list a repository's alerts. The access is read-only: the agent cannot dismiss an alert. A token made before this release does not have the permission; make a new one to get it ([#526](https://github.com/webcoyote/sandvault/pull/526))
+- The messages of `sv2 github key` and `sv2 github token login` and `logout` are clearer ([#525](https://github.com/webcoyote/sandvault/pull/525))
+
+#### Fixed
+- `sv2 github token logout` links to the page that revokes the kind of token sv2 stored. It named the fine-grained page even for a classic token ([#525](https://github.com/webcoyote/sandvault/pull/525))
+- `sv2 github token logout` prints nothing after an error from `gh`, where it followed the error with a message that read as success ([#525](https://github.com/webcoyote/sandvault/pull/525))
+
+### Thanks to 1 contributor!
+
+- [@webcoyote](https://github.com/webcoyote)
+
 ## [1.54.0] - 2026-12-21
 
 ### sv 1.54.0
