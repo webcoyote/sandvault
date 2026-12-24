@@ -1,6 +1,6 @@
 //! `sv2 policy check NAME --replay FILE`: which of the denials a session
 //! was refused (FILE, from `sv2 audit --session ID --save FILE`) the
-//! policy NAME, as it is now, would allow (TASK-0120).
+//! policy NAME, as it is now, would allow (TASK-0120, TASK-0122).
 //!
 //! NAME is rendered as the helper would render it for the session's
 //! profile, loaded under `sandbox-exec` as the host user, and the sandbox
@@ -10,10 +10,11 @@
 //! to `sandbox_check` and looked up with stat(2) to see whether the host
 //! can reach them.
 //!
-//! Some denials cannot be answered (TASK-0119): an operation the spike did
-//! not find reliable, and a path that does not exist or that the host user
-//! cannot reach, which the sandbox reports refused whatever the policy
-//! says. Those are said to be unknown, never refused.
+//! Some denials cannot be answered (TASK-0119, TASK-0122): an operation
+//! not found reliable, and a path that does not exist or that the host
+//! user cannot reach, which the sandbox reports refused whatever the
+//! policy says (so a file a session would have created, until it exists).
+//! Those are said to be unknown, never refused.
 
 use super::*;
 use crate::audit::denials::{self, Denial, Denials, Source};
@@ -39,6 +40,9 @@ pub(super) enum Why {
     Address,
     /// The path does not exist, or the host user cannot reach it.
     Unreachable,
+    /// A file to create that does not exist, or that the host user cannot
+    /// reach.
+    NotCreated,
     /// No target was recorded.
     NoTarget,
 }
@@ -55,28 +59,44 @@ impl Why {
                 "the path does not exist, or you cannot reach it, so the sandbox cannot be asked"
                     .to_string()
             }
+            Why::NotCreated => {
+                "the file does not exist, or you cannot reach it, and the sandbox can be asked about creating a file only where one exists"
+                    .to_string()
+            }
             Why::NoTarget => "no target was recorded".to_string(),
         }
     }
 }
 
-/// The operations whose answers TASK-0119 found to be the real
-/// operation's, and the filter of each one's target.
+/// The operations whose answers TASK-0119 and TASK-0122 found to be the
+/// real operation's, and the filter of each one's target. A
+/// `file-read-metadata` denial names the object refused, a symbolic link
+/// itself when its rule refused the link, so it is asked about as is.
 pub(super) const ASKED: &[(&str, Filter)] = &[
     ("mach-lookup", Filter::GlobalName),
     ("file-read-data", Filter::Path),
+    ("file-read-metadata", Filter::Link),
     ("file-write-data", Filter::Path),
+    ("file-write-create", Filter::Path),
     ("network-outbound", Filter::Path),
 ];
 
-/// Whether the host user can reach `path`: stat(2) resolves it, every
-/// directory on the way searchable. Only the path is looked at.
-fn reachable(path: &str) -> bool {
-    std::fs::metadata(path).is_ok()
+/// Whether the host user can reach `path`: stat(2), or lstat(2) for a
+/// path asked about as is, resolves it, every directory on the way
+/// searchable. Only the path is looked at.
+fn reachable(path: &str, filter: Filter) -> bool {
+    if filter == Filter::Link {
+        std::fs::symlink_metadata(path).is_ok()
+    } else {
+        std::fs::metadata(path).is_ok()
+    }
 }
 
 /// What to ask the sandbox about `d`, or why it cannot be asked.
-pub(super) fn question(d: &Denial, reachable: &dyn Fn(&str) -> bool) -> Result<Filter, Why> {
+pub(super) fn question(
+    d: &Denial,
+    reachable: &dyn Fn(&str, Filter) -> bool,
+) -> Result<Filter, Why> {
     let filter = ASKED
         .iter()
         .find(|(op, _)| *op == d.operation)
@@ -85,16 +105,21 @@ pub(super) fn question(d: &Denial, reachable: &dyn Fn(&str) -> bool) -> Result<F
     if d.target.is_empty() {
         return Err(Why::NoTarget);
     }
-    if filter == Filter::Path {
+    if filter != Filter::GlobalName {
+        let unreachable = if d.operation == "file-write-create" {
+            Why::NotCreated
+        } else {
+            Why::Unreachable
+        };
         if !d.target.starts_with('/') {
             return Err(if d.operation == "network-outbound" {
                 Why::Address
             } else {
-                Why::Unreachable
+                unreachable
             });
         }
-        if !reachable(&d.target) {
-            return Err(Why::Unreachable);
+        if !reachable(&d.target, filter) {
+            return Err(unreachable);
         }
     }
     Ok(filter)
@@ -104,7 +129,7 @@ pub(super) fn question(d: &Denial, reachable: &dyn Fn(&str) -> bool) -> Result<F
 pub(super) fn verdicts(
     probe: &Probe,
     denials: &[Denial],
-    reachable: &dyn Fn(&str) -> bool,
+    reachable: &dyn Fn(&str, Filter) -> bool,
 ) -> Result<Vec<Verdict>, Error> {
     denials
         .iter()
@@ -372,7 +397,8 @@ mod tests {
         std::fs::write(&no, "x").unwrap();
         let path = |p: &Path| p.display().to_string();
         let text = format!(
-            "(include \"sv2/default\")\n(allow file-read* (literal \"{}\"))\n(allow mach-lookup (global-name \"org.example.replay-ok\"))\n",
+            "(include \"sv2/default\")\n(allow file-read* (literal \"{}\"))\n(allow mach-lookup (global-name \"org.example.replay-ok\"))\n(allow file-write* (literal \"{}\"))\n",
+            path(&ok),
             path(&ok)
         );
         let items = policy::parse(&text).unwrap();
@@ -401,6 +427,15 @@ mod tests {
             ),
             denial("network-outbound", "1.2.3.4:443", Source::Unlisted),
             denial("process-exec", "", Source::Unlisted),
+            denial("file-read-metadata", &path(&ok), Source::Unlisted),
+            denial("file-read-metadata", &path(&no), Source::Unlisted),
+            denial("file-write-create", &path(&ok), Source::Unlisted),
+            denial("file-write-create", &path(&no), Source::Unlisted),
+            denial(
+                "file-read-metadata",
+                &path(&dir.join("missing")),
+                Source::Unlisted,
+            ),
         ];
         let v = judge(
             &Ref::parse("mine").unwrap(),
@@ -420,9 +455,14 @@ mod tests {
                 Verdict::Refused,
                 Verdict::Never,
                 Verdict::Unknown(Why::Unreachable),
-                Verdict::Unknown(Why::Operation),
+                Verdict::Unknown(Why::NotCreated),
                 Verdict::Unknown(Why::Address),
                 Verdict::Unknown(Why::Operation),
+                Verdict::Allowed,
+                Verdict::Refused,
+                Verdict::Allowed,
+                Verdict::Refused,
+                Verdict::Unknown(Why::Unreachable),
             ]
         );
         // Without the rules, the sandbox refuses both that were allowed.
@@ -466,9 +506,9 @@ mod tests {
     }
 
     #[test]
-    fn asks_only_what_the_spike_found_reliable() {
-        let yes = |_: &str| true;
-        let no = |_: &str| false;
+    fn asks_only_what_the_spikes_found_reliable() {
+        let yes = |_: &str, _: Filter| true;
+        let no = |_: &str, _: Filter| false;
         let d = |op: &str, t: &str| denial(op, t, Source::Unlisted);
         assert_eq!(
             question(&d("mach-lookup", "com.x"), &no),
@@ -492,12 +532,25 @@ mod tests {
             Err(Why::Address)
         );
         assert_eq!(question(&d("mach-lookup", ""), &yes), Err(Why::NoTarget));
-        for op in [
-            "file-read-metadata",
-            "file-write-create",
-            "file-read*",
-            "sysctl-read",
-        ] {
+        // Metadata is asked of a symbolic link itself, as the log names it.
+        assert_eq!(
+            question(&d("file-read-metadata", "/x"), &yes),
+            Ok(Filter::Link)
+        );
+        assert_eq!(
+            question(&d("file-read-metadata", "/x"), &no),
+            Err(Why::Unreachable)
+        );
+        // Creating is asked only of a file that exists.
+        assert_eq!(
+            question(&d("file-write-create", "/x"), &yes),
+            Ok(Filter::Path)
+        );
+        assert_eq!(
+            question(&d("file-write-create", "/x"), &no),
+            Err(Why::NotCreated)
+        );
+        for op in ["file-read*", "file-write-unlink", "sysctl-read"] {
             assert_eq!(question(&d(op, "/x"), &yes), Err(Why::Operation), "{op}");
         }
     }

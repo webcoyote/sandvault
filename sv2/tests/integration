@@ -520,6 +520,36 @@ check "replay: the file and the socket still refused, with the rule that refused
 OUT="$(SV_POLICY_ROOT="$REPLAY_ROOT" "$SV2" policy check svreplay --replay "$SCRATCH/bad.json" </dev/null 2>&1)" && rc=0 || rc=$?
 check "replay: a malformed file is refused, saying why" "1|yes" \
     "$rc|$([[ "$OUT" == *"$SCRATCH/bad.json is not a file of denials as sv2 audit --save writes them: the file has no \"session\" (crumpled almanac)"* ]] && echo yes || echo "$OUT")"
+# Replay of file-read-metadata and file-write-create (TASK-0122): a session
+# stats two files and creates three, all refused; then the host makes two
+# of the three, and a policy allows the metadata of one file and creating
+# one of them. Creating the third, which still does not exist, it cannot
+# tell.
+META_DIR="/Users/Shared/sv2-meta-$$-$RANDOM"
+/bin/mkdir -m 1777 "$META_DIR"
+echo x >"$META_DIR/ok"
+echo x >"$META_DIR/no"
+META_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
+META_OUT="$("$SV2" --profile "$P" shell /bin/sh -c 'echo "$SV_SESSION_ID"; /usr/bin/stat "$1/ok" "$1/no"; /usr/bin/touch "$1/new1" "$1/new2" "$1/new3"' sh "$META_DIR" </dev/null 2>&1 || true)"
+META_SID="$(printf '%s\n' "$META_OUT" | /usr/bin/head -1)"
+# The log takes a moment: wait for the five denials, as the tag checks do.
+wait_sandbox_lines "$META_START" "-$P-$META_SID/" 5
+OUT="$("$SV2" audit --session "$META_SID" --save "$SAVED" 2>&1)" && rc=0 || rc=$?
+check "audit --save: saves the metadata and create denials" "0|2|3" \
+    "$rc|$(/usr/bin/grep -cF "{\"operation\": \"file-read-metadata\", \"target\": \"$META_DIR/" "$SAVED" || true)|$(/usr/bin/grep -cF "{\"operation\": \"file-write-create\", \"target\": \"$META_DIR/new" "$SAVED" || true)"
+echo x >"$META_DIR/new1"
+echo x >"$META_DIR/new2"
+/usr/bin/printf '(include "sv2/default")\n(allow file-read* (literal "%s/ok"))\n(allow file-write* (literal "%s/new1"))\n' \
+    "$META_DIR" "$META_DIR" >"$REPLAY_ROOT/policies/svreplay.sb"
+OUT="$(SV_POLICY_ROOT="$REPLAY_ROOT" "$SV2" --color=never policy check svreplay --replay "$SAVED" </dev/null 2>&1)" && rc=0 || rc=$?
+check "replay: the metadata of one file and creating one allowed now" "0|1|0|0" \
+    "$rc|$(printf '%s\n' "$OUT" | /usr/bin/grep -cE '^  allowed: +2 now$' || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cxF "  file-read-metadata $META_DIR/ok" || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cxF "  file-write-create $META_DIR/new1" || true)"
+check "replay: the metadata of the other and creating the other still refused" "1|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/sed -n '/^Still refused:/,/^$/p' | /usr/bin/grep -cxF "  file-read-metadata $META_DIR/no" || true)|$(printf '%s\n' "$OUT" | /usr/bin/sed -n '/^Still refused:/,/^$/p' | /usr/bin/grep -cxF "  file-write-create $META_DIR/new2" || true)"
+check "replay: creating a file that does not exist, cannot tell, saying why" "1|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/sed -n '/^Cannot tell:/,$p' | /usr/bin/grep -cxF "  file-write-create $META_DIR/new3" || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cF 'the sandbox can be asked about creating a file only where one exists' || true)"
+/bin/rm -f "$META_DIR"/ok "$META_DIR"/no "$META_DIR"/new1 "$META_DIR"/new2 "$META_DIR"/new3 "$RECORDS/$META_SID.session" "${RECORDS%/sessions}/logs/$META_SID.log"
+/bin/rmdir "$META_DIR"
 /bin/rm -rf "$SAVED" "$SCRATCH/bad.json" "$REPLAY_ROOT"
 /bin/rm -f "$TAG_FILE" "$TAG_SOCK"
 /bin/rm -f "$TAG_RECORD" "$TERM_RECORD" "$RECORDS/$LIST_SID.session" "$AUDIT_LOG"

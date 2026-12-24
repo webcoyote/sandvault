@@ -1,8 +1,10 @@
 #!/bin/bash
-# Spike TASK-0119: compare sandbox_check with the real operation under
-# sandbox-exec, for mach-lookup, file read, file write and unix-socket
-# connect, each allowed and refused, under an allow-default and a
-# deny-default profile. Also checks a sandboxed process from outside
+# Spikes TASK-0119 and TASK-0122: compare sandbox_check with the real
+# operation under sandbox-exec, for mach-lookup, file read, file write,
+# unix-socket connect, file metadata (stat and lstat, through symbolic
+# links) and file create (of a new path, of a path that exists, and asked
+# of the parent directory), each allowed and refused, under an
+# allow-default and a deny-default profile. Also checks a sandboxed process from outside
 # (probe -p PID). Needs no sudo; everything it makes is in a host-only
 # mktemp directory, removed on exit.
 #
@@ -42,9 +44,14 @@ trap cleanup EXIT
 cc -Wall -Wextra -O1 -o "$D/probe" "$HERE/probe.c"
 
 mkdir -p "$D/f/ro" "$D/f/rw" "$D/s"
-for f in f/ok-read f/no-read f/re-no-read f/ro/file f/rw/file; do
+for f in f/ok-read f/no-read f/re-no-read f/ro/file f/rw/file f/no-meta; do
     echo data > "$D/$f"
 done
+# Symbolic links: to a file whose metadata is refused; one refused itself,
+# to a file that is not; one to nothing.
+ln -s "$D/f/no-meta" "$D/f/link-to-no-meta"
+ln -s "$D/f/ok-read" "$D/f/link-no-meta"
+ln -s "$D/f/missing" "$D/f/dangling"
 echo data > "$H/file"
 
 # Unix-socket listeners, outside any sandbox, for the connects.
@@ -83,6 +90,11 @@ cat > "$D/allow-default.sb" <<SB
 (deny network-outbound (literal "$D/s/no.sock"))
 (deny network-outbound (remote unix-socket (path-literal "$D/s/no2.sock")))
 (deny network-outbound (literal "$D/s/missing-no.sock"))
+(deny file-read-metadata (literal "$D/f/no-meta"))
+(deny file-read-metadata (literal "$D/f/link-no-meta"))
+(deny file-read-metadata (literal "/private/etc/hosts"))
+(deny file-read-metadata (literal "/etc/services"))
+(deny file-write-create (regex #"/f/rw/re-no[^/]*\$"))
 SB
 
 cat > "$D/deny-default.sb" <<SB
@@ -91,7 +103,10 @@ cat > "$D/deny-default.sb" <<SB
 (allow process-exec process-fork signal sysctl-read)
 (allow file-read*)
 (deny file-read-data (literal "$D/f/no-read"))
+(deny file-read-metadata (literal "$D/f/no-meta"))
+(deny file-read-metadata (literal "$D/f/link-no-meta"))
 (allow file-write* (subpath "$D/f/rw"))
+(deny file-write-create (regex #"/f/rw/re-no[^/]*\$"))
 (allow mach-lookup (global-name "com.apple.cfprefsd.agent"))
 (allow mach-lookup (global-name "org.example.not-registered"))
 (allow network-outbound (literal "$D/s/ok.sock"))
@@ -127,9 +142,39 @@ QUESTIONS=(
     write:"$H/file"
     connect:"$H/h.sock"
     read:/Library/Keychains/apsd.keychain
+    meta:"$D/f/ok-read"
+    meta:"$D/f/no-meta"
+    meta:"$D/f/link-to-no-meta"
+    lmeta:"$D/f/link-to-no-meta"
+    meta:"$D/f/link-no-meta"
+    lmeta:"$D/f/link-no-meta"
+    lmeta:"$D/f/dangling"
+    meta:/etc/hosts
+    meta:/private/etc/hosts
+    meta:/etc/services
+    meta:"$D/f/missing"
+    meta:"$H/file"
+    meta:"$H"
+    pcreate:"$D/f/rw/new2"
+    pcreate:"$D/f/ro/new2"
+    pcreate:"$D/f/rw/re-no2"
+    create:"$D/f/rw/re-no3"
+)
+# file-write-create of a path that exists: checked (from outside) while it
+# exists, then removed and created for real under the profile.
+EXISTING=(
+    "$D/f/rw/exist"
+    "$D/f/ro/exist"
+    "$D/f/rw/re-no-exist"
+    "$H/exist"
 )
 
 profiles=("$D/allow-default.sb" "$D/deny-default.sb")
+# The parameters the helper gives a rendered profile (TASK-0116): a tag (of
+# a nil session) and the workspace it may write in. Other profiles ignore
+# them.
+PARAMS=(-D "SV_TAG=$USER-default-00000000-0000-0000-0000-000000000000"
+        -D "SV_WRITE_0=/Users/Shared/sv-$USER/user")
 if $SV2; then
     # sv2's default policy, rendered as the helper renders it for this
     # user's default profile (account sandvault-$USER).
@@ -187,23 +232,40 @@ mach_count="$(tr -cd '\0' < "$D/mach-names" | wc -c | tr -d ' ')"
 sw_vers | tr '\n' ' '; echo
 for p in "${profiles[@]}"; do
     name="$(basename "$p")"
-    /bin/rm -f "$D/f/rw/new" "$D/f/ro/new"
+    /bin/rm -f "$D/f/rw/new" "$D/f/ro/new" "$D"/f/r?/new2 "$D"/f/rw/re-no?
     echo "== $name: self-check under sandbox-exec"
-    sandbox-exec -f "$p" "$D/probe" "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    sandbox-exec "${PARAMS[@]}" -f "$p" "$D/probe" "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    echo "== $name: self-check, SANDBOX_CHECK_NOFOLLOW"
+    /bin/rm -f "$D/f/rw/new" "$D/f/ro/new" "$D"/f/r?/new2 "$D"/f/rw/re-no?
+    sandbox-exec "${PARAMS[@]}" -f "$p" "$D/probe" -n "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
     echo "== $name: self-check, SANDBOX_CHECK_CANONICAL"
-    /bin/rm -f "$D/f/rw/new" "$D/f/ro/new"
-    sandbox-exec -f "$p" "$D/probe" -c "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    /bin/rm -f "$D/f/rw/new" "$D/f/ro/new" "$D"/f/r?/new2 "$D"/f/rw/re-no?
+    sandbox-exec "${PARAMS[@]}" -f "$p" "$D/probe" -c "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
     echo "== $name: checked from outside (probe -p PID of a sandboxed sleep)"
-    /bin/rm -f "$D/f/rw/new" "$D/f/ro/new"
-    sandbox-exec -f "$p" /bin/sleep 30 &
+    /bin/rm -f "$D/f/rw/new" "$D/f/ro/new" "$D"/f/r?/new2 "$D"/f/rw/re-no?
+    sandbox-exec "${PARAMS[@]}" -f "$p" /bin/sleep 30 &
     SLEEPER_PID=$!
     sleep 0.5
     "$D/probe" -p "$SLEEPER_PID" "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    echo "== $name: checked from outside, SANDBOX_CHECK_NOFOLLOW"
+    "$D/probe" -p "$SLEEPER_PID" -n "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    echo "== $name: file-write-create of a path that exists (check while it exists, then real create)"
+    for f in "${EXISTING[@]}"; do echo data > "$f"; done
+    "$D/probe" -p "$SLEEPER_PID" "${EXISTING[@]/#/create:}" | cut -f1-3 > "$D/checks"
+    /bin/rm -f "${EXISTING[@]}"
+    sandbox-exec "${PARAMS[@]}" -f "$p" "$D/probe" "${EXISTING[@]/#/create:}" | cut -f3- > "$D/reals"
+    paste "$D/checks" "$D/reals" | awk -F'\t' -v OFS='\t' '{
+        w = substr($5, 6)
+        r = w == "ok" ? 0 : (w == "Operation not permitted" ? 1 : -1)
+        c = substr($3, 7)
+        print $1, $2, $3, $5, (r < 0 ? "n/a" : (c == r ? "agree" : "DISAGREE"))
+    }' | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    /bin/rm -f "${EXISTING[@]}"
     kill "$SLEEPER_PID" 2>/dev/null || true
     wait "$SLEEPER_PID" 2>/dev/null || true
     SLEEPER_PID=""
     echo "== $name: $mach_count launchd mach names (count verdict check real)"
-    xargs -0 sandbox-exec -f "$p" "$D/probe" < "$D/mach-names" \
+    xargs -0 sandbox-exec "${PARAMS[@]}" -f "$p" "$D/probe" < "$D/mach-names" \
         | awk -F'\t' '{print $5, $3, $4}' | sed 's/real=kr=.*/real=other/' \
         | sort | uniq -c
 done

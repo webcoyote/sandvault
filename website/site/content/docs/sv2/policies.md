@@ -261,8 +261,18 @@ sv2 profile set PROFILE --policy NAME                        # 5. use it, and ru
 What replay cannot tell you:
 
 - **What comes next.** A program that was refused stopped there; once allowed, it may ask for something else. A fix often takes a few rounds of steps 1 to 5.
-- **Operations it cannot ask about.** The sandbox answers reliably, without doing the operation, only for `mach-lookup` of a service, and for `file-read-data`, `file-write-data` and `network-outbound` to a unix socket of a path that exists. Any other operation, such as `file-read-metadata` or `file-write-create`, and a connection to an address, is listed as one it cannot tell.
-- **Paths it cannot reach.** The sandbox says "refused" for a path that does not exist, or that you cannot reach (a folder you cannot open, such as one in the sandbox's home), whatever the policy says. Such a refusal is listed as one it cannot tell, never as still refused. A file the session would have created does not exist yet, so its refusal cannot be told either.
+- **Operations it cannot ask about.** Replay answers for these operations, which the sandbox answers reliably without doing them:
+
+  | Operation | Answered for |
+  | --- | --- |
+  | `mach-lookup` | any service |
+  | `file-read-data`, `file-write-data` | a path that exists |
+  | `file-read-metadata` | a path that exists; a symbolic link is asked about itself, as the refusal names it |
+  | `file-write-create` | a path that exists now (made since the session, for example) |
+  | `network-outbound` | a unix socket that exists |
+
+  Any other operation, such as `file-write-unlink` or `process-exec`, and a connection to an address, is listed as one it cannot tell.
+- **Paths it cannot reach.** The sandbox says "refused" for a path that does not exist, or that you cannot reach (a folder you cannot open, such as one in the sandbox's home), whatever the policy says. Such a refusal is listed as one it cannot tell, never as still refused. So is a file the session would have created and that still does not exist: asked about its folder instead, the sandbox can answer wrongly, since a rule can name the file alone.
 - **The rule that still refuses.** The sandbox says whether, not which rule; the rule shown is the one that refused it when it was recorded, by its line then.
 
 The saved file holds paths and names a session chose, so `--replay` reads it strictly: a file that is not exactly what `--save` writes, larger than 4 MiB or with more than 10,000 refusals, is refused whole, with what is wrong with it. Nothing in it is run or opened; its paths are only given to the sandbox and looked up, to see whether they exist.

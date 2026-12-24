@@ -1,4 +1,4 @@
-// Spike TASK-0119: does sandbox_check(3, private) give the same answer as
+// Spikes TASK-0119 and TASK-0122: does sandbox_check(3, private) give the same answer as
 // the real operation, for the process it runs in, under sandbox-exec?
 //
 // Written for the spike from the technique in Paul Smith's probe.c
@@ -13,6 +13,9 @@
 //     read:PATH      file-read-data (path PATH)           vs open(O_RDONLY)
 //     write:PATH     file-write-data (path PATH)          vs open(O_WRONLY), no write
 //     create:PATH    file-write-create (path PATH)        vs open(O_CREAT|O_EXCL)
+//     pcreate:PATH   file-write-create (path dirname PATH) vs open(O_CREAT|O_EXCL) of PATH
+//     meta:PATH      file-read-metadata (path PATH)       vs stat(2)
+//     lmeta:PATH     file-read-metadata (path PATH)       vs lstat(2)
 //     connect:PATH   network-outbound (path PATH)         vs connect(2) to a unix socket
 //   -p PID   check PID instead of this process, and do not try the operation
 //   -c       add SANDBOX_CHECK_CANONICAL to the check
@@ -22,12 +25,14 @@
 // that is not the sandbox, e.g. ENOENT), or - (with -p).
 #include <errno.h>
 #include <fcntl.h>
+#include <libgen.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -73,6 +78,11 @@ static const char *real_open(const char *path, int flags) {
     if (ok)
         close(fd);
     return w;
+}
+
+static const char *real_stat(const char *path, int follow) {
+    struct stat st;
+    return errword((follow ? stat(path, &st) : lstat(path, &st)) == 0);
 }
 
 static const char *real_connect(const char *path) {
@@ -136,6 +146,15 @@ int main(int argc, char **argv) {
         } else if (!strcmp(q, "create")) {
             c = check("file-write-create", FILTER_PATH, arg);
             if (!other) w = real_open(arg, O_WRONLY | O_CREAT | O_EXCL);
+        } else if (!strcmp(q, "pcreate")) {
+            char parent[1024];
+            strncpy(parent, arg, sizeof parent - 1);
+            parent[sizeof parent - 1] = 0;
+            c = check("file-write-create", FILTER_PATH, dirname(parent));
+            if (!other) w = real_open(arg, O_WRONLY | O_CREAT | O_EXCL);
+        } else if (!strcmp(q, "meta") || !strcmp(q, "lmeta")) {
+            c = check("file-read-metadata", FILTER_PATH, arg);
+            if (!other) w = real_stat(arg, q[0] == 'm');
         } else if (!strcmp(q, "connect")) {
             c = check("network-outbound", FILTER_PATH, arg);
             if (!other) w = real_connect(arg);

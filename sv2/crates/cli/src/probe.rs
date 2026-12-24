@@ -1,5 +1,5 @@
 //! Ask a sandbox profile whether it allows an operation, without doing it
-//! (TASK-0119, TASK-0120).
+//! (TASK-0119, TASK-0120, TASK-0122).
 //!
 //! `sv2` starts `/bin/cat` under `sandbox-exec -f PROFILE` and asks the
 //! kernel about that process with `sandbox_check`, from outside it. The
@@ -13,8 +13,22 @@
 //!   can reach it (every directory on the way searchable). Of any other
 //!   path the answer is "refused" whatever the profile says.
 //!
+//! TASK-0122 measured, the same way:
+//!
+//! - `file-read-metadata` of a path that exists, asked with
+//!   `SANDBOX_CHECK_NOFOLLOW` (`Filter::Link`). The log names the object
+//!   refused, a symbolic link itself when the rule refused the link; asked
+//!   from outside without the flag, the check follows the link and answers
+//!   for its target only.
+//! - `file-write-create` of a path that exists, whose answer is that of a
+//!   real create once it is removed. Of a new path the answer is
+//!   "refused", and asking of its directory instead disagrees with a rule
+//!   on the file's name.
+//!
 //! `SANDBOX_CHECK_NO_REPORT` keeps a check out of the system log. No
 //! `CANONICAL` flag: with it a path through a symbolic link is refused.
+//! `NOFOLLOW` leaves the last part of the path alone, not the directories
+//! on the way.
 //!
 //! So nothing is built or run to ask but `sv2` itself, built from this
 //! source and installed by the host user, and a system binary: no probe a
@@ -22,7 +36,7 @@
 //! caller's in a host-only directory.
 //!
 //! `sandbox_check` is not a documented API. Its prototype and filter
-//! numbers are WebKit's (SandboxSPI.h); the flag is the constant
+//! numbers are WebKit's (SandboxSPI.h); the flags are the constants
 //! libsystem_sandbox exports.
 
 use std::ffi::{c_char, c_int, CString};
@@ -36,6 +50,7 @@ use sv2_common::{Error, Obelus};
 extern "C" {
     fn sandbox_check(pid: libc::pid_t, operation: *const c_char, filter: c_int, ...) -> c_int;
     static SANDBOX_CHECK_NO_REPORT: c_int;
+    static SANDBOX_CHECK_NOFOLLOW: c_int;
 }
 
 /// What an argument of a check is.
@@ -43,6 +58,9 @@ extern "C" {
 pub enum Filter {
     /// A path, as `(literal ...)`, `(subpath ...)` and the like match it.
     Path,
+    /// A path whose last part, if a symbolic link, is asked about itself,
+    /// not the file it points to.
+    Link,
     /// A Mach service, as `(global-name ...)` matches it.
     GlobalName,
 }
@@ -51,6 +69,8 @@ impl Filter {
     fn number(self) -> c_int {
         match self {
             Filter::Path => 1,
+            // SAFETY: a constant of libsystem_sandbox.
+            Filter::Link => 1 | unsafe { SANDBOX_CHECK_NOFOLLOW },
             Filter::GlobalName => 2,
         }
     }
@@ -218,11 +238,16 @@ mod tests {
         let (ok, no) = (dir.join("ok"), dir.join("no"));
         std::fs::write(&ok, "x").unwrap();
         std::fs::write(&no, "x").unwrap();
+        // A symbolic link refused itself, to a file that is not.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&ok, &link).unwrap();
         let profile = dir.join("p.sb");
         std::fs::write(
             &profile,
             format!(
-                "(version 1)\n(allow default)\n(deny file-read-data (literal \"{}\"))\n(deny mach-lookup (global-name \"com.apple.cfprefsd.daemon\"))\n(deny file-read-data (literal (param \"NO\")))\n",
+                "(version 1)\n(allow default)\n(deny file-read-data (literal \"{}\"))\n(deny mach-lookup (global-name \"com.apple.cfprefsd.daemon\"))\n(deny file-read-data (literal (param \"NO\")))\n(deny file-read-metadata (literal \"{}\"))\n(deny file-write-create (literal \"{}\"))\n",
+                no.display(),
+                link.display(),
                 no.display()
             ),
         )
@@ -260,6 +285,24 @@ mod tests {
                 Filter::GlobalName,
                 "com.apple.cfprefsd.daemon"
             )
+            .unwrap());
+        // The link is asked about itself only with Filter::Link; with
+        // Filter::Path the check follows it to the file it points to.
+        assert!(!p
+            .allows("file-read-metadata", Filter::Link, &path(&link))
+            .unwrap());
+        assert!(p
+            .allows("file-read-metadata", Filter::Path, &path(&link))
+            .unwrap());
+        assert!(p
+            .allows("file-read-metadata", Filter::Link, &path(&ok))
+            .unwrap());
+        // Creating a file that exists is asked as if it did not.
+        assert!(p
+            .allows("file-write-create", Filter::Path, &path(&ok))
+            .unwrap());
+        assert!(!p
+            .allows("file-write-create", Filter::Path, &path(&no))
             .unwrap());
         p.finish().unwrap();
         // A profile that does not load says why.
