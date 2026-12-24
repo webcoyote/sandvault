@@ -12,6 +12,28 @@ changes:
 From 2.0.0, a release has sv2's version. Releases 1.44.0 to 1.55.0 have
 sv's version, and those before 1.44.0 are sv only.
 
+## [Unreleased]
+
+### sv2
+
+#### Added
+- **`sv2 audit`** shows what the sandbox refused, session by session ([#478](https://github.com/webcoyote/sandvault/issues/478)). Run it on your Mac, not in a sandbox, after a command fails: it needs no setup before the failure and no password, and it changes no policy. It lists your recent sessions, newest first, with the start time, profile, terminal, how many distinct refusals each had and the command; the sessions of the terminal you run it in come first, in bold, and sessions with no refusals are counted, not listed (`--all` lists every one). The short sessions sv2 runs for itself, such as copying your files into the sandbox, are listed only when they were refused something, as `sv2 itself: unpack home`. See [Troubleshooting](https://sandvault.codeofhonor.com/docs/sv2/troubleshooting/#a-command-fails-in-a-sandbox-see-what-was-refused)
+  - `sv2 audit --session ID` (the start of the ID is enough) shows one session's refusals, each once, with how often, the processes that met it and the rule that refused it, grouped by what you can do: allowed by a rule in your policy (green), refused on purpose by a built-in or by your policy (yellow), or refused by a rule no policy can undo (red). Where sv2 knows a fix, such as `ps` needing `sv2/default-ps`, it says so. Refusals that happen in nearly every command and break nothing are hidden but counted; `--all` shows them
+  - `sv2 audit -p PROFILE --last DURATION` shows the refusals of a profile's sessions over a time (`30m`, `2h`, `7d`; the default is the last hour)
+  - `sv2 audit watch` shows each new refusal as it happens, until ^C: by default of the sessions of the terminal you run it in and of those started after it; `-p PROFILE`, `--session ID` or `--every-session` chooses others. A refusal is shown once a profile, and a burst of one process is one line
+  - `sv2 audit suggest` prints rules you could copy into a policy of your own for what a session was refused, each with what else it would let through, and none for a refusal that should stay. It prints only: it writes no policy
+  - `sv2 audit --session ID --save FILE` writes the session's refusals to FILE as JSON, for `sv2 policy check --replay`
+  - `--json` prints the list, a session, a profile's refusals or watch's lines as JSON, for a script
+  - Colour on a terminal, none in a pipe; `--color=always` and `--color=never` choose
+  - What `sv2 audit` reads of the system log is saved in `~/.local/state/sandvault2/audit/logs`, readable by you alone, for 30 days, so refusals macOS has dropped from its log are still shown
+- `sv2 policy check NAME --replay FILE` says which of the refusals `sv2 audit --save` wrote to FILE the policy NAME allows now, without starting a session, so you can test an edited policy against what the session met. It answers for Mach services, and for file reads, writes, metadata, creation and Unix-socket connects on paths that exist, and lists the rest as ones it cannot tell. See [From a refusal to a rule that fixes it](https://sandvault.codeofhonor.com/docs/sv2/policies/#from-a-refusal-to-a-rule-that-fixes-it)
+- Every refusal of a session carries a tag in the system log, `sv2:USER-PROFILE-SESSIONID/RULE`, naming your account, the profile, the session and the rule that refused it, so you can tell your sessions' refusals from other apps' and from each other. The account, profile and session ID are then in the system log, which any admin of the Mac can read. See [Refusals in the system log](https://sandvault.codeofhonor.com/docs/sv2/policies/#refusals-in-the-system-log)
+- Before each session, sv2 writes a record of it in `~/.local/state/sandvault2/audit/sessions`, readable by you alone: the session ID, profile, what it was for, the command, when it started, its terminal, the policy and the version of the profile's sandbox file. `sv2 audit` reads it to say which session is which. Records older than 30 days are removed when `sv2 audit` runs
+
+#### Changed
+- A session may look at the raw disk and packet-filter devices in `/dev` (zsh does as it starts on a terminal, to find the terminal's name), but still not read or write them. Every session on a terminal was refused this about 90 times
+- Run `sv2 host install` after upgrading: the helper and the sandbox profiles changed. A session started before it runs under the old profile, whose refusals have no tag, so `sv2 audit` cannot find them and says so: start it again
+
 ## [2.0.0] - 2026-12-23
 
 sv2 is out of pre-release, and from this release on a release has sv2's version: this one is 2.0.0, and the one before it was 1.55.0. sv2 replaces sv on Macs with Apple silicon. sv gets security fixes, and stays the tool to use on an Intel Mac. Both are still in the `sandvault` Homebrew package.
