@@ -540,6 +540,7 @@ Run on your Mac, not in a sandbox, after a command fails:
 sv2 audit                     # recent sessions, this terminal's first
 sv2 audit --session ID        # one session's refusals, each with its rule
 sv2 audit watch               # each new refusal as it happens
+sv2 audit suggest             # rules a policy could have for them
 ```
 
 ### Repair file permissions

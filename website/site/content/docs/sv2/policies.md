@@ -208,6 +208,34 @@ log show --last 1h --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "s
 
 **The session record.** Before each session starts, sv2 writes down what it knows of it in `~/.local/state/sandvault2/audit/sessions/SESSION.session`, readable by you alone: the session ID, the profile, what the session was for and the command you gave sv2, when it started, the terminal it was started in and that terminal's session leader, sv2's process ID, the policy and its fingerprint, and the version of the profile's sandbox file. With it, a tag's session ID tells which of your sessions it was, and the fingerprint tells whether the policy has changed since, which would make a tag's line number out of date. Records older than 30 days are removed when `sv2 audit` runs.
 
+## Rules from what a session was refused
+
+`sv2 audit suggest` prints, from a session's refusals, rules you could copy into a policy of your own. Run it on your Mac, not in a sandbox; it takes the sessions as `sv2 audit` does:
+
+```bash
+sv2 audit suggest --session 0A1B2C3D   # one session
+sv2 audit suggest -p work --last 2h    # every session of profile work in the last 2 hours
+sv2 audit suggest                      # every session of the last hour
+```
+
+Every line it prints is a comment or a rule, so it reads as a policy. Each distinct refusal gets what was seen (the operation, what it was refused, how often, by which processes) and then one of these, by tier:
+
+| Tier | What it prints |
+|---|---|
+| `unlisted`, of `file-read*`, `file-write*`, `mach-lookup` or `network-outbound` | A rule, and a comment saying what else it lets through. A file or socket is named by its exact path (`literal`), from `$HOME` or `$WORKSPACE` when it is in the profile's; a Mach service by its name; an IP connection by its port, for every host, as the log does not name the host. |
+| `unlisted`, of any other operation | No rule: a policy can allow `iokit-open`, `sysctl-write`, `network-bind` and the like only for everything, not for one target. |
+| A deny of a built-in or of your policy | No rule text, only the deny and what allowing it would expose. It was refused on purpose; if you mean to undo that, write the rule yourself. |
+| A fixed deny (`required`) | No rule: no policy can undo this, by design. |
+| A dangerous target, whatever the tier | A warning with its reason, and no rule. |
+
+The dangerous targets are a short list reviewed in sv2: `.ssh` and `.gnupg` folders of any account, keychains of any account (`Library/Keychains`), writes under `/opt/homebrew` and `/usr/local`, `LaunchAgents` and `LaunchDaemons`, usbmuxd (`/var/run/usbmuxd`, `com.apple.usbmuxd`), and the Mach services of the keychains, Launch Services, the window server and the privacy grants (`tccd`).
+
+How often a refusal was seen never changes its tier. A count shows that something happens, not that allowing it is safe: an agent someone else steers can ask for `~/.ssh` forty times.
+
+A path or name a session chose can hold characters a policy's strings cannot: a `"`, a `\`, a control character, a `$`. Such a refusal gets no rule and a line saying why; in comments, control characters and those that hide or turn text around are written as escapes.
+
+`sv2 audit suggest` prints and nothing else: it writes no policy and nothing under `~/.config/sandvault2/`. Copy the rules you agree with into a policy of your own (`sv2 policy new NAME --from sv2/default`, or `sv2 policy edit NAME`), then `sv2 policy check NAME` and `sv2 profile set PROFILE --policy NAME`. Run the command again: a program often asks for the next thing only once the first is allowed.
+
 ## Not there yet
 
 - A narrower reading of files, `sv2/component/read-system`.

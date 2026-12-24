@@ -524,7 +524,8 @@ fn definition(rest: &[String], current: &str, defined: impl Fn() -> Vec<String>)
     }
 }
 
-/// `sv2 audit [watch] [-p PROFILE] [--session ID] [--last DURATION] [--all]`.
+/// `sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION]
+/// [--all]`.
 fn audit(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     if matches!(rest.last().map(String::as_str), Some("-p" | "--profile")) {
         return Reply::Words(names.profiles());
@@ -542,9 +543,12 @@ fn audit(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     }
     let mut list = Vec::new();
     if rest.is_empty() && !current.starts_with('-') {
-        list.push("watch");
+        list.extend(["watch", "suggest"]);
     }
-    list.extend(["--profile=", "--session=", "--last=", "--all"]);
+    list.extend(["--profile=", "--session=", "--last="]);
+    if rest.first().map(String::as_str) != Some("suggest") {
+        list.push("--all");
+    }
     words(&list)
 }
 

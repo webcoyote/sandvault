@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-690 obelus.
+691 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -153,6 +153,7 @@ obelus stays the one of the place that found the problem.
 | fastidious dumpling | error | «r» has a rule that does not do what it seems to: | `cli/src/policies.rs` `refusal` |
 | fastidious gherkin | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `show` |
 | fastidious gramophone | error | "«path»" is not an absolute path: start it with /, $HOME or $WORKSPACE | `common/src/policy.rs` `check_path` |
+| fastidious scarecrow | usage error | sv2 audit suggest leaves known noise out: it takes no --all | `cli/src/args.rs` `parse_audit` |
 | fickle canoe | error | system_prompt flag '«flag»' is not a long option | `cli/src/agent.rs` `parse` |
 | fickle capybara | error | registry line «lineno»: bad next-id | `helper/src/registry.rs` `parse` |
 | fickle ferret | error | read «…»: «e» | `helper/src/ops.rs` `install_helper_binary` |

@@ -469,6 +469,24 @@ check "audit: by the processes that met them" "yes" \
     "$([[ "$AUDIT_OUT" == *"    by:     cat"* ]] && echo yes || echo "$AUDIT_OUT")"
 check "audit: needs a prefix of the ID only" "$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/head -1)" \
     "$("$SV2" audit --session "${TAG_SID:0:8}" 2>&1 | /usr/bin/head -1)"
+# sv2 audit suggest: a rule for what no rule allowed, none for the deny of
+# the built-in; what it prints, put in a policy whole, passes sv2 policy
+# check; and it writes no policy.
+SUGGEST_ROOT="$SCRATCH/suggest-root"
+SUGGEST_OUT="$(SV_POLICY_ROOT="$SUGGEST_ROOT" "$SV2" audit suggest --session "$TAG_SID" 2>&1 || true)"
+check "audit suggest: a rule for the unlisted mach-lookup and socket" "1|1" \
+    "$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -cxF '(allow mach-lookup (global-name "com.apple.sv2.test.nonesuch"))' || true)|$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -cxF "(allow network-outbound (literal \"$TAG_SOCK\"))" || true)"
+check "audit suggest: no rule for the built-in's deny, what it would expose" "0|1|1" \
+    "$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -c '^(allow file-read' || true)|$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -cF ";; no rule: a deny of sv2/component/basic-read, on purpose; line $BASIC_READ_LINE: (deny file-read*" || true)|$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -cxF ";; allowing it would expose: reading $TAG_FILE" || true)"
+check "audit suggest: every line a comment or a rule" "0" \
+    "$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -cvE '^(;;.*|\(allow .*\))?$' || true)"
+check "audit suggest: writes no policy" "no" "$([[ -e "$SUGGEST_ROOT" ]] && echo yes || echo no)"
+/bin/mkdir -p "$SUGGEST_ROOT/policies"
+{ echo '(include "sv2/default")'; printf '%s\n' "$SUGGEST_OUT"; } >"$SUGGEST_ROOT/policies/suggested.sb"
+OUT="$(SV_POLICY_ROOT="$SUGGEST_ROOT" "$SV2" policy check suggested 2>&1)" && rc=0 || rc=$?
+check "audit suggest: what it prints passes sv2 policy check" "0" "$rc"
+[[ $rc -eq 0 ]] || echo "     $OUT"
+/bin/rm -rf "$SUGGEST_ROOT"
 AUDIT_LOG="${RECORDS%/sessions}/logs/$TAG_SID.log"
 check "audit: what it read is saved, the host user's alone" "$HOST_UID 600|$HOST_UID 700" \
     "$($STAT -f '%u %Lp' "$AUDIT_LOG" 2>&1)|$($STAT -f '%u %Lp' "${AUDIT_LOG%/*}" 2>&1)"
