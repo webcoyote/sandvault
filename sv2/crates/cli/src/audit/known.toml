@@ -4,7 +4,7 @@
 # [[noise]]: denials that fire on nearly every command and break nothing.
 # sv2 audit hides them but counts them; --all shows them. Each was seen in
 # the system log of sv2 sessions on macOS 27.2 (TASK-0072, TASK-0117,
-# TASK-0121).
+# TASK-0121, and later as noted).
 #
 # [[remedy]]: what to do about a denial, printed beside it. PROFILE in the
 # text is the session's profile.
@@ -52,6 +52,17 @@ why = "reached for only while a log stream runs, as sv2 audit watch does; progra
 operation = "system-info"
 target = "net.link.addr"
 why = "the addresses of the network interfaces, which ssh, curl and git read as they start; they connect without them"
+
+# Seen from ssh on 2026-12-24.
+[[noise]]
+operation = "mach-lookup"
+target = "com.apple.dnssd.service"
+why = "mDNSResponder's service, which Network.framework (NSURLSession) uses to look up names; ssh, curl and git look them up through the /var/run/mDNSResponder socket instead. If an app that uses Network.framework cannot resolve a name, look again with --all"
+
+[[noise]]
+operation = "mach-lookup"
+target = "com.apple.usymptomsd"
+why = "Apple's Symptoms agent, which collects network statistics; programs connect without it"
 
 [[remedy]]
 operation = "process-exec*"

@@ -2359,6 +2359,11 @@ mod tests {
         // What every session met in the report of TASK-0121.
         assert!(k.noise("mach-lookup", "com.apple.logd"));
         assert!(k.noise("system-info", "net.link.addr"));
+        // What ssh met on 2026-12-24; the note on DNS says to look again.
+        assert!(k.noise("mach-lookup", "com.apple.usymptomsd"));
+        assert!(k
+            .why_noise("mach-lookup", "com.apple.dnssd.service")
+            .is_some_and(|w| w.contains("Network.framework") && w.contains("--all")));
         assert!(k
             .why_noise("mach-lookup", "com.apple.diagnosticd")
             .is_some_and(|w| w.contains("log stream") && w.contains("sv2 audit watch")));
