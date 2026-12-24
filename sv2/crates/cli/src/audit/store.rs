@@ -465,7 +465,15 @@ mod tests {
             ..show.clone()
         };
         let mut saved = load(&dir, SID).unwrap();
-        append(&dir, SID, &mut saved, &[stream.clone()], None, None).unwrap();
+        append(
+            &dir,
+            SID,
+            &mut saved,
+            std::slice::from_ref(&stream),
+            None,
+            None,
+        )
+        .unwrap();
         let mut saved = load(&dir, SID).unwrap();
         append(&dir, SID, &mut saved, &[show, again.clone()], None, None).unwrap();
         let back = load(&dir, SID).unwrap();
