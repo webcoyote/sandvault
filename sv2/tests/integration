@@ -524,6 +524,66 @@ check "replay: a malformed file is refused, saying why" "1|yes" \
 /bin/rm -f "$TAG_FILE" "$TAG_SOCK"
 /bin/rm -f "$TAG_RECORD" "$TERM_RECORD" "$RECORDS/$LIST_SID.session" "$AUDIT_LOG"
 
+# sv2 audit watch (TASK-0121), as the host user and on no terminal: it
+# shows the sessions started after it, each denial once a profile, known
+# noise left out. A session that was running before it, refused ps over and
+# over, is not shown; sv2 shell ssh localhost shows the one denial that
+# matters, this Mac's port 22, with the rule that closes it, and nothing
+# else of that session (the log daemon, interface addresses, and the
+# diagnostic service a running log stream makes it reach for).
+# wait_file FILE PATTERN: until a line of FILE matches PATTERN, bounded.
+wait_file() {
+    local deadline=$((SECONDS + 30))
+    until /usr/bin/grep -qE "$2" "$1" 2>/dev/null || [[ "$SECONDS" -ge "$deadline" ]]; do
+        /bin/sleep 0.5
+    done
+}
+WATCH_DIR="$SCRATCH/watch"
+/bin/mkdir -p "$WATCH_DIR"
+WATCH_STOP="/private/tmp/sv2-watch-stop-$$-$RANDOM"
+sb /bin/sh -c 'echo "sid=$SV_SESSION_ID"; i=0
+while [ ! -e "$1" ] && [ "$i" -lt 200 ]; do /bin/ps >/dev/null 2>&1; echo refused; /bin/sleep 0.3; i=$((i + 1)); done' \
+    sh "$WATCH_STOP" >"$WATCH_DIR/busy.out" 2>&1 </dev/null &
+BUSY_PID=$!
+wait_file "$WATCH_DIR/busy.out" '^refused'
+BUSY_SID="$(/usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p' "$WATCH_DIR/busy.out")"
+"$SV2" audit watch >"$WATCH_DIR/watch.out" 2>"$WATCH_DIR/watch.err" </dev/null &
+WATCH_PID=$!
+wait_file "$WATCH_DIR/watch.err" '^sv2: each new denial'
+# log stream takes a moment to follow the log after it starts.
+/bin/sleep 3
+SSH_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
+SSH_OUT="$(set -e; sb /bin/sh -c 'echo "sid=$SV_SESSION_ID"; /usr/bin/ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null localhost true' 2>&1 </dev/null || true)"
+SSH_SID="$(printf '%s\n' "$SSH_OUT" | /usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p')"
+wait_file "$WATCH_DIR/watch.out" ':22  by ssh'
+# Time for anything else to arrive, while the other session goes on.
+/bin/sleep 5
+kill "$WATCH_PID" 2>/dev/null || true
+wait "$WATCH_PID" 2>/dev/null || true
+/usr/bin/touch "$WATCH_STOP"
+wait "$BUSY_PID" 2>/dev/null || true
+/bin/rm -f "$WATCH_STOP"
+check "audit watch: says which sessions it shows" "1" \
+    "$(/usr/bin/grep -cxF 'sv2: each new denial of the sessions started from now on, once a profile, until ^C; -p PROFILE or --every-session shows others' "$WATCH_DIR/watch.err" || true)"
+check "audit watch: precondition, the other session was refused ps while it watched" "1" \
+    "$("$SV2" audit --session "$BUSY_SID" 2>&1 | /usr/bin/grep -cE '^  process-exec[^ ]* /bin/ps  \(x([2-9]|[1-9][0-9]+)\)$' || true)"
+check "audit watch: of ssh localhost and a session already running, only this Mac's port 22" \
+    "1|1" \
+    "$(/usr/bin/grep -c . "$WATCH_DIR/watch.out" || true)|$(/usr/bin/grep -cE "^[0-9:]{8} ${SSH_SID:0:8} $P network-outbound [^ ]*:22  by ssh; required: no policy can undo this, by design \(the rule that closes this Mac's SSH ports\)\$" "$WATCH_DIR/watch.out" || true)"
+[[ "$(/usr/bin/grep -c . "$WATCH_DIR/watch.out" || true)" == 1 ]] || /usr/bin/sed 's/^/     /' "$WATCH_DIR/watch.out"
+# What watch read and saved, and what sv2 audit then reads of the same
+# events from log show, some milliseconds apart, are saved and counted
+# once: as many as the log has.
+"$SV2" audit --session "$SSH_SID" >/dev/null 2>&1 || true
+check "audit watch: sv2 audit after it saves each event of the session once" \
+    "$(set -e; sandbox_lines "$SSH_START" "-$SSH_SID/" | /usr/bin/grep -c . || true)" \
+    "$(/usr/bin/grep -cE '^[LM] ' "${RECORDS%/sessions}/logs/$SSH_SID.log" || true)"
+/bin/rm -rf "$WATCH_DIR"
+for sid in "$BUSY_SID" "$SSH_SID"; do
+    [[ -n "$sid" ]] || continue
+    /bin/rm -f "$RECORDS/$sid.session" "${RECORDS%/sessions}/logs/$sid.log"
+done
+
 # A session cannot log a denial under another tag: it cannot start a
 # sandbox of its own, with a tag of its choosing (a sandbox cannot start
 # another), and what it writes to the log itself is not the Sandbox's.
