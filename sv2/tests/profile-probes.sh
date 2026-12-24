@@ -271,6 +271,10 @@ for family, address in targets:
 if bad: sys.exit("not refused by the sandbox: " + "; ".join(bad))'
 # git over ssh: the rule above must not reach another host's port 22.
 allowed "port 22 of a remote host answers" /usr/bin/python3 -c 'import socket; s=socket.create_connection(("github.com", 22), 20); assert s.recv(4) == b"SSH-"'
+# ssh itself, which reads the addresses of the network interfaces as it
+# starts (system-info net.link.addr), and is refused them: it reaches the
+# host all the same, which refuses a client with no key.
+allowed "ssh to a remote host" /bin/sh -c 'ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o IdentityFile=/nonexistent git@github.com 2>&1 | grep -q "Permission denied (publickey)"'
 
 # --- developer tools
 allowed "git init and commit" /bin/sh -c "cd '$T' && git init -q r && cd r && git -c user.name=p -c user.email=p@p commit -q --allow-empty -m x"
