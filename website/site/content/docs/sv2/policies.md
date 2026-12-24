@@ -210,7 +210,7 @@ log show --last 1h --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "s
 log stream --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "sv2:"'   # as they happen
 ```
 
-macOS 27.3.1 shows refusals in `log stream` but doesn't keep them, so `log show` finds none there. That is why each session records its own: a recorder follows `log stream` for the session's tag while it runs and saves what it reads for `sv2 audit` (see [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused)).
+Some Macs show refusals in `log stream` but don't keep them, so `log show` finds none there. That is why each session records its own: a recorder follows `log stream` for the session's tag while it runs and saves what it reads for `sv2 audit` (see [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused)).
 
 **Who can read it.** The system log is readable by every administrator of this Mac, so they can see your user name, your profile names, the session IDs, and what each session was refused, paths included, as they could already see the refusals themselves.
 

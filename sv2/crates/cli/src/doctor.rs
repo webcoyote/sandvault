@@ -588,7 +588,7 @@ fn examine(sources: &Sources, report: &mut Report) {
             if kept {
                 report.ok("macOS keeps the denials in its log, so sv2 audit also finds those no session recorded");
             } else {
-                report.note("macOS does not keep the denials in its log (macOS 27.3.1 does not): sv2 audit knows what each session recorded as it ran, and no more");
+                report.note("macOS does not keep the denials in its log on this Mac: sv2 audit knows what each session recorded as it ran, and no more");
             }
         }
         Err(e) => report.problem(format!(

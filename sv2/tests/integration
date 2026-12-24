@@ -353,8 +353,8 @@ check "environment: SV_SESSION_ID differs per session" "yes" "$( [[ "$SID1" != "
 # session records its own denials: a recorder that sv2 starts before the
 # session follows log stream for its tag and saves what it reads in the
 # session's audit log (TASK-0123). Judged from that file, as the recorder
-# leaves it with no sv2 audit run: macOS 27.3.1 keeps no denials for log
-# show to find afterwards, so the suite never reads log show itself.
+# leaves it with no sv2 audit run: on some Macs macOS keeps no denials for
+# log show to find afterwards, so the suite never reads log show itself.
 ###############################################################################
 section "denial tags"
 RECORDS="$(/usr/bin/dscl . -read "/Users/$HOST_USER" NFSHomeDirectory | /usr/bin/awk '{print $2}')/.local/state/sandvault2/audit/sessions"

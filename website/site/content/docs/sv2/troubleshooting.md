@@ -16,7 +16,7 @@ It also shows which profiles have an up-to-date copy of `~/.config/sandvault2/ho
 
 When `sv2 host install` or the creation of a profile (`sv2 profile add`, or the first `sv2 run`) stops partway, its error ends with `to find what is wrong, run: sv2 doctor`. Errors that already say what to do, such as a name sv2 needs being taken, don't.
 
-It also checks that `sv2 audit` can read the system log: it makes one refusal under a test sandbox, with sv2's tag, and watches for it with `log stream`, as each session's recorder does (below). If that fails, it says `sv2 audit`'s self-test failed and why, such as that the log format is not understood. Then it says whether macOS keeps refusals in its log, where `log show` finds them afterwards: macOS 27.3.1 does not, and there `sv2 audit` knows only what each session recorded.
+It also checks that `sv2 audit` can read the system log: it makes one refusal under a test sandbox, with sv2's tag, and watches for it with `log stream`, as each session's recorder does (below). If that fails, it says `sv2 audit`'s self-test failed and why, such as that the log format is not understood. Then it says whether macOS keeps refusals in its log, where `log show` finds them afterwards: some Macs don't, and there `sv2 audit` knows only what each session recorded.
 
 ## A command fails in a sandbox: see what was refused
 
@@ -28,7 +28,7 @@ sv2 audit
 
 It needs no setup before the failure and no password. macOS writes each refusal to the system log, and sv2 tags it with the session and the rule that refused it (see [Refusals in the system log](@/docs/sv2/policies.md#refusals-in-the-system-log)).
 
-Each session records its own refusals. Just before `sv2 shell` or `sv2 run` (an agent too) starts the session, sv2 starts a recorder that follows the system log with `log stream` for that session's tag alone, and saves what it reads in `~/.local/state/sandvault2/audit/logs`, readable by you alone. The session starts once the recorder follows the log, so its first refusals are kept; the recorder runs apart from the session and the terminal (^C and ^Z don't reach it), and stops by itself a few seconds after the session ends. This is how `sv2 audit` knows a session's refusals afterwards on macOS 27.3.1, which shows refusals in `log stream` as they happen but doesn't keep them for `log show`. If the recorder can't start, the session starts anyway, and sv2 says so once. Where macOS does keep refusals, `sv2 audit` also reads the log; a refusal it finds both ways counts once.
+Each session records its own refusals. Just before `sv2 shell` or `sv2 run` (an agent too) starts the session, sv2 starts a recorder that follows the system log with `log stream` for that session's tag alone, and saves what it reads in `~/.local/state/sandvault2/audit/logs`, readable by you alone. The session starts once the recorder follows the log, so its first refusals are kept; the recorder runs apart from the session and the terminal (^C and ^Z don't reach it), and stops by itself a few seconds after the session ends. This is how `sv2 audit` knows a session's refusals afterwards on a Mac that shows refusals in `log stream` as they happen but doesn't keep them for `log show`. If the recorder can't start, the session starts anyway, and sv2 says so once. Where macOS does keep refusals, `sv2 audit` also reads the log; a refusal it finds both ways counts once.
 
 `sv2 audit` reads what was saved and the log as you, and lists your recent sessions, newest first, with the start time, profile, terminal, how many distinct refusals each had, and the command you ran in it (cut to the width of the terminal). The sessions of the terminal you run it in come first, in bold. It looks at the 20 most recent; sessions with no refusals are counted on one line, not listed, and so are older ones; `--all` lists every session.
 
@@ -120,7 +120,7 @@ Some things to know:
 
 - **Old refusals.** What a session's recorder, `sv2 audit` and `sv2 audit watch` read is kept in `~/.local/state/sandvault2/audit/logs` for 30 days, whatever macOS drops from its log. Session records older than 30 days are removed too.
 - **Sessions from before tags.** A session started before the `sv2 host install` that added tags logs its refusals without one, so `sv2 audit` can't find them and says so. Start the session again.
-- **Searching the log yourself.** The log can't be searched by the refused process: the kernel writes those lines, and a predicate on the process matches nothing. Search for sv2's tag instead, as `sv2 audit` does: `log show --last 1h --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "sv2:"'`. Where macOS keeps no refusals (macOS 27.3.1), only `log stream` with the same predicate shows them, as they happen.
+- **Searching the log yourself.** The log can't be searched by the refused process: the kernel writes those lines, and a predicate on the process matches nothing. Search for sv2's tag instead, as `sv2 audit` does: `log show --last 1h --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "sv2:"'`. Where macOS keeps no refusals, only `log stream` with the same predicate shows them, as they happen.
 
 ## Reading sv2's messages
 

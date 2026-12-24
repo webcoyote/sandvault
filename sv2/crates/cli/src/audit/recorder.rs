@@ -1,8 +1,9 @@
 //! Each session records its own denials (TASK-0123, decision-0002).
 //!
-//! On macOS 27.3.1 the Sandbox's denials reach `log stream` but are never
-//! kept: `log show` has none of them afterwards, whatever the log
-//! configuration of its subsystem. So `sv2 audit`, which read them after
+//! On some Macs the Sandbox's denials reach `log stream` but are never
+//! kept (one on macOS 27.3.1; a VM on the same version keeps them):
+//! `log show` has none of them afterwards, whatever the log configuration
+//! of its subsystem. So `sv2 audit`, which read them after
 //! the fact, found nothing there. Before `sv2 shell` and `sv2 run` hand
 //! over to the sandbox (they exec `sudo` and the helper), sv2 starts a
 //! recorder for the session: `log stream` for that session's tag alone,

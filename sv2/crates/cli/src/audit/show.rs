@@ -2196,7 +2196,7 @@ fn self_test_found(events: &[Event], host_user: &str, pid: u32) -> Option<bool> 
 /// host user, with a tag, comes through `log stream` as each session's
 /// recorder reads it (recorder.rs), and is parsed. Then whether `log show`
 /// finds it too, which it does where macOS keeps the denials (not on
-/// 27.3.1): what it says.
+/// every Mac): what it says.
 pub fn self_test() -> Result<bool, Error> {
     let (_, user) = crate::repair::current_user()?;
     let start = unix_now() - 5;
