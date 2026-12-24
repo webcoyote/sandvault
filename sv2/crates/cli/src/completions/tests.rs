@@ -342,7 +342,7 @@ fn the_other_commands() {
     offers_nothing("host install ");
     offers_nothing("doctor ");
     let audit_options = ["--profile=", "--session=", "--last=", "--all"];
-    let mut first = vec!["watch"];
+    let mut first = vec!["watch", "suggest"];
     first.extend(audit_options);
     offers("audit ", &first);
     offers("audit --", &audit_options);
@@ -352,6 +352,7 @@ fn the_other_commands() {
     offers_nothing("audit --session ");
     offers_nothing("audit --last ");
     offers("audit -p work ", &audit_options);
+    offers("audit suggest ", &["--profile=", "--session=", "--last="]);
     assert_eq!(at("profile repair "), Reply::Files);
     offers_nothing("profile repair x ");
     offers("profile migrate ", &["default", "work"]);

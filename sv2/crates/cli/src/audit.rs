@@ -18,6 +18,7 @@
 mod parse;
 mod show;
 mod store;
+mod suggest;
 
 pub use show::{duration, run, self_test, Request, DEFAULT_LAST};
 

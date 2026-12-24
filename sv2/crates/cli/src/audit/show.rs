@@ -23,12 +23,14 @@ use std::process::{Command, ExitCode, Stdio};
 use serde::Deserialize;
 use sv2_common::policy::{last_part, rendered_policy, to_text, Kept, BUILTINS};
 use sv2_common::{
-    kept_policy_file, sandbox_profile_file, stamped_version, valid_session_id, Error, Obelus,
-    LOAD_TEST_SESSION_ID, SANDBOX_PROFILE_STAMP, SANDBOX_PROFILE_VERSION, TAG_PREFIX,
+    account_name, home_path, kept_policy_file, sandbox_profile_file, stamped_version,
+    valid_session_id, workspace_path, Error, Obelus, LOAD_TEST_SESSION_ID, SANDBOX_PROFILE_STAMP,
+    SANDBOX_PROFILE_VERSION, TAG_PREFIX,
 };
 
 use super::parse::{clean, denial, log_line, Denial, Event, LogLine, Source, MAX_LOG_LINE};
 use super::store::{self, Saved, KEEP_SECONDS};
+use super::suggest;
 use super::{records, this_terminal, unix_now, Record};
 
 /// A line on standard output. One that cannot be written (a reader such as
@@ -74,6 +76,14 @@ pub enum Request {
         profile: Option<String>,
         last: i64,
         all: bool,
+    },
+    /// `sv2 audit suggest [--session ID | [-p PROFILE] [--last DURATION]]`:
+    /// rules a policy could have for what sessions were refused. Without
+    /// --session, the sessions of the time, as `Recent`.
+    Suggest {
+        profile: Option<String>,
+        session: Option<String>,
+        last: i64,
     },
     /// `sv2 audit watch [-p PROFILE | --session ID]`: each new denial as it
     /// happens.
@@ -546,6 +556,8 @@ struct Ctx {
     known: Known,
     installed: HashMap<String, Installed>,
     warned: bool,
+    /// `sv2 audit suggest` has said how to use what it prints.
+    told_how: bool,
 }
 
 impl Ctx {
@@ -569,6 +581,7 @@ impl Ctx {
             known: known(),
             installed: HashMap::new(),
             warned: false,
+            told_how: false,
         })
     }
 
@@ -737,8 +750,18 @@ pub fn run(req: &Request) -> ExitCode {
     };
     let done = match req {
         Request::List => list(&mut ctx),
-        Request::Session { id, all } => session(&mut ctx, id, *all),
-        Request::Recent { profile, last, all } => recent(&mut ctx, profile.as_deref(), *last, *all),
+        Request::Session { id, all } => session(&mut ctx, id, *all, Mode::Show),
+        Request::Recent { profile, last, all } => {
+            recent(&mut ctx, profile.as_deref(), *last, *all, Mode::Show)
+        }
+        Request::Suggest {
+            session: Some(id), ..
+        } => session(&mut ctx, id, false, Mode::Suggest),
+        Request::Suggest {
+            profile,
+            session: None,
+            last,
+        } => recent(&mut ctx, profile.as_deref(), *last, false, Mode::Suggest),
         Request::Watch {
             profile,
             session,
@@ -960,7 +983,18 @@ fn resolve_session(ctx: &Ctx, id: &str) -> Result<String, Error> {
     }
 }
 
-/// The lines about one session, and its denials.
+/// What is said of a session: its denials (`sv2 audit`), or rules for them
+/// (`sv2 audit suggest`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Show,
+    Suggest,
+}
+
+/// The lines about one session, and its denials, or rules for them. In
+/// `Mode::Suggest` every line is a comment of a policy or a rule, so that
+/// what is printed can be read as one.
+#[allow(clippy::too_many_arguments)]
 fn show_session(
     ctx: &mut Ctx,
     id: &str,
@@ -969,9 +1003,11 @@ fn show_session(
     running: Option<bool>,
     events: &[Event],
     all: bool,
+    mode: Mode,
 ) {
+    let c = if mode == Mode::Suggest { ";; " } else { "" };
     let (tty, leader) = this_terminal();
-    let mut head = format!("Session {id}, profile {profile}");
+    let mut head = format!("{c}Session {id}, profile {profile}");
     if let Some(r) = record {
         head.push_str(&format!(", started {}", local(r.started)));
         head.push_str(match running {
@@ -990,17 +1026,17 @@ fn show_session(
     let policy = record.and_then(|r| r.policy.as_ref().map(|p| p.0.clone()));
     match record {
         Some(r) => {
-            say!("  command: {}", shorten(&clean(&r.command), 200));
+            say!("{c}  command: {}", shorten(&clean(&r.command), 200));
             if let Some(p) = &policy {
-                say!("  policy:  {}", clean(p));
+                say!("{c}  policy:  {}", clean(p));
             }
         }
         None => say!(
-            "  sv2 has no record of this session, so it cannot say whether its rules have changed since; no rule is quoted by line"
+            "{c}  sv2 has no record of this session, so it cannot say whether its rules have changed since; no rule is quoted by line"
         ),
     }
     if record.is_some_and(untagged) {
-        say!("  This session started before sv2 tagged denials, so sv2 audit cannot find them; start the session again, and sv2 audit will show what it is refused.");
+        say!("{c}  This session started before sv2 tagged denials, so sv2 audit cannot find them; start the session again, and sv2 audit will show what it is refused.");
         return;
     }
     let user = ctx.user.clone();
@@ -1008,29 +1044,34 @@ fn show_session(
     let changed = changed(record, &now);
     if changed && record.is_some() {
         if now.version.is_none() {
-            say!("  The profile is gone, or its sandbox file cannot be read, so no rule is quoted by line.");
+            say!("{c}  The profile is gone, or its sandbox file cannot be read, so no rule is quoted by line.");
         } else {
-            say!("  The policy or the profile has changed since the session, so no rule is quoted by line.");
+            say!("{c}  The policy or the profile has changed since the session, so no rule is quoted by line.");
         }
     }
     let v = View::of(events, id, &user, &ctx.known);
     let (shown, hidden, total) = v.counts(all);
     let mut summary = format!(
-        "  {shown} distinct denial{} ({total} report{} in all)",
+        "{c}  {shown} distinct denial{} ({total} report{} in all)",
         if shown == 1 { "" } else { "s" },
         if total == 1 { "" } else { "s" }
     );
     if hidden > 0 {
         summary.push_str(&format!(
-            "; {hidden} more {} known noise, hidden (--all shows {})",
+            "; {hidden} more {} known noise, hidden",
             if hidden == 1 { "is" } else { "are" },
-            if hidden == 1 { "it" } else { "them" }
         ));
+        if mode == Mode::Show {
+            summary.push_str(&format!(
+                " (--all shows {})",
+                if hidden == 1 { "it" } else { "them" }
+            ));
+        }
     }
     say!("{summary}");
     if v.not_understood > 0 {
         say!(
-            "  {} line{} of its log not understood, and not shown",
+            "{c}  {} line{} of its log not understood, and not shown",
             v.not_understood,
             if v.not_understood == 1 {
                 " was"
@@ -1041,12 +1082,36 @@ fn show_session(
     }
     if v.over > 0 {
         say!(
-            "  {} more distinct denials are not shown (at most {MAX_DISTINCT})",
+            "{c}  {} more distinct denials are not shown (at most {MAX_DISTINCT})",
             v.over
         );
     }
     let mut groups: Vec<&Group> = v.groups.iter().filter(|g| all || !g.noise).collect();
     groups.sort_by(|a, b| a.first.cmp(&b.first));
+    if mode == Mode::Suggest {
+        if !groups.is_empty() && !ctx.told_how {
+            ctx.told_how = true;
+            say_how_to_use(profile, policy.as_deref());
+        }
+        let paths = suggest::Paths {
+            home: home_path(&account_name(&user, profile)),
+            workspace: workspace_path(&user, profile),
+        };
+        for g in groups {
+            say!();
+            let advice = suggest::advise(&g.operation, &g.target, &g.source, &paths);
+            let refused_by = rule(&g.source, policy.as_deref(), changed, &now);
+            let mut lines = suggest::lines(&g.operation, &advice, &seen(g), &refused_by);
+            if let Some(r) = ctx.known.remedy(&g.operation, &g.target, profile) {
+                lines.insert(1, format!(";; remedy: {}", suggest::shown(&r)));
+            }
+            for l in lines {
+                say!("{l}");
+            }
+        }
+        ctx.keep_installed(profile, now);
+        return;
+    }
     for g in groups {
         say!();
         let target = if g.target.is_empty() {
@@ -1079,7 +1144,49 @@ fn show_session(
     ctx.keep_installed(profile, now);
 }
 
-fn session(ctx: &mut Ctx, id: &str, all: bool) -> Result<(), Error> {
+/// What was seen of a distinct denial, for `sv2 audit suggest`: on one
+/// line, what the session chose written as escapes.
+fn seen(g: &Group) -> String {
+    let target = if g.target.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", suggest::shown(&g.target))
+    };
+    let times = match g.count {
+        1 => "once".to_string(),
+        n => format!("{n} times"),
+    };
+    let mut by: Vec<String> = g.processes.iter().map(|p| suggest::shown(p)).collect();
+    if g.more_processes {
+        by.push("...".to_string());
+    }
+    format!(
+        "{}{target}, {times}, by {}",
+        suggest::shown(&g.operation),
+        by.join(", ")
+    )
+}
+
+/// How to use what `sv2 audit suggest` prints, said once a session.
+fn say_how_to_use(profile: &str, policy: Option<&str>) {
+    let own = policy.filter(|p| sv2_common::policy::valid_policy_name(p));
+    let name = own.unwrap_or("NAME");
+    say!(";;");
+    say!(";; Rules a policy could have, for what the session was refused. sv2 writes");
+    say!(";; none of them: copy those you agree with into a policy of your own");
+    match (own, policy) {
+        (Some(p), _) => say!(";; (sv2 policy edit {p}), check it (sv2 policy check {p})"),
+        (None, Some(p)) => say!(
+            ";; (sv2 policy new NAME --from {}), check it (sv2 policy check NAME)",
+            clean(p)
+        ),
+        (None, None) => say!(";; (sv2 policy new NAME), check it (sv2 policy check NAME)"),
+    }
+    say!(";; and set it (sv2 profile set {profile} --policy {name}). A count shows that a");
+    say!(";; denial happens, never that allowing it is safe.");
+}
+
+fn session(ctx: &mut Ctx, id: &str, all: bool, mode: Mode) -> Result<(), Error> {
     let id = resolve_session(ctx, id)?;
     if let Some(r) = ctx.record(&id).cloned() {
         let g = gather(ctx, std::slice::from_ref(&r))?;
@@ -1092,6 +1199,7 @@ fn session(ctx: &mut Ctx, id: &str, all: bool) -> Result<(), Error> {
             g.running.get(&id).copied(),
             events,
             all,
+            mode,
         );
         say_not_understood(g.not_understood);
         return Ok(());
@@ -1115,7 +1223,7 @@ fn session(ctx: &mut Ctx, id: &str, all: bool) -> Result<(), Error> {
     match profile {
         Some(p) => {
             let events = saved.events.clone();
-            show_session(ctx, &id, &p, None, None, &events, all);
+            show_session(ctx, &id, &p, None, None, &events, all, mode);
         }
         None => say!("sv2: no record of session {id} and no tagged denial of it in the last day; a session started before sv2 tagged denials has neither: start it again, and sv2 audit will show what it is refused"),
     }
@@ -1123,7 +1231,13 @@ fn session(ctx: &mut Ctx, id: &str, all: bool) -> Result<(), Error> {
     Ok(())
 }
 
-fn recent(ctx: &mut Ctx, profile: Option<&str>, last: i64, all: bool) -> Result<(), Error> {
+fn recent(
+    ctx: &mut Ctx,
+    profile: Option<&str>,
+    last: i64,
+    all: bool,
+    mode: Mode,
+) -> Result<(), Error> {
     let from = ctx.now - last;
     let needle = match profile {
         Some(p) => format!("{TAG_PREFIX}{}-{p}-", ctx.user),
@@ -1197,7 +1311,7 @@ fn recent(ctx: &mut Ctx, profile: Option<&str>, last: i64, all: bool) -> Result<
         }
         let record = ctx.record(id).cloned();
         let running = record.as_ref().map(Record::running);
-        show_session(ctx, id, p, record.as_ref(), running, events, all);
+        show_session(ctx, id, p, record.as_ref(), running, events, all, mode);
     }
     let old: Vec<&Record> = ctx
         .records
