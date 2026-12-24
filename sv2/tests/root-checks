@@ -84,7 +84,7 @@ main() {
         fail "install: the installed helper is this build"
         echo "cannot go on"; exit 1
     fi
-    "$SV2" profile add "$P" >/dev/null
+    quiet "$SV2" profile add "$P"
     UID1="$(set -e; uid_of "$ACCOUNT")"
     [[ "$UID1" =~ ^[0-9]+$ ]] || { echo >&2 "profile $P was not created"; exit 1; }
 
@@ -209,7 +209,7 @@ main() {
     ###############################################################################
     run "$SV2" host install
     check "reinstall: succeeds" "0" "$RC"
-    "$SV2" profile add "$P" >/dev/null
+    quiet "$SV2" profile add "$P"
     UID2="$(set -e; uid_of "$ACCOUNT")"
     if [[ "$UID2" =~ ^[0-9]+$ && "$UID2" -gt "$UID1" ]]; then
         pass "reinstall: the new account's ID ($UID2) is above the old one's ($UID1)"

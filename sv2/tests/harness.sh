@@ -181,6 +181,8 @@ log_of() {
 }
 # leads PREFIX TEXT: "yes" when TEXT starts with PREFIX, TEXT otherwise.
 leads() { if [[ "$2" == "$1"* ]]; then echo yes; else echo "$2"; fi; }
+# quiet CMD...: what CMD says, on either stream, only if it fails.
+quiet() { local out rc=0; out="$("$@" 2>&1)" || rc=$?; [[ "$rc" == 0 ]] || printf '%s\n' "$out" >&2; return "$rc"; }
 refused() { # NAME CMD...
     local name="$1"; shift
     if "$@" >/dev/null 2>&1; then fail "$name" "command succeeded: $*"; else pass "$name"; fi

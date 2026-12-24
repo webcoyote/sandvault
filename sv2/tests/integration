@@ -33,7 +33,7 @@ harness_start integration "$@"
 # profile add
 ###############################################################################
 section "profile add"
-"$SV2" profile add "$P" >/dev/null
+quiet "$SV2" profile add "$P"
 # A session starts only in its workspace, and by default writes all of it:
 # the suite's sessions start at the top of the workspace, so that they write
 # all of it whatever the scope, as the checks below expect. Section "writes"
@@ -102,7 +102,7 @@ check "sandbox profile: root-owned, read-only" "0 444" "$($STAT -f '%u %Lp' "$SB
 check "the name of the workspace root is taken by sandvault2's hidden account" "sandvault2 reserved name" \
     "$(/usr/bin/dscl . -read /Users/sandvault RealName 2>/dev/null | /usr/bin/sed -n '2s/^ *//p')"
 
-if "$SV2" profile add "$P" >/dev/null; then pass "profile add: repeatable"; else fail "profile add: repeatable"; fi
+if quiet "$SV2" profile add "$P"; then pass "profile add: repeatable"; else fail "profile add: repeatable"; fi
 check "profile add: repeat keeps the UID" "$SB_UID" \
     "$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{print $2}')"
 
@@ -2417,7 +2417,7 @@ else
 fi
 
 # Adding the name again reuses the kept workspace, under a new UID.
-"$SV2" profile add "$P" >/dev/null
+quiet "$SV2" profile add "$P"
 NEW_UID="$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{print $2}')"
 if [[ "$NEW_UID" =~ ^[0-9]+$ && "$NEW_UID" -gt "$SB_UID" ]]; then
     pass "re-add: UID is not reused"
