@@ -524,6 +524,16 @@ check "audit: lists the other sessions too, with their denials" "1" \
 LIST_JSON="$("$SV2" audit --json 2>&1 | /usr/bin/tr -d ' \n' || true)"
 check "audit --json: the session list, with each session's command" "1|1" \
     "$(printf '%s\n' "$LIST_JSON" | /usr/bin/grep -c '^{"sv2-sessions":1,' || true)|$(printf '%s\n' "$LIST_JSON" | /usr/bin/grep -cF "{\"session\":\"$TAG_SID\",\"profile\":\"$P\"," || true)"
+# sv2's own sessions (here the clipboard stand-in that sv2 clipboard copy
+# runs, which refuses what it finds) are recorded as such, and the list of
+# the terminal they ran in leaves them out when they were refused nothing;
+# --all lists them, as sv2's own.
+printf 'x\033[2J\n' | sb pbcopy
+OWN_OUT="$(/usr/bin/script -q /dev/null /bin/sh -c '"$1" clipboard --profile "$2" copy >/dev/null 2>&1; "$1" audit --json' sh "$SV2" "$P" </dev/null 2>&1 | /usr/bin/tr -d ' \r\n' || true)"
+OWN_SID="$(/usr/bin/grep -l -x "kind: clipboard pbpaste" "$RECORDS"/*.session 2>/dev/null | /usr/bin/xargs /usr/bin/grep -l -x "profile: $P" 2>/dev/null | /usr/bin/xargs /bin/ls -t 2>/dev/null | /usr/bin/head -1 | /usr/bin/sed 's|.*/||; s|\.session$||')"
+OWN_ALL="$("$SV2" audit --all --json 2>&1 | /usr/bin/tr -d ' \n' || true)"
+check "audit: sv2's own session is recorded as such, left out of the list, and --all lists it as sv2's own" "yes|0|1" \
+    "$([[ -n "$OWN_SID" ]] && echo yes || echo "no clipboard record")|$(printf '%s\n' "$OWN_OUT" | /usr/bin/grep -cF "\"session\":\"$OWN_SID\"" || true)|$(printf '%s\n' "$OWN_ALL" | /usr/bin/grep -cE "\"session\":\"$OWN_SID\",[^}]*\"sv2-itself\":\"clipboardpbpaste\"" || true)"
 
 # sv2 audit --save and sv2 policy check --replay (TASK-0120), as the host
 # user and without sudo: the session's distinct denials, saved; then a

@@ -1142,7 +1142,7 @@ pub(crate) fn current_user() -> Result<(u32, String), Error> {
 fn hand_back(host_user: &str, profile: &str, sandbox_uid: u32) {
     let argv =
         sv2_common::hand_back_argv(host_user, profile, sandbox_uid, sv2_common::FileFlags::Keep);
-    let status = crate::launch_command(profile, "hand-back")
+    let status = crate::launch_command(profile, crate::HAND_BACK_SESSION)
         .arg("--")
         .args(&argv)
         .stdin(Stdio::null())

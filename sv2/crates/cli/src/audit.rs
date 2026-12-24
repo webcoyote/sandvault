@@ -62,6 +62,30 @@ pub fn new_session_id() -> String {
     )
 }
 
+/// The first word of the kind of each of sv2's own sessions: the work it
+/// does in a profile's sandbox for itself, around what the user asked for
+/// (unpacking files into the sandbox home and the workspace, the prune
+/// before a profile is removed, the clipboard stand-in, the hand-back of a
+/// repair, a deploy key, a GitHub token, the fixes of a migration). They
+/// are tagged and recorded as every session is, so that a denial of one is
+/// never without its record; `sv2 audit` lists one only when it was
+/// refused something, and then as sv2's own.
+pub const OWN_KINDS: [&str; 7] = [
+    "unpack",
+    "prune",
+    "clipboard",
+    "hand-back",
+    "deploy-key",
+    "github-token",
+    "migrate-fix",
+];
+
+/// Whether `kind` (a record's) is that of one of sv2's own sessions. A
+/// kind not known here is the user's, so that it is listed, not hidden.
+pub fn own_kind(kind: &str) -> bool {
+    OWN_KINDS.contains(&kind.split(' ').next().unwrap_or(""))
+}
+
 /// What is known of a session before it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -219,6 +243,11 @@ impl Record {
     /// so is not another process that was given the pid since.
     pub fn running(&self) -> bool {
         process_start(self.pid).is_some_and(|s| s <= self.started + 2)
+    }
+
+    /// Its kind, when it is one of sv2's own sessions (`own_kind`).
+    pub fn own(&self) -> Option<&str> {
+        own_kind(&self.kind).then_some(self.kind.as_str())
     }
 }
 
@@ -554,6 +583,46 @@ mod tests {
         ] {
             assert_eq!(Record::parse(&bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn sv2s_own_sessions_are_told_from_the_users() {
+        use crate::home::Target;
+        use crate::shell::Kind;
+        let paths = Vec::new();
+        let agent = Kind::Agent {
+            name: "claude",
+            native: true,
+            install_script: "",
+            wrapper: "",
+            paths: &paths,
+        };
+        for k in [Kind::Shell, agent] {
+            assert!(!own_kind(&k.label()), "{}", k.label());
+        }
+        for k in [
+            Kind::Unpack(Target::Home),
+            Kind::Unpack(Target::Workspace),
+            Kind::Prune,
+            Kind::Clipboard("pbcopy"),
+            Kind::Clipboard("pbpaste"),
+        ] {
+            assert!(own_kind(&k.label()), "{}", k.label());
+        }
+        for k in crate::OWN_SESSION_KINDS {
+            assert!(own_kind(k), "{k}");
+        }
+        assert!(own_kind("hand-back"));
+        // Only by its first word, whole; anything else is the user's.
+        for k in ["", "agent unpack", "unpacked", "shell prune", "browser"] {
+            assert!(!own_kind(k), "{k}");
+        }
+        let r = Record {
+            kind: "unpack home".to_string(),
+            ..record()
+        };
+        assert_eq!(r.own(), Some("unpack home"));
+        assert_eq!(record().own(), None);
     }
 
     #[test]

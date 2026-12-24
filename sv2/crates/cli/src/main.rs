@@ -782,18 +782,43 @@ fn profile_settings(
     Ok(fields)
 }
 
-/// A command for one session in `p`: the launcher, asked to run `args` as a
-/// command, starting in the workspace.
-fn session_command(p: &ProfileLine, args: &[OsString]) -> Command {
-    launcher_command(p, &shell::Kind::Shell, args)
+/// The kinds of sv2's own sessions that run a command as a shell session
+/// does (audit::OWN_KINDS): what their records say they were for.
+pub(crate) const DEPLOY_KEY_SESSION: &str = "deploy-key";
+pub(crate) const GITHUB_TOKEN_SESSION: &str = "github-token";
+pub(crate) const MIGRATE_FIX_SESSION: &str = "migrate-fix";
+pub(crate) const HAND_BACK_SESSION: &str = "hand-back";
+#[cfg(test)]
+pub(crate) const OWN_SESSION_KINDS: [&str; 4] = [
+    DEPLOY_KEY_SESSION,
+    GITHUB_TOKEN_SESSION,
+    MIGRATE_FIX_SESSION,
+    HAND_BACK_SESSION,
+];
+
+/// A command for one of sv2's own sessions in `p`, recorded as `own` (one
+/// of the kinds above): the launcher, asked to run `args` as a command,
+/// starting in the workspace.
+fn own_session_command(p: &ProfileLine, own: &str, args: &[OsString]) -> Command {
+    launcher_command_as(p, &shell::Kind::Shell, own, args)
 }
 
 /// A command for one session in `p`: the launcher, asked for `kind`. The
 /// session's record is written now (audit::begin).
 fn launcher_command(p: &ProfileLine, kind: &shell::Kind, args: &[OsString]) -> Command {
+    launcher_command_as(p, kind, &kind.label(), args)
+}
+
+/// `launcher_command`, the session recorded as `label`.
+fn launcher_command_as(
+    p: &ProfileLine,
+    kind: &shell::Kind,
+    label: &str,
+    args: &[OsString],
+) -> Command {
     let home = std::env::var_os("HOME");
     let env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
-    let mut cmd = launch_command(&p.name, &kind.label());
+    let mut cmd = launch_command(&p.name, label);
     cmd.arg("--")
         .args(shell::argv(&env, OsStr::new(&p.workspace), kind, args));
     cmd
@@ -1625,7 +1650,8 @@ fn main() -> ExitCode {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            let session = session_command(&p, &credentials::deploy_key_args(&repo));
+            let session =
+                own_session_command(&p, DEPLOY_KEY_SESSION, &credentials::deploy_key_args(&repo));
             credentials::deploy_key(&p, session, &repo, write)
         }
         Cmd::Clipboard { profile, verb } => {
@@ -1698,7 +1724,11 @@ fn main() -> ExitCode {
                 open_browser,
                 classic,
             };
-            credentials::gh_token(&p, &|args| session_command(&p, args), &opts)
+            credentials::gh_token(
+                &p,
+                &|args| own_session_command(&p, GITHUB_TOKEN_SESSION, args),
+                &opts,
+            )
         }
     }
 }

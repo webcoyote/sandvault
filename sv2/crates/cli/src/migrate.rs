@@ -738,7 +738,7 @@ fn fix_in_session(report: &mut Report, p: &crate::ProfileLine, old: &Path, clone
         old.as_os_str().to_owned(),
         if clone { "clone" } else { "no-clone" }.into(),
     ];
-    let child = crate::session_command(p, &args)
+    let child = crate::own_session_command(p, crate::MIGRATE_FIX_SESSION, &args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

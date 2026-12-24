@@ -28,6 +28,8 @@ sv2 audit
 
 It needs no setup before the failure and no password. macOS writes each refusal to the system log, and sv2 tags it with the session and the rule that refused it (see [Refusals in the system log](@/docs/sv2/policies.md#refusals-in-the-system-log)). `sv2 audit` reads the log as you, and lists your recent sessions, newest first, with the start time, profile, terminal, how many distinct refusals each had, and the command you ran in it (cut to the width of the terminal). The sessions of the terminal you run it in come first, in bold. It looks at the 20 most recent; sessions with no refusals are counted on one line, not listed, and so are older ones; `--all` lists every session.
 
+sv2 also starts short sessions of its own in a profile: to copy your files into the sandbox home and the workspace before a session, to prune the workspace before a profile is removed, for `sv2 clipboard`, `sv2 github key` and `sv2 github token`, the hand-back of `sv2 profile repair` and the fixes of `sv2 profile migrate`. Their refusals are tagged and recorded like any other's, but `sv2 audit` lists one only when it was refused something, with `sv2 itself: unpack home` (what it was for) in place of the command, dimmed; otherwise it leaves them out and does not count them. `--all` lists them too. `sv2 audit --session` says the same on the line above the command, and in JSON they have `"sv2-itself"`.
+
 ```text
 SESSION   STARTED        PROFILE   TTY       DENIALS  COMMAND
 F24AA680  today 07:51    default   ttys004         6  sh /bin/zsh -c 'cat /Library/Keychains/apsd.k…
@@ -93,7 +95,7 @@ watching this terminal's sessions and new ones, each new denial once a profile, 
 ^C: 5 new denials from 1 session; sv2 audit --session F24AA680 for the summary
 ```
 
-^C, or SIGTERM, stops it, and it says how many new refusals it showed, of how many sessions. A session may look at the disk and packet-filter devices a session may look at the disk and packet-filter devices (zsh does, as it starts on a terminal and looks for the terminal's name in `/dev`), but not read or write them. A running `log stream`, which `sv2 audit watch` is, makes each new session reach for a diagnostic service it is refused; that refusal is known noise.
+^C, or SIGTERM, stops it, and it says how many new refusals it showed, of how many sessions. A session may look at the disk and packet-filter devices (zsh does, as it starts on a terminal and looks for the terminal's name in `/dev`), but not read or write them. A running `log stream`, which `sv2 audit watch` is, makes each new session reach for a diagnostic service it is refused; that refusal is known noise.
 
 Color is used only on a terminal, or with `--color=always` or `CLICOLOR_FORCE`; never in a pipe, with `NO_COLOR`, or with `TERM=dumb`. Without it the layout is the same.
 
@@ -103,7 +105,7 @@ Color is used only on a terminal, or with `--color=always` or `CLICOLOR_FORCE`; 
 
 - `sv2 audit --session ID --json` prints the session's refusals as version 2 of the file `--save` writes (see [From a refusal to a rule that fixes it](@/docs/sv2/policies.md#from-a-refusal-to-a-rule-that-fixes-it)). Each refusal is its own entry, never folded with others.
 - `sv2 audit -p work --json` prints `{"sv2-recent": 1, …, "sessions": [...]}`, one such document for each session of the time.
-- `sv2 audit --json` prints the list: `{"sv2-sessions": 1, "host-user": …, "sessions": [{"session", "profile", "started", "state", "terminal", "this-terminal", "command", "denials", "reports"}, …], "more": N}`, where `more` is how many sessions are not listed.
+- `sv2 audit --json` prints the list: `{"sv2-sessions": 1, "host-user": …, "sessions": [{"session", "profile", "started", "state", "terminal", "this-terminal", "command", "sv2-itself", "denials", "reports"}, …], "more": N}`, where `more` is how many sessions are not listed and `sv2-itself` is what one of sv2's own sessions was for, or null.
 - `sv2 audit watch --json` prints JSON Lines, one object a line as each happens: first `{"sv2-watch": 1, "watching": "this-terminal-and-new", "started": …}`, then for each new refusal `time`, `session`, `profile`, `operation`, `target`, `process`, `source` (the rule, as the tag names it), `allowable`, and `remedy` when there is one. A burst is one line, its other targets in `also`. It leaves out rule text: `--session --json` has it.
 
 Times are local, with their offset (`2026-12-24T07:51:59.204-08:00`). Strings are escaped as JSON requires, control characters too: a path or a name a session chose may hold anything. `sv2 audit suggest` prints policy text and takes no `--json`.

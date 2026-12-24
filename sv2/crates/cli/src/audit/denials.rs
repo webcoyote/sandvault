@@ -28,7 +28,9 @@
 //! and for each denial `processes`, `first-seen`, `last-seen`,
 //! `allowable`, `rule` (an object of `kind`, and `part`, `component`,
 //! `line`, `text` and `note` as they apply), and, when there is one,
-//! `remedy`, and `noise` for known noise kept with --all. Replay uses only
+//! `remedy`, and `noise` for known noise kept with --all; at the top, when
+//! the session was one of sv2's own (unpacking files into the sandbox
+//! home, say), `sv2-itself`, what it was for. Replay uses only
 //! version 1's keys, so both versions are read the same; the keys of
 //! version 2 must still be exactly these, each of the type it has, and a
 //! version this sv2 does not know is refused.
@@ -75,6 +77,7 @@ const TOP_KEYS_2: [&str; 9] = [
     "hidden-noise",
     "not-understood",
 ];
+const TOP_OPTIONAL_2: [&str; 1] = ["sv2-itself"];
 const DENIAL_KEYS_2: [&str; 5] = ["processes", "first-seen", "last-seen", "allowable", "rule"];
 const DENIAL_OPTIONAL_2: [&str; 2] = ["remedy", "noise"];
 const RULE_KEYS: [&str; 6] = ["kind", "part", "component", "line", "text", "note"];
@@ -167,10 +170,12 @@ impl Denials {
             )));
         };
         let mut keys: Vec<&str> = TOP_KEYS.to_vec();
+        let mut optional: Vec<&str> = Vec::new();
         if version >= 2 {
             keys.extend(TOP_KEYS_2);
+            optional.extend(TOP_OPTIONAL_2);
         }
-        let top = Fields::of(&fields, &keys, &[], "the file")?;
+        let top = Fields::of(&fields, &keys, &optional, "the file")?;
         if version >= 2 {
             top.version_2()?;
         }
@@ -284,6 +289,7 @@ impl<'a> Fields<'a> {
         for key in ["started", "state", "ended", "terminal"] {
             self.check(key, |v| short_text(v) || *v == Json::Null, "text or null")?;
         }
+        self.check("sv2-itself", short_text, "text")?;
         self.check(
             "command",
             |v| *v == Json::Null || texts(v),
@@ -671,7 +677,21 @@ mod tests {
         // The same denials as version 1's sample.
         assert_eq!(Denials::parse(&sample_2()).unwrap(), sample());
         let text = sample_2();
+        // One of sv2's own sessions says what it was for.
+        let own = text.replace(
+            "\"not-understood\": 0,",
+            "\"not-understood\": 0, \"sv2-itself\": \"unpack home\",",
+        );
+        assert_eq!(Denials::parse(&own).unwrap(), sample());
         for (bad, says) in [
+            (
+                own.replace("\"unpack home\"", "null"),
+                "\"sv2-itself\" of the file is not text",
+            ),
+            (
+                own.replace("\"sv2-denials\": 2", "\"sv2-denials\": 1"),
+                "the file has a key sv2 does not know: \"policy-changed\"",
+            ),
             (
                 text.replace("\"reports\": 11,", ""),
                 "the file has no \"reports\"",

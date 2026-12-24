@@ -1109,7 +1109,9 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("Run it on your Mac, not in a sandbox, after a command fails: it needs no");
             p.line("setup and no password. It reads the system log, where macOS keeps each");
             p.line("denial, with the tag sv2 gives it. Sessions of this terminal are listed");
-            p.line("first, in bold; sessions without a denial are counted, not listed. It");
+            p.line("first, in bold; sessions without a denial are counted, not listed. The");
+            p.line("sessions sv2 runs for itself, such as copying your files into the");
+            p.line("sandbox, are listed only when refused something, as \"sv2 itself\". It");
             p.line("changes no policy.");
             p.nl();
             p.line("A session's denials are grouped by what you can do: allowed by a rule in");

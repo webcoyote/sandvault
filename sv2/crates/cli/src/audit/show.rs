@@ -1013,20 +1013,51 @@ fn print_json(v: &super::json::Value) {
     let _ = write!(std::io::stdout().lock(), "{}", v.pretty());
 }
 
+/// Which sessions `sv2 audit` looks at, in the order they are listed: the
+/// first `LISTED` of the user's (all with `all`), and among them sv2's own
+/// sessions (Record::own) of the same time, which are listed only when
+/// they were refused something. How many of the user's are left out.
+fn looked_at(ordered: Vec<Record>, all: bool) -> (Vec<Record>, usize) {
+    if all {
+        return (ordered, 0);
+    }
+    let users: Vec<&Record> = ordered.iter().filter(|r| r.own().is_none()).collect();
+    let rest = users.len().saturating_sub(LISTED);
+    // The oldest of the user's sessions looked at; when none is left out,
+    // sv2's own sessions of any time.
+    let since = if rest == 0 {
+        i64::MIN
+    } else {
+        users[..LISTED]
+            .iter()
+            .map(|r| r.started)
+            .min()
+            .unwrap_or(i64::MIN)
+    };
+    let mut taken = 0;
+    let head = ordered
+        .into_iter()
+        .filter(|r| {
+            if r.own().is_some() {
+                return r.started >= since && !untagged(r);
+            }
+            taken += 1;
+            taken <= LISTED
+        })
+        .collect();
+    (head, rest)
+}
+
 fn list(ctx: &mut Ctx, all: bool, json: bool) -> Result<(), Error> {
     let (tty, leader) = this_terminal();
     let ordered = ordered(&ctx.records, tty.as_deref(), leader);
-    let take = if all {
-        ordered.len()
-    } else {
-        ordered.len().min(LISTED)
-    };
-    let (head, rest) = ordered.split_at(take);
+    let (head, rest) = looked_at(ordered, all);
+    let head = &head[..];
     let g = gather(ctx, head)?;
     let mut l = render::List {
         host_user: ctx.user.clone(),
         sessions: Vec::new(),
-        more: rest.len(),
+        more: rest,
         without: 0,
         not_understood: g.not_understood,
         cut: g.cut,
@@ -1040,6 +1071,11 @@ fn list(ctx: &mut Ctx, all: bool, json: bool) -> Result<(), Error> {
             (Some(n), total)
         };
         let this = of_this_terminal(r, tty.as_deref(), leader);
+        // One of sv2's own sessions is listed only when it was refused
+        // something, and is not counted: it is not one the user ran.
+        if !all && r.own().is_some() && denials.unwrap_or(0) == 0 {
+            continue;
+        }
         // A session without a denial is counted, not listed; but one of
         // this terminal is what the user just ran.
         if !all && denials == Some(0) && !this {
@@ -1055,6 +1091,7 @@ fn list(ctx: &mut Ctx, all: bool, json: bool) -> Result<(), Error> {
             terminal: tty_name(r),
             this_terminal: this,
             command: Some(render::command_words(&r.command)),
+            own: r.own().map(str::to_string),
             denials,
             reports,
         });
@@ -1071,6 +1108,7 @@ fn list(ctx: &mut Ctx, all: bool, json: bool) -> Result<(), Error> {
             terminal: None,
             this_terminal: false,
             command: None,
+            own: None,
             denials: Some(n),
             reports: total,
         });
@@ -1209,6 +1247,7 @@ fn session_view(
         ended: ended.filter(|_| running != Some(true)),
         terminal: record.and_then(tty_name),
         command: record.map(|r| render::command_words(&r.command)),
+        own: record.and_then(Record::own).map(str::to_string),
         untagged: record.is_some_and(untagged),
         reports: total,
         hidden_noise: hidden,
@@ -1549,7 +1588,12 @@ fn recent(
     let old = ctx
         .records
         .iter()
-        .filter(|r| profile.is_none_or(|p| p == r.profile) && r.started >= from && untagged(r))
+        .filter(|r| {
+            profile.is_none_or(|p| p == r.profile)
+                && r.started >= from
+                && untagged(r)
+                && r.own().is_none()
+        })
         .count();
     if mode == Mode::Json {
         use super::json::Value;
@@ -1877,8 +1921,9 @@ fn watch(
     let mut seen: HashSet<WatchKey> = HashSet::new();
     let mut saved: HashMap<String, Saved> = HashMap::new();
     // By session: whether it is shown, whether the rules changed since it
-    // started, and its policy.
-    let mut shown: HashMap<String, (bool, bool, Option<String>)> = HashMap::new();
+    // started, its policy, and what it was for when it is one of sv2's own.
+    type Shown = (bool, bool, Option<String>, Option<String>);
+    let mut shown: HashMap<String, Shown> = HashMap::new();
     let mut not_understood = 0usize;
     let mut bursts = Bursts::default();
     let mut printer = Printer {
@@ -1942,7 +1987,7 @@ fn watch(
             ctx.save(&id, &mut s, std::slice::from_ref(&e), None, None);
             saved.insert(id.clone(), s);
         }
-        let (show, changed, policy) = match shown.get(&id) {
+        let (show, changed, policy, own) = match shown.get(&id) {
             Some(v) => v.clone(),
             None => {
                 let record = ctx.record_now(&id).cloned();
@@ -1951,7 +1996,8 @@ fn watch(
                 let v = (
                     show,
                     changed(record.as_ref(), &now),
-                    record.and_then(|r| r.policy.map(|p| p.0)),
+                    record.as_ref().and_then(|r| r.policy.clone().map(|p| p.0)),
+                    record.as_ref().and_then(Record::own).map(str::to_string),
                 );
                 ctx.keep_installed(&d.tag.profile, now);
                 shown.insert(id.clone(), v.clone());
@@ -1997,6 +2043,7 @@ fn watch(
                 rule,
                 remedies: remedy.into_iter().collect(),
                 noise,
+                own,
             },
         );
     };
@@ -2245,6 +2292,58 @@ mod tests {
             policy: Some(("sv2/default".to_string(), 7)),
             profile_version: Some(SANDBOX_PROFILE_VERSION),
         }
+    }
+
+    #[test]
+    fn the_list_looks_at_the_users_sessions_and_sv2s_own_of_their_time() {
+        let id = |n: usize| format!("0A1B2C3D-4E5F-4A6B-8C7D-{n:012X}");
+        let own = |n: usize, started: i64| Record {
+            kind: if n.is_multiple_of(2) {
+                "unpack home"
+            } else {
+                "prune"
+            }
+            .to_string(),
+            ..record(&id(n), started, None, None)
+        };
+        // Newest first: the user's sessions at 1000, 990, ..., each with
+        // one of sv2's own just before it.
+        let mut ordered = Vec::new();
+        for i in 0..(LISTED + 5) {
+            let t = 1000 - 10 * i64::try_from(i).unwrap();
+            ordered.push(record(&id(i), t, None, None));
+            ordered.push(own(1000 + i, t - 1));
+        }
+        let (head, rest) = looked_at(ordered.clone(), false);
+        assert_eq!(rest, 5);
+        let users = head.iter().filter(|r| r.own().is_none()).count();
+        assert_eq!(users, LISTED);
+        // sv2's own of the time of the listed ones: not those older than
+        // the oldest listed.
+        let oldest = 1000 - 10 * i64::try_from(LISTED - 1).unwrap();
+        let owns: Vec<&Record> = head.iter().filter(|r| r.own().is_some()).collect();
+        assert_eq!(owns.len(), LISTED - 1);
+        assert!(owns.iter().all(|r| r.started >= oldest));
+        // In their order.
+        let started: Vec<i64> = head.iter().map(|r| r.started).collect();
+        assert!(started.windows(2).all(|w| w[0] > w[1]), "{started:?}");
+        // With every user session listed, sv2's own of any time; with
+        // --all, everything.
+        let few: Vec<Record> = ordered[..6].to_vec();
+        let mut few_more = few.clone();
+        few_more.push(own(2000, 1));
+        let (head, rest) = looked_at(few_more, false);
+        assert_eq!((head.len(), rest), (7, 0));
+        let (head, rest) = looked_at(ordered.clone(), true);
+        assert_eq!((head.len(), rest), (ordered.len(), 0));
+        // One from before the tags is not looked at: its denials cannot be
+        // found.
+        let old = Record {
+            profile_version: Some(FIRST_TAGGED_VERSION - 1),
+            ..own(3000, 999)
+        };
+        let (head, _) = looked_at(vec![old], false);
+        assert!(head.is_empty());
     }
 
     #[test]
@@ -2628,6 +2727,7 @@ mod tests {
             rule: rule_info(&Source::Required(line), None, false, &now, target),
             remedies: Vec::new(),
             noise: false,
+            own: None,
         };
         let mut bursts = Bursts::default();
         let add = |b: &mut Bursts, k: BurstKey, ms: u64, process: &str, target: &str| {

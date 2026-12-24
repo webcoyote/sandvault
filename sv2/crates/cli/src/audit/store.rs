@@ -507,24 +507,30 @@ mod tests {
         let old = "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D";
         let new = "1A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D";
         let orphan = "2A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D";
+        // One of sv2's own sessions is kept as long, and no longer.
+        let own = "3A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D";
         let record = |id: &str, started: i64| {
+            let kind = if id == own { "unpack home" } else { "shell" };
             std::fs::write(
                 sessions.join(format!("{id}.session")),
-                format!("sv2-session-record: 1\nsession: {id}\nhost-user: pat\nprofile: work\nkind: shell\ncommand: sv2\nstarted: -\nstarted-unix: {started}\ntty: -\ntty-session-leader: -\npid: 1\npolicy: -\npolicy-fingerprint: -\nprofile-version: -\n"),
+                format!("sv2-session-record: 1\nsession: {id}\nhost-user: pat\nprofile: work\nkind: {kind}\ncommand: sv2\nstarted: -\nstarted-unix: {started}\ntty: -\ntty-session-leader: -\npid: 1\npolicy: -\npolicy-fingerprint: -\nprofile-version: -\n"),
             )
             .unwrap();
         };
         record(old, now - KEEP_SECONDS - 1);
         record(new, now - 10);
-        for id in [old, new, orphan] {
+        record(own, now - KEEP_SECONDS - 1);
+        for id in [old, new, orphan, own] {
             std::fs::write(logs.join(format!("{id}.log")), HEADER).unwrap();
         }
         // Not a name it writes: left alone.
         std::fs::write(logs.join("notes.txt"), "mine").unwrap();
         // The orphan log was last written now, so it stays.
-        assert_eq!(prune(&home, now), (1, 1));
-        assert!(!sessions.join(format!("{old}.session")).exists());
-        assert!(!logs.join(format!("{old}.log")).exists());
+        assert_eq!(prune(&home, now), (2, 2));
+        for id in [old, own] {
+            assert!(!sessions.join(format!("{id}.session")).exists());
+            assert!(!logs.join(format!("{id}.log")).exists());
+        }
         assert!(sessions.join(format!("{new}.session")).exists());
         assert!(logs.join(format!("{orphan}.log")).exists());
         assert!(logs.join("notes.txt").exists());

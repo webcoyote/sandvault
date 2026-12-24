@@ -118,6 +118,7 @@ fn session() -> Session {
         command: Some(command_words(
             "/x/sv2 sh /bin/zsh -c 'cat /Library/Keychains/apsd.keychain; ls /Users/Shared'",
         )),
+        own: None,
         untagged: false,
         reports: 11,
         hidden_noise: 4,
@@ -394,6 +395,7 @@ fn listed(session: &str, profile: &str, this: bool, denials: Option<usize>) -> L
         terminal: this.then(|| "ttys004".to_string()),
         this_terminal: this,
         command: Some(command_words("/x/sv2 sh /bin/zsh -c 'cat /Library/Keychains/apsd.keychain; ls /Users/Shared; ssh localhost'")),
+        own: None,
         denials,
         reports: 11,
     }
@@ -486,6 +488,70 @@ AB437A99  {yesterday}     svt37038  -               5  sh /usr/bin/true
 }
 
 #[test]
+fn sv2s_own_sessions_are_labelled_as_its_own() {
+    let mut l = list();
+    l.sessions.truncate(1);
+    l.sessions.push(Listed {
+        own: Some("unpack home".to_string()),
+        ..listed(
+            "7C1D0000-0000-4000-8000-000000000000",
+            "default",
+            false,
+            Some(2),
+        )
+    });
+    let got = plain(&list_text(&l, NOW, 100));
+    assert!(
+        got.contains(&format!(
+            "\n7C1D0000  {:<13}  default   -               2  sv2 itself: unpack home\n",
+            format!("today {}", &hms(STARTED)[..5])
+        )),
+        "\n{got}"
+    );
+    let c = colored(&list_text(&l, NOW, 100));
+    assert!(c.contains("\x1b[2msv2 itself: unpack home\x1b[0m"), "{c}");
+    let json = list_json(&l).compact();
+    assert!(json.contains("\"sv2-itself\":null,"), "{json}");
+    assert!(json.contains("\"sv2-itself\":\"unpack home\","), "{json}");
+    // One session: a line that says so, above the command; and in JSON.
+    let s = Session {
+        own: Some("prune".to_string()),
+        ..session()
+    };
+    let text = plain(&session_text(&s, NOW, 100));
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[1], "sv2 itself: prune", "{text}");
+    assert!(lines[2].starts_with("sh /bin/zsh"), "{text}");
+    let doc = s.json().compact();
+    assert!(
+        doc.contains("\"not-understood\":0,\"sv2-itself\":\"prune\",\"denials\":["),
+        "{doc}"
+    );
+    assert!(!session().json().compact().contains("sv2-itself"));
+    // What --save writes of it reads back.
+    assert!(super::super::denials::Denials::parse(&s.json().pretty()).is_ok());
+    // A line of watch.
+    let w = Watched {
+        own: Some("unpack workspace".to_string()),
+        ..watched("brew")
+    };
+    let line = plain(&watch_text(&w, false, 100));
+    assert!(
+        line.lines()
+            .next()
+            .unwrap()
+            .ends_with(" (sv2 itself: unpack workspace)"),
+        "{line}"
+    );
+    assert!(watch_json(&w)
+        .compact()
+        .ends_with(",\"sv2-itself\":\"unpack workspace\"}"));
+    assert!(!watch_json(&watched("brew"))
+        .compact()
+        .contains("sv2-itself"));
+}
+
+#[test]
 fn the_list_as_json() {
     let mut l = list();
     l.sessions.truncate(1);
@@ -519,6 +585,7 @@ fn the_list_as_json() {
         "-c",
         "cat /Library/Keychains/apsd.keychain; ls /Users/Shared; ssh localhost"
       ],
+      "sv2-itself": null,
       "denials": 6,
       "reports": 11
     }},
@@ -535,6 +602,7 @@ fn the_list_as_json() {
         "-c",
         "cat /Library/Keychains/apsd.keychain; ls /Users/Shared; ssh localhost"
       ],
+      "sv2-itself": null,
       "denials": null,
       "reports": 11
     }}
@@ -757,6 +825,7 @@ fn hostile_targets_are_escaped_in_json_and_cleaned_in_text() {
         rule: Rule::unlisted(),
         remedies: Vec::new(),
         noise: false,
+        own: None,
     };
     let line = watch_json(&w).compact();
     assert!(!line.contains('\u{1b}') && !line.contains('\n'), "{line}");
@@ -788,6 +857,7 @@ fn watched(kind: &str) -> Watched {
         rule: d.rule.clone(),
         remedies: d.remedy.iter().cloned().collect(),
         noise: false,
+        own: None,
     }
 }
 

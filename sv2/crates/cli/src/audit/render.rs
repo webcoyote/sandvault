@@ -210,6 +210,9 @@ pub struct Session {
     pub terminal: Option<String>,
     /// The words of the command sv2 was given, after its own name.
     pub command: Option<Vec<String>>,
+    /// What it was for, when it is one of sv2's own sessions
+    /// (audit::own_kind): `unpack home`.
+    pub own: Option<String>,
     /// It started before sv2 tagged denials: they cannot be found.
     pub untagged: bool,
     pub reports: u64,
@@ -257,7 +260,7 @@ impl Session {
                 Value::Object(f)
             })
             .collect();
-        Value::Object(vec![
+        let mut top = vec![
             ("sv2-denials", Value::Number(DENIALS_VERSION)),
             ("session", Value::text(self.session.as_str())),
             ("host-user", Value::text(self.host_user.as_str())),
@@ -277,9 +280,18 @@ impl Session {
             ("reports", Value::Number(self.reports)),
             ("hidden-noise", Value::Number(self.hidden_noise as u64)),
             ("not-understood", Value::Number(self.not_understood as u64)),
-            ("denials", Value::List(denials)),
-        ])
+        ];
+        if let Some(k) = &self.own {
+            top.push(("sv2-itself", Value::text(k.as_str())));
+        }
+        top.push(("denials", Value::List(denials)));
+        Value::Object(top)
     }
+}
+
+/// What the command column, or line, says of one of sv2's own sessions.
+pub fn own_text(kind: &str) -> String {
+    format!("sv2 itself: {}", clean(kind))
 }
 
 /// One line of a session's denials: one denial, or several of one rule,
@@ -545,6 +557,9 @@ pub fn session_text(s: &Session, now: i64, width: usize) -> Vec<Text> {
         head = head.plain(format!(" · {}", clean(p)));
     }
     out.push(head);
+    if let Some(k) = &s.own {
+        out.push(Text::new().dim(own_text(k)));
+    }
     if let Some(c) = &s.command {
         out.push(Text::new().dim(cut(&clean(&shell_words(c)), 400)));
     }
@@ -732,6 +747,9 @@ pub struct Listed {
     pub terminal: Option<String>,
     pub this_terminal: bool,
     pub command: Option<Vec<String>>,
+    /// What it was for, when it is one of sv2's own sessions: listed in
+    /// place of the command.
+    pub own: Option<String>,
     /// Distinct denials, known noise left out; None when they cannot be
     /// found (a session from before the tags).
     pub denials: Option<usize>,
@@ -805,9 +823,10 @@ pub fn list_text(l: &List, now: i64, width: usize) -> Vec<Text> {
             line.plain(n)
         };
         line = line.plain("  ");
-        line = match &s.command {
-            Some(c) => line.plain(cut(&clean(&shell_words(c)), room)),
-            None => line.dim("(no record of this session)"),
+        line = match (&s.own, &s.command) {
+            (Some(k), _) => line.dim(cut(&own_text(k), room)),
+            (None, Some(c)) => line.plain(cut(&clean(&shell_words(c)), room)),
+            (None, None) => line.dim("(no record of this session)"),
         };
         out.push(line);
     }
@@ -878,6 +897,7 @@ pub fn list_json(l: &List) -> Value {
                     "command",
                     s.command.as_ref().map_or(Value::Null, |c| Value::texts(c)),
                 ),
+                ("sv2-itself", Value::maybe(s.own.clone())),
                 (
                     "denials",
                     s.denials.map_or(Value::Null, |n| Value::Number(n as u64)),
@@ -912,6 +932,8 @@ pub struct Watched {
     pub rule: Rule,
     pub remedies: Vec<String>,
     pub noise: bool,
+    /// What its session was for, when it is one of sv2's own.
+    pub own: Option<String>,
 }
 
 /// Where the lines under a line of watch start: under its mark.
@@ -940,6 +962,9 @@ pub fn watch_text(w: &Watched, quote: bool, width: usize) -> Vec<Text> {
         .add(k.look(), w.rule.watch_name());
     if w.noise {
         line = line.dim(" (known noise)");
+    }
+    if let Some(k) = &w.own {
+        line = line.dim(format!(" ({})", own_text(k)));
     }
     let mut out = vec![line];
     let under = |t: Text| {
@@ -996,6 +1021,9 @@ pub fn watch_json(w: &Watched) -> Value {
     }
     if w.noise {
         f.push(("noise", Value::Bool(true)));
+    }
+    if let Some(k) = &w.own {
+        f.push(("sv2-itself", Value::text(k.as_str())));
     }
     Value::Object(f)
 }
