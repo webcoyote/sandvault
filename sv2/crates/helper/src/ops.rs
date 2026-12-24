@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 
 use sv2_common::{
     hand_back_argv, home_path, local_ports_left_open, ssh_ports, ssh_ports_in_services,
-    ssh_ports_in_sshd_config, stamped_version, valid_host_user, valid_profile, workspace_path,
-    workspace_user_dir, Error, FileFlags, Obelus, ALLOWED_GROUP, HELPER_PATH, MODE_CALL,
-    RESERVED_ACCOUNT, SANDBOX_GROUP, SANDBOX_PROFILE_STAMP, SANDBOX_PROFILE_VERSION, SERVICES_FILE,
-    SSHD_DROPIN_STAMP, SSHD_DROPIN_VERSION, SUDOERS_STAMP, SUDOERS_VERSION, WORKSPACE_ROOT,
+    ssh_ports_in_sshd_config, stamped_version, tag_params, valid_host_user, valid_profile,
+    workspace_path, workspace_user_dir, Error, FileFlags, Obelus, ALLOWED_GROUP, HELPER_PATH,
+    LOAD_TEST_SESSION_ID, MODE_CALL, RESERVED_ACCOUNT, SANDBOX_GROUP, SANDBOX_PROFILE_STAMP,
+    SANDBOX_PROFILE_VERSION, SERVICES_FILE, SSHD_DROPIN_STAMP, SSHD_DROPIN_VERSION, SUDOERS_STAMP,
+    SUDOERS_VERSION, WORKSPACE_ROOT,
 };
 
 use sv2_common::policy::{self, Kept, DEFAULT_POLICY, MAX_POLICY_BYTES};
@@ -694,8 +695,10 @@ const LOAD_TEST_ACCOUNT: &str = "nobody";
 const LOAD_TEST_LIMIT: Duration = Duration::from_secs(10);
 
 /// The rendered text holds rules of the host user's, so it is loaded as an
-/// account without privileges, and for a bounded time: never as root.
-fn validate_sandbox_profile(path: &str) -> Res<()> {
+/// account without privileges, and for a bounded time: never as root. It
+/// is given the tag parameter, without which it does not load, as a
+/// session of `entry` with the session ID of a load test.
+fn validate_sandbox_profile(path: &str, entry: &Entry) -> Res<()> {
     let nobody = sys::passwd_by_name(LOAD_TEST_ACCOUNT)
         .filter(|pw| pw.uid != 0 && pw.gid != 0)
         .ok_or_else(|| {
@@ -706,9 +709,10 @@ fn validate_sandbox_profile(path: &str) -> Res<()> {
                 Obelus("flustered dormouse"),
             )
         })?;
+    let [d, tag] = tag_params(&entry.host_user, &entry.profile, LOAD_TEST_SESSION_ID);
     let out = sys::run_timed_as(
         "/usr/bin/sandbox-exec",
-        ["-f", path, "/usr/bin/true"],
+        [d.as_str(), tag.as_str(), "-f", path, "/usr/bin/true"],
         nobody.uid,
         nobody.gid,
         LOAD_TEST_LIMIT,
@@ -758,7 +762,7 @@ fn write_profile_file(entry: &Entry, kept: &Kept, ssh_ports: &[u16]) -> Res<()> 
         &format!("{}.sb", entry.profile),
         text.as_bytes(),
         0o444,
-        validate_sandbox_profile,
+        |path| validate_sandbox_profile(path, entry),
     )?;
     let kept_text = kept.text();
     let kept_path = kept_policy_file(&entry.host_user, &entry.profile);
@@ -2028,7 +2032,7 @@ mod tests {
         let pinned = [
             ("sudoers", 2, 2_912_536_391_597_273_097u64),
             ("sshd drop-in", 1, 1_053_182_674_171_491_837),
-            ("sandbox profile", 32, 16_479_649_229_710_190_878),
+            ("sandbox profile", 33, 840_172_951_936_346_920),
         ];
         assert_eq!(
             now, pinned,
@@ -2104,7 +2108,8 @@ mod tests {
         assert!(e.contains("port 2222"), "{e}");
         assert!(e.ends_with("run: sv2 profile add work"), "{e}");
         // A file from before the rule.
-        let old = plain.replace("(deny network-outbound (remote tcp \"localhost:22\"))", "");
+        let old = plain.replace(&policy::ssh_port_rule(22), "");
+        assert_ne!(old, plain);
         let e = ports_left_open_error("work", &old, &[22])
             .unwrap_err()
             .message()

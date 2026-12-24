@@ -47,7 +47,18 @@ mod tests {
     use super::*;
     use std::process::Command;
     use sv2_common::policy::{parse, IOS_SIMULATOR_COMPONENT};
-    use sv2_common::{PROFILE_PARAM_WRITE, SANDBOX_PROFILE_VERSION};
+    use sv2_common::{
+        tag_params, LOAD_TEST_SESSION_ID, PROFILE_PARAM_TAG, PROFILE_PARAM_WRITE,
+        SANDBOX_PROFILE_VERSION,
+    };
+
+    /// `sandbox-exec`, given the tag parameter as a load test of pat's
+    /// profile work: a rendered profile does not load without it.
+    fn sandbox_exec() -> Command {
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        cmd.args(tag_params("pat", "work", LOAD_TEST_SESSION_ID));
+        cmd
+    }
 
     /// A profile on the policy every profile has unless another is set.
     fn render_default(host_user: &str, profile: &str, ports: &[u16]) -> Result<String, Error> {
@@ -133,7 +144,8 @@ mod tests {
         assert!(moved.find("localhost:22\"").unwrap() > allow);
         // And after every other rule: earlier, some ports stayed open (see
         // the comment above the rules in crates/common/src/last.sb).
-        let last_port_rule = moved.rfind("(deny network-outbound (remote tcp").unwrap();
+        let last_port_rule = moved.rfind("(deny network-outbound (with message").unwrap();
+        assert!(moved[last_port_rule..].starts_with(&policy::ssh_port_rule(2222)));
         let after = &moved[last_port_rule..];
         let rules_after = after
             .lines()
@@ -245,7 +257,7 @@ mod tests {
         let connects = |ports: &[u16], port: u16| {
             let path = dir.join(format!("p{}-{port}.sb", ports.len()));
             std::fs::write(&path, render_default("pat", "work", ports).unwrap()).unwrap();
-            Command::new("/usr/bin/sandbox-exec")
+            sandbox_exec()
                 .arg("-f")
                 .arg(&path)
                 .args(["/usr/bin/nc", "-z", "-G", "5", "127.0.0.1"])
@@ -294,7 +306,7 @@ mod tests {
             .map(str::trim)
             .filter(|l| !l.starts_with(";;"))
             .collect();
-        assert!(rules.contains(&"(deny default)"));
+        assert!(rules.contains(&"(deny default (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/unlisted\")))"));
         assert!(!rules.iter().any(|l| l.contains("(allow default)")));
         // The Mach services a session may reach, and no others.
         let names: Vec<&str> = rules
@@ -370,7 +382,7 @@ mod tests {
         std::fs::write(&file, text).unwrap();
         // Which of `places` a session given `dirs` can make a file in.
         let writable = |dirs: &[&str], places: &[&str]| -> Vec<String> {
-            let mut cmd = Command::new("/usr/bin/sandbox-exec");
+            let mut cmd = sandbox_exec();
             for (i, d) in dirs.iter().enumerate() {
                 cmd.arg("-D")
                     .arg(format!("{PROFILE_PARAM_WRITE}{i}={}", at(d)));
@@ -530,7 +542,7 @@ mod tests {
                     let (user, launchd_socket) = (&user, &launchd_socket);
                     let run = scope.spawn(move || {
                         let at = |rest: &str| dir.join(rest).to_str().unwrap().to_string();
-                        Command::new("/usr/bin/sandbox-exec")
+                        sandbox_exec()
                             // As the helper gives a session the whole workspace.
                             .arg("-D")
                             .arg(format!("{PROFILE_PARAM_WRITE}0={}", at("ws/user/work")))
@@ -609,7 +621,7 @@ mod tests {
         std::fs::write(&path, render_default("pat", "work", &[]).unwrap()).unwrap();
         let run = |sandboxed: bool| {
             let mut cmd = if sandboxed {
-                let mut c = Command::new("/usr/bin/sandbox-exec");
+                let mut c = sandbox_exec();
                 c.arg("-f").arg(&path).arg("/usr/bin/python3");
                 c
             } else {
@@ -664,7 +676,7 @@ mod tests {
         let text = render_default("first.last", "work", &[]).unwrap();
         let path = std::env::temp_dir().join(format!("sv2-profile-test-{}.sb", std::process::id()));
         std::fs::write(&path, text).unwrap();
-        let out = Command::new("/usr/bin/sandbox-exec")
+        let out = sandbox_exec()
             .arg("-f")
             .arg(&path)
             .arg("/usr/bin/true")
@@ -681,7 +693,7 @@ mod tests {
     /// The simulator's services are open in every session of a profile
     /// whose policy includes sv2/component/simulator, with no parameter
     /// to pass (the only parameters are the directories a session writes,
-    /// SV_WRITE_n), and in no session of sv2/default or of a policy that
+    /// SV_WRITE_n, and the tag, SV_TAG), and in no session of sv2/default or of a policy that
     /// includes the stub sv2/component/ios, which a policy of the user's
     /// made for `sv2 run --ios` still names.
     #[test]
@@ -691,7 +703,8 @@ mod tests {
         // The rules of the directories a session writes, each naming its
         // parameter twice, and no other parameter.
         let only_write_params = |text: &str| {
-            let all = text.matches("(param ").count();
+            let tag = format!("(param \"{PROFILE_PARAM_TAG}\")");
+            let all = text.matches("(param ").count() - text.matches(&tag).count();
             all == text
                 .matches(&format!("(param \"{PROFILE_PARAM_WRITE}"))
                 .count()
@@ -714,7 +727,7 @@ mod tests {
             let path =
                 std::env::temp_dir().join(format!("sv2-profile-ios-{}.sb", std::process::id()));
             std::fs::write(&path, &text).unwrap();
-            let out = Command::new("/usr/bin/sandbox-exec")
+            let out = sandbox_exec()
                 .arg("-f")
                 .arg(&path)
                 .arg("/usr/bin/true")
@@ -729,13 +742,34 @@ mod tests {
         }
     }
 
+    /// Without the tag parameter a rendered profile does not load, so a
+    /// session cannot start without its tag: whoever loads a profile must
+    /// pass it.
+    #[test]
+    fn rendered_profile_needs_the_tag_parameter() {
+        let text = render_default("pat", "work", &[]).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("sv2-profile-notag-{}.sb", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let out = Command::new("/usr/bin/sandbox-exec")
+            .arg("-f")
+            .arg(&path)
+            .arg("/usr/bin/true")
+            .output()
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("string-append"), "{err}");
+    }
+
     /// The load test must be able to fail: a broken profile is rejected.
     #[test]
     fn broken_profile_does_not_load() {
         let text = render_default("pat", "work", &[]).unwrap() + "\n(allow file-read*";
         let path = std::env::temp_dir().join(format!("sv2-profile-bad-{}.sb", std::process::id()));
         std::fs::write(&path, text).unwrap();
-        let out = Command::new("/usr/bin/sandbox-exec")
+        let out = sandbox_exec()
             .arg("-f")
             .arg(&path)
             .arg("/usr/bin/true")
@@ -805,6 +839,22 @@ mod tests {
             .collect()
     }
 
+    /// `text` without the tags of its denies.
+    fn untagged(text: &str) -> String {
+        let message = sv2_common::deny_message("");
+        let (start, end) = message.split_at(message.len() - 3);
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find(start) {
+            let after = &rest[at + start.len()..];
+            let close = after.find(end).unwrap();
+            out.push_str(rest[..at].trim_end_matches(' '));
+            rest = &after[close + end.len()..];
+        }
+        out.push_str(rest);
+        out
+    }
+
     /// `default` renders the rules base.sb had when every profile was
     /// rendered from it (profile version 17), no more and no fewer, but for
     /// the rules added since, which are named in the test.
@@ -825,8 +875,10 @@ mod tests {
             .replace("__WORKSPACE_USER_DIR__", &workspace_user_dir("pat"))
             .replace("__WORKSPACE__", &workspace_path("pat", "work"))
             .replace("__HOME__", &home_path("sv2-pat-work"))
-            .replace("__SSH_PORT_RULES__", &sv2_common::local_port_rule(22));
-        let new = render_default("pat", "work", &[]).unwrap();
+            .replace("__SSH_PORT_RULES__", &sv2_common::local_port_rule(22, ""));
+        // The tags of the denies are new (version 33), and change no rule.
+        let old = untagged(&old);
+        let new = untagged(&render_default("pat", "work", &[]).unwrap());
         let split = |text: &str| -> Vec<String> {
             forms(text)
                 .iter()
@@ -920,7 +972,7 @@ mod tests {
             )
             .unwrap();
             let run = |args: &[&str]| {
-                Command::new("/usr/bin/sandbox-exec")
+                sandbox_exec()
                     .arg("-f")
                     .arg(&path)
                     .args(args)
