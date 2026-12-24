@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-711 obelus.
+713 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -106,6 +106,7 @@ obelus stays the one of the place that found the problem.
 | crestfallen hourglass | error | «path» is missing; «fix» / read «path»: «e» / «path» is version «v» and this helper writes version «wanted»; «fix» / «path» carries no version; «fix» | `helper/src/ops.rs` `check_installed_files` |
 | crestfallen ocelot | error | --owner must be a GitHub user or organization name | `cli/src/main.rs` `main` |
 | crestfallen scallop | usage error | «what» is not valid UTF-8 | `cli/src/args.rs` `utf8` |
+| crowded carousel | usage error | --every-session shows every session: give it without -p or --session | `cli/src/args.rs` `parse_audit` |
 | crowded turnstile | error | «id» is the start of «…» sessions; give more of the ID | `cli/src/audit/show.rs` `resolve_session` |
 | crumpled almanac | error | not a file of denials as sv2 audit --save writes them: «…» | `cli/src/audit/denials.rs` `malformed` |
 | crumpled bindweed | usage error | … | `cli/src/args.rs` `profile_options` |
@@ -232,6 +233,7 @@ obelus stays the one of the place that found the problem.
 | grandiose hatstand | error | «flag» «given» names the whole workspace of profile '«profile»': use «…» instead | `cli/src/settings.rs` `change_writes` |
 | gregarious bandicoot | usage error | sv2 doctor: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | gregarious cormorant | error | includes "«inc»", and you have no «what» of that name; sv2's is "«builtin_ref»" / includes "«inc»", and you have no «what» of that name | `common/src/policy.rs` `expand_one` |
+| gregarious lamplighter | usage error | --every-session is for sv2 audit watch, which shows the sessions of this terminal and those started after it without it | `cli/src/args.rs` `parse_audit` |
 | gregarious spatula | error | «r» has «n» rules that do not do what they seem to: | `cli/src/policies.rs` `refusal` |
 | gregarious ukulele | error | cannot clear set-ID bits: «…» | `cli/src/repair.rs` `take_ownership` |
 | grumpy bandicoot | error | «…» is neither a file nor a directory | `cli/src/home.rs` `walk` |

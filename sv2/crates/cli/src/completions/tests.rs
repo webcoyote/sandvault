@@ -348,7 +348,16 @@ fn the_other_commands() {
     first.extend(audit_options);
     offers("audit ", &first);
     offers("audit --", &audit_options);
-    offers("audit watch ", &audit_options[..4]);
+    offers(
+        "audit watch ",
+        &[
+            "--profile=",
+            "--session=",
+            "--last=",
+            "--all",
+            "--every-session",
+        ],
+    );
     assert_eq!(at("audit --session 0A1B --save "), Reply::Files);
     offers("audit -p ", &["default", "work"]);
     offers("audit --profile=", &["--profile=default", "--profile=work"]);

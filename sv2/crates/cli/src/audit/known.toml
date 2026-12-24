@@ -3,7 +3,8 @@
 #
 # [[noise]]: denials that fire on nearly every command and break nothing.
 # sv2 audit hides them but counts them; --all shows them. Each was seen in
-# the system log of sv2 sessions on macOS 27.2 (TASK-0072, TASK-0117).
+# the system log of sv2 sessions on macOS 27.2 (TASK-0072, TASK-0117,
+# TASK-0121).
 #
 # [[remedy]]: what to do about a denial, printed beside it. PROFILE in the
 # text is the session's profile.
@@ -36,6 +37,21 @@ why = "every program tries to register with DTrace as it starts"
 operation = "sysctl-write"
 target = "kern.grade_cputype"
 why = "set by programs that start others for another CPU type; they go on without it"
+
+[[noise]]
+operation = "mach-lookup"
+target = "com.apple.logd"
+why = "the log daemon, which programs reach for as they start; they log without it"
+
+[[noise]]
+operation = "mach-lookup"
+target = "com.apple.diagnosticd"
+why = "reached for only while a log stream runs, as sv2 audit watch does; programs go on without it"
+
+[[noise]]
+operation = "system-info"
+target = "net.link.addr"
+why = "the addresses of the network interfaces, which ssh, curl and git read as they start; they connect without them"
 
 [[remedy]]
 operation = "process-exec*"

@@ -85,11 +85,13 @@ pub enum Request {
         session: Option<String>,
         last: i64,
     },
-    /// `sv2 audit watch [-p PROFILE | --session ID]`: each new denial as it
-    /// happens.
+    /// `sv2 audit watch [-p PROFILE | --session ID | --every-session]`:
+    /// each new denial as it happens. Without one of them, of the sessions
+    /// of this terminal and those started from then on (`Watched`).
     Watch {
         profile: Option<String>,
         session: Option<String>,
+        every: bool,
         all: bool,
     },
     /// `sv2 audit --session ID --save FILE [--all]`: one session's distinct
@@ -387,6 +389,33 @@ fn rule_at(text: &str, line: u32) -> Option<String> {
     (out.starts_with("(deny") && depth == 0).then_some(out)
 }
 
+/// Which of sv2's fixed denies is at `line` of the last part, to follow
+/// what is said of it: the rule that closes this Mac's SSH ports, or the
+/// rule's text; nothing when there is no deny there.
+fn required_rule(line: u32) -> String {
+    let text = last_part();
+    if ssh_port_rule(line) {
+        " (the rule that closes this Mac's SSH ports)".to_string()
+    } else if let Some(r) = rule_at(text, line) {
+        format!("; line {line} of its last part: {r}")
+    } else {
+        String::new()
+    }
+}
+
+/// Whether `line` of the last part is where the rules that close this
+/// Mac's SSH ports go.
+fn ssh_port_rule(line: u32) -> bool {
+    last_part()
+        .lines()
+        .nth(
+            usize::try_from(line)
+                .unwrap_or(usize::MAX)
+                .saturating_sub(1),
+        )
+        .is_some_and(|l| l.contains("__SSH_PORT_RULES__"))
+}
+
 /// What to say of the rule that refused: which it is, and, when the rules
 /// are as they were in the session, its line and text.
 fn rule(source: &Source, policy: Option<&str>, changed: bool, now: &Installed) -> String {
@@ -397,20 +426,7 @@ fn rule(source: &Source, policy: Option<&str>, changed: bool, now: &Installed) -
         Source::Required(line) => {
             let mut s = "one of sv2's fixed denies: no policy can undo this, by design".to_string();
             if !changed {
-                let text = last_part();
-                let placeholder = text
-                    .lines()
-                    .nth(
-                        usize::try_from(*line)
-                            .unwrap_or(usize::MAX)
-                            .saturating_sub(1),
-                    )
-                    .is_some_and(|l| l.contains("__SSH_PORT_RULES__"));
-                if placeholder {
-                    s.push_str(" (the rule that closes this Mac's SSH ports)");
-                } else if let Some(r) = rule_at(text, *line) {
-                    s.push_str(&format!("; line {line} of its last part: {r}"));
-                }
+                s.push_str(&required_rule(*line));
             }
             s
         }
@@ -557,6 +573,7 @@ impl View {
 
 struct Ctx {
     user: String,
+    home: PathBuf,
     logs: PathBuf,
     records: Vec<Record>,
     now: i64,
@@ -582,6 +599,7 @@ impl Ctx {
         let (records, _) = records(&home, &user);
         Ok(Ctx {
             user,
+            home,
             logs,
             records,
             now,
@@ -594,6 +612,21 @@ impl Ctx {
 
     fn record(&self, session: &str) -> Option<&Record> {
         self.records.iter().find(|r| r.session == session)
+    }
+
+    /// The record of `session`, read again when it was not there before:
+    /// a session that started since.
+    fn record_now(&mut self, session: &str) -> Option<&Record> {
+        if self.record(session).is_none() && valid_session_id(session) {
+            let path = self
+                .home
+                .join(super::SESSIONS)
+                .join(format!("{session}.session"));
+            let r = super::read_record(&path)
+                .filter(|r| r.session == session && r.host_user == self.user)?;
+            self.records.push(r);
+        }
+        self.record(session)
     }
 
     fn tag_of(&self, profile: &str, session: &str) -> String {
@@ -772,8 +805,15 @@ pub fn run(req: &Request) -> ExitCode {
         Request::Watch {
             profile,
             session,
+            every,
             all,
-        } => watch(&mut ctx, profile.as_deref(), session.as_deref(), *all),
+        } => watch(
+            &mut ctx,
+            profile.as_deref(),
+            session.as_deref(),
+            *every,
+            *all,
+        ),
         Request::Save { id, file, all } => save(&mut ctx, id, file, *all),
     };
     match done {
@@ -1346,11 +1386,24 @@ fn span(seconds: i64) -> String {
     format!("{seconds}s")
 }
 
-/// A short name of the rule, for `watch`.
-fn rule_short(source: &Source, profile: &str) -> String {
+/// A short name of the rule, for `watch`; for one of sv2's fixed denies,
+/// which, as `sv2 audit --session` says, when the rules are as they were.
+/// `again`: watch has quoted this rule before, so it names it only: its
+/// line, without its text; the rule that closes the SSH ports is named so
+/// each time.
+fn rule_short(source: &Source, profile: &str, changed: bool, again: bool) -> String {
     match source {
         Source::Unlisted => "unlisted: no rule allowed it".to_string(),
-        Source::Required(_) => "required: no policy can undo this, by design".to_string(),
+        Source::Required(line) if again && !changed && !ssh_port_rule(*line) => {
+            format!("required: last part, line {line}")
+        }
+        Source::Required(line) => {
+            let mut s = "required: no policy can undo this, by design".to_string();
+            if !changed {
+                s.push_str(&required_rule(*line));
+            }
+            s
+        }
         Source::Builtin { name, line } => {
             let reference = BUILTINS
                 .iter()
@@ -1362,20 +1415,293 @@ fn rule_short(source: &Source, profile: &str) -> String {
     }
 }
 
+/// Which sessions `sv2 audit watch` shows.
+#[derive(Debug, PartialEq, Eq)]
+enum Watched {
+    /// Those of the terminal it runs in (none when it runs in none), and
+    /// those that started after it: whose record was not there when it
+    /// began. A session's record is written before the session starts, so
+    /// this tells the two apart where the start times, in whole seconds,
+    /// cannot: a session that started in the second watch began.
+    Default {
+        tty: Option<String>,
+        leader: Option<i32>,
+        before: HashSet<String>,
+    },
+    Profile(String),
+    Session(String),
+    Every,
+}
+
+impl Watched {
+    /// Whether the session of `record`, of `profile`, is shown. A session
+    /// without a record is shown only when every session, or its profile,
+    /// is.
+    fn shows(&self, session: &str, profile: &str, record: Option<&Record>) -> bool {
+        match self {
+            Watched::Every => true,
+            Watched::Profile(p) => p == profile,
+            Watched::Session(s) => s == session,
+            Watched::Default {
+                tty,
+                leader,
+                before,
+            } => record.is_some_and(|r| {
+                !before.contains(session) || of_this_terminal(r, tty.as_deref(), *leader)
+            }),
+        }
+    }
+
+    /// What it says as it starts.
+    fn said(&self) -> String {
+        let whose = match self {
+            Watched::Every => "of every session of yours".to_string(),
+            Watched::Profile(p) => format!("of profile {p}"),
+            Watched::Session(s) => format!("of session {}", &s[..s.len().min(8)]),
+            Watched::Default { tty: Some(_), .. } => {
+                "of the sessions of this terminal and of those started from now on".to_string()
+            }
+            Watched::Default { tty: None, .. } => "of the sessions started from now on".to_string(),
+        };
+        let others = if matches!(self, Watched::Default { .. }) {
+            "; -p PROFILE or --every-session shows others"
+        } else {
+            ""
+        };
+        format!("sv2: each new denial {whose}, once a profile, until ^C{others}")
+    }
+}
+
+/// What tells one denial `sv2 audit watch` shows from another: the same
+/// operation on the same target, refused by the same rule, in a session
+/// of the same profile. A denial every new session meets is shown once.
+type WatchKey = (String, String, String, Source);
+
+fn watch_key(d: &Denial) -> WatchKey {
+    (
+        d.tag.profile.clone(),
+        d.operation.clone(),
+        d.target.clone(),
+        d.tag.source.clone(),
+    )
+}
+
+/// How long after the first denial of a burst `sv2 audit watch` waits for
+/// more of it before it prints the burst's one line.
+const BURST_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+/// How many names a burst's line lists of the rest of its targets.
+const BURST_NAMES: usize = 6;
+
+/// What makes denials one burst for watch: one process of one session
+/// refused one operation by one rule, as zsh is refused a stat of each
+/// /dev/disk* and /dev/bpf* as ttyname() looks for its terminal.
+type BurstKey = (String, String, String, Source);
+
+/// Denials watch shows on one line: those of one `BurstKey` that arrive
+/// within `BURST_WINDOW` of the first, each target not shown before.
+#[derive(Debug)]
+struct Burst {
+    key: BurstKey,
+    first: std::time::Instant,
+    /// The first denial's time, as watch shows it.
+    when: String,
+    profile: String,
+    /// Whether the rules changed since the session started.
+    changed: bool,
+    targets: Vec<String>,
+    remedies: Vec<String>,
+}
+
+/// The bursts watch has not printed yet, in the order they began.
+#[derive(Debug, Default)]
+struct Bursts {
+    open: Vec<Burst>,
+}
+
+impl Bursts {
+    /// Add a denial to its open burst, or begin one.
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &mut self,
+        key: BurstKey,
+        now: std::time::Instant,
+        when: String,
+        profile: &str,
+        changed: bool,
+        target: String,
+        remedy: Option<String>,
+    ) {
+        let i = match self
+            .open
+            .iter()
+            .position(|b| b.key == key && now.duration_since(b.first) < BURST_WINDOW)
+        {
+            Some(i) => i,
+            None => {
+                self.open.push(Burst {
+                    key,
+                    first: now,
+                    when,
+                    profile: profile.to_string(),
+                    changed,
+                    targets: Vec::new(),
+                    remedies: Vec::new(),
+                });
+                self.open.len() - 1
+            }
+        };
+        let b = &mut self.open[i];
+        b.targets.push(target);
+        if let Some(r) = remedy {
+            if !b.remedies.contains(&r) {
+                b.remedies.push(r);
+            }
+        }
+    }
+
+    /// When the first open burst is due.
+    fn next_due(&self) -> Option<std::time::Instant> {
+        self.open.iter().map(|b| b.first + BURST_WINDOW).min()
+    }
+
+    /// The bursts due at `now` (all of them when None), taken out, in the
+    /// order they began.
+    fn take(&mut self, now: Option<std::time::Instant>) -> Vec<Burst> {
+        let (due, open) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition(|b| now.is_none_or(|n| n >= b.first + BURST_WINDOW));
+        self.open = open;
+        due
+    }
+}
+
+/// The name a target's file starts with, up to its first digit, with `*`
+/// when there is more: `rdisk0s1` as `rdisk*`.
+fn stem(name: &str) -> String {
+    match name.find(|c: char| c.is_ascii_digit()) {
+        Some(0) | None => name.to_string(),
+        Some(i) => format!("{}*", &name[..i]),
+    }
+}
+
+/// What a burst's line says after its first target: how many more, and
+/// what they are. For paths, the directory they share and the stems of
+/// the names in it (`and 53 more in /dev (bpf*, disk*, rdisk*)`); for
+/// other targets, their names.
+fn burst_rest(targets: &[String]) -> String {
+    let more = targets.len().saturating_sub(1);
+    if more == 0 {
+        return String::new();
+    }
+    let listed = |names: Vec<String>| {
+        let mut names = names;
+        if names.len() > BURST_NAMES {
+            names.truncate(BURST_NAMES);
+            names.push("...".to_string());
+        }
+        names.join(", ")
+    };
+    if targets.iter().all(|t| t.starts_with('/')) {
+        // The directory every target is in: what their parents share.
+        let parts = |t: &str| -> Vec<String> {
+            let mut p: Vec<String> = t
+                .split('/')
+                .filter(|c| !c.is_empty())
+                .map(str::to_string)
+                .collect();
+            p.pop();
+            p
+        };
+        let mut dir = parts(&targets[0]);
+        for t in &targets[1..] {
+            let p = parts(t);
+            let n = dir.iter().zip(&p).take_while(|(a, b)| a == b).count();
+            dir.truncate(n);
+        }
+        let mut stems: Vec<String> = Vec::new();
+        for t in targets {
+            let below: Vec<&str> = t
+                .split('/')
+                .filter(|c| !c.is_empty())
+                .skip(dir.len())
+                .collect();
+            let Some(name) = below.first() else { continue };
+            let mut s = shorten(&stem(name), 80);
+            if below.len() > 1 && !s.ends_with('*') {
+                s.push_str("/*");
+            }
+            if !stems.contains(&s) {
+                stems.push(s);
+            }
+        }
+        stems.sort();
+        let dir = format!("/{}", dir.join("/"));
+        return format!(
+            " and {more} more in {} ({})",
+            shorten(&dir, 200),
+            listed(stems)
+        );
+    }
+    let names = targets[1..].iter().map(|t| shorten(t, 80)).collect();
+    format!(" and {more} more: {}", listed(names))
+}
+
+/// The line watch prints for a burst; then the remedy of each target that
+/// has one. Names the rule only, without its text, when `quoted` holds it:
+/// watch has quoted it before.
+fn burst_lines(b: &Burst, quoted: &mut HashSet<Source>) -> Vec<String> {
+    let (session, process, operation, source) = &b.key;
+    let first = b.targets.first().map_or("", String::as_str);
+    let target = if first.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", shorten(first, 400))
+    };
+    let rest = burst_rest(&b.targets);
+    let said = rule_short(source, &b.profile, b.changed, quoted.contains(source));
+    if !b.changed {
+        quoted.insert(source.clone());
+    }
+    let mut lines = vec![format!(
+        "{} {} {} {operation}{target}{rest}  by {process}; {said}",
+        b.when,
+        &session[..session.len().min(8)],
+        b.profile,
+    )];
+    for r in &b.remedies {
+        lines.push(format!("    remedy: {r}"));
+    }
+    lines
+}
+
 fn watch(
     ctx: &mut Ctx,
     profile: Option<&str>,
     session: Option<&str>,
+    every: bool,
     all: bool,
 ) -> Result<(), Error> {
     let session = session.map(|s| resolve_session(ctx, s)).transpose()?;
-    let needle = match (&session, profile) {
-        (Some(id), _) => match ctx.record(id) {
+    let watched = match (&session, profile) {
+        (Some(id), _) => Watched::Session(id.clone()),
+        (None, Some(p)) => Watched::Profile(p.to_string()),
+        (None, None) if every => Watched::Every,
+        (None, None) => {
+            let (tty, leader) = this_terminal();
+            Watched::Default {
+                tty,
+                leader,
+                before: ctx.records.iter().map(|r| r.session.clone()).collect(),
+            }
+        }
+    };
+    let needle = match &watched {
+        Watched::Session(id) => match ctx.record(id) {
             Some(r) => ctx.tag_of(&r.profile, id),
             None => format!("-{id}/"),
         },
-        (None, Some(p)) => format!("{TAG_PREFIX}{}-{p}-", ctx.user),
-        (None, None) => format!("{TAG_PREFIX}{}-", ctx.user),
+        Watched::Profile(p) => format!("{TAG_PREFIX}{}-{p}-", ctx.user),
+        _ => format!("{TAG_PREFIX}{}-", ctx.user),
     };
     let mut needles = vec![needle];
     if !needles[0].starts_with(TAG_PREFIX) {
@@ -1394,18 +1720,58 @@ fn watch(
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| failed(e.to_string()))?;
-    eprintln!("sv2: each new denial as it happens, until ^C");
+    eprintln!("{}", watched.said());
     let Some(stdout) = child.stdout.take() else {
         return Err(failed("no output".to_string()));
     };
-    let mut r = std::io::BufReader::new(stdout);
-    let mut buf = Vec::new();
+    // Lines are read on a thread of their own, so a burst is printed when
+    // it is due though no other line comes.
+    let (lines, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut r = std::io::BufReader::new(stdout);
+        let mut buf = Vec::new();
+        loop {
+            let got = next_line(&mut r, &mut buf).map(|ok| ok.map(|ok| (ok, buf.clone())));
+            let end = !matches!(got, Ok(Some(_)));
+            if lines.send(got).is_err() || end {
+                return;
+            }
+        }
+    });
     let mut first = true;
-    let mut seen: HashSet<(String, String, String, Source)> = HashSet::new();
+    let mut seen: HashSet<WatchKey> = HashSet::new();
     let mut saved: HashMap<String, Saved> = HashMap::new();
+    // By session: whether it is shown, and whether the rules changed since
+    // it started.
+    let mut shown: HashMap<String, (bool, bool)> = HashMap::new();
     let mut not_understood = 0usize;
+    let mut bursts = Bursts::default();
+    let mut quoted: HashSet<Source> = HashSet::new();
     let mut out = std::io::stdout();
-    while let Some(ok) = next_line(&mut r, &mut buf).map_err(|e| failed(e.to_string()))? {
+    let mut print = |due: Vec<Burst>, quoted: &mut HashSet<Source>| {
+        for b in due {
+            for l in burst_lines(&b, quoted) {
+                let _ = writeln!(out, "{l}");
+            }
+        }
+        let _ = out.flush();
+    };
+    let ended = loop {
+        let now = std::time::Instant::now();
+        print(bursts.take(Some(now)), &mut quoted);
+        let got = match bursts.next_due() {
+            Some(due) => match read.recv_timeout(due.saturating_duration_since(now)) {
+                Ok(got) => got,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Ok(None),
+            },
+            None => read.recv().unwrap_or(Ok(None)),
+        };
+        let (ok, buf) = match got {
+            Ok(Some(got)) => got,
+            Ok(None) => break Ok(()),
+            Err(e) => break Err(failed(e.to_string())),
+        };
         let line = String::from_utf8_lossy(&buf).into_owned();
         let event = match (ok, log_line(&line, first)) {
             (true, LogLine::Event(e)) => Some(e),
@@ -1418,11 +1784,7 @@ fn watch(
         };
         first = false;
         let Some(e) = event else { continue };
-        let d = denial(&e.message).filter(|d| {
-            d.tag.host_user == ctx.user
-                && session.as_ref().is_none_or(|s| *s == d.tag.session)
-                && profile.is_none_or(|p| p == d.tag.profile)
-        });
+        let d = denial(&e.message).filter(|d| d.tag.host_user == ctx.user);
         if d.as_ref()
             .is_some_and(|d| d.tag.session == LOAD_TEST_SESSION_ID)
         {
@@ -1434,6 +1796,8 @@ fn watch(
             continue;
         };
         let id = d.tag.session.clone();
+        // Saved, whether it is shown or not, as sv2 audit saves what it
+        // reads of every session.
         if !saved.contains_key(&id) {
             let s = ctx.load(&id);
             saved.insert(id.clone(), s);
@@ -1442,13 +1806,23 @@ fn watch(
             ctx.save(&id, &mut s, std::slice::from_ref(&e), None, None);
             saved.insert(id.clone(), s);
         }
+        let (show, changed) = match shown.get(&id) {
+            Some(v) => *v,
+            None => {
+                let record = ctx.record_now(&id).cloned();
+                let show = watched.shows(&id, &d.tag.profile, record.as_ref());
+                let now = ctx.installed(&d.tag.profile);
+                let v = (show, changed(record.as_ref(), &now));
+                ctx.keep_installed(&d.tag.profile, now);
+                shown.insert(id.clone(), v);
+                v
+            }
+        };
+        if !show {
+            continue;
+        }
         let noise = ctx.known.noise(&d.operation, &d.target);
-        let key = (
-            id.clone(),
-            d.operation.clone(),
-            d.target.clone(),
-            d.tag.source.clone(),
-        );
+        let key = watch_key(&d);
         if (noise && !all) || seen.contains(&key) || seen.len() >= MAX_DISTINCT {
             continue;
         }
@@ -1456,25 +1830,23 @@ fn watch(
         let when = timestamp_seconds(&e.timestamp).map_or("-".to_string(), |t| {
             local(t).get(11..).unwrap_or("-").to_string()
         });
-        let target = if d.target.is_empty() {
-            String::new()
-        } else {
-            format!(" {}", shorten(&clean(&d.target), 400))
-        };
-        let _ = writeln!(
-            out,
-            "{when} {} {} {}{target}  by {}; {}",
-            &id[..8],
-            d.tag.profile,
-            clean(&d.operation),
-            clean(&d.process),
-            rule_short(&d.tag.source, &d.tag.profile)
+        bursts.add(
+            (
+                id,
+                clean(&d.process),
+                clean(&d.operation),
+                d.tag.source.clone(),
+            ),
+            std::time::Instant::now(),
+            when,
+            &d.tag.profile,
+            changed,
+            clean(&d.target),
+            ctx.known.remedy(&d.operation, &d.target, &d.tag.profile),
         );
-        if let Some(remedy) = ctx.known.remedy(&d.operation, &d.target, &d.tag.profile) {
-            let _ = writeln!(out, "    remedy: {remedy}");
-        }
-        let _ = out.flush();
-    }
+    };
+    print(bursts.take(None), &mut quoted);
+    ended?;
     let status = child.wait().map_err(|e| failed(e.to_string()))?;
     if status.success() {
         Ok(())
@@ -1687,6 +2059,7 @@ mod tests {
         Event {
             timestamp: format!("2026-12-24 03:30:{n:02}.000000+0000"),
             message: format!("{first}\nsv2:pat-work-{SID}/{source}"),
+            mach: None,
         }
     }
 
@@ -1716,6 +2089,12 @@ mod tests {
         assert!(k.noise.iter().all(|e| e.why.is_some() && e.text.is_none()));
         assert!(k.remedy.iter().all(|e| e.text.is_some() && e.why.is_none()));
         assert!(k.noise("system-info", "vfs.disk-space"));
+        // What every session met in the report of TASK-0121.
+        assert!(k.noise("mach-lookup", "com.apple.logd"));
+        assert!(k.noise("system-info", "net.link.addr"));
+        assert!(k
+            .why_noise("mach-lookup", "com.apple.diagnosticd")
+            .is_some_and(|w| w.contains("log stream") && w.contains("sv2 audit watch")));
         assert!(k.noise("file-write-data", "/dev/dtracehelper"));
         assert!(!k.noise("file-write-data", "/dev/dtracehelper2"));
         assert!(!k.noise("file-read-data", "/dev/dtracehelper"));
@@ -1746,6 +2125,7 @@ mod tests {
             Event {
                 timestamp: "2026-12-24 03:30:07.000000+0000".to_string(),
                 message: "Sandbox: cat(1) deny(1) file-read-data /x\nsv2:pat-work-1A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D/unlisted".to_string(),
+                mach: None,
             },
             event(8, "Sandbox: cat(1) deny(1) file-read-data /a\nsv2:other-work-x/unlisted", "unlisted"),
         ];
@@ -1896,11 +2276,235 @@ mod tests {
         let ssh = u32::try_from(ssh + 1).unwrap();
         assert!(rule(&Source::Required(ssh), None, false, &now)
             .ends_with("(the rule that closes this Mac's SSH ports)"));
+        // sv2 audit watch says the same of it, each time.
+        let ssh_said =
+            "required: no policy can undo this, by design (the rule that closes this Mac's SSH ports)";
+        assert_eq!(
+            rule_short(&Source::Required(ssh), "work", false, false),
+            ssh_said
+        );
+        assert_eq!(
+            rule_short(&Source::Required(ssh), "work", false, true),
+            ssh_said
+        );
+        assert!(
+            rule_short(&Source::Required(keychains), "work", false, false)
+                .ends_with("(deny file-read* (subpath \"/Library/Keychains\"))")
+        );
+        // Quoted before: named only.
+        assert_eq!(
+            rule_short(&Source::Required(keychains), "work", false, true),
+            format!("required: last part, line {keychains}")
+        );
+        assert_eq!(
+            rule_short(&Source::Required(ssh), "work", true, false),
+            "required: no policy can undo this, by design"
+        );
+        assert_eq!(
+            rule_short(&Source::Required(keychains), "work", true, true),
+            "required: no policy can undo this, by design"
+        );
         assert!(rule(&Source::Unlisted, None, false, &now)
             .contains("a rule in the profile's policy can"));
         assert_eq!(
             rule(&Source::Policy(3), Some("mine"), true, &now),
             "a deny of the policy mine"
+        );
+    }
+
+    /// sv2 audit watch, by default: the sessions of its terminal and those
+    /// that start after it, not the others running (TASK-0121).
+    #[test]
+    fn watch_shows_this_terminal_and_new_sessions_by_default() {
+        // Watch began in second 1000, with the records of A, C, D and F
+        // there: F started in that second, before it; B after it.
+        let before: HashSet<String> = ["A", "C", "D", "F"].map(String::from).into();
+        let watched = Watched::Default {
+            tty: Some("/dev/ttys003".to_string()),
+            leader: Some(40),
+            before: before.clone(),
+        };
+        let mine = record("A", 10, Some("/dev/ttys003"), Some(40));
+        let new = record("B", 1000, Some("/dev/ttys009"), Some(90));
+        let other = record("C", 999, Some("/dev/ttys009"), Some(90));
+        let earlier_leader = record("D", 10, Some("/dev/ttys003"), Some(41));
+        let same_second = record("F", 1000, Some("/dev/ttys009"), Some(90));
+        assert!(watched.shows("A", "work", Some(&mine)));
+        assert!(watched.shows("B", "work", Some(&new)));
+        assert!(!watched.shows("C", "work", Some(&other)));
+        assert!(!watched.shows("D", "work", Some(&earlier_leader)));
+        assert!(!watched.shows("F", "work", Some(&same_second)));
+        assert!(!watched.shows("E", "work", None));
+        assert!(watched
+            .said()
+            .contains("of the sessions of this terminal and of those started from now on"));
+        assert!(watched.said().contains("-p PROFILE or --every-session"));
+        let no_tty = Watched::Default {
+            tty: None,
+            leader: None,
+            before,
+        };
+        assert!(!no_tty.shows("A", "work", Some(&mine)));
+        assert!(no_tty.shows("B", "work", Some(&new)));
+        assert!(!no_tty.shows("F", "work", Some(&same_second)));
+        assert!(no_tty
+            .said()
+            .contains("of the sessions started from now on"));
+        assert!(Watched::Every.shows("C", "work", Some(&other)));
+        assert!(Watched::Every.shows("E", "work", None));
+        assert!(Watched::Profile("work".into()).shows("C", "work", None));
+        assert!(!Watched::Profile("home".into()).shows("C", "work", Some(&other)));
+        assert!(Watched::Session("C".into()).shows("C", "work", Some(&other)));
+        assert!(!Watched::Session("C".into()).shows("B", "work", Some(&new)));
+        assert!(!Watched::Every.said().contains("--every-session"));
+    }
+
+    /// The same denial in two sessions of a profile is one for watch; in
+    /// two profiles, two.
+    #[test]
+    fn watch_shows_a_denial_once_a_profile() {
+        let d = |profile: &str, session: &str| {
+            denial(&format!(
+                "Sandbox: ssh(7) deny(1) network-outbound 127.0.0.1:22\nsv2:pat-{profile}-{session}/required:12"
+            ))
+            .unwrap()
+        };
+        let one = "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D";
+        let two = "1A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D";
+        assert_eq!(watch_key(&d("work", one)), watch_key(&d("work", two)));
+        assert_ne!(watch_key(&d("work", one)), watch_key(&d("home", one)));
+    }
+
+    /// The /dev targets zsh is refused as ttyname() looks for its
+    /// terminal: 54 in one burst.
+    fn dev_burst() -> Vec<String> {
+        let mut t: Vec<String> = (0..4).map(|n| format!("/dev/bpf{n}")).collect();
+        for d in 0..17 {
+            t.push(format!("/dev/disk{d}"));
+            t.push(format!("/dev/rdisk{d}"));
+        }
+        for d in 1..9 {
+            t.push(format!("/dev/disk{d}s1"));
+            t.push(format!("/dev/rdisk{d}s1"));
+        }
+        assert_eq!(t.len(), 54);
+        t
+    }
+
+    fn dev_line() -> u32 {
+        let line = last_part()
+            .lines()
+            .position(|l| l.contains("^/dev/r?disk"))
+            .unwrap();
+        // The deny begins the line before its first regex.
+        u32::try_from(line).unwrap()
+    }
+
+    /// The denials of one process, operation and rule that arrive together
+    /// are one line: the first target, how many more, and what they are
+    /// (TASK-0121).
+    #[test]
+    fn watch_folds_a_burst_into_one_line() {
+        let line = dev_line();
+        let t0 = std::time::Instant::now();
+        let key = |process: &str, op: &str| {
+            (
+                SID.to_string(),
+                process.to_string(),
+                op.to_string(),
+                Source::Required(line),
+            )
+        };
+        let mut bursts = Bursts::default();
+        let add = |b: &mut Bursts, k: BurstKey, ms: u64, target: &str| {
+            b.add(
+                k,
+                t0 + std::time::Duration::from_millis(ms),
+                "06:00:00".to_string(),
+                "work",
+                false,
+                target.to_string(),
+                None,
+            );
+        };
+        for (i, t) in dev_burst().iter().enumerate() {
+            add(
+                &mut bursts,
+                key("zsh", "file-read-metadata"),
+                i as u64 * 10,
+                t,
+            );
+            if i == 2 {
+                // Another process's denial in the midst: a burst of its own.
+                add(
+                    &mut bursts,
+                    key("ssh", "file-read-metadata"),
+                    25,
+                    "/dev/disk0",
+                );
+            }
+        }
+        // Past the window: the next one begins a burst of its own.
+        add(
+            &mut bursts,
+            key("zsh", "file-read-metadata"),
+            1500,
+            "/dev/bpf9",
+        );
+        assert!(bursts
+            .take(Some(t0 + std::time::Duration::from_millis(900)))
+            .is_empty());
+        assert_eq!(bursts.next_due(), Some(t0 + BURST_WINDOW),);
+        let due = bursts.take(Some(t0 + std::time::Duration::from_millis(1100)));
+        assert_eq!(due.len(), 2);
+        assert_eq!(due[0].targets.len(), 54);
+        assert_eq!(due[1].key.1, "ssh");
+        let mut quoted = HashSet::new();
+        let first = burst_lines(&due[0], &mut quoted);
+        assert_eq!(first.len(), 1);
+        assert!(
+            first[0].starts_with(&format!(
+                "06:00:00 0A1B2C3D work file-read-metadata /dev/bpf0 and 53 more in /dev (bpf*, disk*, rdisk*)  by zsh; required: no policy can undo this, by design; line {line} of its last part: (deny file-read* file-write* (regex #\"^/dev/r?disk\")"
+            )),
+            "{}",
+            first[0]
+        );
+        // The same rule again: named, not quoted.
+        assert_eq!(
+            burst_lines(&due[1], &mut quoted),
+            vec![format!(
+                "06:00:00 0A1B2C3D work file-read-metadata /dev/disk0  by ssh; required: last part, line {line}"
+            )]
+        );
+        let rest = bursts.take(None);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].targets, vec!["/dev/bpf9".to_string()]);
+        assert!(bursts.take(None).is_empty());
+        assert_eq!(bursts.next_due(), None);
+    }
+
+    #[test]
+    fn a_burst_says_what_the_rest_of_its_targets_are() {
+        let s = |t: &[&str]| burst_rest(&t.iter().map(|t| t.to_string()).collect::<Vec<_>>());
+        assert_eq!(s(&["/dev/bpf0"]), "");
+        assert_eq!(s(&[]), "");
+        assert_eq!(s(&["/dev/bpf0", "/dev/bpf1"]), " and 1 more in /dev (bpf*)");
+        assert_eq!(
+            s(&["/a/b/x1", "/a/c/y", "/a/c/d/z"]),
+            " and 2 more in /a (b/*, c/*)"
+        );
+        assert_eq!(s(&["/x", "/y2"]), " and 1 more in / (x, y*)");
+        assert_eq!(s(&["/dev/9", "/dev/null"]), " and 1 more in /dev (9, null)");
+        assert_eq!(
+            s(&["com.apple.a", "com.apple.b", "*:22"]),
+            " and 2 more: com.apple.b, *:22"
+        );
+        let many: Vec<String> = (0..9)
+            .map(|n| format!("/t/{}{n}", char::from(b'a' + n)))
+            .collect();
+        assert_eq!(
+            burst_rest(&many),
+            " and 8 more in /t (a*, b*, c*, d*, e*, f*, ...)"
         );
     }
 
@@ -1980,6 +2584,7 @@ mod tests {
         let e = |m: String| Event {
             timestamp: "2026-12-24 03:30:01.000000+0000".to_string(),
             message: m,
+            mach: None,
         };
         let own = e(format!(
             "Sandbox: cat(42) deny(1) file-read-data /private/etc/hosts\n{tag}"

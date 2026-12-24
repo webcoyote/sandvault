@@ -55,6 +55,14 @@ impl Json {
         }
     }
 
+    /// The value of `key` in an object.
+    pub fn get(&self, key: &str) -> Option<&Json> {
+        let Json::Object(fields) = self else {
+            return None;
+        };
+        fields.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
     fn has(&self, key: &str) -> bool {
         matches!(self, Json::Object(f) if f.iter().any(|(k, _)| k == key))
     }
@@ -256,6 +264,28 @@ pub struct Event {
     /// As the log writes it: `2026-12-24 03:30:25.562205+0000`.
     pub timestamp: String,
     pub message: String,
+    /// The log's `machTimestamp`, when it gave one. `log stream` and `log
+    /// show` give one event the same, where their `timestamp` can differ by
+    /// some milliseconds (TASK-0121), so it tells one event from another.
+    pub mach: Option<u64>,
+}
+
+impl Event {
+    /// What tells this event from another: its mach time and message when
+    /// it has a mach time, else its time and message.
+    pub fn id(&self) -> EventId {
+        match self.mach {
+            Some(m) => EventId::Mach(m, self.message.clone()),
+            None => EventId::At(self.timestamp.clone(), self.message.clone()),
+        }
+    }
+}
+
+/// What tells one event from another (`Event::id`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EventId {
+    Mach(u64, String),
+    At(String, String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -284,15 +314,30 @@ pub fn log_line(line: &str, first: bool) -> LogLine {
     if v.has("finished") && !v.has("eventMessage") {
         return LogLine::Other;
     }
+    let mach = match v.get("machTimestamp") {
+        None => None,
+        Some(Json::Number(n)) => match mach_time(n) {
+            Some(m) => Some(m),
+            None => return LogLine::NotUnderstood,
+        },
+        Some(_) => return LogLine::NotUnderstood,
+    };
     match (v.text("timestamp"), v.text("eventMessage")) {
         (Some(t), Some(m)) if valid_timestamp(t) && m.len() <= MAX_MESSAGE => {
             LogLine::Event(Event {
                 timestamp: t.to_string(),
                 message: m.to_string(),
+                mach,
             })
         }
         _ => LogLine::NotUnderstood,
     }
+}
+
+/// A mach time, as the log writes it: digits only, as a u64 holds them.
+pub fn mach_time(n: &str) -> Option<u64> {
+    (!n.is_empty() && n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| n.parse().ok())?
 }
 
 /// `YYYY-MM-DD HH:MM:SS.ffffff+zzzz`, as the log writes a time.
@@ -509,8 +554,26 @@ mod tests {
             LogLine::Event(Event {
                 timestamp: "2026-12-24 03:30:25.562205+0000".to_string(),
                 message: m,
+                mach: Some(210_365_749_003),
             })
         );
+        // Without a mach time; with one that is not a whole number, or
+        // not a number, not understood.
+        assert_eq!(
+            log_line(
+                "{\"timestamp\":\"2026-12-24 03:30:25.562205+0000\",\"eventMessage\":\"x\"}",
+                false
+            ),
+            LogLine::Event(Event {
+                timestamp: "2026-12-24 03:30:25.562205+0000".to_string(),
+                message: "x".to_string(),
+                mach: None,
+            })
+        );
+        for bad in ["-1", "1.5", "1e3", "\"7\"", "99999999999999999999999"] {
+            let line = format!("{{\"timestamp\":\"2026-12-24 03:30:25.562205+0000\",\"machTimestamp\":{bad},\"eventMessage\":\"x\"}}");
+            assert_eq!(log_line(&line, false), LogLine::NotUnderstood, "{line}");
+        }
         assert_eq!(
             log_line("{\"count\":3,\"finished\":1}", false),
             LogLine::Other
