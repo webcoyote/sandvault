@@ -491,11 +491,13 @@ fn policy(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     let Some(verb) = resolve(first, POLICY_VERBS) else {
         return nothing();
     };
-    let args = split(&rest[1..], &["--from"]);
+    let args = split(&rest[1..], &["--from", "--replay"]);
     match (verb, args.as_slice()) {
         ("list", []) => words(Listed::WORDS),
         ("show" | "check", []) => Reply::Words(names.policies(Which::All)),
         ("show", [_]) => words(&["--expanded"]),
+        ("check", [_]) if !current.starts_with("--replay=") => words(&["--replay"]),
+        ("check", [_, "--replay"]) => Reply::Files,
         ("edit" | "remove" | "rename", []) => Reply::Words(names.policies(Which::Yours)),
         ("new", [_]) if current.starts_with("--from=") => {
             after("--from=", names.policies(Which::All))
@@ -525,7 +527,7 @@ fn definition(rest: &[String], current: &str, defined: impl Fn() -> Vec<String>)
 }
 
 /// `sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION]
-/// [--all]`.
+/// [--all] [--save FILE]`.
 fn audit(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     if matches!(rest.last().map(String::as_str), Some("-p" | "--profile")) {
         return Reply::Words(names.profiles());
@@ -533,11 +535,15 @@ fn audit(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     if let Some(flag) = valued(current, PROFILE_FLAGS) {
         return after(flag, names.profiles());
     }
+    if rest.last().map(String::as_str) == Some("--save") {
+        return Reply::Files;
+    }
     if matches!(
         rest.last().map(String::as_str),
         Some("--session" | "--last")
     ) || current.starts_with("--session=")
         || current.starts_with("--last=")
+        || current.starts_with("--save=")
     {
         return nothing();
     }
@@ -548,6 +554,9 @@ fn audit(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     list.extend(["--profile=", "--session=", "--last="]);
     if rest.first().map(String::as_str) != Some("suggest") {
         list.push("--all");
+    }
+    if !matches!(rest.first().map(String::as_str), Some("watch" | "suggest")) {
+        list.push("--save");
     }
     words(&list)
 }

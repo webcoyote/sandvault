@@ -8,7 +8,7 @@
 //! sv2 profile migrate [PROFILE] [--from PATH] [--dry-run]
 //! sv2 profile repair PATH
 //! sv2 policy [list [all | policies | components]]
-//! sv2 policy show NAME [--expanded] | check NAME | edit NAME
+//! sv2 policy show NAME [--expanded] | check NAME [--replay FILE] | edit NAME
 //! sv2 policy new NAME [--from POLICY | --again] | rename OLD NEW
 //! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile=NAME (-p=NAME, or
@@ -33,6 +33,7 @@
 //! sv2 host user allow USER | user deny USER
 //! sv2 doctor
 //! sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION] [--all]
+//! sv2 audit --session ID --save FILE [--all]
 //! sv2 host completions zsh | bash | fish
 //! sv2 host completions complete [WORDS...] CURRENT   for the scripts, unlisted
 //! ```
@@ -53,6 +54,7 @@
 //! are `sv2 shell`. See `resolve` for the rules.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use sv2_common::{valid_profile, Error, Obelus, DEFAULT_PROFILE};
 
@@ -404,6 +406,11 @@ pub enum Cmd {
         expanded: bool,
     },
     PolicyCheck(String),
+    /// `sv2 policy check NAME --replay FILE`.
+    PolicyReplay {
+        name: String,
+        file: PathBuf,
+    },
     PolicyEdit(String),
     PolicyNew {
         name: String,
@@ -1128,7 +1135,9 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
     for a in rest {
         let a = utf8(a, "argument")?;
         match a.split_once('=') {
-            Some((flag, value)) if ["-p", "--profile", "--session", "--last"].contains(&flag) => {
+            Some((flag, value))
+                if ["-p", "--profile", "--session", "--last", "--save"].contains(&flag) =>
+            {
                 words.push(flag.to_string());
                 words.push(value.to_string());
             }
@@ -1138,6 +1147,7 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
     let mut profile = before;
     let (mut session, mut last, mut all, mut watch, mut suggest) =
         (None, None, false, false, false);
+    let mut save: Option<String> = None;
     let mut it = words.iter().enumerate();
     while let Some((i, w)) = it.next() {
         let mut value = |what: &str, obelus| {
@@ -1173,6 +1183,7 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
                 })?);
             }
             "--all" => all = true,
+            "--save" => save = Some(value("a file to write", Obelus("forgetful satchel"))?),
             w if w.starts_with('-') => {
                 return Err(wrong(Error::new(
                     format!("unknown option '{w}'"),
@@ -1201,6 +1212,19 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
             "--session names one session: give it without -p or --last",
             Obelus("solitary turnstile"),
         )));
+    }
+    if let Some(file) = save {
+        let id = session.filter(|_| !watch && !suggest).ok_or_else(|| {
+            wrong(Error::new(
+                "--save writes the denials of one session: give it with --session ID, as sv2 audit lists them",
+                Obelus("homeless satchel"),
+            ))
+        })?;
+        return Ok(Cmd::Audit(Request::Save {
+            id,
+            file: std::path::PathBuf::from(file),
+            all,
+        }));
     }
     let request = if suggest {
         if all {
@@ -1755,7 +1779,11 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             let words = words.ok_or_else(|| {
                 Error::new("an argument is not valid UTF-8", Obelus("mournful gazebo"))
             })?;
-            let after = split_equals("policy", words.get(1..).unwrap_or(&[]), &["--from"])?;
+            let after = split_equals(
+                "policy",
+                words.get(1..).unwrap_or(&[]),
+                &["--from", "--replay"],
+            )?;
             let name = |n: &str| n.to_string();
             match (verb(POLICY_VERBS)?, &after[..]) {
                 // Bare, it only looks: `sv2 policy` lists.
@@ -1775,6 +1803,10 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                     expanded: true,
                 }),
                 (Some("check"), [n]) => Ok(Cmd::PolicyCheck(name(n))),
+                (Some("check"), [n, "--replay", file]) => Ok(Cmd::PolicyReplay {
+                    name: name(n),
+                    file: PathBuf::from(file),
+                }),
                 (Some("edit"), [n]) => Ok(Cmd::PolicyEdit(name(n))),
                 (Some("new"), [n]) => Ok(Cmd::PolicyNew {
                     name: name(n),
@@ -3942,5 +3974,55 @@ mod tests {
         seen.sort();
         seen.dedup_by(|a, b| a.0 == b.0);
         assert!(seen.len() >= 35, "only {} places", seen.len());
+    }
+
+    /// `sv2 audit --session ID --save FILE` and `sv2 policy check NAME
+    /// --replay FILE` (TASK-0120).
+    #[test]
+    fn save_and_replay() {
+        use crate::audit::Request;
+        let save = |file: &str, all| {
+            Ok(Cmd::Audit(Request::Save {
+                id: "0A1B".into(),
+                file: PathBuf::from(file),
+                all,
+            }))
+        };
+        assert_eq!(
+            p(&["audit", "--session", "0A1B", "--save", "d.json"]),
+            save("d.json", false)
+        );
+        assert_eq!(
+            p(&["audit", "--save=d.json", "--all", "--session=0A1B"]),
+            save("d.json", true)
+        );
+        for (bad, says) in [
+            (
+                &["audit", "--save", "d.json"][..],
+                "give it with --session ID",
+            ),
+            (
+                &["audit", "watch", "--session", "0A1B", "--save", "d.json"][..],
+                "give it with --session ID",
+            ),
+            (
+                &["audit", "--session", "0A1B", "--save"][..],
+                "--save needs a file",
+            ),
+        ] {
+            let e = p(bad).expect_err(&format!("{bad:?}"));
+            assert!(e.contains(says), "{bad:?}: {e}");
+        }
+        let replay = Ok(Cmd::PolicyReplay {
+            name: "mine".into(),
+            file: PathBuf::from("d.json"),
+        });
+        assert_eq!(
+            p(&["policy", "check", "mine", "--replay", "d.json"]),
+            replay
+        );
+        assert_eq!(p(&["policy", "check", "mine", "--replay=d.json"]), replay);
+        assert!(p(&["policy", "check", "mine", "--replay"]).is_err());
+        assert!(p(&["policy", "check", "mine", "--replay="]).is_err());
     }
 }

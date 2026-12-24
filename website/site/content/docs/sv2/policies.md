@@ -47,6 +47,10 @@ sv2 policy check NAME    # find mistakes, including rules that do nothing
 sv2 profile list         # each profile, with its policy
 ```
 
+### Fix what a session was refused
+
+See [From a refusal to a rule that fixes it](#from-a-refusal-to-a-rule-that-fixes-it): save the session's refusals, edit the policy, and replay them against it before you start another session.
+
 ## The default policy
 
 A new profile has the policy `sv2/default`. Under it, a sandbox:
@@ -90,6 +94,7 @@ sv2 policy new REF [--from POLICY]      # write a policy, or component/NAME, of 
 sv2 policy new NAME --again             # make it again from today's sv2/default
 sv2 policy edit REF                     # edit it; a copy that does not check is not saved
 sv2 policy check REF                    # parse it, load it under sandbox-exec, find rules that do nothing
+sv2 policy check REF --replay FILE      # which denials saved by sv2 audit --save it allows now
 sv2 policy rename OLD NEW               # yours only, and not while in use
 sv2 policy remove REF                   # yours only, not while in use; written in full
 ```
@@ -235,6 +240,32 @@ How often a refusal was seen never changes its tier. A count shows that somethin
 A path or name a session chose can hold characters a policy's strings cannot: a `"`, a `\`, a control character, a `$`. Such a refusal gets no rule and a line saying why; in comments, control characters and those that hide or turn text around are written as escapes.
 
 `sv2 audit suggest` prints and nothing else: it writes no policy and nothing under `~/.config/sandvault2/`. Copy the rules you agree with into a policy of your own (`sv2 policy new NAME --from sv2/default`, or `sv2 policy edit NAME`), then `sv2 policy check NAME` and `sv2 profile set PROFILE --policy NAME`. Run the command again: a program often asks for the next thing only once the first is allowed.
+
+## From a refusal to a rule that fixes it
+
+Each refusal of a session can be a test of the rule you write for it. On your Mac, not in a sandbox:
+
+```bash
+sv2 audit --session 0A1B2C3D                                 # 1. what the session was refused
+sv2 audit --session 0A1B2C3D --save ~/refused.json           #    saved, one line a refusal
+sv2 audit suggest --session 0A1B2C3D                         # 2. rules that could allow them
+sv2 policy edit NAME                                         # 3. write the ones you agree with
+sv2 policy check NAME --replay ~/refused.json                # 4. which it allows now
+sv2 profile set PROFILE --policy NAME                        # 5. use it, and run the command again
+```
+
+`--save FILE` writes the session's distinct refusals, as `sv2 audit --session` shows them: for each, the operation, its target, the rule that refused it, and how many times. Known noise is left out; `--all` keeps it. The file is yours alone (mode 0600); save it in a folder of yours, not in a workspace, where a sandbox could change it.
+
+`sv2 policy check NAME --replay FILE` checks the policy as `sv2 policy check NAME` does, then loads it as the profile in FILE would have it, under `sandbox-exec` as you, and asks the sandbox about each refusal without doing it. It needs no session and no password. It prints how many are allowed now and how many still refused, lists each one still refused with the rule that refused it when it was recorded, counts those refused by one of sv2's fixed denies, which no policy can undo, and lists those it cannot tell.
+
+What replay cannot tell you:
+
+- **What comes next.** A program that was refused stopped there; once allowed, it may ask for something else. A fix often takes a few rounds of steps 1 to 5.
+- **Operations it cannot ask about.** The sandbox answers reliably, without doing the operation, only for `mach-lookup` of a service, and for `file-read-data`, `file-write-data` and `network-outbound` to a unix socket of a path that exists. Any other operation, such as `file-read-metadata` or `file-write-create`, and a connection to an address, is listed as one it cannot tell.
+- **Paths it cannot reach.** The sandbox says "refused" for a path that does not exist, or that you cannot reach (a folder you cannot open, such as one in the sandbox's home), whatever the policy says. Such a refusal is listed as one it cannot tell, never as still refused. A file the session would have created does not exist yet, so its refusal cannot be told either.
+- **The rule that still refuses.** The sandbox says whether, not which rule; the rule shown is the one that refused it when it was recorded, by its line then.
+
+The saved file holds paths and names a session chose, so `--replay` reads it strictly: a file that is not exactly what `--save` writes, larger than 4 MiB or with more than 10,000 refusals, is refused whole, with what is wrong with it. Nothing in it is run or opened; its paths are only given to the sandbox and looked up, to see whether they exist.
 
 ## Not there yet
 

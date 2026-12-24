@@ -267,6 +267,8 @@ fn verbs_and_names_of_profile_and_policy() {
         "policy check ",
         &["sv2/default", "sv2/component/core", "mine"],
     );
+    offers("policy check mine ", &["--replay"]);
+    assert_eq!(at("policy check mine --replay "), Reply::Files);
     offers("policy edit ", &["mine"]);
     offers("policy remove ", &["mine"]);
     offers("policy rename ", &["mine"]);
@@ -341,12 +343,13 @@ fn the_other_commands() {
     offers("host user ", USER_VERBS);
     offers_nothing("host install ");
     offers_nothing("doctor ");
-    let audit_options = ["--profile=", "--session=", "--last=", "--all"];
+    let audit_options = ["--profile=", "--session=", "--last=", "--all", "--save"];
     let mut first = vec!["watch", "suggest"];
     first.extend(audit_options);
     offers("audit ", &first);
     offers("audit --", &audit_options);
-    offers("audit watch ", &audit_options);
+    offers("audit watch ", &audit_options[..4]);
+    assert_eq!(at("audit --session 0A1B --save "), Reply::Files);
     offers("audit -p ", &["default", "work"]);
     offers("audit --profile=", &["--profile=default", "--profile=work"]);
     offers_nothing("audit --session ");
