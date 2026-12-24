@@ -350,7 +350,13 @@ fn the_other_commands() {
     offers("audit --", &audit_options);
     offers(
         "audit watch ",
-        &["--profile=", "--session=", "--last=", "--all", "--every-session"],
+        &[
+            "--profile=",
+            "--session=",
+            "--last=",
+            "--all",
+            "--every-session",
+        ],
     );
     assert_eq!(at("audit --session 0A1B --save "), Reply::Files);
     offers("audit -p ", &["default", "work"]);

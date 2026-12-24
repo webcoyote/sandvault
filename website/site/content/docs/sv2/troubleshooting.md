@@ -31,7 +31,7 @@ It needs no setup before the failure and no password. macOS writes each refusal 
 ```bash
 sv2 audit --session 0A1B2C3D          # one session; the start of its ID is enough
 sv2 audit -p work --last 2h           # every session of profile work in the last 2 hours
-sv2 audit watch -p work               # each new refusal as it happens, until ^C
+sv2 audit watch                       # each new refusal as it happens, until ^C
 sv2 audit suggest --session 0A1B2C3D  # rules a policy could have for them
 sv2 audit --session 0A1B2C3D --save ~/refused.json  # its refusals, to replay after an edit
 ```
@@ -44,6 +44,8 @@ Each refusal is shown once: the operation and what it was refused (a file, a Mac
 - **one of sv2's fixed denies**: no policy can undo this, by design.
 
 If the policy or the profile has changed since the session, `sv2 audit` says so and quotes no rule by line, because the line may be another rule's now. Where sv2 knows what to do about a refusal, such as `ps` needing `sv2/default-ps`, it prints a remedy beside it. Refusals that happen in nearly every command and break nothing, such as a look at the free disk space, are hidden but counted; `--all` shows them. A line of the log it can't read exactly is counted as not understood and never shown: the log holds paths and names a session chose.
+
+`sv2 audit watch` follows the log as refusals happen, until ^C. By default it shows the sessions of the terminal you run it in and the sessions started after it, and says so as it starts: other sessions running at the time, such as a test suite's, don't fill the screen. `-p work` shows every session of profile `work`, `--session 0A1B2C3D` one session, and `--every-session` all of yours. A refusal is shown once a profile, the first time a session of that profile meets it, not again for each new session; known noise is left out unless you give `--all`. For one of sv2's fixed denies it names the rule as `sv2 audit --session` does, such as the rule that closes this Mac's SSH ports. A running `log stream`, which `sv2 audit watch` is, makes each new session reach for a diagnostic service it is refused; that refusal is known noise.
 
 `sv2 audit` changes no policy. To allow something, edit your policy (see [Policies](@/docs/sv2/policies.md)). `sv2 audit suggest` prints rules you could copy into one, and says which refusals should stay (see [Rules from what a session was refused](@/docs/sv2/policies.md#rules-from-what-a-session-was-refused)). After you edit a policy, `sv2 policy check NAME --replay FILE` says which of the refusals `--save` wrote to FILE it allows now (see [From a refusal to a rule that fixes it](@/docs/sv2/policies.md#from-a-refusal-to-a-rule-that-fixes-it)).
 

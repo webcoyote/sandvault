@@ -396,7 +396,11 @@ fn required_rule(line: u32) -> String {
     let text = last_part();
     let placeholder = text
         .lines()
-        .nth(usize::try_from(line).unwrap_or(usize::MAX).saturating_sub(1))
+        .nth(
+            usize::try_from(line)
+                .unwrap_or(usize::MAX)
+                .saturating_sub(1),
+        )
         .is_some_and(|l| l.contains("__SSH_PORT_RULES__"));
     if placeholder {
         " (the rule that closes this Mac's SSH ports)".to_string()
@@ -1439,9 +1443,7 @@ impl Watched {
             Watched::Default { tty: Some(_), .. } => {
                 "of the sessions of this terminal and of those started from now on".to_string()
             }
-            Watched::Default { tty: None, .. } => {
-                "of the sessions started from now on".to_string()
-            }
+            Watched::Default { tty: None, .. } => "of the sessions started from now on".to_string(),
         };
         let others = if matches!(self, Watched::Default { .. }) {
             "; -p PROFILE or --every-session shows others"
@@ -2070,7 +2072,9 @@ mod tests {
         assert!(!watched.shows("C", "work", Some(&other)));
         assert!(!watched.shows("D", "work", Some(&earlier_leader)));
         assert!(!watched.shows("E", "work", None));
-        assert!(watched.said().contains("of the sessions of this terminal and of those started from now on"));
+        assert!(watched
+            .said()
+            .contains("of the sessions of this terminal and of those started from now on"));
         assert!(watched.said().contains("-p PROFILE or --every-session"));
         let no_tty = Watched::Default {
             tty: None,
@@ -2079,7 +2083,9 @@ mod tests {
         };
         assert!(!no_tty.shows("A", "work", Some(&mine)));
         assert!(no_tty.shows("B", "work", Some(&new)));
-        assert!(no_tty.said().contains("of the sessions started from now on"));
+        assert!(no_tty
+            .said()
+            .contains("of the sessions started from now on"));
         assert!(Watched::Every.shows("C", "work", Some(&other)));
         assert!(Watched::Every.shows("E", "work", None));
         assert!(Watched::Profile("work".into()).shows("C", "work", None));
