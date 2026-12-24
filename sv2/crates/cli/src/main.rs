@@ -22,6 +22,7 @@ mod home;
 mod identity;
 mod migrate;
 mod policies;
+mod probe;
 mod repair;
 mod report;
 mod said;
@@ -1532,6 +1533,7 @@ fn main() -> ExitCode {
         Cmd::PolicyList(what) => policies::list(what),
         Cmd::PolicyShow { name, expanded } => policies::show(&name, expanded),
         Cmd::PolicyCheck(name) => policies::check(&name),
+        Cmd::PolicyReplay { name, file } => policies::check_replay(&name, &file),
         Cmd::PolicyEdit(name) => policies::edit(&name),
         Cmd::PolicyNew { name, from } => policies::new(&name, from.as_deref()),
         Cmd::PolicyNewAgain(name) => policies::new_again(&name),

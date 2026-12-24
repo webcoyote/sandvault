@@ -555,6 +555,7 @@ pub fn brief(command: &str) -> &'static [&'static str] {
             "sv2 audit [--session=ID | [-p=PROFILE] [--last=DURATION]] [--all]",
             "sv2 audit watch [-p=PROFILE | --session=ID] [--all]",
             "sv2 audit suggest [--session=ID | [-p=PROFILE] [--last=DURATION]]",
+            "sv2 audit --session=ID --save=FILE [--all]",
         ],
         "profile list" => &["sv2 profile [list]"],
         "profile show" => &["sv2 profile show NAME"],
@@ -570,7 +571,7 @@ pub fn brief(command: &str) -> &'static [&'static str] {
             "sv2 policy new NAME --again",
         ],
         "policy edit" => &["sv2 policy edit NAME"],
-        "policy check" => &["sv2 policy check NAME"],
+        "policy check" => &["sv2 policy check NAME [--replay=FILE]"],
         "policy rename" => &["sv2 policy rename OLD NEW"],
         "policy remove" => &["sv2 policy remove NAME"],
         "agent list" => &["sv2 agent [list]"],
@@ -740,10 +741,19 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                 "open it in $EDITOR, then check it",
             );
             r(p, "sv2 policy check NAME", "");
+            r(
+                p,
+                "sv2 policy check NAME --replay=FILE",
+                "which saved denials it allows",
+            );
             r(p, "sv2 policy rename OLD NEW", "");
             r(p, "sv2 policy remove NAME", "");
             p.nl();
             p.line("list is the default.");
+            p.nl();
+            p.line("check --replay=FILE loads the policy as the profile in FILE would have it,");
+            p.line("and asks the sandbox about each denial sv2 audit --save wrote to FILE:");
+            p.line("allowed now, still refused, or one it cannot tell. It needs no session.");
             p.heading("EXAMPLE");
             p.row(
                 "sv2 policy new web",
@@ -1072,6 +1082,12 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                 COL,
             );
             p.row("    --all", "show known noise too", Note::None, COL);
+            p.row(
+                "    --save=FILE",
+                "write a session's denials to FILE",
+                Note::None,
+                COL,
+            );
             p.nl();
             p.line("Run it on your Mac, not in a sandbox, after a command fails: it needs no");
             p.line("setup and no password. It reads the system log, where macOS keeps each");
@@ -1090,6 +1106,10 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("on purpose, for one no policy can undo, for an operation a policy cannot");
             p.line("allow for one target, or for a target such as ~/.ssh or a keychain. It");
             p.line("prints only: no policy changes until you edit and set one.");
+            p.nl();
+            p.line("sv2 audit --session=ID --save=FILE writes that session's distinct denials");
+            p.line("to FILE. After you edit a policy, sv2 policy check NAME --replay=FILE says");
+            p.line("which of them it allows now, without starting a session.");
         }
         "doctor" => {
             p.command_title("doctor", "find problems and how to fix them");

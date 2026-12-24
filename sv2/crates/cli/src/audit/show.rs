@@ -92,6 +92,13 @@ pub enum Request {
         session: Option<String>,
         all: bool,
     },
+    /// `sv2 audit --session ID --save FILE [--all]`: one session's distinct
+    /// denials, written to FILE for `sv2 policy check NAME --replay FILE`.
+    Save {
+        id: String,
+        file: PathBuf,
+        all: bool,
+    },
 }
 
 /// `30s`, `15m`, `2h`, `7d`: seconds, up to the 30 days that are kept.
@@ -767,6 +774,7 @@ pub fn run(req: &Request) -> ExitCode {
             session,
             all,
         } => watch(&mut ctx, profile.as_deref(), session.as_deref(), *all),
+        Request::Save { id, file, all } => save(&mut ctx, id, file, *all),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -1473,6 +1481,97 @@ fn watch(
     } else {
         Err(failed(status.to_string()))
     }
+}
+
+// ---------------------------------------------------------------------------
+// `sv2 audit --session ID --save FILE`
+// ---------------------------------------------------------------------------
+
+/// Write the distinct denials of session `id` to `file` (denials.rs), for
+/// `sv2 policy check NAME --replay FILE`: what `sv2 audit --session ID`
+/// shows, known noise left out unless `all`.
+fn save(ctx: &mut Ctx, id: &str, file: &std::path::Path, all: bool) -> Result<(), Error> {
+    let id = resolve_session(ctx, id)?;
+    let record = ctx.record(&id).cloned();
+    let (profile, events) = match &record {
+        Some(r) if untagged(r) => {
+            return Err(Error::new(
+                format!("session {id} started before sv2 tagged denials, so sv2 audit cannot find them; start the session again, then save its denials"),
+                Obelus("untagged parcel"),
+            ))
+        }
+        Some(r) => {
+            let mut g = gather(ctx, std::slice::from_ref(r))?;
+            say_not_understood(g.not_understood);
+            let events = g.saved.remove(&id).map(|s| s.events).unwrap_or_default();
+            (r.profile.clone(), events)
+        }
+        // No record: only what sv2 audit saved of it.
+        None => {
+            let saved = ctx.load(&id);
+            let profile = saved
+                .events
+                .iter()
+                .find_map(|e| denial(&e.message).filter(|d| d.tag.session == id))
+                .map(|d| d.tag.profile)
+                .ok_or_else(|| {
+                    Error::new(
+                        format!("no record of session {id} and no denial of it saved; sv2 audit --session {id} reads the log for it"),
+                        Obelus("empty dovecote"),
+                    )
+                })?;
+            (profile, saved.events)
+        }
+    };
+    let v = View::of(&events, &id, &ctx.user, &ctx.known);
+    let kept: Vec<&Group> = v.groups.iter().filter(|g| all || !g.noise).collect();
+    let noise = v.groups.len() - kept.len();
+    let saved = super::denials::Denials {
+        session: id.clone(),
+        host_user: ctx.user.clone(),
+        profile,
+        policy: record.and_then(|r| r.policy.map(|p| p.0)),
+        denials: kept
+            .iter()
+            .map(|g| super::denials::Denial {
+                operation: g.operation.clone(),
+                target: g.target.clone(),
+                source: g.source.clone(),
+                count: g.count,
+            })
+            .collect(),
+    };
+    super::denials::write(file, &saved)?;
+    let n = saved.denials.len();
+    let mut line = format!(
+        "sv2: saved {n} distinct denial{} of session {id} to {}",
+        if n == 1 { "" } else { "s" },
+        clean(&file.display().to_string())
+    );
+    if noise > 0 {
+        line.push_str(&format!(
+            "; {noise} more {} known noise, left out (--all keeps {})",
+            if noise == 1 { "is" } else { "are" },
+            if noise == 1 { "it" } else { "them" }
+        ));
+    }
+    say!("{line}");
+    if v.over > 0 {
+        say!(
+            "sv2: {} more distinct denials are not saved (at most {MAX_DISTINCT})",
+            v.over
+        );
+    }
+    let own = saved
+        .policy
+        .as_deref()
+        .filter(|p| sv2_common::policy::valid_policy_name(p))
+        .unwrap_or("NAME");
+    say!(
+        "sv2: after you edit the policy, sv2 policy check {own} --replay {} says which it allows",
+        clean(&file.display().to_string())
+    );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
