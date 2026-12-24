@@ -32,7 +32,7 @@
 //! sv2 host install | uninstall [--all-profiles]
 //! sv2 host user allow USER | user deny USER
 //! sv2 doctor
-//! sv2 audit [watch] [-p PROFILE] [--session ID] [--last DURATION] [--all]
+//! sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION] [--all]
 //! sv2 host completions zsh | bash | fish
 //! sv2 host completions complete [WORDS...] CURRENT   for the scripts, unlisted
 //! ```
@@ -1119,8 +1119,8 @@ fn parse_deploy_key(rest: &[OsString], before: Option<String>) -> Result<Cmd, Us
     })
 }
 
-/// `sv2 audit [watch] [-p PROFILE] [--session ID] [--last DURATION] [--all]`.
-/// `before` is the profile given before `audit` (`sv2 -p work audit`).
+/// `sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION]
+/// [--all]`. `before` is the profile given before `audit` (`sv2 -p work audit`).
 fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageError> {
     use crate::audit::Request;
     let wrong = |error: Error| UsageError::of("audit", error);
@@ -1136,7 +1136,8 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
         }
     }
     let mut profile = before;
-    let (mut session, mut last, mut all, mut watch) = (None, None, false, false);
+    let (mut session, mut last, mut all, mut watch, mut suggest) =
+        (None, None, false, false, false);
     let mut it = words.iter().enumerate();
     while let Some((i, w)) = it.next() {
         let mut value = |what: &str, obelus| {
@@ -1146,6 +1147,7 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
         };
         match w.as_str() {
             "watch" if i == 0 => watch = true,
+            "suggest" if i == 0 => suggest = true,
             "-p" | "--profile" => {
                 let v = value("a profile name", Obelus("wayward sundial"))?;
                 if profile.replace(v).is_some() {
@@ -1180,7 +1182,7 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
             _ => {
                 return Err(bad_use(
                     "audit",
-                    &["watch"],
+                    &["watch", "suggest"],
                     rest,
                     Obelus("muddled sextant"),
                 ))
@@ -1200,7 +1202,19 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
             Obelus("solitary turnstile"),
         )));
     }
-    let request = if watch {
+    let request = if suggest {
+        if all {
+            return Err(wrong(Error::new(
+                "sv2 audit suggest leaves known noise out: it takes no --all",
+                Obelus("fastidious scarecrow"),
+            )));
+        }
+        Request::Suggest {
+            profile,
+            session,
+            last: last.unwrap_or(crate::audit::DEFAULT_LAST),
+        }
+    } else if watch {
         if last.is_some() {
             return Err(wrong(Error::new(
                 "sv2 audit watch shows what happens from now on: it takes no --last",
@@ -1909,6 +1923,22 @@ mod tests {
                 all: false
             })
         );
+        let suggest = |profile: Option<&str>, session: Option<&str>, last| {
+            audit(Request::Suggest {
+                profile: profile.map(Into::into),
+                session: session.map(Into::into),
+                last,
+            })
+        };
+        assert_eq!(p(&["audit", "suggest"]), suggest(None, None, 3600));
+        assert_eq!(
+            p(&["audit", "suggest", "--session=0A1B"]),
+            suggest(None, Some("0A1B"), 3600)
+        );
+        assert_eq!(
+            p(&["-p", "work", "audit", "suggest", "--last", "2h"]),
+            suggest(Some("work"), None, 7200)
+        );
         for (bad, says) in [
             (&["audit", "--last", "1w"][..], "--last takes a time"),
             (&["audit", "--last"][..], "--last needs a time"),
@@ -1918,6 +1948,11 @@ mod tests {
                 "--session names one session",
             ),
             (&["audit", "watch", "--last", "1h"][..], "takes no --last"),
+            (&["audit", "suggest", "--all"][..], "it takes no --all"),
+            (
+                &["audit", "suggest", "--session", "x", "--last", "1h"][..],
+                "give it without -p or --last",
+            ),
             (&["audit", "--bogus"][..], "unknown option '--bogus'"),
             (
                 &["audit", "list"][..],

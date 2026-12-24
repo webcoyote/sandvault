@@ -554,6 +554,7 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "audit" => &[
             "sv2 audit [--session=ID | [-p=PROFILE] [--last=DURATION]] [--all]",
             "sv2 audit watch [-p=PROFILE | --session=ID] [--all]",
+            "sv2 audit suggest [--session=ID | [-p=PROFILE] [--last=DURATION]]",
         ],
         "profile list" => &["sv2 profile [list]"],
         "profile show" => &["sv2 profile show NAME"],
@@ -1051,6 +1052,12 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                 Note::None,
                 col,
             );
+            p.row(
+                "sv2 audit suggest [--session=ID]",
+                "rules a policy could have for them",
+                Note::None,
+                col,
+            );
             p.heading("OPTIONS");
             p.row(
                 "    --session=ID",
@@ -1076,6 +1083,13 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("sv2 audit read it before, which saves what it reads for 30 days in");
             p.line("~/.local/state/sandvault2/audit/logs. The log cannot be searched by the");
             p.line("denied process; sv2 audit searches it by the tag.");
+            p.nl();
+            p.line("sv2 audit suggest takes the sessions as sv2 audit does, and prints rules");
+            p.line("to copy into a policy of your own, each with what else it lets through.");
+            p.line("It writes no rule for a denial of a built-in or of your policy, which is");
+            p.line("on purpose, for one no policy can undo, for an operation a policy cannot");
+            p.line("allow for one target, or for a target such as ~/.ssh or a keychain. It");
+            p.line("prints only: no policy changes until you edit and set one.");
         }
         "doctor" => {
             p.command_title("doctor", "find problems and how to fix them");

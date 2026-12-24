@@ -32,6 +32,7 @@ It needs no setup before the failure and no password. macOS writes each refusal 
 sv2 audit --session 0A1B2C3D          # one session; the start of its ID is enough
 sv2 audit -p work --last 2h           # every session of profile work in the last 2 hours
 sv2 audit watch -p work               # each new refusal as it happens, until ^C
+sv2 audit suggest --session 0A1B2C3D  # rules a policy could have for them
 ```
 
 Each refusal is shown once: the operation and what it was refused (a file, a Mach service, a socket), up to five of the processes that met it, how many times, and the rule that refused it:
@@ -43,7 +44,7 @@ Each refusal is shown once: the operation and what it was refused (a file, a Mac
 
 If the policy or the profile has changed since the session, `sv2 audit` says so and quotes no rule by line, because the line may be another rule's now. Where sv2 knows what to do about a refusal, such as `ps` needing `sv2/default-ps`, it prints a remedy beside it. Refusals that happen in nearly every command and break nothing, such as a look at the free disk space, are hidden but counted; `--all` shows them. A line of the log it can't read exactly is counted as not understood and never shown: the log holds paths and names a session chose.
 
-`sv2 audit` changes no policy. To allow something, edit your policy (see [Policies](@/docs/sv2/policies.md)).
+`sv2 audit` changes no policy. To allow something, edit your policy (see [Policies](@/docs/sv2/policies.md)). `sv2 audit suggest` prints rules you could copy into one, and says which refusals should stay (see [Rules from what a session was refused](@/docs/sv2/policies.md#rules-from-what-a-session-was-refused)).
 
 Some things to know:
 
