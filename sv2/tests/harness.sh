@@ -297,6 +297,21 @@ discard_profile() {
 # Records and logs of any other profile, and files that are not plain, are
 # left. The directories are the host user's alone (0700), and nothing here
 # is sandbox-writable.
+# wait_recorders PROFILE: until no recorder of a session of PROFILE runs
+# (sv2 __record-session SESSION PROFILE PID), bounded: each stops by itself
+# some seconds after its session. The path of sv2 may have spaces: the
+# words are matched from the end of the line.
+recorders() { # PROFILE [SESSION]: the pid of each, one a line
+    /bin/ps -axo pid=,command= | /usr/bin/awk -v p="$1" -v s="${2:-[0-9A-F-]+}" \
+        '$0 ~ (" __record-session " s " " p " [0-9]+$") {print $1}'
+}
+# shellcheck disable=SC2329 # run by cleanup
+wait_recorders() {
+    local deadline=$((SECONDS + 15))
+    while [[ -n "$(set -e; recorders "$1")" && "$SECONDS" -lt "$deadline" ]]; do
+        /bin/sleep 0.2
+    done
+}
 # shellcheck disable=SC2329 # run by cleanup
 discard_records() {
     local state sessions logs f id line1 line2 line3 line4
@@ -350,6 +365,10 @@ cleanup() {
     # wait: so that bash does not report the watcher as "Terminated".
     kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null
     discard_profile "$P"
+    # The recorders of the last sessions write their logs a moment after
+    # each ends (sv2 audit recorder.rs): waited for, so that no log is
+    # written after the records are discarded.
+    wait_recorders "$P"
     # After the removal, whose own session (prune) writes a record too.
     discard_records "$P"
     /bin/rm -rf "$SCRATCH"

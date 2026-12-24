@@ -349,35 +349,38 @@ check "environment: SV_SESSION_ID differs per session" "yes" "$( [[ "$SID1" != "
 ###############################################################################
 # denial tags: every denial a session's sandbox logs carries
 # sv2:HOSTUSER-PROFILE-SESSIONID/SOURCE as the last line of its message, and
-# sv2 writes a record of the session before it starts (decision-0002). Judged
-# from the host's log, as the host user reads it.
+# sv2 writes a record of the session before it starts (decision-0002). Each
+# session records its own denials: a recorder that sv2 starts before the
+# session follows log stream for its tag and saves what it reads in the
+# session's audit log (TASK-0123). Judged from that file, as the recorder
+# leaves it with no sv2 audit run: macOS 27.3.1 keeps no denials for log
+# show to find afterwards, so the suite never reads log show itself.
 ###############################################################################
 section "denial tags"
-# The tagged lines of the Sandbox in the log since START whose message holds
-# NEEDLE, one a line with its line breaks as \n.
-sandbox_lines() { # START NEEDLE
-    /usr/bin/log show --start "$1" --style ndjson \
-        --predicate "sender == \"Sandbox\" AND eventMessage CONTAINS \"$2\"" 2>/dev/null \
-        | /usr/bin/python3 -I -c '
-import json, sys
-for line in sys.stdin:
-    try:
-        m = json.loads(line).get("eventMessage")
-    except ValueError:
-        continue
-    if m:
-        print(m.replace("\n", "\\n"))'
+RECORDS="$(/usr/bin/dscl . -read "/Users/$HOST_USER" NFSHomeDirectory | /usr/bin/awk '{print $2}')/.local/state/sandvault2/audit/sessions"
+LOGS="${RECORDS%/sessions}/logs"
+# The messages saved for session SID that hold NEEDLE, one a line with its
+# line breaks as \n (as the file escapes them), as often as the file has
+# them: before any sv2 audit runs, only the recorder wrote it.
+saved_lines() { # SID NEEDLE
+    /usr/bin/awk -F '\t' '/^M / {print $3; next} /^L / {print $2}' "$LOGS/$1.log" 2>/dev/null \
+        | /usr/bin/grep -F -- "$2" || true
 }
-# Wait, bounded, until COUNT lines hold NEEDLE: the log takes a moment.
-wait_sandbox_lines() { # START NEEDLE COUNT
-    local deadline=$((SECONDS + 30)) n
-    while :; do
-        n="$(set -e; sandbox_lines "$1" "$2" | /usr/bin/grep -c . || true)"
-        [[ "$n" -ge "$3" || "$SECONDS" -ge "$deadline" ]] && break
-        /bin/sleep 1
+# wait_file FILE PATTERN: until a line of FILE matches PATTERN, bounded.
+wait_file() {
+    local deadline=$((SECONDS + 30))
+    until /usr/bin/grep -qE "$2" "$1" 2>/dev/null || [[ "$SECONDS" -ge "$deadline" ]]; do
+        /bin/sleep 0.5
     done
 }
-TAG_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
+# Wait, bounded, until the recorder of session SID is done: it writes when
+# the session ended (an E line) as it stops.
+wait_recorded() { # SID
+    local deadline=$((SECONDS + 30))
+    until /usr/bin/grep -q '^E ' "$LOGS/$1.log" 2>/dev/null || [[ "$SECONDS" -ge "$deadline" ]]; do
+        /bin/sleep 0.2
+    done
+}
 TAG_FILE="/Users/Shared/sv2-test-tag-$$-$RANDOM"
 TAG_SOCK="/Users/Shared/sv2-sock-$$-$RANDOM"
 echo secret >"$TAG_FILE"
@@ -413,8 +416,18 @@ TAG_SID="$(printf '%s\n' "$TAG_OUT" | /usr/bin/head -1)"
 check "tags: the session's commands were refused" "cat refused|lookup 1100|connect 1" \
     "$(printf '%s\n' "$TAG_OUT" | /usr/bin/sed 1d | /usr/bin/paste -sd '|' -)"
 TAG="sv2:$HOST_USER-$P-$TAG_SID"
-wait_sandbox_lines "$TAG_START" "$TAG/" 3
-TAG_LINES="$(set -e; sandbox_lines "$TAG_START" "$TAG/")"
+# Right after the session, its recorder still reads (the log delivers a
+# moment late), and then stops by itself, within its bound of 3 seconds
+# and the moment it takes to stop.
+TAG_RECORDER="$(set -e; recorders "$P" "$TAG_SID")"
+deadline=$((SECONDS + 8))
+while [[ -n "$(set -e; recorders "$P" "$TAG_SID")" && "$SECONDS" -lt "$deadline" ]]; do /bin/sleep 0.2; done
+check "recorder: runs after its session, then stops by itself within the bound" "yes|" \
+    "$([[ -n "$TAG_RECORDER" ]] && echo yes || echo "no recorder")|$(set -e; recorders "$P" "$TAG_SID")"
+wait_recorded "$TAG_SID"
+TAG_LINES="$(set -e; saved_lines "$TAG_SID" "$TAG/")"
+check "recorder: the session's denials are in its audit log, with no sv2 audit run" "yes" \
+    "$(if [[ -n "$TAG_LINES" ]]; then echo yes; else /bin/cat "$LOGS/$TAG_SID.log" 2>&1; fi)"
 BASIC_READ_LINE="$(/usr/bin/grep -n '^(deny file-read\*' "$TESTS_DIR/../crates/common/src/components/basic-read.sb" | /usr/bin/head -1 | /usr/bin/cut -d: -f1)"
 # Each denial once, and its tag the last line of the message: the deny of
 # /Users in sv2/component/basic-read, and what no rule allowed.
@@ -429,7 +442,6 @@ wait "$TAG_LISTENER" 2>/dev/null || true
 
 # The session's record, written before it started: the host user's alone,
 # with the policy and the version of the sandbox file the session ran under.
-RECORDS="$(/usr/bin/dscl . -read "/Users/$HOST_USER" NFSHomeDirectory | /usr/bin/awk '{print $2}')/.local/state/sandvault2/audit/sessions"
 TAG_RECORD="$RECORDS/$TAG_SID.session"
 check "session record: there, the host user's alone" "$HOST_UID 600" "$($STAT -f '%u %Lp' "$TAG_RECORD" 2>&1)"
 check "session record: its directory, the host user's alone" "$HOST_UID 700" "$($STAT -f '%u %Lp' "${TAG_RECORD%/*}" 2>&1)"
@@ -458,19 +470,51 @@ fi
 # terminal: the last part lets it, and still refuses reading a raw disk.
 # The read comes after zsh started, so once its line is in the log, any of
 # zsh's would be too.
-DEV_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
 DEV_OUT="$(/usr/bin/script -q /dev/null "$SV2" --profile "$P" shell /bin/sh -c 'echo "sid=$SV_SESSION_ID"; /usr/bin/head -c 1 /dev/rdisk0 >/dev/null 2>&1 || echo "head refused"' </dev/null 2>&1 || true)"
 DEV_SID="$(printf '%s\n' "$DEV_OUT" | /usr/bin/sed -n 's/.*sid=\([0-9A-F-]*\).*/\1/p')"
 DEV_TAG="sv2:$HOST_USER-$P-$DEV_SID"
 # The line of the deny: the line before its first pattern.
 DEV_LINE="$(/usr/bin/grep -n '\^/dev/r?disk' "$TESTS_DIR/../crates/common/src/last.sb" | /usr/bin/head -1 | /usr/bin/cut -d: -f1)"
 DEV_LINE=$((DEV_LINE - 1))
-wait_sandbox_lines "$DEV_START" "$DEV_TAG/" 1
-DEV_LINES="$(set -e; sandbox_lines "$DEV_START" "$DEV_TAG/")"
+wait_recorded "$DEV_SID"
+DEV_LINES="$(set -e; saved_lines "$DEV_SID" "$DEV_TAG/")"
 check "tags: on a terminal, reading a raw disk refused by the last part" "1|1" \
     "$(printf '%s\n' "$DEV_OUT" | /usr/bin/grep -c 'head refused' || true)|$(printf '%s\n' "$DEV_LINES" | /usr/bin/grep -cE "^Sandbox: head\([0-9]+\) deny\(1\) file-read-data /dev/rdisk0\\\\n$DEV_TAG/required:$DEV_LINE\$" || true)"
 check "tags: on a terminal, zsh is refused no stat of a raw disk or bpf" "0" \
     "$(printf '%s\n' "$DEV_LINES" | /usr/bin/grep -cE ' deny\(1\) file-read-metadata /dev/(r?disk|bpf)' || true)"
+
+# On a terminal: the recorder is not the session's. It is launchd's child,
+# not one sudo sees; in a process group and a session of its own, so ^C and
+# ^Z at the terminal do not reach it; and it has no terminal. The session's
+# first process is sv2's pid, which sudo keeps.
+FIRST_DIR="$SCRATCH/first"
+/bin/mkdir -p "$FIRST_DIR"
+/usr/bin/script -q /dev/null "$SV2" --profile "$P" shell /bin/sh -c 'echo "sid=$SV_SESSION_ID pid=$$"; /bin/sleep 4' \
+    </dev/null >"$FIRST_DIR/out" 2>&1 &
+FIRST_SCRIPT=$!
+wait_file "$FIRST_DIR/out" 'sid=[0-9A-F-]+ pid=[0-9]+'
+FIRST_SID="$(/usr/bin/sed -n 's/.*sid=\([0-9A-F-]*\) .*/\1/p' "$FIRST_DIR/out")"
+FIRST_PID="$(/usr/bin/sed -n 's/.*sid=[0-9A-F-]* pid=\([0-9]*\).*/\1/p' "$FIRST_DIR/out")"
+FIRST_REC="$(set -e; recorders "$P" "$FIRST_SID")"
+FIRST_SUDO="$(/usr/bin/sed -n 's/^pid: //p' "$RECORDS/$FIRST_SID.session" 2>/dev/null)"
+# ps_of PID: its parent, its process group and its terminal.
+ps_of() { /bin/ps -o ppid=,pgid=,tty= -p "$1" 2>/dev/null | /usr/bin/awk '{print $1, $2, $3}'; }
+REC_PS="no recorder"
+[[ -z "$FIRST_REC" ]] || REC_PS="$(set -e; ps_of "$FIRST_REC")"
+SUDO_PS="no record"
+[[ -z "$FIRST_SUDO" ]] || SUDO_PS="$(set -e; ps_of "$FIRST_SUDO")"
+check "recorder: launchd's child, its own process group, no terminal" "1 $FIRST_REC ??" "$REC_PS"
+check "recorder: precondition, the session's sudo is on the terminal, in another process group" "yes" \
+    "$([[ "$SUDO_PS" =~ ^[0-9]+\ ([0-9]+)\ ttys[0-9]+$ && "${BASH_REMATCH[1]}" != "$FIRST_REC" ]] && echo yes || echo "$SUDO_PS")"
+wait "$FIRST_SCRIPT" 2>/dev/null || true
+# The session's first denials are kept: those of the launcher (env, bash
+# and zsh, exec'd in turn as the session's first process in the sandbox,
+# which then execs the command), made before the command ran.
+wait_recorded "$FIRST_SID"
+check "recorder: keeps the session's first denials, made before its command ran" "yes" \
+    "$(if /usr/bin/grep -qE "^Sandbox: (env|bash|zsh)\($FIRST_PID\) deny\(" <<<"$(set -e; saved_lines "$FIRST_SID" "sv2:$HOST_USER-$P-$FIRST_SID/")"; then echo yes; else /bin/cat "$LOGS/$FIRST_SID.log" 2>&1; fi)"
+[[ -z "$FIRST_SID" ]] || /bin/rm -f "$RECORDS/$FIRST_SID.session" "$LOGS/$FIRST_SID.log"
+/bin/rm -rf "$FIRST_DIR"
 
 # sv2 audit, as the host user and without sudo: the session's denials, each
 # once, grouped by what can be done about it, with the rule that refused
@@ -567,11 +611,10 @@ META_DIR="/Users/Shared/sv2-meta-$$-$RANDOM"
 /bin/mkdir -m 1777 "$META_DIR"
 echo x >"$META_DIR/ok"
 echo x >"$META_DIR/no"
-META_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
 META_OUT="$("$SV2" --profile "$P" shell /bin/sh -c 'echo "$SV_SESSION_ID"; /usr/bin/stat "$1/ok" "$1/no"; /usr/bin/touch "$1/new1" "$1/new2" "$1/new3"' sh "$META_DIR" </dev/null 2>&1 || true)"
 META_SID="$(printf '%s\n' "$META_OUT" | /usr/bin/head -1)"
-# The log takes a moment: wait for the five denials, as the tag checks do.
-wait_sandbox_lines "$META_START" "-$P-$META_SID/" 5
+# The log takes a moment: wait for the recorder, as the tag checks do.
+wait_recorded "$META_SID"
 OUT="$("$SV2" audit --session "$META_SID" --save "$SAVED" 2>&1)" && rc=0 || rc=$?
 check "audit --save: saves the metadata and create denials" "0|2|3" \
     "$rc|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -oF "{\"operation\":\"file-read-metadata\",\"target\":\"$META_DIR/" | /usr/bin/grep -c . || true)|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -oF "{\"operation\":\"file-write-create\",\"target\":\"$META_DIR/new" | /usr/bin/grep -c . || true)"
@@ -600,13 +643,6 @@ check "replay: creating a file that does not exist, cannot tell, saying why" "1|
 # matters, this Mac's port 22, with the rule that closes it, and nothing
 # else of that session (the log daemon, interface addresses, and the
 # diagnostic service a running log stream makes it reach for).
-# wait_file FILE PATTERN: until a line of FILE matches PATTERN, bounded.
-wait_file() {
-    local deadline=$((SECONDS + 30))
-    until /usr/bin/grep -qE "$2" "$1" 2>/dev/null || [[ "$SECONDS" -ge "$deadline" ]]; do
-        /bin/sleep 0.5
-    done
-}
 WATCH_DIR="$SCRATCH/watch"
 /bin/mkdir -p "$WATCH_DIR"
 WATCH_STOP="/private/tmp/sv2-watch-stop-$$-$RANDOM"
@@ -618,17 +654,22 @@ wait_file "$WATCH_DIR/busy.out" '^refused'
 BUSY_SID="$(/usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p' "$WATCH_DIR/busy.out")"
 "$SV2" audit watch >"$WATCH_DIR/watch.out" 2>"$WATCH_DIR/watch.err" </dev/null &
 WATCH_PID=$!
+# The suite's own log stream of the profile's denials, beside watch: what
+# the log delivers of the ssh session, which sv2 audit is to count once.
+/usr/bin/log stream --style ndjson --predicate "sender == \"Sandbox\" AND eventMessage CONTAINS \"sv2:$HOST_USER-$P-\"" \
+    >"$WATCH_DIR/stream.ndjson" 2>/dev/null </dev/null &
+STREAM_PID=$!
 wait_file "$WATCH_DIR/watch.err" '^watching '
 # log stream takes a moment to follow the log after it starts.
 /bin/sleep 3
-SSH_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
 SSH_OUT="$(set -e; sb /bin/sh -c 'echo "sid=$SV_SESSION_ID"; /usr/bin/ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null localhost true' 2>&1 </dev/null || true)"
 SSH_SID="$(printf '%s\n' "$SSH_OUT" | /usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p')"
 wait_file "$WATCH_DIR/watch.out" " ssh +closes this Mac's SSH ports$"
 # Time for anything else to arrive, while the other session goes on.
 /bin/sleep 5
-kill "$WATCH_PID" 2>/dev/null || true
+kill "$WATCH_PID" "$STREAM_PID" 2>/dev/null || true
 wait "$WATCH_PID" 2>/dev/null || true
+wait "$STREAM_PID" 2>/dev/null || true
 /usr/bin/touch "$WATCH_STOP"
 wait "$BUSY_PID" 2>/dev/null || true
 /bin/rm -f "$WATCH_STOP"
@@ -642,13 +683,28 @@ check "audit watch: of ssh localhost and a session already running, only this Ma
     "1|1" \
     "$(/usr/bin/grep -c . "$WATCH_DIR/watch.out" || true)|$(/usr/bin/grep -cE "^[0-9:]{8} ${SSH_SID:0:8} × network-outbound +[^ ]*:22 +ssh +closes this Mac's SSH ports\$" "$WATCH_DIR/watch.out" || true)"
 [[ "$(/usr/bin/grep -c . "$WATCH_DIR/watch.out" || true)" == 1 ]] || /usr/bin/sed 's/^/     /' "$WATCH_DIR/watch.out"
-# What watch read and saved, and what sv2 audit then reads of the same
-# events from log show, some milliseconds apart, are saved and counted
-# once: as many as the log has.
-"$SV2" audit --session "$SSH_SID" >/dev/null 2>&1 || true
-check "audit watch: sv2 audit after it saves each event of the session once" \
-    "$(set -e; sandbox_lines "$SSH_START" "-$SSH_SID/" | /usr/bin/grep -c . || true)" \
-    "$(/usr/bin/grep -cE '^[LM] ' "${RECORDS%/sessions}/logs/$SSH_SID.log" || true)"
+# The session's recorder, watch, and sv2 audit (from log show, where macOS
+# keeps the denials) each read the session's events and saved them, some
+# milliseconds apart: sv2 audit counts each once, as many reports as the
+# log delivered.
+wait_recorded "$SSH_SID"
+reports_of() { # SID: what the ndjson on stdin has of it, each report counted
+    /usr/bin/python3 -I -c '
+import json, re, sys
+n = 0
+for line in sys.stdin:
+    try:
+        m = json.loads(line).get("eventMessage") or ""
+    except ValueError:
+        continue
+    if "-" + sys.argv[1] + "/" in m:
+        d = re.match(r"(\d+) duplicate reports? for ", m)
+        n += int(d.group(1)) if d else 1
+print(n)' "$1"
+}
+check "audit watch: what the recorder, watch and sv2 audit saved of the session, counted once" \
+    "$(set -e; reports_of "$SSH_SID" <"$WATCH_DIR/stream.ndjson")" \
+    "$("$SV2" audit --session "$SSH_SID" --json --all 2>/dev/null | /usr/bin/python3 -I -c 'import json, sys; print(json.load(sys.stdin)["reports"])' 2>&1 || true)"
 /bin/rm -rf "$WATCH_DIR"
 for sid in "$BUSY_SID" "$SSH_SID"; do
     [[ -n "$sid" ]] || continue
@@ -658,18 +714,40 @@ done
 # A session cannot log a denial under another tag: it cannot start a
 # sandbox of its own, with a tag of its choosing (a sandbox cannot start
 # another), and what it writes to the log itself is not the Sandbox's.
+# Judged from the suite's own log stream of the forged tag, which a
+# denial from the host shows is following the log before the session.
 FORGED="sv2:$HOST_USER-$P-00000000-0000-4000-8000-$(/usr/bin/printf '%012d' $$)"
-FORGE_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
+FORGE_PROFILE="(version 1)(allow default)(deny file-read-data (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/unlisted\")) (literal \"/etc/hosts\") (literal \"/private/etc/hosts\"))"
+# forge_control: from the host, the same sandbox-exec writes the line.
+forge_control() { /usr/bin/sandbox-exec -D "SV_TAG=${FORGED#sv2:}" -p "$FORGE_PROFILE" /bin/cat /etc/hosts >/dev/null 2>&1 || true; }
+forge_lines() { /usr/bin/grep -c '"eventMessage"' "$SCRATCH/forge.ndjson" 2>/dev/null || true; }
+/usr/bin/log stream --style ndjson --predicate "sender == \"Sandbox\" AND eventMessage CONTAINS \"$FORGED/\"" \
+    >"$SCRATCH/forge.ndjson" 2>/dev/null </dev/null &
+FORGE_STREAM=$!
+deadline=$((SECONDS + 15))
+until [[ "$(set -e; forge_lines)" -ge 1 || "$SECONDS" -ge "$deadline" ]]; do
+    forge_control
+    /bin/sleep 0.5
+done
+# A control made just before the stream showed the first is let arrive.
+/bin/sleep 1
+FORGE_BEFORE="$(set -e; forge_lines)"
 FORGE_OUT="$(set -e; sb /bin/sh -c '
-/usr/bin/sandbox-exec -D "SV_TAG=$1" -p "(version 1)(allow default)(deny file-read-data (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/unlisted\")) (literal \"/etc/hosts\") (literal \"/private/etc/hosts\"))" /bin/cat /etc/hosts >/dev/null 2>&1 && echo started || echo refused
+/usr/bin/sandbox-exec -D "SV_TAG=$1" -p "$2" /bin/cat /etc/hosts >/dev/null 2>&1 && echo started || echo refused
 /usr/bin/logger "Sandbox: cat(1) deny(1) file-read-data /etc/hosts
-$1/unlisted"' sh "${FORGED#sv2:}" 2>&1 || true)"
+$1/unlisted"' sh "${FORGED#sv2:}" "$FORGE_PROFILE" 2>&1 || true)"
 check "tags: a session cannot start a sandbox of its own" "refused" "$FORGE_OUT"
-# The control: from the host, the same sandbox-exec writes the line.
-/usr/bin/sandbox-exec -D "SV_TAG=${FORGED#sv2:}" -p "(version 1)(allow default)(deny file-read-data (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/unlisted\")) (literal \"/etc/hosts\") (literal \"/private/etc/hosts\"))" /bin/cat /etc/hosts >/dev/null 2>&1 || true
-wait_sandbox_lines "$FORGE_START" "$FORGED/" 1
-check "tags: of the forged tag, only the host's control line is the Sandbox's" "1" \
-    "$(set -e; sandbox_lines "$FORGE_START" "$FORGED/" | /usr/bin/grep -c . || true)"
+# One more control, after the session's attempts: once it is there, they
+# would be too.
+forge_control
+deadline=$((SECONDS + 15))
+until [[ "$(set -e; forge_lines)" -gt "$FORGE_BEFORE" || "$SECONDS" -ge "$deadline" ]]; do /bin/sleep 0.2; done
+/bin/sleep 1
+kill "$FORGE_STREAM" 2>/dev/null || true
+wait "$FORGE_STREAM" 2>/dev/null || true
+check "tags: of the forged tag, only the host's control lines are the Sandbox's" "yes|1" \
+    "$([[ "$FORGE_BEFORE" -ge 1 ]] && echo yes || echo "the stream showed no control")|$(( $(set -e; forge_lines) - FORGE_BEFORE ))"
+/bin/rm -f "$SCRATCH/forge.ndjson"
 
 ###############################################################################
 # writes: a session writes the whole workspace by default; with

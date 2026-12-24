@@ -583,7 +583,14 @@ fn examine(sources: &Sources, report: &mut Report) {
     }
     report.section("audit");
     match crate::audit::self_test() {
-        Ok(()) => report.ok("a tagged denial reaches the system log, and sv2 audit reads it"),
+        Ok(kept) => {
+            report.ok("a tagged denial reaches the system log, and sv2 audit reads it");
+            if kept {
+                report.ok("macOS keeps the denials in its log, so sv2 audit also finds those no session recorded");
+            } else {
+                report.note("macOS does not keep the denials in its log (macOS 27.3.1 does not): sv2 audit knows what each session recorded as it ran, and no more");
+            }
+        }
         Err(e) => report.problem(format!(
             "sv2 audit's self-test failed, so it may show nothing: {}",
             e.shown()

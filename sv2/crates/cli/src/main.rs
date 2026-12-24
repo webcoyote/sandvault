@@ -227,9 +227,14 @@ fn call_command(verb: &str) -> Command {
 /// (shell::Kind::label): its ID is made, and its record written, now
 /// (audit::begin). The words after it are the caller's.
 fn launch_command(profile: &str, kind: &str) -> Command {
+    launch_session(profile, &audit::begin(profile, kind))
+}
+
+/// The helper's `launch` for session `session` of `profile`, whose record
+/// is written.
+fn launch_session(profile: &str, session: &str) -> Command {
     let mut cmd = call_command("launch");
-    cmd.arg(profile)
-        .args([LAUNCH_SESSION, &audit::begin(profile, kind)]);
+    cmd.arg(profile).args([LAUNCH_SESSION, session]);
     cmd
 }
 
@@ -1305,7 +1310,9 @@ fn run(
     // configuration; the launcher decides, and takes it out of the
     // environment.
     env.extend(identity::seed_env(agent::brew_prefix()).map(OsString::from));
-    let launch = |kind: &shell::Kind, args: &[OsString]| {
+    // The session's ID with the command: the session that sv2 execs into
+    // gets a recorder of its denials (audit::recorder), started just before.
+    let launch = |kind: &shell::Kind, args: &[OsString]| -> (Command, String) {
         // The browser, iosef and the directories it may write are for the
         // session itself, not for the one before it that unpacks the
         // user's configuration into the home and the workspace: that one
@@ -1315,7 +1322,8 @@ fn run(
             _ => (&browser_env[..], ios, &start.writes[..]),
         };
         let env: Vec<OsString> = env.iter().chain(browser).cloned().collect();
-        let mut cmd = launch_command(profile, &kind.label());
+        let session = audit::begin(profile, &kind.label());
+        let mut cmd = launch_session(profile, &session);
         // The words tell the helper which directories of the workspace the
         // session may write.
         for d in write_dirs {
@@ -1328,15 +1336,20 @@ fn run(
             kind,
             args,
         ));
-        cmd
+        (cmd, session)
+    };
+    // The session: its recorder started, then sv2 becomes sudo.
+    let exec = |(mut cmd, session): (Command, String)| {
+        audit::recorder::start(profile, &session);
+        cmd.exec()
     };
     // Before the session, in sessions of their own: the user's files, for
     // the sandbox home and for the workspace.
     home::sync(profile, &p.account, &|target| {
-        launch(&shell::Kind::Unpack(target), &[])
+        launch(&shell::Kind::Unpack(target), &[]).0
     });
     let Some(def) = def else {
-        let err = launch(&shell::Kind::Shell, agent_args).exec();
+        let err = exec(launch(&shell::Kind::Shell, agent_args));
         return fail(&Error::new(
             format!("cannot run {SUDO}: {err}"),
             Obelus("plucky snorkel"),
@@ -1375,7 +1388,7 @@ fn run(
         wrapper: def.wrapper.as_ref().map_or("", |(_, text)| text.as_str()),
         paths: &paths,
     };
-    let err = launch(&kind, &args).exec();
+    let err = exec(launch(&kind, &args));
     fail(&Error::new(
         format!("cannot run {SUDO}: {err}"),
         Obelus("sluggish gumdrop"),
@@ -1402,6 +1415,10 @@ fn main() -> ExitCode {
         ));
     }
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // A session's recorder, which sv2 starts before it execs.
+    if argv.first().is_some_and(|a| a == audit::recorder::ARG) {
+        return audit::recorder::main(&argv[1..]);
+    }
     // Color is settled first, so that every message, a usage error too,
     // follows --color.
     let argv = match args::take_color(&argv) {

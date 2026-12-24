@@ -29,6 +29,7 @@ use sv2_common::{
 };
 
 use super::parse::{clean, denial, log_line, Denial, Event, LogLine, Source, MAX_LOG_LINE};
+use super::recorder;
 use super::render::{self, Changed, Kind};
 use super::store::{self, Saved, KEEP_SECONDS};
 use super::suggest;
@@ -225,7 +226,7 @@ fn predicate(needles: &[String]) -> Result<String, Error> {
 /// The next line of `r` into `buf`, without its line break: Some(true), or
 /// Some(false) for a line longer than `MAX_LOG_LINE`, which is skipped;
 /// None at the end.
-fn next_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<Option<bool>> {
+pub(super) fn next_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<Option<bool>> {
     buf.clear();
     let limit = u64::try_from(MAX_LOG_LINE).unwrap_or(u64::MAX) + 1;
     let n = r.by_ref().take(limit).read_until(b'\n', buf)?;
@@ -2165,19 +2166,6 @@ fn save(ctx: &mut Ctx, id: &str, file: &std::path::Path, all: bool) -> Result<()
 // The self-test of `sv2 doctor`
 // ---------------------------------------------------------------------------
 
-/// The file the self-test is refused: one every Mac has, readable by all.
-const SELF_TEST_FILE: &str = "/private/etc/hosts";
-
-/// A profile loaded only to test it (the nil session ID, which `sv2 audit`
-/// leaves out) whose one deny refuses a read of `SELF_TEST_FILE`, with the
-/// tag.
-fn self_test_profile() -> String {
-    format!(
-        "(version 1)\n(allow default)\n(deny file-read-data {} (literal \"{SELF_TEST_FILE}\"))\n",
-        sv2_common::deny_message("unlisted")
-    )
-}
-
 /// Whether one denial of `pid`, the self-test's, is among `events`: None
 /// when none of its lines is there yet; Some(false) when there are lines of
 /// it that are not understood.
@@ -2195,7 +2183,7 @@ fn self_test_found(events: &[Event], host_user: &str, pid: u32) -> Option<bool> 
                 && d.tag.session == LOAD_TEST_SESSION_ID
                 && d.tag.source == Source::Unlisted
                 && d.operation == "file-read-data"
-                && d.target == SELF_TEST_FILE
+                && d.target == recorder::PROBE_FILE
         });
         if ok {
             return Some(true);
@@ -2205,64 +2193,48 @@ fn self_test_found(events: &[Event], host_user: &str, pid: u32) -> Option<bool> 
 }
 
 /// `sv2 doctor`'s self-test: a denial made under `sandbox-exec`, as the
-/// host user, with a tag, is found in the system log and parsed.
-pub fn self_test() -> Result<(), Error> {
+/// host user, with a tag, comes through `log stream` as each session's
+/// recorder reads it (recorder.rs), and is parsed. Then whether `log show`
+/// finds it too, which it does where macOS keeps the denials (not on
+/// 27.3.1): what it says.
+pub fn self_test() -> Result<bool, Error> {
     let (_, user) = crate::repair::current_user()?;
     let start = unix_now() - 5;
-    let child = Command::new("/usr/bin/sandbox-exec")
-        .args(sv2_common::tag_params(
-            &user,
-            "doctor",
-            LOAD_TEST_SESSION_ID,
-        ))
-        .arg("-p")
-        .arg(self_test_profile())
-        .args(["/bin/cat", SELF_TEST_FILE])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    let mut child = child.map_err(|e| {
-        Error::new(
-            format!("cannot run sandbox-exec: {e}"),
-            Obelus("bashful harpsichord"),
-        )
-    })?;
-    let pid = child.id();
-    let status = child.wait().map_err(|e| {
-        Error::new(
-            format!("cannot run sandbox-exec: {e}"),
-            Obelus("sulky tuningfork"),
-        )
-    })?;
-    if status.success() {
+    let tag = recorder::probe_tag(&user, "doctor");
+    let mut follow = recorder::Follow::start(&[&tag])?;
+    let (events, pids) = follow
+        .ready(&user, "doctor", SELF_TEST_WITHIN, &mut |_| {})
+        .map_err(recorder::NotReady::error)?;
+    follow.stop();
+    if !pids
+        .iter()
+        .any(|p| self_test_found(&events, &user, *p) == Some(true))
+    {
         return Err(Error::new(
-            "a read the test profile denies was not refused",
-            Obelus("lenient turnstile"),
+            "the test denial is in the system log, and sv2 audit does not understand the log format",
+            Obelus("baffled cartographer"),
         ));
     }
-    let needle = sv2_common::session_tag(&user, "doctor", LOAD_TEST_SESSION_ID);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + SELF_TEST_KEPT_WITHIN;
     loop {
-        let read = log_show(start, &[format!("{TAG_PREFIX}{needle}/")])?;
-        match self_test_found(&read.events, &user, pid) {
-            Some(true) => return Ok(()),
-            Some(false) => {
-                return Err(Error::new(
-                    "the test denial is in the system log, and sv2 audit does not understand the log format",
-                    Obelus("baffled cartographer"),
-                ))
-            }
-            None if std::time::Instant::now() >= deadline => {
-                return Err(Error::new(
-                    "the test denial did not reach the system log within 15 seconds, so sv2 audit cannot read this Mac's log format",
-                    Obelus("dawdling courier"),
-                ))
-            }
-            None => std::thread::sleep(std::time::Duration::from_millis(500)),
+        let read = log_show(start, std::slice::from_ref(&tag))?;
+        if pids
+            .iter()
+            .any(|p| self_test_found(&read.events, &user, *p).is_some())
+        {
+            return Ok(true);
         }
+        if std::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
 }
+
+/// How long the self-test waits for its denial to come through `log
+/// stream`, and then for `log show` to have it.
+const SELF_TEST_WITHIN: std::time::Duration = std::time::Duration::from_secs(15);
+const SELF_TEST_KEPT_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[cfg(test)]
 mod tests {
@@ -2907,7 +2879,7 @@ mod tests {
             None
         );
         assert_eq!(self_test_found(&[other, garbled], "pat", 42), Some(false));
-        assert!(self_test_profile().contains("(deny file-read-data (with message"));
+        assert!(recorder::probe_profile().contains("(deny file-read-data (with message"));
     }
 
     #[test]

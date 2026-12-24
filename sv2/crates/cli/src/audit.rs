@@ -18,6 +18,7 @@
 pub mod denials;
 mod json;
 mod parse;
+pub mod recorder;
 mod render;
 mod show;
 mod store;
