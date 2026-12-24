@@ -334,7 +334,7 @@ fn the_guarded_operations_are_those_the_last_part_denies() {
         }
     }
     // The SSH port rules are filled in: local_port_rule.
-    let port_rule = local_port_rule(22);
+    let port_rule = ssh_port_rule(22);
     denied.push(
         port_rule
             .strip_prefix("(deny ")
@@ -771,7 +771,13 @@ fn renders_first_policy_last() {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with(";;"))
         .collect();
-    assert_eq!(rules[..2], ["(version 1)", "(deny default)"]);
+    assert_eq!(
+        rules[..2],
+        [
+            "(version 1)",
+            "(deny default (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/unlisted\")))"
+        ]
+    );
     assert_eq!(
         crate::stamped_version(&text, crate::SANDBOX_PROFILE_STAMP),
         Some(SANDBOX_PROFILE_VERSION)
@@ -792,7 +798,7 @@ fn renders_first_policy_last() {
     assert!(keychains > user_rule);
     assert_eq!(
         rules[rules.len() - 2..],
-        [local_port_rule(22), local_port_rule(2222)]
+        [ssh_port_rule(22), ssh_port_rule(2222)]
     );
 }
 
@@ -809,8 +815,9 @@ fn a_policy_cannot_get_past_the_last_part() {
     for deny in [
         "(deny mach-lookup",
         "(deny file-read* file-write*",
-        "(deny file-read*\n    (subpath \"/Library/Keychains\"))",
-        &local_port_rule(22),
+        "(deny file-read* (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/required:",
+        "    (subpath \"/Library/Keychains\"))",
+        &ssh_port_rule(22),
     ] {
         assert!(after(deny) > last_user_rule, "{deny}");
     }
@@ -1402,4 +1409,131 @@ fn a_mark_that_accepts_nothing_it_can_name_is_refused() {
     .unwrap();
     assert_eq!(placed[0].accept, Vec::<Why>::new());
     assert_eq!(placed[0].policy, "mine");
+}
+
+/// The SOURCE of each tag in `text`, in order, and the number of lines with
+/// a deny that has none.
+fn tag_sources(text: &str) -> (Vec<String>, usize) {
+    let start = "(with message (string-append \"sv2:\" (param \"SV_TAG\") \"/";
+    let mut sources = Vec::new();
+    let mut untagged = 0;
+    for line in text.lines() {
+        let code = line.split(';').next().unwrap();
+        if !code.contains("(deny") {
+            assert!(!code.contains(start), "a message without a deny: {line}");
+            continue;
+        }
+        match code.split_once(start) {
+            Some((_, rest)) => sources.push(rest.split_once('"').unwrap().0.to_string()),
+            None => untagged += 1,
+        }
+    }
+    (sources, untagged)
+}
+
+/// The line of `needle` in `text`, from 1.
+fn line_of(text: &str, needle: &str) -> u32 {
+    let i = text.lines().position(|l| l.contains(needle)).unwrap();
+    u32::try_from(i + 1).unwrap()
+}
+
+/// Every deny of a rendered profile carries a tag, which names where the
+/// deny is: whatever no rule allowed, a built-in and its line, the
+/// policy's own line, or the fixed last part and its line.
+#[test]
+fn every_deny_is_tagged_with_its_source() {
+    let items = parse(
+        "(include \"sv2/default\")\n(deny file-read* (subpath \"$HOME/secret\"))\n(allow file-read* (subpath \"$HOME/x\"))\n",
+    )
+    .unwrap();
+    let text = render(&kept("mine", items), &vars(), &[2222]).unwrap();
+    let (sources, untagged) = tag_sources(&text);
+    assert_eq!(untagged, 0, "{text}");
+    let component = builtin("sv2/component/basic-read").unwrap().text;
+    let basic_read: Vec<String> = component
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("(deny"))
+        .map(|(i, _)| format!("builtin:basic-read:{}", i + 1))
+        .collect();
+    assert_eq!(basic_read.len(), 2);
+    let last_denies: Vec<String> = LAST
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("(deny"))
+        .map(|(i, _)| format!("required:{}", i + 1))
+        .collect();
+    assert_eq!(last_denies.len(), 3);
+    let ports = format!("required:{}", line_of(LAST, "__SSH_PORT_RULES__"));
+    let mut want = vec!["unlisted".to_string()];
+    want.extend(basic_read);
+    want.push("policy:2".to_string());
+    want.extend(last_denies);
+    want.extend([ports.clone(), ports]);
+    assert_eq!(sources, want);
+    // The rule of the policy's own, as written in the profile.
+    assert!(text.contains("(deny file-read* (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/policy:2\")) (subpath \"/Users/sv2-pat-work/secret\"))\n"));
+    // The policy as kept has no tag.
+    assert!(
+        !kept("mine", parse("(deny file-read* (subpath \"/x\"))").unwrap())
+            .text()
+            .contains("message")
+    );
+}
+
+/// The first part denies only by default: its fixed denies would be
+/// tagged with a line of its own, which `required:LINE` cannot tell from
+/// one of the last part.
+#[test]
+fn the_first_part_denies_only_by_default() {
+    let (sources, untagged) = tag_sources(&tag_denies(FIRST, &source_required).unwrap());
+    assert_eq!((sources, untagged), (vec!["unlisted".to_string()], 0));
+}
+
+/// Every built-in is tagged where it denies, in every policy that sv2
+/// has; and a deny that does not start its line is refused rather than
+/// left without a tag.
+#[test]
+fn every_built_in_can_be_tagged() {
+    for b in BUILTINS {
+        let tagged = tag_denies(b.text, &|l| source_builtin(b.name, l)).unwrap();
+        let (sources, untagged) = tag_sources(&tagged);
+        assert_eq!(untagged, 0, "{}", b.reference);
+        assert_eq!(
+            sources.len(),
+            b.text
+                .lines()
+                .filter(|l| l.split(';').next().unwrap().contains("(deny"))
+                .count()
+        );
+    }
+    for b in BUILTINS.iter().filter(|b| !b.is_component()) {
+        let text = render(
+            &kept(
+                b.reference,
+                parse(&format!("(include \"{}\")", b.reference)).unwrap(),
+            ),
+            &vars(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(tag_sources(&text).1, 0, "{}", b.reference);
+    }
+    let tag = |t: &str| tag_denies(t, &source_required);
+    assert_eq!(
+        tag("(deny mach-lookup\n  (global-name \"a\"))\n").unwrap(),
+        "(deny mach-lookup (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/required:1\"))\n  (global-name \"a\"))\n"
+    );
+    assert_eq!(
+        tag(";; x\n  (deny file-read* file-write* (regex #\"^/a\")) ; why\n").unwrap(),
+        ";; x\n  (deny file-read* file-write* (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/required:2\")) (regex #\"^/a\")) ; why\n"
+    );
+    for bad in [
+        "(allow file-read*) (deny file-write*)\n",
+        "(deny file-read*) (deny file-write*)\n",
+        "(deny\n file-read*)\n",
+        "(denyx file-read*)\n",
+    ] {
+        assert!(tag(bad).is_err(), "{bad:?}");
+    }
 }

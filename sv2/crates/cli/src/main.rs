@@ -9,6 +9,7 @@
 mod accounts;
 mod agent;
 mod args;
+mod audit;
 mod browser;
 mod clipboard;
 mod color;
@@ -38,7 +39,7 @@ use sv2_common::policy::{DEFAULT_IOS_POLICY, IOS_SIMULATOR_COMPONENT};
 use sv2_common::Error;
 use sv2_common::{
     install_version, Obelus, ALLOWED_GROUP, DEFAULT_PROFILE, EXIT_VERSION_MISMATCH, HELPER_PATH,
-    LAUNCH_WRITE, MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES, VERSION,
+    LAUNCH_SESSION, LAUNCH_WRITE, MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES, VERSION,
 };
 
 use args::Cmd;
@@ -218,6 +219,16 @@ fn call_command(verb: &str) -> Command {
     cmd.args(["-n", "--", HELPER_PATH, MODE_CALL])
         .arg(install_version())
         .arg(verb);
+    cmd
+}
+
+/// The helper's `launch` for a new session of `profile`, for `kind`
+/// (shell::Kind::label): its ID is made, and its record written, now
+/// (audit::begin). The words after it are the caller's.
+fn launch_command(profile: &str, kind: &str) -> Command {
+    let mut cmd = call_command("launch");
+    cmd.arg(profile)
+        .args([LAUNCH_SESSION, &audit::begin(profile, kind)]);
     cmd
 }
 
@@ -776,13 +787,13 @@ fn session_command(p: &ProfileLine, args: &[OsString]) -> Command {
     launcher_command(p, &shell::Kind::Shell, args)
 }
 
-/// A command for one session in `p`: the launcher, asked for `kind`.
+/// A command for one session in `p`: the launcher, asked for `kind`. The
+/// session's record is written now (audit::begin).
 fn launcher_command(p: &ProfileLine, kind: &shell::Kind, args: &[OsString]) -> Command {
     let home = std::env::var_os("HOME");
     let env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
-    let mut cmd = call_command("launch");
-    cmd.arg(&p.name)
-        .arg("--")
+    let mut cmd = launch_command(&p.name, &kind.label());
+    cmd.arg("--")
         .args(shell::argv(&env, OsStr::new(&p.workspace), kind, args));
     cmd
 }
@@ -1278,10 +1289,9 @@ fn run(
             _ => (&browser_env[..], ios, &start.writes[..]),
         };
         let env: Vec<OsString> = env.iter().chain(browser).cloned().collect();
-        let mut cmd = call_command("launch");
+        let mut cmd = launch_command(profile, &kind.label());
         // The words tell the helper which directories of the workspace the
         // session may write.
-        cmd.arg(profile);
         for d in write_dirs {
             cmd.args([LAUNCH_WRITE, d]);
         }
