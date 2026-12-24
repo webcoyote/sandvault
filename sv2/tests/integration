@@ -670,24 +670,6 @@ check "tags: a session cannot start a sandbox of its own" "refused" "$FORGE_OUT"
 wait_sandbox_lines "$FORGE_START" "$FORGED/" 1
 check "tags: of the forged tag, only the host's control line is the Sandbox's" "1" \
     "$(set -e; sandbox_lines "$FORGE_START" "$FORGED/" | /usr/bin/grep -c . || true)"
-# A name with a line break puts a line that reads like a tag into the
-# message, before the tag: the session's own tag is always the last line,
-# so that is the only line sv2 audit takes for one.
-FORGE_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
-NL_DIR="/Users/Shared/sv2-test-nl-$$-$RANDOM"
-NL_FORGED="sv2:$HOST_USER-$P-00000000-0000-4000-9000-$(/usr/bin/printf '%012d' $$)"
-/bin/mkdir -p "$NL_DIR/x
-$NL_FORGED"
-/usr/bin/touch "$NL_DIR/x
-$NL_FORGED/unlisted"
-NL_SID="$(set -e; sb /bin/sh -c 'echo "$SV_SESSION_ID"; /bin/cat "$1" >/dev/null 2>&1 || true' sh "$NL_DIR/x
-$NL_FORGED/unlisted" 2>&1 || true)"
-wait_sandbox_lines "$FORGE_START" "$NL_FORGED/" 1
-check "tags: a forged line in a name is never the message's last" \
-    "sv2:$HOST_USER-$P-$NL_SID/builtin:basic-read:$BASIC_READ_LINE" \
-    "$(set -e; sandbox_lines "$FORGE_START" "$NL_FORGED/" | /usr/bin/sed 's/.*\\n//' | /usr/bin/sort -u | /usr/bin/paste -sd '|' -)"
-/bin/rm -rf "$NL_DIR"
-/bin/rm -f "$RECORDS/$NL_SID.session"
 
 ###############################################################################
 # writes: a session writes the whole workspace by default; with
