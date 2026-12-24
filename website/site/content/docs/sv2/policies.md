@@ -198,7 +198,7 @@ The tag is `sv2:USER-PROFILE-SESSION/SOURCE`: your user name on the Mac, the pro
 
 Every deny of a profile's sandbox file carries the tag; a session that started before the `sv2 host install` that added tags logs refusals without one. The tag is always the last line of the message: a file name can hold a line break, so a line before it that looks like a tag can be part of a path. A session cannot write a Sandbox line with another session's tag; a sandbox cannot start another.
 
-To see a session's refusals, on the Mac and not in a sandbox:
+To see a session's refusals, run `sv2 audit` on the Mac, not in a sandbox: it groups them by session and names the rule that refused each (see [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused)). The raw lines are there too:
 
 ```bash
 log show --last 1h --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "sv2:"'
@@ -206,7 +206,7 @@ log show --last 1h --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "s
 
 **Who can read it.** The system log is readable by every administrator of this Mac, so they can see your user name, your profile names, the session IDs, and what each session was refused, paths included, as they could already see the refusals themselves.
 
-**The session record.** Before each session starts, sv2 writes down what it knows of it in `~/.local/state/sandvault2/audit/sessions/SESSION.session`, readable by you alone: the session ID, the profile, what the session was for and the command you gave sv2, when it started, the terminal it was started in and that terminal's session leader, sv2's process ID, the policy and its fingerprint, and the version of the profile's sandbox file. With it, a tag's session ID tells which of your sessions it was, and the fingerprint tells whether the policy has changed since, which would make a tag's line number out of date.
+**The session record.** Before each session starts, sv2 writes down what it knows of it in `~/.local/state/sandvault2/audit/sessions/SESSION.session`, readable by you alone: the session ID, the profile, what the session was for and the command you gave sv2, when it started, the terminal it was started in and that terminal's session leader, sv2's process ID, the policy and its fingerprint, and the version of the profile's sandbox file. With it, a tag's session ID tells which of your sessions it was, and the fingerprint tells whether the policy has changed since, which would make a tag's line number out of date. Records older than 30 days are removed when `sv2 audit` runs.
 
 ## Not there yet
 

@@ -106,7 +106,15 @@ fn options_before_the_agent() {
     offers("-p work --native ", &["run", "shell", "claude", "codex"]);
     offers("-p ", &["default", "work"]);
     offers("--profile ", &["default", "work"]);
-    let with_profile = &["run", "clipboard", "github", "shell", "claude", "codex"];
+    let with_profile = &[
+        "run",
+        "clipboard",
+        "github",
+        "audit",
+        "shell",
+        "claude",
+        "codex",
+    ];
     offers("-p work ", with_profile);
     offers("--profile=work ", with_profile);
     offers("-p=work --profile work ", with_profile);
@@ -333,6 +341,17 @@ fn the_other_commands() {
     offers("host user ", USER_VERBS);
     offers_nothing("host install ");
     offers_nothing("doctor ");
+    let audit_options = ["--profile=", "--session=", "--last=", "--all"];
+    let mut first = vec!["watch"];
+    first.extend(audit_options);
+    offers("audit ", &first);
+    offers("audit --", &audit_options);
+    offers("audit watch ", &audit_options);
+    offers("audit -p ", &["default", "work"]);
+    offers("audit --profile=", &["--profile=default", "--profile=work"]);
+    offers_nothing("audit --session ");
+    offers_nothing("audit --last ");
+    offers("audit -p work ", &audit_options);
     assert_eq!(at("profile repair "), Reply::Files);
     offers_nothing("profile repair x ");
     offers("profile migrate ", &["default", "work"]);

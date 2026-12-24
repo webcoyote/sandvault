@@ -19,7 +19,9 @@
 //!   also a command, and whether macOS will let its program start;
 //! - every browser definition: whether it can be read;
 //! - what deleted accounts and sandvault 1's left in `/private/var/tmp`,
-//!   which is in the way of a sandbox's services (`vartmp.rs`).
+//!   which is in the way of a sandbox's services (`vartmp.rs`);
+//! - that `sv2 audit` can read the system log: a denial made under
+//!   `sandbox-exec`, with a tag, is found there and parsed.
 //!
 //! The profiles of other users are theirs to look at: the helper lists only
 //! the caller's.
@@ -578,6 +580,14 @@ fn examine(sources: &Sources, report: &mut Report) {
         let name_of =
             |uid| crate::accounts::by_uid(uid).map(|a| a.name.to_string_lossy().into_owned());
         check_var_tmp(&crate::vartmp::leftovers(&owners, &name_of), report);
+    }
+    report.section("audit");
+    match crate::audit::self_test() {
+        Ok(()) => report.ok("a tagged denial reaches the system log, and sv2 audit reads it"),
+        Err(e) => report.problem(format!(
+            "sv2 audit's self-test failed, so it may show nothing: {}",
+            e.shown()
+        )),
     }
     check_agents(sources, brew, report);
     check_browsers(&Sources::locate(agent::DefKind::Browser), report);

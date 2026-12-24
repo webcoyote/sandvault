@@ -32,6 +32,7 @@
 //! sv2 host install | uninstall [--all-profiles]
 //! sv2 host user allow USER | user deny USER
 //! sv2 doctor
+//! sv2 audit [watch] [-p PROFILE] [--session ID] [--last DURATION] [--all]
 //! sv2 host completions zsh | bash | fish
 //! sv2 host completions complete [WORDS...] CURRENT   for the scripts, unlisted
 //! ```
@@ -72,6 +73,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "browser",
     "github",
     "host",
+    "audit",
     "doctor",
     "help",
 ];
@@ -440,6 +442,8 @@ pub enum Cmd {
     /// Move a sandvault 1 workspace into a profile.
     Migrate(crate::migrate::Request),
     Doctor,
+    /// `sv2 audit ...`: what sessions were refused.
+    Audit(crate::audit::Request),
     /// Make a deploy key for a repository in a profile's sandbox.
     DeployKey {
         profile: String,
@@ -740,7 +744,7 @@ impl Options {
     fn check(&self, command: &'static str, words: &[OsString]) -> Result<(), UsageError> {
         let wrong = match command {
             "run" => None,
-            "github" | "clipboard" => self.run_only.as_deref(),
+            "github" | "clipboard" | "audit" => self.run_only.as_deref(),
             _ => self.first.as_deref(),
         };
         let Some(option) = wrong else {
@@ -1113,6 +1117,113 @@ fn parse_deploy_key(rest: &[OsString], before: Option<String>) -> Result<Cmd, Us
         })?,
         write,
     })
+}
+
+/// `sv2 audit [watch] [-p PROFILE] [--session ID] [--last DURATION] [--all]`.
+/// `before` is the profile given before `audit` (`sv2 -p work audit`).
+fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageError> {
+    use crate::audit::Request;
+    let wrong = |error: Error| UsageError::of("audit", error);
+    let mut words = Vec::new();
+    for a in rest {
+        let a = utf8(a, "argument")?;
+        match a.split_once('=') {
+            Some((flag, value)) if ["-p", "--profile", "--session", "--last"].contains(&flag) => {
+                words.push(flag.to_string());
+                words.push(value.to_string());
+            }
+            _ => words.push(a),
+        }
+    }
+    let mut profile = before;
+    let (mut session, mut last, mut all, mut watch) = (None, None, false, false);
+    let mut it = words.iter().enumerate();
+    while let Some((i, w)) = it.next() {
+        let mut value = |what: &str, obelus| {
+            it.next()
+                .map(|(_, v)| v.clone())
+                .ok_or_else(|| wrong(Error::new(format!("{w} needs {what}"), obelus)))
+        };
+        match w.as_str() {
+            "watch" if i == 0 => watch = true,
+            "-p" | "--profile" => {
+                let v = value("a profile name", Obelus("wayward sundial"))?;
+                if profile.replace(v).is_some() {
+                    return Err(wrong(Error::new(
+                        format!("{w} gives the profile again; give it once"),
+                        Obelus("echoing gazebo"),
+                    )));
+                }
+            }
+            "--session" => {
+                session = Some(value(
+                    "a session ID, as sv2 audit lists them",
+                    Obelus("absent stagecoach"),
+                )?);
+            }
+            "--last" => {
+                let v = value("a time, such as 30m, 2h or 7d", Obelus("tardy hourglass"))?;
+                last = Some(crate::audit::duration(&v).ok_or_else(|| {
+                    wrong(Error::new(
+                        format!("--last takes a time such as 30m, 2h or 7d, up to 30d, not '{v}'"),
+                        Obelus("lopsided hourglass"),
+                    ))
+                })?);
+            }
+            "--all" => all = true,
+            w if w.starts_with('-') => {
+                return Err(wrong(Error::new(
+                    format!("unknown option '{w}'"),
+                    Obelus("bemused stethoscope"),
+                )))
+            }
+            _ => {
+                return Err(bad_use(
+                    "audit",
+                    &["watch"],
+                    rest,
+                    Obelus("muddled sextant"),
+                ))
+            }
+        }
+    }
+    if let Some(p) = profile.as_deref().filter(|p| !valid_profile(p)) {
+        return Err(Error::new(
+            format!("invalid profile name '{p}': use 1-16 characters from a-z and 0-9"),
+            Obelus("pompous sundial"),
+        )
+        .into());
+    }
+    if session.is_some() && (profile.is_some() || last.is_some()) {
+        return Err(wrong(Error::new(
+            "--session names one session: give it without -p or --last",
+            Obelus("solitary turnstile"),
+        )));
+    }
+    let request = if watch {
+        if last.is_some() {
+            return Err(wrong(Error::new(
+                "sv2 audit watch shows what happens from now on: it takes no --last",
+                Obelus("impatient weathercock"),
+            )));
+        }
+        Request::Watch {
+            profile,
+            session,
+            all,
+        }
+    } else if let Some(id) = session {
+        Request::Session { id, all }
+    } else if profile.is_some() || last.is_some() {
+        Request::Recent {
+            profile,
+            last: last.unwrap_or(crate::audit::DEFAULT_LAST),
+            all,
+        }
+    } else {
+        Request::List
+    };
+    Ok(Cmd::Audit(request))
 }
 
 fn parse_clipboard(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageError> {
@@ -1528,6 +1639,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         "doctor" => {
             none(rest, "doctor", &[], rest, Obelus("gregarious bandicoot")).map(|()| Cmd::Doctor)
         }
+        "audit" => parse_audit(rest, profile),
         "github" => match verb(GITHUB_VERBS)? {
             Some("key") => parse_deploy_key(&rest[1..], profile),
             Some("token") => parse_gh_token(&rest[1..], profile),
@@ -1752,6 +1864,77 @@ mod tests {
             writes: Writes::default(),
             agent: "shell".into(),
             args: os(args),
+        }
+    }
+
+    #[test]
+    fn audit() {
+        use crate::audit::Request;
+        let audit = |r| Ok(Cmd::Audit(r));
+        assert_eq!(p(&["audit"]), audit(Request::List));
+        assert_eq!(p(&["au"]), audit(Request::List));
+        assert_eq!(
+            p(&["audit", "--session", "0A1B"]),
+            audit(Request::Session {
+                id: "0A1B".into(),
+                all: false
+            })
+        );
+        assert_eq!(
+            p(&["audit", "--session=0A1B", "--all"]),
+            audit(Request::Session {
+                id: "0A1B".into(),
+                all: true
+            })
+        );
+        let recent = |profile: Option<&str>, last| {
+            audit(Request::Recent {
+                profile: profile.map(Into::into),
+                last,
+                all: false,
+            })
+        };
+        assert_eq!(p(&["audit", "-p", "work"]), recent(Some("work"), 3600));
+        assert_eq!(p(&["-p", "work", "audit"]), recent(Some("work"), 3600));
+        assert_eq!(
+            p(&["audit", "--profile=work", "--last", "2h"]),
+            recent(Some("work"), 7200)
+        );
+        assert_eq!(p(&["audit", "--last=1d"]), recent(None, 86400));
+        assert_eq!(
+            p(&["audit", "watch", "-p", "work"]),
+            audit(Request::Watch {
+                profile: Some("work".into()),
+                session: None,
+                all: false
+            })
+        );
+        for (bad, says) in [
+            (&["audit", "--last", "1w"][..], "--last takes a time"),
+            (&["audit", "--last"][..], "--last needs a time"),
+            (&["audit", "--session"][..], "--session needs a session ID"),
+            (
+                &["audit", "--session", "x", "-p", "work"][..],
+                "--session names one session",
+            ),
+            (&["audit", "watch", "--last", "1h"][..], "takes no --last"),
+            (&["audit", "--bogus"][..], "unknown option '--bogus'"),
+            (
+                &["audit", "list"][..],
+                "unknown subcommand 'list' for sv2 audit",
+            ),
+            (&["audit", "-p", "Work"][..], "invalid profile name 'Work'"),
+            (
+                &["-p", "a", "audit", "-p", "b"][..],
+                "gives the profile again",
+            ),
+            (
+                &["--native", "audit"][..],
+                "--native is not an option of sv2 audit",
+            ),
+        ] {
+            let e = p(bad).expect_err(&format!("{bad:?}"));
+            assert!(e.contains(says), "{bad:?}: {e}");
         }
     }
 
@@ -2215,7 +2398,9 @@ mod tests {
             p(&["agent", "new", "mine", "--from", "claude"]),
             new(agent, "mine", Some("claude"))
         );
-        assert_eq!(p(&["a", "n", "codex"]), new(agent, "codex", None));
+        assert_eq!(p(&["ag", "n", "codex"]), new(agent, "codex", None));
+        // `a` could be agent or audit since audit came.
+        assert!(p(&["a", "n", "codex"]).is_err());
         assert_eq!(
             p(&["browser", "new", "lite", "--from", "moli"]),
             new(browser, "lite", Some("moli"))
