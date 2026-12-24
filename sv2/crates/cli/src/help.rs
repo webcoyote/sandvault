@@ -552,8 +552,8 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "host user" => &["sv2 host user allow|deny USER"],
         "doctor" => &["sv2 doctor"],
         "audit" => &[
-            "sv2 audit [--session=ID | [-p=PROFILE] [--last=DURATION]] [--all]",
-            "sv2 audit watch [-p=PROFILE | --session=ID | --every-session] [--all]",
+            "sv2 audit [--session=ID | [-p=PROFILE] [--last=DURATION]] [--all] [--json]",
+            "sv2 audit watch [-p=PROFILE | --session=ID | --every-session] [--all] [--json]",
             "sv2 audit suggest [--session=ID | [-p=PROFILE] [--last=DURATION]]",
             "sv2 audit --session=ID --save=FILE [--all]",
         ],
@@ -1081,7 +1081,18 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                 Note::Dim("(default: 1h)"),
                 COL,
             );
-            p.row("    --all", "show known noise too", Note::None, COL);
+            p.row(
+                "    --all",
+                "show known noise too; list every session",
+                Note::None,
+                COL,
+            );
+            p.row(
+                "    --json",
+                "print JSON (watch: one object a line)",
+                Note::None,
+                COL,
+            );
             p.row(
                 "    --every-session",
                 "watch every session of yours",
@@ -1097,9 +1108,17 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.nl();
             p.line("Run it on your Mac, not in a sandbox, after a command fails: it needs no");
             p.line("setup and no password. It reads the system log, where macOS keeps each");
-            p.line("denial, with the tag sv2 gives it. Each denial is shown once, with the");
-            p.line("processes that met it, how often, and the rule that refused it. Sessions");
-            p.line("of this terminal are listed first, marked *. It changes no policy.");
+            p.line("denial, with the tag sv2 gives it. Sessions of this terminal are listed");
+            p.line("first, in bold; sessions without a denial are counted, not listed. It");
+            p.line("changes no policy.");
+            p.nl();
+            p.line("A session's denials are grouped by what you can do: allowed by a rule in");
+            p.line("your policy (green), refused on purpose by a built-in or by your policy");
+            p.line("(yellow), or refused by a rule no policy can undo (red). Each is shown");
+            p.line("once, with how often, the processes that met it, and the rule that");
+            p.line("refused it; denials of one rule and process that came together share a");
+            p.line("line. --json prints the same as the file --save writes, each denial on");
+            p.line("its own.");
             p.nl();
             p.line("macOS drops old log entries: a denial is gone once it does, unless");
             p.line("sv2 audit read it before, which saves what it reads for 30 days in");
@@ -1111,6 +1130,9 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("--session=ID or --every-session chooses others. Denials of one process,");
             p.line("operation and rule that arrive within about a second are one line: the");
             p.line("first target and how many more. A rule's text is quoted the first time.");
+            p.line("Its mark: + a rule can allow it, ~ refused on purpose, × no policy can.");
+            p.line("^C stops it and says how many it showed. With --json it prints a line");
+            p.line("saying what it watches, then one JSON object a line for each denial.");
             p.nl();
             p.line("sv2 audit suggest takes the sessions as sv2 audit does, and prints rules");
             p.line("to copy into a policy of your own, each with what else it lets through.");
@@ -1120,8 +1142,9 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("prints only: no policy changes until you edit and set one.");
             p.nl();
             p.line("sv2 audit --session=ID --save=FILE writes that session's distinct denials");
-            p.line("to FILE. After you edit a policy, sv2 policy check NAME --replay=FILE says");
-            p.line("which of them it allows now, without starting a session.");
+            p.line("to FILE, as JSON (version 2 of the format; replay reads 1 and 2). After");
+            p.line("you edit a policy, sv2 policy check NAME --replay=FILE says which of them");
+            p.line("it allows now, without starting a session.");
         }
         "doctor" => {
             p.command_title("doctor", "find problems and how to fix them");

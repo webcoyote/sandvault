@@ -26,7 +26,15 @@ When a command fails in a session and you suspect the sandbox, run this on your 
 sv2 audit
 ```
 
-It needs no setup before the failure and no password. macOS writes each refusal to the system log, and sv2 tags it with the session and the rule that refused it (see [Refusals in the system log](@/docs/sv2/policies.md#refusals-in-the-system-log)). `sv2 audit` reads the log as you, and lists your recent sessions, newest first, with the command, profile, terminal, start time, whether it's still running, and how many distinct refusals it had. The sessions of the terminal you run it in come first, marked `*`. It lists 20 and says how many more there are.
+It needs no setup before the failure and no password. macOS writes each refusal to the system log, and sv2 tags it with the session and the rule that refused it (see [Refusals in the system log](@/docs/sv2/policies.md#refusals-in-the-system-log)). `sv2 audit` reads the log as you, and lists your recent sessions, newest first, with the start time, profile, terminal, how many distinct refusals each had, and the command you ran in it (cut to the width of the terminal). The sessions of the terminal you run it in come first, in bold. It looks at the 20 most recent; sessions with no refusals are counted on one line, not listed, and so are older ones; `--all` lists every session.
+
+```text
+SESSION   STARTED        PROFILE   TTY       DENIALS  COMMAND
+F24AA680  today 07:51    default   ttys004         6  sh /bin/zsh -c 'cat /Library/Keychains/apsd.k…
+AB437A99  today 07:09    work      -               5  --profile work shell /usr/bin/true
+          … 1,014 older sessions; 12 with no denials are not listed (--all lists them)
+          ▸ this terminal's sessions come first; sv2 audit --session ID for one
+```
 
 ```bash
 sv2 audit --session 0A1B2C3D          # one session; the start of its ID is enough
@@ -34,18 +42,71 @@ sv2 audit -p work --last 2h           # every session of profile work in the las
 sv2 audit watch                       # each new refusal as it happens, until ^C
 sv2 audit suggest --session 0A1B2C3D  # rules a policy could have for them
 sv2 audit --session 0A1B2C3D --save ~/refused.json  # its refusals, to replay after an edit
+sv2 audit --session 0A1B2C3D --json   # the same as JSON
 ```
 
-Each refusal is shown once: the operation and what it was refused (a file, a Mach service, a socket), up to five of the processes that met it, how many times, and the rule that refused it:
+`sv2 audit --session` starts with the session: its ID, profile, start time, whether it is running, its terminal and its policy, then the command. Its refusals follow, grouped by what you can do about them, each shown once: how many times, the operation, what it was refused (a file, a Mach service, a socket), and up to five of the processes that met it; under it, the rule that refused it:
 
-- **unlisted**: no rule allowed it. A rule in the profile's policy can.
-- **a deny of a built-in** (`sv2/component/...`), on purpose, with the line and the rule.
-- **a deny of your policy**, with the file and line where you wrote it.
-- **one of sv2's fixed denies**: no policy can undo this, by design.
+```text
+F24AA680 · default · 07:51:59 (ended) · ttys004 · sv2/default
+sh /bin/zsh -c 'cat /Library/Keychains/apsd.keychain; ls /Users/Shared; …'
 
-If the policy or the profile has changed since the session, `sv2 audit` says so and quotes no rule by line, because the line may be another rule's now. Where sv2 knows what to do about a refusal, such as `ps` needing `sv2/default-ps`, it prints a remedy beside it. Refusals that happen in nearly every command and break nothing, such as a look at the free disk space, are hidden but counted; `--all` shows them. A line of the log it can't read exactly is counted as not understood and never shown: the log holds paths and names a session chose.
+Could be allowed by a rule in your policy (1)   sv2 audit suggest
+       1  file-write-create  /opt/homebrew/x                              touch
+          └ Homebrew's folder is yours, and no session may write it, by design: run brew on your Mac, outside the sandbox
 
-`sv2 audit watch` follows the log as refusals happen, until ^C. By default it shows the sessions of the terminal you run it in and the sessions started after it, and says so as it starts: other sessions running at the time, such as a test suite's, don't fill the screen. `-p work` shows every session of profile `work`, `--session 0A1B2C3D` one session, and `--every-session` all of yours. A refusal is shown once a profile, the first time a session of that profile meets it, not again for each new session; known noise is left out unless you give `--all`. For one of sv2's fixed denies it names the rule as `sv2 audit --session` does, such as the rule that closes this Mac's SSH ports; it quotes a rule's text the first time it shows that rule, and after that names it by its line, such as `required: last part, line 50`. Refusals of one process, operation and rule that arrive within about a second are one line: the first target, how many more, and what they are. A program that tries to open each disk device in `/dev` in turn shows as one line, such as `file-read-data /dev/disk0 and 33 more in /dev (disk*, rdisk*)  by NAME`: a session may look at the disk and packet-filter devices (zsh does, as it starts on a terminal and looks for the terminal's name in `/dev`), but not read or write them. A running `log stream`, which `sv2 audit watch` is, makes each new session reach for a diagnostic service it is refused; that refusal is known noise.
+Refused on purpose by a built-in (1)
+       2  file-read-metadata /Users/Shared                                ls
+          └ basic-read:20  (deny file-read* (subpath "/Users"))
+
+Can't be undone by any policy, by design (3)
+       2  file-read-data     /dev/rdisk0, /dev/bpf0                       head
+          └ last:36  (deny file-read-data file-read-xattr file-write* (regex #"^/dev/r?disk") …)
+       1  file-read-data     /Library/Keychains/apsd.keychain             cat
+          └ last:50  (deny file-read* (subpath "/Library/Keychains"))
+       2  network-outbound   remote:*:22                                  ssh
+          └ the rule that closes this Mac's SSH ports
+
+47 reports · 5 known-noise denials hidden (--all shows them)
+```
+
+- **Could be allowed by a rule in your policy** (green on a terminal): no rule allowed it (`unlisted`). A rule in the profile's policy can; `sv2 audit suggest` prints candidates.
+- **Refused on purpose by a built-in** (yellow): a deny of a built-in such as `sv2/component/basic-read`, named by its short name and line (`basic-read:20`), with the rule. **Refused on purpose by your policy** (yellow) is a deny of your own policy (`policy:LINE`), with the file and line where you wrote it.
+- **Can't be undone by any policy, by design** (red): one of sv2's fixed denies, in the last part of every profile (`last:50`).
+
+Within a group, the refusals of one operation are together, the most frequent first. Refusals of one rule, process and operation that came within about a second of each other share a line, such as `/dev/rdisk0, /dev/bpf0` (never those no rule allowed: each of them is one a rule could allow). If the policy or the profile has changed since the session, `sv2 audit` says so in yellow and names each rule without its line or text (`basic-read`, `last`), because the line may be another rule's now. Where sv2 knows what to do about a refusal, such as `ps` needing `sv2/default-ps`, it prints a remedy under it, in yellow. Refusals that happen in nearly every command and break nothing, such as a look at the free disk space, are hidden but counted; `--all` shows them. A line of the log it can't read exactly is counted as not understood and never shown: the log holds paths and names a session chose.
+
+`sv2 audit watch` follows the log as refusals happen, until ^C. By default it shows the sessions of the terminal you run it in and the sessions started after it, and says so as it starts: other sessions running at the time, such as a test suite's, don't fill the screen. `-p work` shows every session of profile `work`, `--session 0A1B2C3D` one session, and `--every-session` all of yours. A refusal is shown once a profile, the first time a session of that profile meets it, not again for each new session; known noise is left out unless you give `--all`. Each line has the time, the session, a mark, the operation, what was refused, the process and the rule by its short name; the mark and the rule are green, yellow or red as the groups of `sv2 audit --session` are: `+` a rule in your policy can allow it, `~` refused on purpose, `×` no policy can undo it. It quotes a rule's text on the line under it the first time it shows that rule, and after that names it only, such as `last:50`; the rule that closes this Mac's SSH ports is named so. Refusals of one process, operation and rule that arrive within about a second are one line: the first target, how many more, and what they are. A program that tries to open each disk device in `/dev` in turn shows as one line, such as `file-read-data /dev/disk0 +33 (disk*, rdisk*)  NAME  last:36`:
+
+```text
+watching this terminal's sessions and new ones, each new denial once a profile, ^C to stop
+(-p PROFILE or --every-session for others)
+07:51:59 F24AA680 × file-read-data     /Library/Keychains/apsd.keychain         cat    last:50
+                     └ (deny file-read* (subpath "/Library/Keychains"))
+07:51:59 F24AA680 ~ file-read-metadata /Users/Shared                            ls     basic-read:20
+                     └ (deny file-read* (subpath "/Users"))
+07:51:59 F24AA680 × network-outbound   remote:*:22                              ssh    closes this Mac's SSH ports
+07:51:59 F24AA680 + file-write-create  /opt/homebrew/x                          touch  unlisted
+                     └ Homebrew's folder is yours, and no session may write it, by design: run brew on your Mac, outside the sandbox
+07:51:59 F24AA680 × file-read-data     /dev/rdisk0 +1 (bpf*, rdisk*)            head   last:36
+                     └ (deny file-read-data file-read-xattr file-write* (regex #"^/dev/r?disk") …)
+^C: 5 new denials from 1 session; sv2 audit --session F24AA680 for the summary
+```
+
+^C, or SIGTERM, stops it, and it says how many new refusals it showed, of how many sessions. A session may look at the disk and packet-filter devices a session may look at the disk and packet-filter devices (zsh does, as it starts on a terminal and looks for the terminal's name in `/dev`), but not read or write them. A running `log stream`, which `sv2 audit watch` is, makes each new session reach for a diagnostic service it is refused; that refusal is known noise.
+
+Color is used only on a terminal, or with `--color=always` or `CLICOLOR_FORCE`; never in a pipe, with `NO_COLOR`, or with `TERM=dumb`. Without it the layout is the same.
+
+### As JSON
+
+`--json` prints what `sv2 audit` shows as JSON, for a script:
+
+- `sv2 audit --session ID --json` prints the session's refusals as version 2 of the file `--save` writes (see [From a refusal to a rule that fixes it](@/docs/sv2/policies.md#from-a-refusal-to-a-rule-that-fixes-it)). Each refusal is its own entry, never folded with others.
+- `sv2 audit -p work --json` prints `{"sv2-recent": 1, …, "sessions": [...]}`, one such document for each session of the time.
+- `sv2 audit --json` prints the list: `{"sv2-sessions": 1, "host-user": …, "sessions": [{"session", "profile", "started", "state", "terminal", "this-terminal", "command", "denials", "reports"}, …], "more": N}`, where `more` is how many sessions are not listed.
+- `sv2 audit watch --json` prints JSON Lines, one object a line as each happens: first `{"sv2-watch": 1, "watching": "this-terminal-and-new", "started": …}`, then for each new refusal `time`, `session`, `profile`, `operation`, `target`, `process`, `source` (the rule, as the tag names it), `allowable`, and `remedy` when there is one. A burst is one line, its other targets in `also`. It leaves out rule text: `--session --json` has it.
+
+Times are local, with their offset (`2026-12-24T07:51:59.204-08:00`). Strings are escaped as JSON requires, control characters too: a path or a name a session chose may hold anything. `sv2 audit suggest` prints policy text and takes no `--json`.
 
 `sv2 audit` changes no policy. To allow something, edit your policy (see [Policies](@/docs/sv2/policies.md)). `sv2 audit suggest` prints rules you could copy into one, and says which refusals should stay (see [Rules from what a session was refused](@/docs/sv2/policies.md#rules-from-what-a-session-was-refused)). After you edit a policy, `sv2 policy check NAME --replay FILE` says which of the refusals `--save` wrote to FILE it allows now (see [From a refusal to a rule that fixes it](@/docs/sv2/policies.md#from-a-refusal-to-a-rule-that-fixes-it)).
 

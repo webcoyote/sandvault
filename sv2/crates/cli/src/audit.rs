@@ -16,7 +16,9 @@
 //! Nothing in it is a secret beyond what the user typed (the command).
 
 pub mod denials;
+mod json;
 mod parse;
+mod render;
 mod show;
 mod store;
 mod suggest;

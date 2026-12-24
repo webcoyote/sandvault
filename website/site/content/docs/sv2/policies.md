@@ -247,16 +247,53 @@ Each refusal of a session can be a test of the rule you write for it. On your Ma
 
 ```bash
 sv2 audit --session 0A1B2C3D                                 # 1. what the session was refused
-sv2 audit --session 0A1B2C3D --save ~/refused.json           #    saved, one line a refusal
+sv2 audit --session 0A1B2C3D --save ~/refused.json           #    saved, as JSON
 sv2 audit suggest --session 0A1B2C3D                         # 2. rules that could allow them
 sv2 policy edit NAME                                         # 3. write the ones you agree with
 sv2 policy check NAME --replay ~/refused.json                # 4. which it allows now
 sv2 profile set PROFILE --policy NAME                        # 5. use it, and run the command again
 ```
 
-`--save FILE` writes the session's distinct refusals, as `sv2 audit --session` shows them: for each, the operation, its target, the rule that refused it, and how many times. Known noise is left out; `--all` keeps it. The file is yours alone (mode 0600); save it in a folder of yours, not in a workspace, where a sandbox could change it.
+`--save FILE` writes the session's distinct refusals, as `sv2 audit --session` shows them, as JSON: what `sv2 audit --session ID --json` prints. Known noise is left out; `--all` keeps it, each entry of it with `"noise": true`. The file is yours alone (mode 0600); save it in a folder of yours, not in a workspace, where a sandbox could change it.
 
-`sv2 policy check NAME --replay FILE` checks the policy as `sv2 policy check NAME` does, then loads it as the profile in FILE would have it, under `sandbox-exec` as you, and asks the sandbox about each refusal without doing it. It needs no session and no password. It prints how many are allowed now and how many still refused, lists each one still refused with the rule that refused it when it was recorded, counts those refused by one of sv2's fixed denies, which no policy can undo, and lists those it cannot tell.
+The file is version 2 of the format (`"sv2-denials": 2`):
+
+```json
+{
+  "sv2-denials": 2,
+  "session": "F24AA680-A96B-49F7-9C34-13BEB1A570E0",
+  "host-user": "pat",
+  "profile": "default",
+  "policy": "sv2/default",
+  "policy-changed": false,
+  "started": "2026-12-24T07:51:58-08:00",
+  "state": "ended",
+  "ended": "2026-12-24T07:52:02-08:00",
+  "terminal": "ttys004",
+  "command": ["sh", "/bin/zsh", "-c", "cat /Library/Keychains/apsd.keychain"],
+  "reports": 11,
+  "hidden-noise": 4,
+  "not-understood": 0,
+  "denials": [
+    {
+      "operation": "file-read-data",
+      "target": "/Library/Keychains/apsd.keychain",
+      "source": "required:50",
+      "count": 1,
+      "processes": ["cat"],
+      "first-seen": "2026-12-24T07:51:59.204-08:00",
+      "last-seen": "2026-12-24T07:51:59.204-08:00",
+      "allowable": false,
+      "rule": {"kind": "required", "part": "last", "line": 50,
+               "text": "(deny file-read* (subpath \"/Library/Keychains\"))"}
+    }
+  ]
+}
+```
+
+For each refusal, `operation`, `target`, `source` (the rule, as the tag names it: `unlisted`, `builtin:NAME:LINE`, `policy:LINE` or `required:LINE`) and `count` are version 1's keys, which sv2 wrote before. Version 2 adds the processes that met it, when it was first and last seen, whether a rule in your policy could allow it (`allowable`), the rule (`kind`, and `part` or `component`, `line`, `text` when the rules are as they were in the session, and `note`), and `remedy` when sv2 knows one. At the top it adds whether the policy has changed since the session, when it started and ended, its terminal, the command, how many reports there were, how many known-noise refusals were left out, and how many lines of the log were not understood. `started` is when the session started and `ended` when `sv2 audit` first saw it ended.
+
+`sv2 policy check NAME --replay FILE` reads version 1 and version 2 files alike: it uses only version 1's keys. It reads the file strictly, as it is a session's paths and names: exactly the keys of its version, each once and of its type, within size limits, and it refuses a version it does not know. It checks the policy as `sv2 policy check NAME` does, then loads it as the profile in FILE would have it, under `sandbox-exec` as you, and asks the sandbox about each refusal without doing it. It needs no session and no password. It prints how many are allowed now and how many still refused, lists each one still refused with the rule that refused it when it was recorded, counts those refused by one of sv2's fixed denies, which no policy can undo, and lists those it cannot tell.
 
 What replay cannot tell you:
 

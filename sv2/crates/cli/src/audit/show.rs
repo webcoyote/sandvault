@@ -29,9 +29,11 @@ use sv2_common::{
 };
 
 use super::parse::{clean, denial, log_line, Denial, Event, LogLine, Source, MAX_LOG_LINE};
+use super::render::{self, Changed, Kind};
 use super::store::{self, Saved, KEEP_SECONDS};
 use super::suggest;
 use super::{records, this_terminal, unix_now, Record};
+use crate::report::{Stream, Text};
 
 /// A line on standard output. One that cannot be written (a reader such as
 /// `head` that has gone) is dropped, not a panic.
@@ -66,16 +68,17 @@ const SLACK: i64 = 60;
 /// What `sv2 audit` was asked.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request {
-    /// `sv2 audit`: the recent sessions.
-    List,
+    /// `sv2 audit [--all]`: the recent sessions; with --all, every one.
+    List { all: bool, json: bool },
     /// `sv2 audit --session ID`: one session's denials. ID may be the
     /// start of one.
-    Session { id: String, all: bool },
+    Session { id: String, all: bool, json: bool },
     /// `sv2 audit [-p PROFILE] --last DURATION`: the denials of a time.
     Recent {
         profile: Option<String>,
         last: i64,
         all: bool,
+        json: bool,
     },
     /// `sv2 audit suggest [--session ID | [-p PROFILE] [--last DURATION]]`:
     /// rules a policy could have for what sessions were refused. Without
@@ -93,6 +96,7 @@ pub enum Request {
         session: Option<String>,
         every: bool,
         all: bool,
+        json: bool,
     },
     /// `sv2 audit --session ID --save FILE [--all]`: one session's distinct
     /// denials, written to FILE for `sv2 policy check NAME --replay FILE`.
@@ -473,6 +477,88 @@ fn rule(source: &Source, policy: Option<&str>, changed: bool, now: &Installed) -
     }
 }
 
+/// The port of a target such as `remote:*:22`.
+fn port_of(target: &str) -> Option<u16> {
+    let (_, p) = target.rsplit_once(':')?;
+    (!p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| p.parse().ok())?
+}
+
+/// The rule that refused, as `sv2 audit --session` and `watch` show it
+/// and `--json` writes it: its short name, and, when the rules are as they
+/// were in the session, its line and text.
+fn rule_info(
+    source: &Source,
+    policy: Option<&str>,
+    changed: bool,
+    now: &Installed,
+    target: &str,
+) -> render::Rule {
+    let mut r = render::Rule::unlisted();
+    r.kind = Kind::of(source);
+    match source {
+        Source::Unlisted => {}
+        Source::Required(line) => {
+            r.part = Some("last");
+            r.line = Some(*line);
+            r.short = if changed {
+                "last".to_string()
+            } else {
+                format!("last:{line}")
+            };
+            if !changed && ssh_port_rule(*line) {
+                r.ssh = true;
+                r.note = Some("closes this Mac's SSH ports".to_string());
+                r.text = port_of(target)
+                    .map(|p| format!("(deny network-outbound (remote tcp \"localhost:{p}\"))"));
+            } else if !changed {
+                r.text = rule_at(last_part(), *line);
+            }
+        }
+        Source::Builtin { name, line } => {
+            r.line = Some(*line);
+            r.short = if changed {
+                (*name).to_string()
+            } else {
+                format!("{name}:{line}")
+            };
+            if let Some(b) = BUILTINS.iter().find(|b| b.name == *name) {
+                r.component = Some(b.reference.to_string());
+                if !changed {
+                    r.text = rule_at(b.text, *line);
+                }
+            }
+        }
+        Source::Policy(line) => {
+            r.line = Some(*line);
+            r.short = if changed {
+                "policy".to_string()
+            } else {
+                format!("policy:{line}")
+            };
+            let kept = now.kept.as_ref().filter(|_| !changed);
+            let item = kept.and_then(|k| {
+                k.items.iter().find(|i| match i {
+                    sv2_common::policy::Item::Include { line: l, .. } => l == line,
+                    sv2_common::policy::Item::Rule(rule) => rule.line == *line,
+                })
+            });
+            if let (Some(kept), Some(item)) = (kept, item) {
+                let text = to_text(std::slice::from_ref(item));
+                r.text = Some(text.split_whitespace().collect::<Vec<_>>().join(" "));
+                r.note = Some(match crate::policies::written_at(kept, *line) {
+                    Some((p, at)) => format!("written in {p} at line {at}"),
+                    None => format!(
+                        "rule {line} of {} as it was set",
+                        policy.map_or("the policy".to_string(), clean)
+                    ),
+                });
+            }
+        }
+    }
+    r
+}
+
 // ---------------------------------------------------------------------------
 // Grouping
 // ---------------------------------------------------------------------------
@@ -488,6 +574,7 @@ struct Group {
     more_processes: bool,
     count: u64,
     first: String,
+    last: String,
     noise: bool,
 }
 
@@ -543,6 +630,7 @@ impl View {
                     more_processes: false,
                     count: 0,
                     first: timestamp.to_string(),
+                    last: timestamp.to_string(),
                 });
                 index.insert(key, self.groups.len() - 1);
                 self.groups.len() - 1
@@ -550,6 +638,9 @@ impl View {
         };
         let g = &mut self.groups[at];
         g.count = g.count.saturating_add(d.count);
+        if timestamp > g.last.as_str() {
+            g.last = timestamp.to_string();
+        }
         if !g.processes.contains(&d.process) {
             if g.processes.len() < MAX_PROCESSES {
                 g.processes.push(d.process);
@@ -788,12 +879,16 @@ pub fn run(req: &Request) -> ExitCode {
         Ok(c) => c,
         Err(e) => return crate::fail(&e),
     };
+    let shown = |json: bool| if json { Mode::Json } else { Mode::Show };
     let done = match req {
-        Request::List => list(&mut ctx),
-        Request::Session { id, all } => session(&mut ctx, id, *all, Mode::Show),
-        Request::Recent { profile, last, all } => {
-            recent(&mut ctx, profile.as_deref(), *last, *all, Mode::Show)
-        }
+        Request::List { all, json } => list(&mut ctx, *all, *json),
+        Request::Session { id, all, json } => session(&mut ctx, id, *all, shown(*json)),
+        Request::Recent {
+            profile,
+            last,
+            all,
+            json,
+        } => recent(&mut ctx, profile.as_deref(), *last, *all, shown(*json)),
         Request::Suggest {
             session: Some(id), ..
         } => session(&mut ctx, id, false, Mode::Suggest),
@@ -807,12 +902,14 @@ pub fn run(req: &Request) -> ExitCode {
             session,
             every,
             all,
+            json,
         } => watch(
             &mut ctx,
             profile.as_deref(),
             session.as_deref(),
             *every,
             *all,
+            *json,
         ),
         Request::Save { id, file, all } => save(&mut ctx, id, file, *all),
     };
@@ -823,7 +920,7 @@ pub fn run(req: &Request) -> ExitCode {
 }
 
 /// `YYYY-MM-DD HH:MM:SS` in local time.
-fn local(seconds: i64) -> String {
+pub(super) fn local(seconds: i64) -> String {
     let t: libc::time_t = seconds;
     // SAFETY: tm is plain integers (and a pointer that may be null), for
     // which all zeroes is a valid value.
@@ -845,7 +942,7 @@ fn local(seconds: i64) -> String {
 
 /// Seconds since the epoch of a time as the log writes it
 /// (`parse::valid_timestamp`).
-fn timestamp_seconds(t: &str) -> Option<i64> {
+pub(super) fn timestamp_seconds(t: &str) -> Option<i64> {
     if !super::parse::valid_timestamp(t) {
         return None;
     }
@@ -865,21 +962,11 @@ fn timestamp_seconds(t: &str) -> Option<i64> {
     Some(days * 86400 + hh * 3600 + mm * 60 + ss - sign * (zh * 3600 + zm * 60))
 }
 
-/// `/dev/ttys003` as `ttys003`.
-fn tty_name(r: &Record) -> String {
-    r.tty.as_deref().map_or("-".to_string(), |t| {
-        clean(t.strip_prefix("/dev/").unwrap_or(t))
-    })
-}
-
-fn shorten(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(3)).collect();
-        out.push_str("...");
-        out
-    }
+/// `/dev/ttys003` as `ttys003`; None when the session ran on none.
+fn tty_name(r: &Record) -> Option<String> {
+    r.tty
+        .as_deref()
+        .map(|t| clean(t.strip_prefix("/dev/").unwrap_or(t)))
 }
 
 /// Whether a record is of a session of the terminal this runs in: the same
@@ -888,101 +975,114 @@ fn of_this_terminal(r: &Record, tty: Option<&str>, leader: Option<i32>) -> bool 
     tty.is_some() && r.tty.as_deref() == tty && r.tty_session_leader == leader
 }
 
-/// The sessions to list: those of this terminal first, then the rest,
-/// each newest first; at most `LISTED`, and how many more there are.
-fn listed(records: &[Record], tty: Option<&str>, leader: Option<i32>) -> (Vec<Record>, usize) {
+/// The sessions in the order they are listed: those of this terminal
+/// first, then the rest, each newest first.
+fn ordered(records: &[Record], tty: Option<&str>, leader: Option<i32>) -> Vec<Record> {
     let (mut mine, rest): (Vec<Record>, Vec<Record>) = records
         .iter()
         .cloned()
         .partition(|r| of_this_terminal(r, tty, leader));
     mine.extend(rest);
-    let more = mine.len().saturating_sub(LISTED);
-    mine.truncate(LISTED);
-    (mine, more)
+    mine
 }
 
-fn list(ctx: &mut Ctx) -> Result<(), Error> {
-    let (tty, leader) = this_terminal();
-    let (shown, more) = listed(&ctx.records, tty.as_deref(), leader);
-    if shown.is_empty() {
-        say!("sv2: no session records; sv2 writes one as each session starts");
-        return Ok(());
+/// How wide the terminal is that standard output is, or
+/// `render::DEFAULT_WIDTH` when it is not one.
+fn width() -> usize {
+    // SAFETY: winsize is plain integers, for which all zeroes is valid.
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    // SAFETY: TIOCGWINSZ writes a winsize into ws, which is valid for one.
+    let ok = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut ws) } == 0;
+    if ok && ws.ws_col >= 20 {
+        usize::from(ws.ws_col)
+    } else {
+        render::DEFAULT_WIDTH
     }
-    let g = gather(ctx, &shown)?;
-    say!(
-        "  {:<8}  {:<19}  {:<7}  {:<16}  {:<8}  {:>7}  COMMAND",
-        "SESSION",
-        "STARTED",
-        "STATE",
-        "PROFILE",
-        "TERMINAL",
-        "DENIALS"
-    );
-    for r in &shown {
-        let mark = if of_this_terminal(r, tty.as_deref(), leader) {
-            "*"
-        } else {
-            " "
-        };
-        let state = if g.running.get(&r.session).copied().unwrap_or(false) {
-            "running"
-        } else {
-            "ended"
-        };
-        let denials = if untagged(r) {
-            "untagged".to_string()
+}
+
+/// Lines on standard output, in color when it is to have color.
+fn print_lines(lines: &[Text]) {
+    let color = crate::color::enabled(Stream::Out);
+    let mut out = std::io::stdout().lock();
+    for l in lines {
+        let _ = writeln!(out, "{}", l.render(color));
+    }
+}
+
+fn print_json(v: &super::json::Value) {
+    let _ = write!(std::io::stdout().lock(), "{}", v.pretty());
+}
+
+fn list(ctx: &mut Ctx, all: bool, json: bool) -> Result<(), Error> {
+    let (tty, leader) = this_terminal();
+    let ordered = ordered(&ctx.records, tty.as_deref(), leader);
+    let take = if all {
+        ordered.len()
+    } else {
+        ordered.len().min(LISTED)
+    };
+    let (head, rest) = ordered.split_at(take);
+    let g = gather(ctx, head)?;
+    let mut l = render::List {
+        host_user: ctx.user.clone(),
+        sessions: Vec::new(),
+        more: rest.len(),
+        without: 0,
+        not_understood: g.not_understood,
+        cut: g.cut,
+    };
+    for r in head {
+        let (denials, reports) = if untagged(r) {
+            (None, 0)
         } else {
             let events = g.saved.get(&r.session).map_or(&[][..], |s| &s.events[..]);
-            let v = View::of(events, &r.session, &ctx.user, &ctx.known);
-            v.counts(false).0.to_string()
+            let (n, _, total) = View::of(events, &r.session, &ctx.user, &ctx.known).counts(false);
+            (Some(n), total)
         };
-        say!(
-            "{mark} {:<8}  {:<19}  {:<7}  {:<16}  {:<8}  {:>7}  {}",
-            &r.session[..8],
-            local(r.started),
-            state,
-            r.profile,
-            tty_name(r),
+        let this = of_this_terminal(r, tty.as_deref(), leader);
+        // A session without a denial is counted, not listed; but one of
+        // this terminal is what the user just ran.
+        if !all && denials == Some(0) && !this {
+            l.more += 1;
+            l.without += 1;
+            continue;
+        }
+        l.sessions.push(render::Listed {
+            session: r.session.clone(),
+            profile: r.profile.clone(),
+            started: Some(r.started),
+            running: g.running.get(&r.session).copied(),
+            terminal: tty_name(r),
+            this_terminal: this,
+            command: Some(render::command_words(&r.command)),
             denials,
-            shorten(&clean(&r.command), 60)
-        );
+            reports,
+        });
     }
-    for (id, profile) in g.unrecorded.iter().take(LISTED) {
+    let max = if all { usize::MAX } else { LISTED };
+    for (id, profile) in g.unrecorded.iter().take(max) {
         let events = g.saved.get(id).map_or(&[][..], |s| &s.events[..]);
-        let v = View::of(events, id, &ctx.user, &ctx.known);
-        say!(
-            "  {:<8}  {:<19}  {:<7}  {:<16}  {:<8}  {:>7}  (no record of this session)",
-            &id[..8],
-            "-",
-            "-",
-            profile,
-            "-",
-            v.counts(false).0
-        );
+        let (n, _, total) = View::of(events, id, &ctx.user, &ctx.known).counts(false);
+        l.sessions.push(render::Listed {
+            session: id.clone(),
+            profile: profile.clone(),
+            started: None,
+            running: None,
+            terminal: None,
+            this_terminal: false,
+            command: None,
+            denials: Some(n),
+            reports: total,
+        });
     }
-    if g.unrecorded.len() > LISTED {
-        say!(
-            "sv2: {} more sessions without a record are not listed",
-            g.unrecorded.len() - LISTED
-        );
+    l.more += g.unrecorded.len().saturating_sub(max);
+    if json {
+        print_json(&render::list_json(&l));
+    } else if l.sessions.is_empty() && l.more == 0 {
+        say!("sv2: no session records; sv2 writes one as each session starts");
+    } else {
+        print_lines(&render::list_text(&l, unix_now(), width()));
     }
-    if shown
-        .iter()
-        .any(|r| of_this_terminal(r, tty.as_deref(), leader))
-    {
-        say!("* a session of this terminal");
-    }
-    if more > 0 {
-        say!(
-            "sv2: {more} older session{} not listed; sv2 audit --session ID shows any one",
-            if more == 1 { " is" } else { "s are" }
-        );
-    }
-    say_not_understood(g.not_understood);
-    if g.cut {
-        say!("sv2: the log had more than {MAX_EVENTS} lines; the counts are of the first");
-    }
-    say!("sv2: DENIALS counts distinct denials, known noise left out; to see them: sv2 audit --session ID");
     Ok(())
 }
 
@@ -1031,29 +1131,114 @@ fn resolve_session(ctx: &Ctx, id: &str) -> Result<String, Error> {
     }
 }
 
-/// What is said of a session: its denials (`sv2 audit`), or rules for them
-/// (`sv2 audit suggest`).
+/// What is said of a session: its denials as text (`sv2 audit`) or JSON
+/// (`--json`), or rules for them (`sv2 audit suggest`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Show,
+    Json,
     Suggest,
 }
 
-/// The lines about one session, and its denials, or rules for them. In
-/// `Mode::Suggest` every line is a comment of a policy or a rule, so that
-/// what is printed can be read as one.
+/// The error of a session whose denials cannot be found: it started
+/// before the tags.
+fn untagged_error(id: &str) -> Error {
+    Error::new(
+        format!("session {id} started before sv2 tagged denials, so sv2 audit cannot find them; start the session again"),
+        Obelus("untagged parcel"),
+    )
+}
+
+/// What is known of session `id` and its distinct denials, as `sv2 audit
+/// --session` shows them and `--json` and `--save` write them: known
+/// noise left out unless `all`.
 #[allow(clippy::too_many_arguments)]
-fn show_session(
+fn session_view(
+    ctx: &mut Ctx,
+    id: &str,
+    profile: &str,
+    record: Option<&Record>,
+    running: Option<bool>,
+    ended: Option<i64>,
+    events: &[Event],
+    all: bool,
+) -> render::Session {
+    let now = ctx.installed(profile);
+    let changed = changed(record, &now);
+    let why = match record {
+        _ if !changed => None,
+        None => Some(Changed::NoRecord),
+        Some(_) if now.version.is_none() => Some(Changed::ProfileGone),
+        Some(_) => Some(Changed::Policy),
+    };
+    let policy = record.and_then(|r| r.policy.as_ref().map(|p| p.0.clone()));
+    let v = View::of(events, id, &ctx.user, &ctx.known);
+    let (_, hidden, total) = v.counts(all);
+    let mut groups: Vec<&Group> = v.groups.iter().filter(|g| all || !g.noise).collect();
+    groups.sort_by(|a, b| a.first.cmp(&b.first));
+    let denials = groups
+        .iter()
+        .map(|g| render::Denial {
+            operation: g.operation.clone(),
+            target: g.target.clone(),
+            source: g.source.clone(),
+            count: g.count,
+            processes: g.processes.clone(),
+            more_processes: g.more_processes,
+            first_seen: g.first.clone(),
+            last_seen: g.last.clone(),
+            rule: rule_info(&g.source, policy.as_deref(), changed, &now, &g.target),
+            remedy: ctx.known.remedy(&g.operation, &g.target, profile),
+            noise: g.noise.then(|| {
+                ctx.known
+                    .why_noise(&g.operation, &g.target)
+                    .unwrap_or("known noise")
+                    .to_string()
+            }),
+        })
+        .collect();
+    ctx.keep_installed(profile, now);
+    render::Session {
+        session: id.to_string(),
+        host_user: ctx.user.clone(),
+        profile: profile.to_string(),
+        policy,
+        changed: why,
+        started: record.map(|r| r.started),
+        running,
+        ended: ended.filter(|_| running != Some(true)),
+        terminal: record.and_then(tty_name),
+        command: record.map(|r| render::command_words(&r.command)),
+        untagged: record.is_some_and(untagged),
+        reports: total,
+        hidden_noise: hidden,
+        not_understood: v.not_understood,
+        over: v.over,
+        denials,
+    }
+}
+
+/// One session, as text or JSON.
+fn show(s: &render::Session, mode: Mode) {
+    if mode == Mode::Json {
+        print_json(&s.json());
+    } else {
+        print_lines(&render::session_text(s, unix_now(), width()));
+    }
+}
+
+/// The lines of `sv2 audit suggest` about one session: rules for its
+/// denials. Every line is a comment of a policy or a rule, so that what is
+/// printed can be read as one.
+fn suggest_session(
     ctx: &mut Ctx,
     id: &str,
     profile: &str,
     record: Option<&Record>,
     running: Option<bool>,
     events: &[Event],
-    all: bool,
-    mode: Mode,
 ) {
-    let c = if mode == Mode::Suggest { ";; " } else { "" };
+    let c = ";; ";
     let (tty, leader) = this_terminal();
     let mut head = format!("{c}Session {id}, profile {profile}");
     if let Some(r) = record {
@@ -1063,8 +1248,8 @@ fn show_session(
             Some(false) => ", ended",
             None => "",
         });
-        if r.tty.is_some() {
-            head.push_str(&format!(", on {}", tty_name(r)));
+        if let Some(t) = tty_name(r) {
+            head.push_str(&format!(", on {t}"));
         }
         if of_this_terminal(r, tty.as_deref(), leader) {
             head.push_str(" (this terminal)");
@@ -1074,7 +1259,11 @@ fn show_session(
     let policy = record.and_then(|r| r.policy.as_ref().map(|p| p.0.clone()));
     match record {
         Some(r) => {
-            say!("{c}  command: {}", shorten(&clean(&r.command), 200));
+            let words = render::command_words(&r.command);
+            say!(
+                "{c}  command: {}",
+                render::cut(&clean(&render::shell_words(&words)), 200)
+            );
             if let Some(p) = &policy {
                 say!("{c}  policy:  {}", clean(p));
             }
@@ -1098,7 +1287,7 @@ fn show_session(
         }
     }
     let v = View::of(events, id, &user, &ctx.known);
-    let (shown, hidden, total) = v.counts(all);
+    let (shown, hidden, total) = v.counts(false);
     let mut summary = format!(
         "{c}  {shown} distinct denial{} ({total} report{} in all)",
         if shown == 1 { "" } else { "s" },
@@ -1109,12 +1298,6 @@ fn show_session(
             "; {hidden} more {} known noise, hidden",
             if hidden == 1 { "is" } else { "are" },
         ));
-        if mode == Mode::Show {
-            summary.push_str(&format!(
-                " (--all shows {})",
-                if hidden == 1 { "it" } else { "them" }
-            ));
-        }
     }
     say!("{summary}");
     if v.not_understood > 0 {
@@ -1134,59 +1317,26 @@ fn show_session(
             v.over
         );
     }
-    let mut groups: Vec<&Group> = v.groups.iter().filter(|g| all || !g.noise).collect();
+    let mut groups: Vec<&Group> = v.groups.iter().filter(|g| !g.noise).collect();
     groups.sort_by(|a, b| a.first.cmp(&b.first));
-    if mode == Mode::Suggest {
-        if !groups.is_empty() && !ctx.told_how {
-            ctx.told_how = true;
-            say_how_to_use(profile, policy.as_deref());
-        }
-        let paths = suggest::Paths {
-            home: home_path(&account_name(&user, profile)),
-            workspace: workspace_path(&user, profile),
-        };
-        for g in groups {
-            say!();
-            let advice = suggest::advise(&g.operation, &g.target, &g.source, &paths);
-            let refused_by = rule(&g.source, policy.as_deref(), changed, &now);
-            let mut lines = suggest::lines(&g.operation, &advice, &seen(g), &refused_by);
-            if let Some(r) = ctx.known.remedy(&g.operation, &g.target, profile) {
-                lines.insert(1, format!(";; remedy: {}", suggest::shown(&r)));
-            }
-            for l in lines {
-                say!("{l}");
-            }
-        }
-        ctx.keep_installed(profile, now);
-        return;
+    if !groups.is_empty() && !ctx.told_how {
+        ctx.told_how = true;
+        say_how_to_use(profile, policy.as_deref());
     }
+    let paths = suggest::Paths {
+        home: home_path(&account_name(&user, profile)),
+        workspace: workspace_path(&user, profile),
+    };
     for g in groups {
         say!();
-        let target = if g.target.is_empty() {
-            String::new()
-        } else {
-            format!(" {}", shorten(&clean(&g.target), 400))
-        };
-        say!(
-            "  {}{target}  (x{}{})",
-            clean(&g.operation),
-            g.count,
-            if g.noise { ", known noise" } else { "" }
-        );
-        let mut by: Vec<String> = g.processes.iter().map(|p| clean(p)).collect();
-        if g.more_processes {
-            by.push("...".to_string());
-        }
-        say!("    by:     {}", by.join(", "));
-        say!(
-            "    rule:   {}",
-            rule(&g.source, policy.as_deref(), changed, &now)
-        );
+        let advice = suggest::advise(&g.operation, &g.target, &g.source, &paths);
+        let refused_by = rule(&g.source, policy.as_deref(), changed, &now);
+        let mut lines = suggest::lines(&g.operation, &advice, &seen(g), &refused_by);
         if let Some(r) = ctx.known.remedy(&g.operation, &g.target, profile) {
-            say!("    remedy: {r}");
+            lines.insert(1, format!(";; remedy: {}", suggest::shown(&r)));
         }
-        if let Some(why) = ctx.known.why_noise(&g.operation, &g.target) {
-            say!("    noise:  {why}");
+        for l in lines {
+            say!("{l}");
         }
     }
     ctx.keep_installed(profile, now);
@@ -1234,26 +1384,11 @@ fn say_how_to_use(profile: &str, policy: Option<&str>) {
     say!(";; denial happens, never that allowing it is safe.");
 }
 
-fn session(ctx: &mut Ctx, id: &str, all: bool, mode: Mode) -> Result<(), Error> {
-    let id = resolve_session(ctx, id)?;
-    if let Some(r) = ctx.record(&id).cloned() {
-        let g = gather(ctx, std::slice::from_ref(&r))?;
-        let events = g.saved.get(&id).map_or(&[][..], |s| &s.events[..]);
-        show_session(
-            ctx,
-            &id,
-            &r.profile,
-            Some(&r),
-            g.running.get(&id).copied(),
-            events,
-            all,
-            mode,
-        );
-        say_not_understood(g.not_understood);
-        return Ok(());
-    }
-    // No record: what was saved, and the last day of the log.
-    let mut saved = ctx.load(&id);
+/// The profile of the session `id` sv2 has no record of, from its saved
+/// denials and the last day of the log; and the messages of it there are,
+/// with how many lines of the log were not understood.
+fn unrecorded(ctx: &mut Ctx, id: &str) -> Result<(Option<String>, Saved, usize), Error> {
+    let mut saved = ctx.load(id);
     let needles = [format!("{TAG_PREFIX}{}-", ctx.user), format!("-{id}/")];
     let read = log_show(ctx.now - 86400, &needles)?;
     let tag_end = format!("-{id}/");
@@ -1262,20 +1397,59 @@ fn session(ctx: &mut Ctx, id: &str, all: bool, mode: Mode) -> Result<(), Error> 
         .into_iter()
         .filter(|e| e.message.contains(&tag_end))
         .collect();
-    ctx.save(&id, &mut saved, &new, None, None);
+    ctx.save(id, &mut saved, &new, None, None);
     let profile = saved
         .events
         .iter()
         .find_map(|e| denial(&e.message).filter(|d| d.tag.session == id))
         .map(|d| d.tag.profile);
-    match profile {
-        Some(p) => {
-            let events = saved.events.clone();
-            show_session(ctx, &id, &p, None, None, &events, all, mode);
+    Ok((profile, saved, read.not_understood))
+}
+
+fn session(ctx: &mut Ctx, id: &str, all: bool, mode: Mode) -> Result<(), Error> {
+    let id = resolve_session(ctx, id)?;
+    if let Some(r) = ctx.record(&id).cloned() {
+        if mode == Mode::Json && untagged(&r) {
+            return Err(untagged_error(&id));
         }
-        None => say!("sv2: no record of session {id} and no tagged denial of it in the last day; a session started before sv2 tagged denials has neither: start it again, and sv2 audit will show what it is refused"),
+        let g = gather(ctx, std::slice::from_ref(&r))?;
+        let saved = g.saved.get(&id);
+        let events = saved.map_or(&[][..], |s| &s.events[..]);
+        let running = g.running.get(&id).copied();
+        if mode == Mode::Suggest {
+            suggest_session(ctx, &id, &r.profile, Some(&r), running, events);
+            say_not_understood(g.not_understood);
+            return Ok(());
+        }
+        let ended = saved.and_then(|s| s.ended);
+        let mut s = session_view(ctx, &id, &r.profile, Some(&r), running, ended, events, all);
+        s.not_understood += g.not_understood;
+        show(&s, mode);
+        return Ok(());
     }
-    say_not_understood(read.not_understood);
+    // No record: what was saved, and the last day of the log.
+    let (profile, saved, not_understood) = unrecorded(ctx, &id)?;
+    match profile {
+        Some(p) if mode == Mode::Suggest => {
+            suggest_session(ctx, &id, &p, None, None, &saved.events);
+            say_not_understood(not_understood);
+        }
+        Some(p) => {
+            let mut s = session_view(ctx, &id, &p, None, None, None, &saved.events, all);
+            s.not_understood += not_understood;
+            show(&s, mode);
+        }
+        None if mode == Mode::Json => {
+            return Err(Error::new(
+                format!("no record of session {id} and no tagged denial of it in the last day, so there is nothing to write"),
+                Obelus("blank telegram"),
+            ))
+        }
+        None => {
+            say!("sv2: no record of session {id} and no tagged denial of it in the last day; a session started before sv2 tagged denials has neither: start it again, and sv2 audit will show what it is refused");
+            say_not_understood(not_understood);
+        }
+    }
     Ok(())
 }
 
@@ -1317,7 +1491,7 @@ fn recent(
         .filter(|r| r.started >= from - KEEP_SECONDS)
         .cloned()
         .collect();
-    let mut sessions: Vec<(String, String, Vec<Event>)> = Vec::new();
+    let mut sessions: Vec<(String, String, Vec<Event>, Option<i64>)> = Vec::new();
     let mut ids: Vec<String> = by_session.keys().cloned().collect();
     ids.extend(in_time.iter().map(|r| r.session.clone()));
     ids.sort();
@@ -1332,42 +1506,69 @@ fn recent(
         });
         let mut saved = ctx.load(&id);
         ctx.save(&id, &mut saved, &new, None, None);
+        let ended = saved.ended;
         let events: Vec<Event> = saved
             .events
             .into_iter()
             .filter(|e| timestamp_seconds(&e.timestamp).is_some_and(|t| t >= from))
             .collect();
         if !events.is_empty() {
-            sessions.push((id, p, events));
+            sessions.push((id, p, events, ended));
         }
     }
     let started = |id: &str| ctx.record(id).map_or(i64::MAX, |r| r.started);
-    sessions.sort_by_key(|(id, _, _)| std::cmp::Reverse(started(id)));
+    sessions.sort_by_key(|(id, _, _, _)| std::cmp::Reverse(started(id)));
     let whose = match profile {
         Some(p) => format!("profile {p}"),
         None => "your sessions".to_string(),
     };
-    if sessions.is_empty() {
+    if sessions.is_empty() && mode != Mode::Json {
         say!(
             "sv2: no tagged denials of {whose} in the last {}",
             span(last)
         );
     }
-    for (i, (id, p, events)) in sessions.iter().enumerate() {
-        if i > 0 {
+    let mut docs = Vec::new();
+    for (i, (id, p, events, ended)) in sessions.iter().enumerate() {
+        if i > 0 && mode != Mode::Json {
             say!();
         }
         let record = ctx.record(id).cloned();
         let running = record.as_ref().map(Record::running);
-        show_session(ctx, id, p, record.as_ref(), running, events, all, mode);
+        if mode == Mode::Suggest {
+            suggest_session(ctx, id, p, record.as_ref(), running, events);
+            continue;
+        }
+        let s = session_view(ctx, id, p, record.as_ref(), running, *ended, events, all);
+        if mode == Mode::Json {
+            docs.push(s.json());
+        } else {
+            show(&s, mode);
+        }
     }
-    let old: Vec<&Record> = ctx
+    let old = ctx
         .records
         .iter()
         .filter(|r| profile.is_none_or(|p| p == r.profile) && r.started >= from && untagged(r))
-        .collect();
-    if !old.is_empty() {
-        say!("sv2: {} session{} of the time started before sv2 tagged denials, whose denials it cannot find; start them again", old.len(), if old.len() == 1 { "" } else { "s" });
+        .count();
+    if mode == Mode::Json {
+        use super::json::Value;
+        print_json(&Value::Object(vec![
+            ("sv2-recent", Value::Number(1)),
+            ("host-user", Value::text(ctx.user.as_str())),
+            ("profile", Value::maybe(profile)),
+            (
+                "since",
+                super::json::local_time(from, None).map_or(Value::Null, Value::Text),
+            ),
+            ("untagged", Value::Number(old as u64)),
+            ("not-understood", Value::Number(not_understood as u64)),
+            ("sessions", Value::List(docs)),
+        ]));
+        return Ok(());
+    }
+    if old > 0 {
+        say!("sv2: {old} session{} of the time started before sv2 tagged denials, whose denials it cannot find; start them again", if old == 1 { "" } else { "s" });
     }
     say_not_understood(not_understood);
     if read.cut {
@@ -1384,35 +1585,6 @@ fn span(seconds: i64) -> String {
         }
     }
     format!("{seconds}s")
-}
-
-/// A short name of the rule, for `watch`; for one of sv2's fixed denies,
-/// which, as `sv2 audit --session` says, when the rules are as they were.
-/// `again`: watch has quoted this rule before, so it names it only: its
-/// line, without its text; the rule that closes the SSH ports is named so
-/// each time.
-fn rule_short(source: &Source, profile: &str, changed: bool, again: bool) -> String {
-    match source {
-        Source::Unlisted => "unlisted: no rule allowed it".to_string(),
-        Source::Required(line) if again && !changed && !ssh_port_rule(*line) => {
-            format!("required: last part, line {line}")
-        }
-        Source::Required(line) => {
-            let mut s = "required: no policy can undo this, by design".to_string();
-            if !changed {
-                s.push_str(&required_rule(*line));
-            }
-            s
-        }
-        Source::Builtin { name, line } => {
-            let reference = BUILTINS
-                .iter()
-                .find(|b| b.name == *name)
-                .map_or(*name, |b| b.reference);
-            format!("{reference}, line {line}")
-        }
-        Source::Policy(line) => format!("the policy of profile {profile}, rule {line}"),
-    }
 }
 
 /// Which sessions `sv2 audit watch` shows.
@@ -1453,22 +1625,34 @@ impl Watched {
     }
 
     /// What it says as it starts.
-    fn said(&self) -> String {
+    fn said(&self) -> Vec<String> {
         let whose = match self {
-            Watched::Every => "of every session of yours".to_string(),
-            Watched::Profile(p) => format!("of profile {p}"),
-            Watched::Session(s) => format!("of session {}", &s[..s.len().min(8)]),
+            Watched::Every => "every session of yours".to_string(),
+            Watched::Profile(p) => format!("the sessions of profile {p}"),
+            Watched::Session(s) => format!("session {}", &s[..s.len().min(8)]),
             Watched::Default { tty: Some(_), .. } => {
-                "of the sessions of this terminal and of those started from now on".to_string()
+                "this terminal's sessions and new ones".to_string()
             }
-            Watched::Default { tty: None, .. } => "of the sessions started from now on".to_string(),
+            Watched::Default { tty: None, .. } => "new sessions".to_string(),
         };
-        let others = if matches!(self, Watched::Default { .. }) {
-            "; -p PROFILE or --every-session shows others"
-        } else {
-            ""
-        };
-        format!("sv2: each new denial {whose}, once a profile, until ^C{others}")
+        let mut lines = vec![format!(
+            "watching {whose}, each new denial once a profile, ^C to stop"
+        )];
+        if matches!(self, Watched::Default { .. }) {
+            lines.push("(-p PROFILE or --every-session for others)".to_string());
+        }
+        lines
+    }
+
+    /// What it watches, for the first line of `--json`.
+    fn label(&self) -> String {
+        match self {
+            Watched::Every => "every-session".to_string(),
+            Watched::Profile(p) => format!("profile:{p}"),
+            Watched::Session(s) => format!("session:{s}"),
+            Watched::Default { tty: Some(_), .. } => "this-terminal-and-new".to_string(),
+            Watched::Default { tty: None, .. } => "new".to_string(),
+        }
     }
 }
 
@@ -1489,8 +1673,8 @@ fn watch_key(d: &Denial) -> WatchKey {
 /// How long after the first denial of a burst `sv2 audit watch` waits for
 /// more of it before it prints the burst's one line.
 const BURST_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
-/// How many names a burst's line lists of the rest of its targets.
-const BURST_NAMES: usize = 6;
+/// How often watch looks whether it was told to stop.
+const POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// What makes denials one burst for watch: one process of one session
 /// refused one operation by one rule, as a process that tries to open
@@ -1503,13 +1687,9 @@ type BurstKey = (String, String, String, Source);
 struct Burst {
     key: BurstKey,
     first: std::time::Instant,
-    /// The first denial's time, as watch shows it.
-    when: String,
-    profile: String,
     /// Whether the rules changed since the session started.
     changed: bool,
-    targets: Vec<String>,
-    remedies: Vec<String>,
+    line: render::Watched,
 }
 
 /// The bursts watch has not printed yet, in the order they began.
@@ -1519,43 +1699,33 @@ struct Bursts {
 }
 
 impl Bursts {
-    /// Add a denial to its open burst, or begin one.
-    #[allow(clippy::too_many_arguments)]
+    /// Add a denial to its open burst, or begin one with it.
     fn add(
         &mut self,
         key: BurstKey,
         now: std::time::Instant,
-        when: String,
-        profile: &str,
         changed: bool,
-        target: String,
-        remedy: Option<String>,
+        line: render::Watched,
     ) {
-        let i = match self
+        match self
             .open
-            .iter()
-            .position(|b| b.key == key && now.duration_since(b.first) < BURST_WINDOW)
+            .iter_mut()
+            .find(|b| b.key == key && now.duration_since(b.first) < BURST_WINDOW)
         {
-            Some(i) => i,
-            None => {
-                self.open.push(Burst {
-                    key,
-                    first: now,
-                    when,
-                    profile: profile.to_string(),
-                    changed,
-                    targets: Vec::new(),
-                    remedies: Vec::new(),
-                });
-                self.open.len() - 1
+            Some(b) => {
+                b.line.targets.extend(line.targets);
+                for r in line.remedies {
+                    if !b.line.remedies.contains(&r) {
+                        b.line.remedies.push(r);
+                    }
+                }
             }
-        };
-        let b = &mut self.open[i];
-        b.targets.push(target);
-        if let Some(r) = remedy {
-            if !b.remedies.contains(&r) {
-                b.remedies.push(r);
-            }
+            None => self.open.push(Burst {
+                key,
+                first: now,
+                changed,
+                line,
+            }),
         }
     }
 
@@ -1575,103 +1745,54 @@ impl Bursts {
     }
 }
 
-/// The name a target's file starts with, up to its first digit, with `*`
-/// when there is more: `rdisk0s1` as `rdisk*`.
-fn stem(name: &str) -> String {
-    match name.find(|c: char| c.is_ascii_digit()) {
-        Some(0) | None => name.to_string(),
-        Some(i) => format!("{}*", &name[..i]),
+/// What watch has printed, and how.
+struct Printer {
+    json: bool,
+    color: bool,
+    width: usize,
+    /// The rules whose text watch has quoted: it quotes each once.
+    quoted: HashSet<Source>,
+    lines: usize,
+    sessions: Vec<String>,
+}
+
+impl Printer {
+    fn print(&mut self, due: Vec<Burst>) {
+        let mut out = std::io::stdout().lock();
+        for b in due {
+            let w = &b.line;
+            if !self.sessions.contains(&w.session) {
+                self.sessions.push(w.session.clone());
+            }
+            self.lines += 1;
+            if self.json {
+                let _ = writeln!(out, "{}", render::watch_json(w).compact());
+            } else {
+                let quote = !b.changed && self.quoted.insert(w.source.clone());
+                for l in render::watch_text(w, quote, self.width) {
+                    let _ = writeln!(out, "{}", l.render(self.color));
+                }
+            }
+        }
+        let _ = out.flush();
     }
 }
 
-/// What a burst's line says after its first target: how many more, and
-/// what they are. For paths, the directory they share and the stems of
-/// the names in it (`and 53 more in /dev (bpf*, disk*, rdisk*)`); for
-/// other targets, their names.
-fn burst_rest(targets: &[String]) -> String {
-    let more = targets.len().saturating_sub(1);
-    if more == 0 {
-        return String::new();
-    }
-    let listed = |names: Vec<String>| {
-        let mut names = names;
-        if names.len() > BURST_NAMES {
-            names.truncate(BURST_NAMES);
-            names.push("...".to_string());
-        }
-        names.join(", ")
-    };
-    if targets.iter().all(|t| t.starts_with('/')) {
-        // The directory every target is in: what their parents share.
-        let parts = |t: &str| -> Vec<String> {
-            let mut p: Vec<String> = t
-                .split('/')
-                .filter(|c| !c.is_empty())
-                .map(str::to_string)
-                .collect();
-            p.pop();
-            p
-        };
-        let mut dir = parts(&targets[0]);
-        for t in &targets[1..] {
-            let p = parts(t);
-            let n = dir.iter().zip(&p).take_while(|(a, b)| a == b).count();
-            dir.truncate(n);
-        }
-        let mut stems: Vec<String> = Vec::new();
-        for t in targets {
-            let below: Vec<&str> = t
-                .split('/')
-                .filter(|c| !c.is_empty())
-                .skip(dir.len())
-                .collect();
-            let Some(name) = below.first() else { continue };
-            let mut s = shorten(&stem(name), 80);
-            if below.len() > 1 && !s.ends_with('*') {
-                s.push_str("/*");
-            }
-            if !stems.contains(&s) {
-                stems.push(s);
-            }
-        }
-        stems.sort();
-        let dir = format!("/{}", dir.join("/"));
-        return format!(
-            " and {more} more in {} ({})",
-            shorten(&dir, 200),
-            listed(stems)
-        );
-    }
-    let names = targets[1..].iter().map(|t| shorten(t, 80)).collect();
-    format!(" and {more} more: {}", listed(names))
+/// The signal that told watch to stop, or 0.
+static STOPPED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+extern "C" fn on_stop(signal: libc::c_int) {
+    STOPPED.store(signal, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// The line watch prints for a burst; then the remedy of each target that
-/// has one. Names the rule only, without its text, when `quoted` holds it:
-/// watch has quoted it before.
-fn burst_lines(b: &Burst, quoted: &mut HashSet<Source>) -> Vec<String> {
-    let (session, process, operation, source) = &b.key;
-    let first = b.targets.first().map_or("", String::as_str);
-    let target = if first.is_empty() {
-        String::new()
-    } else {
-        format!(" {}", shorten(first, 400))
-    };
-    let rest = burst_rest(&b.targets);
-    let said = rule_short(source, &b.profile, b.changed, quoted.contains(source));
-    if !b.changed {
-        quoted.insert(source.clone());
+/// ^C and SIGTERM stop watch, which then says what it showed.
+fn catch_stop() {
+    let handler: extern "C" fn(libc::c_int) = on_stop;
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: the handler only stores to an atomic, which is safe in a
+        // signal handler.
+        unsafe { libc::signal(signal, handler as libc::sighandler_t) };
     }
-    let mut lines = vec![format!(
-        "{} {} {} {operation}{target}{rest}  by {process}; {said}",
-        b.when,
-        &session[..session.len().min(8)],
-        b.profile,
-    )];
-    for r in &b.remedies {
-        lines.push(format!("    remedy: {r}"));
-    }
-    lines
 }
 
 fn watch(
@@ -1680,7 +1801,10 @@ fn watch(
     session: Option<&str>,
     every: bool,
     all: bool,
+    json: bool,
 ) -> Result<(), Error> {
+    use std::os::unix::process::ExitStatusExt;
+    use std::sync::atomic::Ordering;
     let session = session.map(|s| resolve_session(ctx, s)).transpose()?;
     let watched = match (&session, profile) {
         (Some(id), _) => Watched::Session(id.clone()),
@@ -1713,6 +1837,7 @@ fn watch(
             Obelus("restless foghorn"),
         )
     };
+    catch_stop();
     let mut child = Command::new(LOG)
         .args(["stream", "--style", "ndjson", "--predicate"])
         .arg(predicate(&needles)?)
@@ -1720,7 +1845,17 @@ fn watch(
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| failed(e.to_string()))?;
-    eprintln!("{}", watched.said());
+    let err_color = crate::color::enabled(Stream::Err);
+    if json {
+        let header = render::watch_header_json(&watched.label(), unix_now());
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{}", header.compact());
+        let _ = out.flush();
+    } else {
+        for l in watched.said() {
+            eprintln!("{}", Text::new().dim(l).render(err_color));
+        }
+    }
     let Some(stdout) = child.stdout.take() else {
         return Err(failed("no output".to_string()));
     };
@@ -1741,31 +1876,32 @@ fn watch(
     let mut first = true;
     let mut seen: HashSet<WatchKey> = HashSet::new();
     let mut saved: HashMap<String, Saved> = HashMap::new();
-    // By session: whether it is shown, and whether the rules changed since
-    // it started.
-    let mut shown: HashMap<String, (bool, bool)> = HashMap::new();
+    // By session: whether it is shown, whether the rules changed since it
+    // started, and its policy.
+    let mut shown: HashMap<String, (bool, bool, Option<String>)> = HashMap::new();
     let mut not_understood = 0usize;
     let mut bursts = Bursts::default();
-    let mut quoted: HashSet<Source> = HashSet::new();
-    let mut out = std::io::stdout();
-    let mut print = |due: Vec<Burst>, quoted: &mut HashSet<Source>| {
-        for b in due {
-            for l in burst_lines(&b, quoted) {
-                let _ = writeln!(out, "{l}");
-            }
-        }
-        let _ = out.flush();
+    let mut printer = Printer {
+        json,
+        color: crate::color::enabled(Stream::Out),
+        width: width(),
+        quoted: HashSet::new(),
+        lines: 0,
+        sessions: Vec::new(),
     };
     let ended = loop {
+        if STOPPED.load(Ordering::SeqCst) != 0 {
+            break Ok(());
+        }
         let now = std::time::Instant::now();
-        print(bursts.take(Some(now)), &mut quoted);
-        let got = match bursts.next_due() {
-            Some(due) => match read.recv_timeout(due.saturating_duration_since(now)) {
-                Ok(got) => got,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Ok(None),
-            },
-            None => read.recv().unwrap_or(Ok(None)),
+        printer.print(bursts.take(Some(now)));
+        let wait = bursts
+            .next_due()
+            .map_or(POLL, |due| due.saturating_duration_since(now).min(POLL));
+        let got = match read.recv_timeout(wait) {
+            Ok(got) => got,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Ok(None),
         };
         let (ok, buf) = match got {
             Ok(Some(got)) => got,
@@ -1806,15 +1942,19 @@ fn watch(
             ctx.save(&id, &mut s, std::slice::from_ref(&e), None, None);
             saved.insert(id.clone(), s);
         }
-        let (show, changed) = match shown.get(&id) {
-            Some(v) => *v,
+        let (show, changed, policy) = match shown.get(&id) {
+            Some(v) => v.clone(),
             None => {
                 let record = ctx.record_now(&id).cloned();
                 let show = watched.shows(&id, &d.tag.profile, record.as_ref());
                 let now = ctx.installed(&d.tag.profile);
-                let v = (show, changed(record.as_ref(), &now));
+                let v = (
+                    show,
+                    changed(record.as_ref(), &now),
+                    record.and_then(|r| r.policy.map(|p| p.0)),
+                );
                 ctx.keep_installed(&d.tag.profile, now);
-                shown.insert(id.clone(), v);
+                shown.insert(id.clone(), v.clone());
                 v
             }
         };
@@ -1827,27 +1967,62 @@ fn watch(
             continue;
         }
         seen.insert(key);
-        let when = timestamp_seconds(&e.timestamp).map_or("-".to_string(), |t| {
-            local(t).get(11..).unwrap_or("-").to_string()
-        });
+        let installed = ctx.installed(&d.tag.profile);
+        let rule = rule_info(
+            &d.tag.source,
+            policy.as_deref(),
+            changed,
+            &installed,
+            &d.target,
+        );
+        ctx.keep_installed(&d.tag.profile, installed);
+        let remedy = ctx.known.remedy(&d.operation, &d.target, &d.tag.profile);
         bursts.add(
             (
-                id,
-                clean(&d.process),
-                clean(&d.operation),
+                id.clone(),
+                d.process.clone(),
+                d.operation.clone(),
                 d.tag.source.clone(),
             ),
             std::time::Instant::now(),
-            when,
-            &d.tag.profile,
             changed,
-            clean(&d.target),
-            ctx.known.remedy(&d.operation, &d.target, &d.tag.profile),
+            render::Watched {
+                time: e.timestamp.clone(),
+                session: id,
+                profile: d.tag.profile.clone(),
+                operation: d.operation.clone(),
+                targets: vec![d.target.clone()],
+                process: d.process.clone(),
+                source: d.tag.source.clone(),
+                rule,
+                remedies: remedy.into_iter().collect(),
+                noise,
+            },
         );
     };
-    print(bursts.take(None), &mut quoted);
+    printer.print(bursts.take(None));
+    let signal = STOPPED.load(Ordering::SeqCst);
+    if signal != 0 {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|e| failed(e.to_string()));
+    let child_stopped = status
+        .as_ref()
+        .is_ok_and(|s| matches!(s.signal(), Some(libc::SIGINT | libc::SIGTERM)));
+    if signal != 0 || child_stopped {
+        let summary = render::watch_summary(printer.lines, &printer.sessions);
+        let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
+        let line = if signal == libc::SIGINT && tty {
+            // Over the ^C the terminal wrote, which then begins the line.
+            Text::new().plain("\r").dim(format!("^C: {summary}"))
+        } else {
+            Text::new().dim(summary)
+        };
+        eprintln!("{}", line.render(err_color));
+        return Ok(());
+    }
     ended?;
-    let status = child.wait().map_err(|e| failed(e.to_string()))?;
+    let status = status?;
     if status.success() {
         Ok(())
     } else {
@@ -1860,23 +2035,23 @@ fn watch(
 // ---------------------------------------------------------------------------
 
 /// Write the distinct denials of session `id` to `file` (denials.rs), for
-/// `sv2 policy check NAME --replay FILE`: what `sv2 audit --session ID`
-/// shows, known noise left out unless `all`.
+/// `sv2 policy check NAME --replay FILE`: what `sv2 audit --session ID
+/// --json` prints, known noise left out unless `all`.
 fn save(ctx: &mut Ctx, id: &str, file: &std::path::Path, all: bool) -> Result<(), Error> {
     let id = resolve_session(ctx, id)?;
     let record = ctx.record(&id).cloned();
-    let (profile, events) = match &record {
-        Some(r) if untagged(r) => {
-            return Err(Error::new(
-                format!("session {id} started before sv2 tagged denials, so sv2 audit cannot find them; start the session again, then save its denials"),
-                Obelus("untagged parcel"),
-            ))
-        }
+    let (profile, events, running, ended) = match &record {
+        Some(r) if untagged(r) => return Err(untagged_error(&id)),
         Some(r) => {
             let mut g = gather(ctx, std::slice::from_ref(r))?;
             say_not_understood(g.not_understood);
-            let events = g.saved.remove(&id).map(|s| s.events).unwrap_or_default();
-            (r.profile.clone(), events)
+            let saved = g.saved.remove(&id).unwrap_or_default();
+            (
+                r.profile.clone(),
+                saved.events,
+                g.running.get(&id).copied(),
+                saved.ended,
+            )
         }
         // No record: only what sv2 audit saved of it.
         None => {
@@ -1892,34 +2067,27 @@ fn save(ctx: &mut Ctx, id: &str, file: &std::path::Path, all: bool) -> Result<()
                         Obelus("empty dovecote"),
                     )
                 })?;
-            (profile, saved.events)
+            (profile, saved.events, None, saved.ended)
         }
     };
-    let v = View::of(&events, &id, &ctx.user, &ctx.known);
-    let kept: Vec<&Group> = v.groups.iter().filter(|g| all || !g.noise).collect();
-    let noise = v.groups.len() - kept.len();
-    let saved = super::denials::Denials {
-        session: id.clone(),
-        host_user: ctx.user.clone(),
-        profile,
-        policy: record.and_then(|r| r.policy.map(|p| p.0)),
-        denials: kept
-            .iter()
-            .map(|g| super::denials::Denial {
-                operation: g.operation.clone(),
-                target: g.target.clone(),
-                source: g.source.clone(),
-                count: g.count,
-            })
-            .collect(),
-    };
-    super::denials::write(file, &saved)?;
-    let n = saved.denials.len();
+    let s = session_view(
+        ctx,
+        &id,
+        &profile,
+        record.as_ref(),
+        running,
+        ended,
+        &events,
+        all,
+    );
+    super::denials::write(file, &s.json().pretty())?;
+    let n = s.denials.len();
     let mut line = format!(
         "sv2: saved {n} distinct denial{} of session {id} to {}",
         if n == 1 { "" } else { "s" },
         clean(&file.display().to_string())
     );
+    let noise = s.hidden_noise;
     if noise > 0 {
         line.push_str(&format!(
             "; {noise} more {} known noise, left out (--all keeps {})",
@@ -1928,13 +2096,13 @@ fn save(ctx: &mut Ctx, id: &str, file: &std::path::Path, all: bool) -> Result<()
         ));
     }
     say!("{line}");
-    if v.over > 0 {
+    if s.over > 0 {
         say!(
             "sv2: {} more distinct denials are not saved (at most {MAX_DISTINCT})",
-            v.over
+            s.over
         );
     }
-    let own = saved
+    let own = s
         .policy
         .as_deref()
         .filter(|p| sv2_common::policy::valid_policy_name(p))
@@ -2164,7 +2332,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_of_this_terminal_come_first_and_the_list_is_capped() {
+    fn the_sessions_of_this_terminal_come_first() {
         let id = |n: usize| format!("{n:08X}-4E5F-4A6B-8C7D-9E0F1A2B3C4D");
         let mut records: Vec<Record> = (0..30)
             .map(|n| {
@@ -2181,9 +2349,8 @@ mod tests {
         records[28] = record(&id(28), 0, Some("/dev/ttys003"), Some(80));
         // The same device, another session leader: a terminal since closed.
         records[3] = record(&id(3), 997, Some("/dev/ttys003"), Some(81));
-        let (shown, more) = listed(&records, Some("/dev/ttys003"), Some(80));
-        assert_eq!(more, 10);
-        assert_eq!(shown.len(), LISTED);
+        let shown = ordered(&records, Some("/dev/ttys003"), Some(80));
+        assert_eq!(shown.len(), 30);
         assert_eq!(shown[0].session, id(25));
         assert_eq!(shown[1].session, id(28));
         assert_eq!(shown[2].session, id(0));
@@ -2196,7 +2363,7 @@ mod tests {
         // Not on a terminal: none is this terminal's.
         let none = record(&id(1), 0, None, None);
         assert!(!of_this_terminal(&none, None, None));
-        let (shown, _) = listed(&records, None, None);
+        let shown = ordered(&records, None, None);
         assert_eq!(shown[0].session, id(0));
     }
 
@@ -2276,34 +2443,63 @@ mod tests {
         let ssh = u32::try_from(ssh + 1).unwrap();
         assert!(rule(&Source::Required(ssh), None, false, &now)
             .ends_with("(the rule that closes this Mac's SSH ports)"));
-        // sv2 audit watch says the same of it, each time.
-        let ssh_said =
-            "required: no policy can undo this, by design (the rule that closes this Mac's SSH ports)";
+        // What sv2 audit --session, watch and --json say of them.
+        let info = |source: &Source, changed: bool, target: &str| {
+            rule_info(source, Some("mine"), changed, &now, target)
+        };
+        let r = info(&Source::Required(ssh), false, "remote:*:22");
+        assert!(r.ssh);
+        assert_eq!(r.kind, Kind::Required);
+        assert_eq!(r.short, format!("last:{ssh}"));
+        assert_eq!(r.note.as_deref(), Some("closes this Mac's SSH ports"));
         assert_eq!(
-            rule_short(&Source::Required(ssh), "work", false, false),
-            ssh_said
+            r.text.as_deref(),
+            Some("(deny network-outbound (remote tcp \"localhost:22\"))")
         );
+        assert_eq!(info(&Source::Required(ssh), false, "x").text, None);
+        let r = info(&Source::Required(keychains), false, "/Library/Keychains/x");
         assert_eq!(
-            rule_short(&Source::Required(ssh), "work", false, true),
-            ssh_said
+            (r.short.as_str(), r.part, r.line, r.text.as_deref(), r.ssh),
+            (
+                format!("last:{keychains}").as_str(),
+                Some("last"),
+                Some(keychains),
+                Some("(deny file-read* (subpath \"/Library/Keychains\"))"),
+                false
+            )
         );
-        assert!(
-            rule_short(&Source::Required(keychains), "work", false, false)
-                .ends_with("(deny file-read* (subpath \"/Library/Keychains\"))")
-        );
-        // Quoted before: named only.
+        // The rules have changed since: named, not quoted by line.
+        for source in [Source::Required(ssh), Source::Required(keychains)] {
+            let r = info(&source, true, "remote:*:22");
+            assert_eq!(
+                (r.short.as_str(), r.text, r.note, r.ssh),
+                ("last", None, None, false)
+            );
+        }
+        let r = info(&src, false, "/Users/x");
+        assert_eq!(r.short, format!("basic-read:{line}"));
+        assert_eq!(r.component.as_deref(), Some("sv2/component/basic-read"));
+        assert!(r
+            .text
+            .as_deref()
+            .is_some_and(|t| t.starts_with("(deny file-read*")));
+        let r = info(&src, true, "/Users/x");
+        assert_eq!((r.short.as_str(), r.text), ("basic-read", None));
         assert_eq!(
-            rule_short(&Source::Required(keychains), "work", false, true),
-            format!("required: last part, line {keychains}")
+            info(&Source::Unlisted, false, "x"),
+            render::Rule::unlisted()
         );
+        let r = info(&Source::Policy(3), true, "x");
         assert_eq!(
-            rule_short(&Source::Required(ssh), "work", true, false),
-            "required: no policy can undo this, by design"
+            (r.kind, r.short.as_str(), r.line),
+            (Kind::Policy, "policy", Some(3))
         );
-        assert_eq!(
-            rule_short(&Source::Required(keychains), "work", true, true),
-            "required: no policy can undo this, by design"
-        );
+        // The default policy has no rule 3 of its own: named only.
+        let r = info(&Source::Policy(3), false, "x");
+        assert_eq!((r.short.as_str(), r.text), ("policy:3", None));
+        assert_eq!(port_of("remote:*:22"), Some(22));
+        assert_eq!(port_of("remote:*:99999"), None);
+        assert_eq!(port_of("/a"), None);
         assert!(rule(&Source::Unlisted, None, false, &now)
             .contains("a rule in the profile's policy can"));
         assert_eq!(
@@ -2335,10 +2531,14 @@ mod tests {
         assert!(!watched.shows("D", "work", Some(&earlier_leader)));
         assert!(!watched.shows("F", "work", Some(&same_second)));
         assert!(!watched.shows("E", "work", None));
-        assert!(watched
-            .said()
-            .contains("of the sessions of this terminal and of those started from now on"));
-        assert!(watched.said().contains("-p PROFILE or --every-session"));
+        assert_eq!(
+            watched.said(),
+            vec![
+                "watching this terminal's sessions and new ones, each new denial once a profile, ^C to stop",
+                "(-p PROFILE or --every-session for others)"
+            ]
+        );
+        assert_eq!(watched.label(), "this-terminal-and-new");
         let no_tty = Watched::Default {
             tty: None,
             leader: None,
@@ -2347,16 +2547,17 @@ mod tests {
         assert!(!no_tty.shows("A", "work", Some(&mine)));
         assert!(no_tty.shows("B", "work", Some(&new)));
         assert!(!no_tty.shows("F", "work", Some(&same_second)));
-        assert!(no_tty
-            .said()
-            .contains("of the sessions started from now on"));
+        assert!(no_tty.said()[0].starts_with("watching new sessions, "));
+        assert_eq!(no_tty.label(), "new");
         assert!(Watched::Every.shows("C", "work", Some(&other)));
         assert!(Watched::Every.shows("E", "work", None));
         assert!(Watched::Profile("work".into()).shows("C", "work", None));
         assert!(!Watched::Profile("home".into()).shows("C", "work", Some(&other)));
         assert!(Watched::Session("C".into()).shows("C", "work", Some(&other)));
         assert!(!Watched::Session("C".into()).shows("B", "work", Some(&new)));
-        assert!(!Watched::Every.said().contains("--every-session"));
+        assert_eq!(Watched::Every.said().len(), 1);
+        assert_eq!(Watched::Every.label(), "every-session");
+        assert_eq!(Watched::Profile("work".into()).label(), "profile:work");
     }
 
     /// The same denial in two sessions of a profile is one for watch; in
@@ -2415,16 +2616,26 @@ mod tests {
                 Source::Required(line),
             )
         };
+        let now = Installed::default();
+        let watched = |process: &str, target: &str| render::Watched {
+            time: "2026-12-24 06:00:00.000000+0000".to_string(),
+            session: SID.to_string(),
+            profile: "work".to_string(),
+            operation: "file-read-data".to_string(),
+            targets: vec![target.to_string()],
+            process: process.to_string(),
+            source: Source::Required(line),
+            rule: rule_info(&Source::Required(line), None, false, &now, target),
+            remedies: Vec::new(),
+            noise: false,
+        };
         let mut bursts = Bursts::default();
-        let add = |b: &mut Bursts, k: BurstKey, ms: u64, target: &str| {
+        let add = |b: &mut Bursts, k: BurstKey, ms: u64, process: &str, target: &str| {
             b.add(
                 k,
                 t0 + std::time::Duration::from_millis(ms),
-                "06:00:00".to_string(),
-                "work",
                 false,
-                target.to_string(),
-                None,
+                watched(process, target),
             );
         };
         for (i, t) in dev_burst().iter().enumerate() {
@@ -2432,11 +2643,18 @@ mod tests {
                 &mut bursts,
                 key("python3", "file-read-data"),
                 i as u64 * 10,
+                "python3",
                 t,
             );
             if i == 2 {
                 // Another process's denial in the midst: a burst of its own.
-                add(&mut bursts, key("ssh", "file-read-data"), 25, "/dev/disk0");
+                add(
+                    &mut bursts,
+                    key("ssh", "file-read-data"),
+                    25,
+                    "ssh",
+                    "/dev/disk0",
+                );
             }
         }
         // Past the window: the next one begins a burst of its own.
@@ -2444,6 +2662,7 @@ mod tests {
             &mut bursts,
             key("python3", "file-read-data"),
             1500,
+            "python3",
             "/dev/bpf9",
         );
         assert!(bursts
@@ -2452,55 +2671,39 @@ mod tests {
         assert_eq!(bursts.next_due(), Some(t0 + BURST_WINDOW),);
         let due = bursts.take(Some(t0 + std::time::Duration::from_millis(1100)));
         assert_eq!(due.len(), 2);
-        assert_eq!(due[0].targets.len(), 54);
+        assert_eq!(due[0].line.targets.len(), 54);
         assert_eq!(due[1].key.1, "ssh");
-        let mut quoted = HashSet::new();
-        let first = burst_lines(&due[0], &mut quoted);
-        assert_eq!(first.len(), 1);
+        let first = render::watch_text(&due[0].line, true, 100);
+        assert_eq!(first.len(), 2);
+        let plain = first[0].to_plain();
         assert!(
-            first[0].starts_with(&format!(
-                "06:00:00 0A1B2C3D work file-read-data /dev/bpf0 and 53 more in /dev (bpf*, disk*, rdisk*)  by python3; required: no policy can undo this, by design; line {line} of its last part: (deny file-read-data file-read-xattr file-write* (regex #\"^/dev/r?disk\")"
+            plain.contains(&format!(
+                " 0A1B2C3D × file-read-data     /dev/bpf0 +53 (bpf*, disk*, rdisk*)      python3 last:{line}"
             )),
+            "{plain}"
+        );
+        assert!(
+            first[1]
+                .to_plain()
+                .starts_with("                     └ (deny file-read-data file-read-xattr file-write* (regex #\"^/dev/r?disk\")"),
             "{}",
-            first[0]
+            first[1].to_plain()
         );
         // The same rule again: named, not quoted.
-        assert_eq!(
-            burst_lines(&due[1], &mut quoted),
-            vec![format!(
-                "06:00:00 0A1B2C3D work file-read-data /dev/disk0  by ssh; required: last part, line {line}"
-            )]
+        let again = render::watch_text(&due[1].line, false, 100);
+        assert_eq!(again.len(), 1);
+        assert!(
+            again[0].to_plain().ends_with(&format!(
+                "/dev/disk0                               ssh    last:{line}"
+            )),
+            "{}",
+            again[0].to_plain()
         );
         let rest = bursts.take(None);
         assert_eq!(rest.len(), 1);
-        assert_eq!(rest[0].targets, vec!["/dev/bpf9".to_string()]);
+        assert_eq!(rest[0].line.targets, vec!["/dev/bpf9".to_string()]);
         assert!(bursts.take(None).is_empty());
         assert_eq!(bursts.next_due(), None);
-    }
-
-    #[test]
-    fn a_burst_says_what_the_rest_of_its_targets_are() {
-        let s = |t: &[&str]| burst_rest(&t.iter().map(|t| t.to_string()).collect::<Vec<_>>());
-        assert_eq!(s(&["/dev/bpf0"]), "");
-        assert_eq!(s(&[]), "");
-        assert_eq!(s(&["/dev/bpf0", "/dev/bpf1"]), " and 1 more in /dev (bpf*)");
-        assert_eq!(
-            s(&["/a/b/x1", "/a/c/y", "/a/c/d/z"]),
-            " and 2 more in /a (b/*, c/*)"
-        );
-        assert_eq!(s(&["/x", "/y2"]), " and 1 more in / (x, y*)");
-        assert_eq!(s(&["/dev/9", "/dev/null"]), " and 1 more in /dev (9, null)");
-        assert_eq!(
-            s(&["com.apple.a", "com.apple.b", "*:22"]),
-            " and 2 more: com.apple.b, *:22"
-        );
-        let many: Vec<String> = (0..9)
-            .map(|n| format!("/t/{}{n}", char::from(b'a' + n)))
-            .collect();
-        assert_eq!(
-            burst_rest(&many),
-            " and 8 more in /t (a*, b*, c*, d*, e*, f*, ...)"
-        );
     }
 
     #[test]

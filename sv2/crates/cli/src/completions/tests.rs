@@ -343,7 +343,14 @@ fn the_other_commands() {
     offers("host user ", USER_VERBS);
     offers_nothing("host install ");
     offers_nothing("doctor ");
-    let audit_options = ["--profile=", "--session=", "--last=", "--all", "--save"];
+    let audit_options = [
+        "--profile=",
+        "--session=",
+        "--last=",
+        "--all",
+        "--json",
+        "--save",
+    ];
     let mut first = vec!["watch", "suggest"];
     first.extend(audit_options);
     offers("audit ", &first);
@@ -355,6 +362,7 @@ fn the_other_commands() {
             "--session=",
             "--last=",
             "--all",
+            "--json",
             "--every-session",
         ],
     );

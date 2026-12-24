@@ -32,7 +32,7 @@
 //! sv2 host install | uninstall [--all-profiles]
 //! sv2 host user allow USER | user deny USER
 //! sv2 doctor
-//! sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION] [--all]
+//! sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION] [--all] [--json]
 //!     [--every-session]
 //! sv2 audit --session ID --save FILE [--all]
 //! sv2 host completions zsh | bash | fish
@@ -1128,7 +1128,8 @@ fn parse_deploy_key(rest: &[OsString], before: Option<String>) -> Result<Cmd, Us
 }
 
 /// `sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION]
-/// [--all]`. `before` is the profile given before `audit` (`sv2 -p work audit`).
+/// [--all] [--json]`. `before` is the profile given before `audit` (`sv2 -p
+/// work audit`).
 fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageError> {
     use crate::audit::Request;
     let wrong = |error: Error| UsageError::of("audit", error);
@@ -1148,6 +1149,7 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
     let mut profile = before;
     let (mut session, mut last, mut all, mut watch, mut suggest, mut every) =
         (None, None, false, false, false, false);
+    let mut json = false;
     let mut save: Option<String> = None;
     let mut it = words.iter().enumerate();
     while let Some((i, w)) = it.next() {
@@ -1184,6 +1186,7 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
                 })?);
             }
             "--all" => all = true,
+            "--json" => json = true,
             "--every-session" => every = true,
             "--save" => save = Some(value("a file to write", Obelus("forgetful satchel"))?),
             w if w.starts_with('-') => {
@@ -1227,6 +1230,18 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
             Obelus("crowded carousel"),
         )));
     }
+    if json && suggest {
+        return Err(wrong(Error::new(
+            "sv2 audit suggest prints rules to copy into a policy, not JSON: give it without --json (sv2 audit --session ID --json has the denials)",
+            Obelus("bilingual scarecrow"),
+        )));
+    }
+    if json && save.is_some() {
+        return Err(wrong(Error::new(
+            "--save writes the JSON to FILE: give it without --json",
+            Obelus("redundant inkpot"),
+        )));
+    }
     if let Some(file) = save {
         let id = session.filter(|_| !watch && !suggest).ok_or_else(|| {
             wrong(Error::new(
@@ -1264,17 +1279,19 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
             session,
             every,
             all,
+            json,
         }
     } else if let Some(id) = session {
-        Request::Session { id, all }
+        Request::Session { id, all, json }
     } else if profile.is_some() || last.is_some() {
         Request::Recent {
             profile,
             last: last.unwrap_or(crate::audit::DEFAULT_LAST),
             all,
+            json,
         }
     } else {
-        Request::List
+        Request::List { all, json }
     };
     Ok(Cmd::Audit(request))
 }
@@ -1932,20 +1949,24 @@ mod tests {
     fn audit() {
         use crate::audit::Request;
         let audit = |r| Ok(Cmd::Audit(r));
-        assert_eq!(p(&["audit"]), audit(Request::List));
-        assert_eq!(p(&["au"]), audit(Request::List));
+        let list = |all, json| audit(Request::List { all, json });
+        assert_eq!(p(&["audit"]), list(false, false));
+        assert_eq!(p(&["au"]), list(false, false));
+        assert_eq!(p(&["audit", "--all", "--json"]), list(true, true));
         assert_eq!(
             p(&["audit", "--session", "0A1B"]),
             audit(Request::Session {
                 id: "0A1B".into(),
-                all: false
+                all: false,
+                json: false
             })
         );
         assert_eq!(
-            p(&["audit", "--session=0A1B", "--all"]),
+            p(&["audit", "--session=0A1B", "--all", "--json"]),
             audit(Request::Session {
                 id: "0A1B".into(),
-                all: true
+                all: true,
+                json: true
             })
         );
         let recent = |profile: Option<&str>, last| {
@@ -1953,8 +1974,18 @@ mod tests {
                 profile: profile.map(Into::into),
                 last,
                 all: false,
+                json: false,
             })
         };
+        assert_eq!(
+            p(&["audit", "-p", "work", "--json"]),
+            audit(Request::Recent {
+                profile: Some("work".into()),
+                last: 3600,
+                all: false,
+                json: true,
+            })
+        );
         assert_eq!(p(&["audit", "-p", "work"]), recent(Some("work"), 3600));
         assert_eq!(p(&["-p", "work", "audit"]), recent(Some("work"), 3600));
         assert_eq!(
@@ -1968,16 +1999,18 @@ mod tests {
                 profile: Some("work".into()),
                 session: None,
                 every: false,
-                all: false
+                all: false,
+                json: false
             })
         );
         assert_eq!(
-            p(&["audit", "watch"]),
+            p(&["audit", "watch", "--json"]),
             audit(Request::Watch {
                 profile: None,
                 session: None,
                 every: false,
-                all: false
+                all: false,
+                json: true
             })
         );
         assert_eq!(
@@ -1986,7 +2019,8 @@ mod tests {
                 profile: None,
                 session: None,
                 every: true,
-                all: true
+                all: true,
+                json: false
             })
         );
         let suggest = |profile: Option<&str>, session: Option<&str>, last| {
@@ -2020,6 +2054,14 @@ mod tests {
                 "give it without -p or --session",
             ),
             (&["audit", "suggest", "--all"][..], "it takes no --all"),
+            (
+                &["audit", "suggest", "--json"][..],
+                "sv2 audit suggest prints rules to copy into a policy, not JSON: give it without --json",
+            ),
+            (
+                &["audit", "--session", "0A1B", "--save", "d.json", "--json"][..],
+                "--save writes the JSON to FILE",
+            ),
             (
                 &["audit", "suggest", "--session", "x", "--last", "1h"][..],
                 "give it without -p or --last",

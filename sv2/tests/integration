@@ -473,16 +473,24 @@ check "tags: on a terminal, zsh is refused no stat of a raw disk or bpf" "0" \
     "$(printf '%s\n' "$DEV_LINES" | /usr/bin/grep -cE ' deny\(1\) file-read-metadata /dev/(r?disk|bpf)' || true)"
 
 # sv2 audit, as the host user and without sudo: the session's denials, each
-# once, with the rule that refused it; and what it read, saved.
+# once, grouped by what can be done about it, with the rule that refused
+# it; and what it read, saved. In a pipe it has no color.
 AUDIT_OUT="$("$SV2" audit --session "$TAG_SID" 2>&1 || true)"
 check "audit: names the session" "yes" \
-    "$([[ "$AUDIT_OUT" == "Session $TAG_SID, profile $P, started "*", ended"* ]] && echo yes || echo "$AUDIT_OUT")"
+    "$([[ "$AUDIT_OUT" == "${TAG_SID:0:8} · $P · "*" (ended)"* ]] && echo yes || echo "$AUDIT_OUT")"
+check "audit: no color in a pipe" "0" "$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/grep -c $'\033' || true)"
+# section NAME: the lines of AUDIT_OUT from the title NAME to the next blank one.
+audit_section() { printf '%s\n' "$AUDIT_OUT" | /usr/bin/sed -n "/^$1 (/,/^\$/p"; }
+BUILTIN_PART="$(set -e; audit_section 'Refused on purpose by a built-in')"
 check "audit: the file read, once, by the built-in that refused it" "1|1" \
-    "$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/grep -cxF "  file-read-data $TAG_FILE  (x1)" || true)|$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/grep -cF "    rule:   a deny of sv2/component/basic-read, on purpose; line $BASIC_READ_LINE: (deny file-read*" || true)"
-check "audit: the mach-lookup and the socket, unlisted" "1|1" \
-    "$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/grep -cxF "  mach-lookup com.apple.sv2.test.nonesuch  (x1)" || true)|$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/grep -cxF "  network-outbound $TAG_SOCK  (x1)" || true)"
-check "audit: by the processes that met them" "yes" \
-    "$([[ "$AUDIT_OUT" == *"    by:     cat"* ]] && echo yes || echo "$AUDIT_OUT")"
+    "$(printf '%s\n' "$BUILTIN_PART" | /usr/bin/grep -cE "^ +1  file-read-data +$TAG_FILE +cat\$" || true)|$(printf '%s\n' "$BUILTIN_PART" | /usr/bin/grep -cF "          └ basic-read:$BASIC_READ_LINE  (deny file-read*" || true)"
+UNLISTED_PART="$(set -e; audit_section 'Could be allowed by a rule in your policy')"
+check "audit: the mach-lookup and the socket, unlisted, by the process that met them" "1|1" \
+    "$(printf '%s\n' "$UNLISTED_PART" | /usr/bin/grep -cE '^ +1  mach-lookup +com\.apple\.sv2\.test\.nonesuch +[^ ]+$' || true)|$(printf '%s\n' "$UNLISTED_PART" | /usr/bin/grep -cE "^ +1  network-outbound +$TAG_SOCK +[^ ]+\$" || true)"
+# As JSON: the same denials, with their rules and processes.
+AUDIT_JSON="$("$SV2" audit --session "$TAG_SID" --json 2>&1 | /usr/bin/tr -d ' \n' || true)"
+check "audit --json: version 2, the file read with its rule and process" "1|1|1" \
+    "$(printf '%s\n' "$AUDIT_JSON" | /usr/bin/grep -cF "{\"sv2-denials\":2,\"session\":\"$TAG_SID\",\"host-user\":\"$HOST_USER\",\"profile\":\"$P\"," || true)|$(printf '%s\n' "$AUDIT_JSON" | /usr/bin/grep -cF "{\"operation\":\"file-read-data\",\"target\":\"$TAG_FILE\",\"source\":\"builtin:basic-read:$BASIC_READ_LINE\",\"count\":1,\"processes\":[\"cat\"]," || true)|$(printf '%s\n' "$AUDIT_JSON" | /usr/bin/grep -cF "\"allowable\":false,\"rule\":{\"kind\":\"builtin\",\"component\":\"sv2/component/basic-read\",\"line\":$BASIC_READ_LINE,\"text\":\"(denyfile-read*" || true)"
 check "audit: needs a prefix of the ID only" "$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/head -1)" \
     "$("$SV2" audit --session "${TAG_SID:0:8}" 2>&1 | /usr/bin/head -1)"
 # sv2 audit suggest: a rule for what no rule allowed, none for the deny of
@@ -506,13 +514,16 @@ check "audit suggest: what it prints passes sv2 policy check" "0" "$rc"
 AUDIT_LOG="${RECORDS%/sessions}/logs/$TAG_SID.log"
 check "audit: what it read is saved, the host user's alone" "$HOST_UID 600|$HOST_UID 700" \
     "$($STAT -f '%u %Lp' "$AUDIT_LOG" 2>&1)|$($STAT -f '%u %Lp' "${AUDIT_LOG%/*}" 2>&1)"
-# Run on a terminal, the sessions of that terminal come first, marked.
-LIST_OUT="$(/usr/bin/script -q /dev/null /bin/sh -c '"$1" --profile "$2" shell /bin/sh -c "echo sid=\$SV_SESSION_ID"; "$1" --color=never audit' sh "$SV2" "$P" </dev/null 2>&1 || true)"
+# Run on a terminal, the sessions of that terminal come first, in bold.
+LIST_OUT="$(/usr/bin/script -q /dev/null /bin/sh -c '"$1" --profile "$2" shell /bin/sh -c "echo sid=\$SV_SESSION_ID"; "$1" --color=always audit' sh "$SV2" "$P" </dev/null 2>&1 || true)"
 LIST_SID="$(printf '%s\n' "$LIST_OUT" | /usr/bin/sed -n 's/.*sid=\([0-9A-F-]*\).*/\1/p')"
-check "audit: lists the session of this terminal first, marked" "* ${LIST_SID:0:8}" \
-    "$(printf '%s\n' "$LIST_OUT" | /usr/bin/tr -d '\r' | /usr/bin/awk '/SESSION +STARTED/ {getline; print $1, $2; exit}')"
-check "audit: lists the other sessions too" "1" \
-    "$(printf '%s\n' "$LIST_OUT" | /usr/bin/tr -d '\r' | /usr/bin/grep -cE "^  ${TAG_SID:0:8}  .* ended +$P " || true)"
+check "audit: lists the session of this terminal first, in bold" "1" \
+    "$(printf '%s\n' "$LIST_OUT" | /usr/bin/tr -d '\r' | /usr/bin/awk '/SESSION +STARTED/ {getline; print; exit}' | /usr/bin/grep -c "^"$'\033'"\[1m${LIST_SID:0:8}"$'\033'"\[0m  today " || true)"
+check "audit: lists the other sessions too, with their denials" "1" \
+    "$(printf '%s\n' "$LIST_OUT" | /usr/bin/tr -d '\r' | /usr/bin/grep -cE "^${TAG_SID:0:8}  today [0-9]{2}:[0-9]{2} +$P +- +[1-9][0-9]*  --profile $P shell " || true)"
+LIST_JSON="$("$SV2" audit --json 2>&1 | /usr/bin/tr -d ' \n' || true)"
+check "audit --json: the session list, with each session's command" "1|1" \
+    "$(printf '%s\n' "$LIST_JSON" | /usr/bin/grep -c '^{"sv2-sessions":1,' || true)|$(printf '%s\n' "$LIST_JSON" | /usr/bin/grep -cF "{\"session\":\"$TAG_SID\",\"profile\":\"$P\"," || true)"
 
 # sv2 audit --save and sv2 policy check --replay (TASK-0120), as the host
 # user and without sudo: the session's distinct denials, saved; then a
@@ -520,8 +531,8 @@ check "audit: lists the other sessions too" "1" \
 # the socket are still there, so the sandbox is asked about all three.
 SAVED="$SCRATCH/denials.json"
 OUT="$("$SV2" audit --session "${TAG_SID:0:8}" --save "$SAVED" 2>&1)" && rc=0 || rc=$?
-check "audit --save: writes the session's distinct denials, with their rules" "0|1|1|1" \
-    "$rc|$(/usr/bin/grep -cF "{\"operation\": \"file-read-data\", \"target\": \"$TAG_FILE\", \"source\": \"builtin:basic-read:$BASIC_READ_LINE\", \"count\": 1}" "$SAVED" || true)|$(/usr/bin/grep -cF '{"operation": "mach-lookup", "target": "com.apple.sv2.test.nonesuch", "source": "unlisted", "count": 1}' "$SAVED" || true)|$(/usr/bin/grep -cF "{\"operation\": \"network-outbound\", \"target\": \"$TAG_SOCK\", \"source\": \"unlisted\", \"count\": 1}" "$SAVED" || true)"
+check "audit --save: writes the session's distinct denials, with their rules (version 2)" "0|1|1|1|1" \
+    "$rc|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -c '^{"sv2-denials":2,' || true)|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -cF "{\"operation\":\"file-read-data\",\"target\":\"$TAG_FILE\",\"source\":\"builtin:basic-read:$BASIC_READ_LINE\",\"count\":1," || true)|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -cF '{"operation":"mach-lookup","target":"com.apple.sv2.test.nonesuch","source":"unlisted","count":1,' || true)|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -cF "{\"operation\":\"network-outbound\",\"target\":\"$TAG_SOCK\",\"source\":\"unlisted\",\"count\":1," || true)"
 check "audit --save: the host user's alone" "$HOST_UID 600" "$($STAT -f '%u %Lp' "$SAVED" 2>&1)"
 REPLAY_ROOT="$SCRATCH/replay-root"
 /bin/mkdir -p "$REPLAY_ROOT/policies"
@@ -553,7 +564,7 @@ META_SID="$(printf '%s\n' "$META_OUT" | /usr/bin/head -1)"
 wait_sandbox_lines "$META_START" "-$P-$META_SID/" 5
 OUT="$("$SV2" audit --session "$META_SID" --save "$SAVED" 2>&1)" && rc=0 || rc=$?
 check "audit --save: saves the metadata and create denials" "0|2|3" \
-    "$rc|$(/usr/bin/grep -cF "{\"operation\": \"file-read-metadata\", \"target\": \"$META_DIR/" "$SAVED" || true)|$(/usr/bin/grep -cF "{\"operation\": \"file-write-create\", \"target\": \"$META_DIR/new" "$SAVED" || true)"
+    "$rc|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -oF "{\"operation\":\"file-read-metadata\",\"target\":\"$META_DIR/" | /usr/bin/grep -c . || true)|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -oF "{\"operation\":\"file-write-create\",\"target\":\"$META_DIR/new" | /usr/bin/grep -c . || true)"
 echo x >"$META_DIR/new1"
 echo x >"$META_DIR/new2"
 /usr/bin/printf '(include "sv2/default")\n(allow file-read* (literal "%s/ok"))\n(allow file-write* (literal "%s/new1"))\n' \
@@ -597,13 +608,13 @@ wait_file "$WATCH_DIR/busy.out" '^refused'
 BUSY_SID="$(/usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p' "$WATCH_DIR/busy.out")"
 "$SV2" audit watch >"$WATCH_DIR/watch.out" 2>"$WATCH_DIR/watch.err" </dev/null &
 WATCH_PID=$!
-wait_file "$WATCH_DIR/watch.err" '^sv2: each new denial'
+wait_file "$WATCH_DIR/watch.err" '^watching '
 # log stream takes a moment to follow the log after it starts.
 /bin/sleep 3
 SSH_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
 SSH_OUT="$(set -e; sb /bin/sh -c 'echo "sid=$SV_SESSION_ID"; /usr/bin/ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null localhost true' 2>&1 </dev/null || true)"
 SSH_SID="$(printf '%s\n' "$SSH_OUT" | /usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p')"
-wait_file "$WATCH_DIR/watch.out" ':22  by ssh'
+wait_file "$WATCH_DIR/watch.out" " ssh +closes this Mac's SSH ports$"
 # Time for anything else to arrive, while the other session goes on.
 /bin/sleep 5
 kill "$WATCH_PID" 2>/dev/null || true
@@ -611,13 +622,15 @@ wait "$WATCH_PID" 2>/dev/null || true
 /usr/bin/touch "$WATCH_STOP"
 wait "$BUSY_PID" 2>/dev/null || true
 /bin/rm -f "$WATCH_STOP"
-check "audit watch: says which sessions it shows" "1" \
-    "$(/usr/bin/grep -cxF 'sv2: each new denial of the sessions started from now on, once a profile, until ^C; -p PROFILE or --every-session shows others' "$WATCH_DIR/watch.err" || true)"
+check "audit watch: says which sessions it shows" "1|1" \
+    "$(/usr/bin/grep -cxF 'watching new sessions, each new denial once a profile, ^C to stop' "$WATCH_DIR/watch.err" || true)|$(/usr/bin/grep -cxF '(-p PROFILE or --every-session for others)' "$WATCH_DIR/watch.err" || true)"
+check "audit watch: stopped by SIGTERM, says what it showed" "1" \
+    "$(/usr/bin/grep -cxF "1 new denial from 1 session; sv2 audit --session ${SSH_SID:0:8} for the summary" "$WATCH_DIR/watch.err" || true)"
 check "audit watch: precondition, the other session was refused pgrep's process list while it watched" "1" \
-    "$("$SV2" audit --session "$BUSY_SID" 2>&1 | /usr/bin/grep -cE '^  mach-lookup com\.apple\.sysmond  \(x([2-9]|[1-9][0-9]+)\)$' || true)"
+    "$("$SV2" audit --session "$BUSY_SID" 2>&1 | /usr/bin/grep -cE '^ +([2-9]|[1-9][0-9,]+)  mach-lookup +com\.apple\.sysmond( |$)' || true)"
 check "audit watch: of ssh localhost and a session already running, only this Mac's port 22" \
     "1|1" \
-    "$(/usr/bin/grep -c . "$WATCH_DIR/watch.out" || true)|$(/usr/bin/grep -cE "^[0-9:]{8} ${SSH_SID:0:8} $P network-outbound [^ ]*:22  by ssh; required: no policy can undo this, by design \(the rule that closes this Mac's SSH ports\)\$" "$WATCH_DIR/watch.out" || true)"
+    "$(/usr/bin/grep -c . "$WATCH_DIR/watch.out" || true)|$(/usr/bin/grep -cE "^[0-9:]{8} ${SSH_SID:0:8} × network-outbound +[^ ]*:22 +ssh +closes this Mac's SSH ports\$" "$WATCH_DIR/watch.out" || true)"
 [[ "$(/usr/bin/grep -c . "$WATCH_DIR/watch.out" || true)" == 1 ]] || /usr/bin/sed 's/^/     /' "$WATCH_DIR/watch.out"
 # What watch read and saved, and what sv2 audit then reads of the same
 # events from log show, some milliseconds apart, are saved and counted
@@ -1554,8 +1567,8 @@ wait_audit() { # WANT: sv2 audit -p P until its output has WANT, bounded
     printf '%s\n' "$out"
 }
 OUT="$(set -e; wait_audit 'written in svtest')"
-check "audit: a deny of the user's policy, where it is written" "yes" \
-    "$([[ "$OUT" == *"    rule:   a deny of the policy svtest; written in svtest at line 2: (deny file-write* (subpath \"\$WORKSPACE/sv2-policy-test\"))"* ]] && echo yes || echo "$OUT")"
+check "audit: a deny of the user's policy, on purpose, where it is written" "yes" \
+    "$([[ "$OUT" == *$'\nRefused on purpose by your policy (1)\n'* && "$OUT" == *"  (deny file-write* (subpath \"\$WORKSPACE/sv2-policy-test\"))  (written in svtest at line 2)"* ]] && echo yes || echo "$OUT")"
 check "policy: the rest of default is still there" "wrote" \
     "$(set -e; sb /bin/sh -c 'echo x > "$SV_WORKSPACE/sv2-policy-other" && echo wrote || echo refused')"
 check "policy: the kept copy is root's and read-only" "0 444" "$($STAT -f '%u %Lp' "${SB%.sb}.policy")"
@@ -1574,7 +1587,7 @@ check "doctor: the self-test of sv2 audit finds a tagged denial in the log" "yes
 # not as a line of the file.
 OUT="$("$SV2" audit -p "$P" --last 5m 2>&1 || true)"
 check "audit: an edited file is not quoted by line" "yes" \
-    "$([[ "$OUT" == *"a deny of the policy svtest; rule 2 of it as it was set: (deny file-write*"* && "$OUT" != *"written in svtest"* ]] && echo yes || echo "$OUT")"
+    "$([[ "$OUT" == *"  (deny file-write* (subpath \"\$WORKSPACE/sv2-policy-test\"))  (rule 2 of svtest as it was set)"* && "$OUT" != *"written in svtest"* ]] && echo yes || echo "$OUT")"
 OUT="$(set -e; sb /usr/bin/true 2>&1 || true)"
 check "policy: run says it too" "yes" \
     "$([[ "$(set -e; flat "$OUT")" == *"policy svtest has changed"* ]] && echo yes || echo "$OUT")"
@@ -1583,7 +1596,7 @@ check "policy: set again, the edit applies" "wrote" "$(set -e; write_there)"
 # The policy has changed since the session that was refused.
 OUT="$("$SV2" audit -p "$P" --last 5m 2>&1 || true)"
 check "audit: says the policy changed since, and quotes no line" "yes" \
-    "$([[ "$OUT" == *"The policy or the profile has changed since the session, so no rule is quoted by line."* && "$OUT" == *"    rule:   a deny of the policy svtest"$'\n'* ]] && echo yes || echo "$OUT")"
+    "$([[ "$OUT" == *$'\n! the policy has changed since this session: rules are named, not quoted by line\n'* && "$OUT" == *$'\n          └ policy\n'* ]] && echo yes || echo "$OUT")"
 # What the helper is sent is checked there too, whatever sv2 did.
 OUT="$(/usr/bin/printf '(allow default)\n' | "${CALL[@]}" profile-set "$P" bad 2>&1 || true)"
 check "helper: refuses a policy with (allow default)" "yes" \

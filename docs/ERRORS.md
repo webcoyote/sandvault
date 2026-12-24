@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-713 obelus.
+716 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -50,6 +50,8 @@ obelus stays the one of the place that found the problem.
 | bewildered signpost | usage error | `sv2 «old»` is now `sv2 «new»`; the old name goes away in a later release | `cli/src/args.rs` `take_moved` |
 | bewildered sundial | error | who am I? | `cli/src/policies.rs` `load` |
 | bewildered teapot | error | cannot ask GitHub what the token's scopes are: «e» | `cli/src/credentials.rs` `classic_scopes` |
+| bilingual scarecrow | usage error | sv2 audit suggest prints rules to copy into a policy, not JSON: give it without --json (sv2 audit --session ID --json has the denials) | `cli/src/args.rs` `parse_audit` |
+| blank telegram | error | no record of session «id» and no tagged denial of it in the last day, so there is nothing to write | `cli/src/audit/show.rs` `session` |
 | blithe bagpipe | error | grants must be a short line of plain text | `cli/src/agent.rs` `parse` |
 | blithe metronome | error | «file»: «e» | `cli/src/agent.rs` `read_script` |
 | blithe pretzel | error | «ws_path» does not belong to you | `cli/src/repair.rs` `open_workspace` |
@@ -503,6 +505,7 @@ obelus stays the one of the place that found the problem.
 | reclusive jackdaw | usage error | url takes no --owner or --no-browser: it only prints, and the owner is the repository's | `cli/src/args.rs` `parse_gh_token` |
 | reclusive lamppost | error | cannot take ownership: «…» | `cli/src/repair.rs` `take_ownership` |
 | reclusive pickle | error | a string may not contain a backslash | `common/src/policy.rs` `tokenize` |
+| redundant inkpot | usage error | --save writes the JSON to FILE: give it without --json | `cli/src/args.rs` `parse_audit` |
 | reluctant marionette | error | sandbox-exec does not run «SANDBOXED» under «what»: «err» | `cli/src/probe.rs` `start` |
 | reluctant porter | error | could not move «…» of «total» | `cli/src/migrate.rs` `migrate` |
 | restless badger | error | «…» is larger than a policy may be («…» KiB) | `cli/src/policies.rs` `read` |
@@ -669,7 +672,7 @@ obelus stays the one of the place that found the problem.
 | unruly snorkel | error | «…» is your home directory or holds it, not a sandvault 1 workspace. «…» | `cli/src/migrate.rs` `migrate` |
 | unruly squid | error | «ws_path»: «e» | `cli/src/repair.rs` `open_workspace` |
 | unsinkable gosling | error | processes of UID «id» are still running after «…» seconds of being killed; run the removal again. | `helper/src/ops.rs` `kill_sandbox_processes` |
-| untagged parcel | error | session «id» started before sv2 tagged denials, so sv2 audit cannot find them; start the session again, then save its denials | `cli/src/audit/show.rs` `save` |
+| untagged parcel | error | session «id» started before sv2 tagged denials, so sv2 audit cannot find them; start the session again | `cli/src/audit/show.rs` `untagged_error` |
 | vacant gazebo | error | no profile named '«name»'; create it with: sv2 profile add «name» | `cli/src/main.rs` `profile_settings` |
 | vagabond pinwheel | usage error | «option» is not an option of sv2 «command» | `cli/src/args.rs` `check` |
 | vanished doorbell | error | no session starts with «id»; sv2 audit lists the recent ones | `cli/src/audit/show.rs` `resolve_session` |

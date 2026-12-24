@@ -1,6 +1,8 @@
 //! The file of a session's distinct denials: what `sv2 audit --session ID
-//! --save FILE` writes, and `sv2 policy check NAME --replay FILE` reads
-//! (TASK-0120).
+//! --save FILE` writes (and `--json` prints), and `sv2 policy check NAME
+//! --replay FILE` reads (TASK-0120).
+//!
+//! Version 1, which sv2 wrote before, has these keys:
 //!
 //! ```json
 //! {
@@ -20,6 +22,17 @@
 //! times. `policy` is the policy the session had, or null when sv2 has no
 //! record of it.
 //!
+//! Version 2, which sv2 writes now (render.rs, `Session::json`), has the
+//! same keys and more: `policy-changed`, `started`, `state`, `ended`,
+//! `terminal`, `command`, `reports`, `hidden-noise` and `not-understood`;
+//! and for each denial `processes`, `first-seen`, `last-seen`,
+//! `allowable`, `rule` (an object of `kind`, and `part`, `component`,
+//! `line`, `text` and `note` as they apply), and, when there is one,
+//! `remedy`, and `noise` for known noise kept with --all. Replay uses only
+//! version 1's keys, so both versions are read the same; the keys of
+//! version 2 must still be exactly these, each of the type it has, and a
+//! version this sv2 does not know is refused.
+//!
 //! What is in it came from a session: a target is a path or a name the
 //! session chose, and the file may have been edited, or written by
 //! anything, since. So it is read strictly, as `sv2 audit` reads the log:
@@ -32,12 +45,39 @@ use std::path::Path;
 
 use sv2_common::{valid_host_user, valid_profile, valid_session_id, Error, Obelus};
 
+use super::json::quoted;
 pub use super::parse::Source;
 use super::parse::{json, Json};
 
-/// The first key, and the format's version.
+/// The first key, and the versions of the format this sv2 reads.
 pub const FORMAT_KEY: &str = "sv2-denials";
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSIONS: [u32; 2] = [1, 2];
+
+/// The keys of version 1, at the top and of each denial.
+const TOP_KEYS: [&str; 6] = [
+    FORMAT_KEY,
+    "session",
+    "host-user",
+    "profile",
+    "policy",
+    "denials",
+];
+const DENIAL_KEYS: [&str; 4] = ["operation", "target", "source", "count"];
+/// What version 2 adds.
+const TOP_KEYS_2: [&str; 9] = [
+    "policy-changed",
+    "started",
+    "state",
+    "ended",
+    "terminal",
+    "command",
+    "reports",
+    "hidden-noise",
+    "not-understood",
+];
+const DENIAL_KEYS_2: [&str; 5] = ["processes", "first-seen", "last-seen", "allowable", "rule"];
+const DENIAL_OPTIONAL_2: [&str; 2] = ["remedy", "noise"];
+const RULE_KEYS: [&str; 6] = ["kind", "part", "component", "line", "text", "note"];
 
 /// The largest file read.
 pub const MAX_FILE: u64 = 4 * 1024 * 1024;
@@ -70,34 +110,14 @@ pub struct Denials {
     pub denials: Vec<Denial>,
 }
 
-/// `s` as a JSON string: quoted, with `"`, `\` and every control
-/// character escaped.
-fn quoted(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if u32::from(c) < 0x20 || c == '\u{7f}' => {
-                out.push_str(&format!("\\u{:04x}", u32::from(c)));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 impl Denials {
-    /// The file's text: one denial a line.
+    /// The text of version 1 of the file: one denial a line. sv2 writes
+    /// version 2 (render.rs); this is what an older sv2 wrote.
+    #[cfg(test)]
     pub fn text(&self) -> String {
         let policy = self.policy.as_deref().map_or("null".to_string(), quoted);
         let mut out = format!(
-            "{{\n  {}: {FORMAT_VERSION},\n  \"session\": {},\n  \"host-user\": {},\n  \"profile\": {},\n  \"policy\": {policy},\n  \"denials\": [",
+            "{{\n  {}: 1,\n  \"session\": {},\n  \"host-user\": {},\n  \"profile\": {},\n  \"policy\": {policy},\n  \"denials\": [",
             quoted(FORMAT_KEY),
             quoted(&self.session),
             quoted(&self.host_user),
@@ -122,7 +142,7 @@ impl Denials {
     }
 
     /// A file's text read back, or what is wrong with it. Exactly the keys
-    /// `text` writes, each once, in any order.
+    /// of its version, each once, in any order.
     pub fn parse(text: &str) -> Result<Denials, Error> {
         if text.len() as u64 > MAX_FILE {
             return Err(malformed(format!(
@@ -133,22 +153,26 @@ impl Denials {
         let Some(Json::Object(fields)) = json(text) else {
             return Err(malformed("it is not one JSON object"));
         };
-        let top = Fields::of(
-            &fields,
-            &[
-                FORMAT_KEY,
-                "session",
-                "host-user",
-                "profile",
-                "policy",
-                "denials",
-            ],
-            "the file",
-        )?;
-        if top.get(FORMAT_KEY) != &Json::Number(FORMAT_VERSION.to_string()) {
+        let version = fields
+            .iter()
+            .find(|(k, _)| k == FORMAT_KEY)
+            .and_then(|(_, v)| match v {
+                Json::Number(n) => FORMAT_VERSIONS.iter().find(|v| v.to_string() == *n),
+                _ => None,
+            })
+            .copied();
+        let Some(version) = version else {
             return Err(malformed(format!(
-                "\"{FORMAT_KEY}\" is not {FORMAT_VERSION}, the version this sv2 reads"
+                "\"{FORMAT_KEY}\" is not 1 or 2, the versions this sv2 reads"
             )));
+        };
+        let mut keys: Vec<&str> = TOP_KEYS.to_vec();
+        if version >= 2 {
+            keys.extend(TOP_KEYS_2);
+        }
+        let top = Fields::of(&fields, &keys, &[], "the file")?;
+        if version >= 2 {
+            top.version_2()?;
         }
         let session = top.text("session", valid_session_id, "a session ID")?;
         let host_user = top.text("host-user", valid_host_user, "a user name")?;
@@ -168,7 +192,7 @@ impl Denials {
         }
         let mut denials = Vec::with_capacity(items.len());
         for (i, item) in items.iter().enumerate() {
-            denials.push(denial(item, i + 1)?);
+            denials.push(denial(item, i + 1, version)?);
         }
         Ok(Denials {
             session,
@@ -199,9 +223,16 @@ struct Fields<'a> {
 }
 
 impl<'a> Fields<'a> {
-    fn of(fields: &'a [(String, Json)], keys: &[&str], what: &str) -> Result<Fields<'a>, Error> {
+    /// The fields, which must have each of `keys` and may have each of
+    /// `optional`, once, and nothing else.
+    fn of(
+        fields: &'a [(String, Json)],
+        keys: &[&str],
+        optional: &[&str],
+        what: &str,
+    ) -> Result<Fields<'a>, Error> {
         for (i, (k, _)) in fields.iter().enumerate() {
-            if !keys.contains(&k.as_str()) {
+            if !keys.contains(&k.as_str()) && !optional.contains(&k.as_str()) {
                 return Err(malformed(format!(
                     "{what} has a key sv2 does not know: {}",
                     quoted(&super::parse::clean(&shortened(k)))
@@ -234,6 +265,53 @@ impl<'a> Fields<'a> {
             _ => Err(malformed(format!("\"{key}\" of {} is not {is}", self.what))),
         }
     }
+
+    /// That `key`, when it is there, is what `fits` takes.
+    fn check(&self, key: &str, fits: impl Fn(&Json) -> bool, is: &str) -> Result<(), Error> {
+        match self.fields.iter().find(|(k, _)| k == key) {
+            Some((_, v)) if !fits(v) => {
+                Err(malformed(format!("\"{key}\" of {} is not {is}", self.what)))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The keys version 2 adds at the top, each of its type. sv2 reads
+    /// none of them, but a file that has them otherwise is not one it
+    /// wrote.
+    fn version_2(&self) -> Result<(), Error> {
+        self.check("policy-changed", is_bool, "true or false")?;
+        for key in ["started", "state", "ended", "terminal"] {
+            self.check(key, |v| short_text(v) || *v == Json::Null, "text or null")?;
+        }
+        self.check(
+            "command",
+            |v| *v == Json::Null || texts(v),
+            "a list of texts or null",
+        )?;
+        for key in ["reports", "hidden-noise", "not-understood"] {
+            self.check(key, whole, "a whole number")?;
+        }
+        Ok(())
+    }
+}
+
+fn is_bool(v: &Json) -> bool {
+    matches!(v, Json::Bool(_))
+}
+
+/// Text of at most `MAX_TARGET` bytes, as every value of a file is.
+fn short_text(v: &Json) -> bool {
+    matches!(v, Json::Text(t) if valid_target(t))
+}
+
+fn texts(v: &Json) -> bool {
+    matches!(v, Json::List(items) if items.len() <= MAX_DENIALS && items.iter().all(short_text))
+}
+
+/// A whole number from 0, as JSON writes it.
+fn whole(v: &Json) -> bool {
+    matches!(v, Json::Number(n) if n == "0") || count(v).is_some()
 }
 
 /// At most 64 characters of `s`, for a message.
@@ -275,12 +353,41 @@ fn count(v: &Json) -> Option<u64> {
     n.parse().ok()
 }
 
-fn denial(item: &Json, n: usize) -> Result<Denial, Error> {
+fn denial(item: &Json, n: usize, version: u32) -> Result<Denial, Error> {
     let what = format!("denial {n}");
     let Json::Object(fields) = item else {
         return Err(malformed(format!("{what} is not an object")));
     };
-    let f = Fields::of(fields, &["operation", "target", "source", "count"], &what)?;
+    let mut keys: Vec<&str> = DENIAL_KEYS.to_vec();
+    let mut optional: Vec<&str> = Vec::new();
+    if version >= 2 {
+        keys.extend(DENIAL_KEYS_2);
+        optional.extend(DENIAL_OPTIONAL_2);
+    }
+    let f = Fields::of(fields, &keys, &optional, &what)?;
+    if version >= 2 {
+        f.check("processes", texts, "a list of texts")?;
+        for key in ["first-seen", "last-seen"] {
+            f.check(key, |v| short_text(v) || *v == Json::Null, "text or null")?;
+        }
+        f.check("allowable", is_bool, "true or false")?;
+        f.check("remedy", short_text, "text")?;
+        f.check("noise", |v| *v == Json::Bool(true), "true")?;
+        let Json::Object(rule) = f.get("rule") else {
+            return Err(malformed(format!("\"rule\" of {what} is not an object")));
+        };
+        let in_rule = format!("the rule of {what}");
+        let r = Fields::of(rule, &["kind"], &RULE_KEYS[1..], &in_rule)?;
+        r.check(
+            "kind",
+            |v| matches!(v, Json::Text(k) if ["unlisted", "builtin", "policy", "required"].contains(&k.as_str())),
+            "a kind of rule",
+        )?;
+        for key in ["part", "component", "text", "note"] {
+            r.check(key, short_text, "text")?;
+        }
+        r.check("line", |v| count(v).is_some(), "a line number")?;
+    }
     let operation = f.text("operation", valid_operation, "an operation")?;
     let target = f.text("target", valid_target, "a target of at most 4096 bytes")?;
     let source = match f.get("source") {
@@ -339,10 +446,10 @@ pub fn read(path: &Path) -> Result<Denials, Error> {
     text.map_err(|e| e.context(|m| format!("{shown} is {m}")))
 }
 
-/// Write `denials` to `path`, for the host user alone: a new file beside
-/// it, renamed into place, so that a link at `path` is replaced, not
-/// followed, and a reader never sees half of it.
-pub fn write(path: &Path, denials: &Denials) -> Result<(), Error> {
+/// Write `text`, the JSON of a session's denials, to `path`, for the host
+/// user alone: a new file beside it, renamed into place, so that a link at
+/// `path` is replaced, not followed, and a reader never sees half of it.
+pub fn write(path: &Path, text: &str) -> Result<(), Error> {
     let shown = path.display();
     let name = path.file_name().ok_or_else(|| {
         Error::new(
@@ -362,7 +469,7 @@ pub fn write(path: &Path, denials: &Denials) -> Result<(), Error> {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(&tmp)?;
-        f.write_all(denials.text().as_bytes())?;
+        f.write_all(text.as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)
     })();
@@ -435,8 +542,12 @@ mod tests {
             ("[]", "not one JSON object"),
             (&text[..text.len() - 3], "not one JSON object"),
             (
-                &text.replace("\"sv2-denials\": 1", "\"sv2-denials\": 2"),
-                "is not 1",
+                &text.replace("\"sv2-denials\": 1", "\"sv2-denials\": 3"),
+                "is not 1 or 2",
+            ),
+            (
+                &text.replace("\"sv2-denials\": 1", "\"sv2-denials\": \"1\""),
+                "is not 1 or 2",
             ),
             (
                 &text.replace("\"host-user\": \"pat\",", ""),
@@ -522,6 +633,111 @@ mod tests {
             .contains("larger than 4 MiB"));
     }
 
+    /// Version 2, as sv2 audit --save writes it now: version 1's keys and
+    /// more, read the same.
+    fn sample_2() -> String {
+        r#"{
+  "sv2-denials": 2,
+  "session": "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D",
+  "host-user": "pat",
+  "profile": "work",
+  "policy": "mine",
+  "policy-changed": false,
+  "started": "2026-12-24T07:51:58-08:00",
+  "state": "ended",
+  "ended": null,
+  "terminal": "ttys004",
+  "command": ["sh", "-c", "x"],
+  "reports": 11,
+  "hidden-noise": 0,
+  "not-understood": 0,
+  "denials": [
+    {"operation": "file-read-data", "target": "/Users/pat/odd \"name\"\n\u0001", "source": "unlisted", "count": 3,
+     "processes": ["cat"], "first-seen": "2026-12-24T07:51:59.204-08:00", "last-seen": null,
+     "allowable": true, "rule": {"kind": "unlisted"}, "remedy": "do x"},
+    {"operation": "mach-lookup", "target": "com.apple.pasteboard.1", "source": "policy:12", "count": 1,
+     "processes": [], "first-seen": null, "last-seen": null, "allowable": false,
+     "rule": {"kind": "policy", "line": 12, "text": "(deny mach-lookup)", "note": "written in mine at line 3"}},
+    {"operation": "file-write-data", "target": "/dev/disk0", "source": "required:7", "count": 1,
+     "processes": ["dd"], "first-seen": null, "last-seen": null, "allowable": false,
+     "rule": {"kind": "required", "part": "last", "line": 7}, "noise": true}
+  ]
+}"#
+        .to_string()
+    }
+
+    #[test]
+    fn version_2_reads_as_version_1_and_is_as_strict() {
+        // The same denials as version 1's sample.
+        assert_eq!(Denials::parse(&sample_2()).unwrap(), sample());
+        let text = sample_2();
+        for (bad, says) in [
+            (
+                text.replace("\"reports\": 11,", ""),
+                "the file has no \"reports\"",
+            ),
+            (
+                text.replace("\"reports\": 11,", "\"reports\": 11, \"extra\": 1,"),
+                "a key sv2 does not know: \"extra\"",
+            ),
+            (
+                text.replace("\"reports\": 11", "\"reports\": -1"),
+                "\"reports\" of the file is not a whole number",
+            ),
+            (
+                text.replace("\"policy-changed\": false", "\"policy-changed\": 0"),
+                "\"policy-changed\" of the file is not true or false",
+            ),
+            (
+                text.replace("[\"sh\", \"-c\", \"x\"]", "[1]"),
+                "\"command\" of the file is not a list of texts",
+            ),
+            (
+                text.replace("\"allowable\": true, ", ""),
+                "denial 1 has no \"allowable\"",
+            ),
+            (
+                text.replace("\"remedy\": \"do x\"", "\"remedy\": null"),
+                "\"remedy\" of denial 1 is not text",
+            ),
+            (
+                text.replace("\"noise\": true", "\"noise\": false"),
+                "\"noise\" of denial 3 is not true",
+            ),
+            (
+                text.replace("{\"kind\": \"unlisted\"}", "{\"kind\": \"other\"}"),
+                "\"kind\" of the rule of denial 1 is not a kind of rule",
+            ),
+            (
+                text.replace(
+                    "{\"kind\": \"unlisted\"}",
+                    "{\"kind\": \"unlisted\", \"why\": \"x\"}",
+                ),
+                "the rule of denial 1 has a key sv2 does not know: \"why\"",
+            ),
+            (
+                text.replace("{\"kind\": \"unlisted\"}", "\"unlisted\""),
+                "\"rule\" of denial 1 is not an object",
+            ),
+            // Version 2's keys in a file that says it is version 1.
+            (
+                text.replace("\"sv2-denials\": 2", "\"sv2-denials\": 1"),
+                "the file has a key sv2 does not know: \"policy-changed\"",
+            ),
+            // A version 1 file that says it is version 2.
+            (
+                sample()
+                    .text()
+                    .replace("\"sv2-denials\": 1", "\"sv2-denials\": 2"),
+                "the file has no \"policy-changed\"",
+            ),
+        ] {
+            let e = Denials::parse(&bad).expect_err(&bad);
+            assert!(e.message().contains(says), "{says}\n{}", e.message());
+            assert_eq!(e.obelus(), "crumpled almanac");
+        }
+    }
+
     #[test]
     fn writes_for_the_host_user_alone_and_reads_back() {
         use std::os::unix::fs::PermissionsExt;
@@ -532,13 +748,15 @@ mod tests {
         // A link where the file goes is replaced, not followed.
         let target = dir.join("target");
         std::os::unix::fs::symlink(&target, &path).unwrap();
-        write(&path, &sample()).unwrap();
+        write(&path, &sample().text()).unwrap();
         assert!(!target.exists());
         let meta = std::fs::symlink_metadata(&path).unwrap();
         assert!(meta.is_file());
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         assert_eq!(read(&path).unwrap(), sample());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        write(&path, &sample_2()).unwrap();
+        assert_eq!(read(&path).unwrap(), sample());
         // A directory is not a file; a malformed file names itself.
         assert!(read(&dir).unwrap_err().message().contains("not a file"));
         std::fs::write(&path, "{\"sv2-denials\": 1}").unwrap();

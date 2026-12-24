@@ -527,7 +527,7 @@ fn definition(rest: &[String], current: &str, defined: impl Fn() -> Vec<String>)
 }
 
 /// `sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION]
-/// [--all] [--save FILE] [--every-session]`.
+/// [--all] [--json] [--save FILE] [--every-session]`.
 fn audit(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     if matches!(rest.last().map(String::as_str), Some("-p" | "--profile")) {
         return Reply::Words(names.profiles());
@@ -553,7 +553,7 @@ fn audit(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     }
     list.extend(["--profile=", "--session=", "--last="]);
     if rest.first().map(String::as_str) != Some("suggest") {
-        list.push("--all");
+        list.extend(["--all", "--json"]);
     }
     if !matches!(rest.first().map(String::as_str), Some("watch" | "suggest")) {
         list.push("--save");

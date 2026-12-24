@@ -66,6 +66,7 @@ pub enum Look {
     Dim,
     Path,
     Good,
+    GoodBold,
     /// Something for the user to do.
     Warn,
     WarnBold,
@@ -84,6 +85,7 @@ impl Look {
             Look::Dim => "2",
             Look::Path => "36",
             Look::Good => "32",
+            Look::GoodBold => "1;32",
             Look::Warn => "33",
             Look::WarnBold => "1;33",
             Look::Bad => "31",

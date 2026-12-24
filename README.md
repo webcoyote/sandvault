@@ -538,11 +538,12 @@ sv2 doctor
 Run on your Mac, not in a sandbox, after a command fails:
 
 ```bash
-sv2 audit                     # recent sessions, this terminal's first
-sv2 audit --session ID        # one session's refusals, each with its rule
+sv2 audit                     # recent sessions with refusals, this terminal's first
+sv2 audit --session ID        # one session's refusals, grouped by what you can do
 sv2 audit watch               # each new refusal of this terminal's and new sessions
 sv2 audit suggest             # rules a policy could have for them
 sv2 audit --session ID --save FILE   # its refusals, to replay against an edited policy
+sv2 audit --session ID --json # the same as JSON (also: sv2 audit --json, watch --json)
 ```
 
 ### Repair file permissions
