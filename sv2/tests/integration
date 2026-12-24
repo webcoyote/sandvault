@@ -526,8 +526,8 @@ check "replay: a malformed file is refused, saying why" "1|yes" \
 
 # sv2 audit watch (TASK-0121), as the host user and on no terminal: it
 # shows the sessions started after it, each denial once a profile, known
-# noise left out. A session that was running before it, refused ps over and
-# over, is not shown; sv2 shell ssh localhost shows the one denial that
+# noise left out. A session that was running before it, refused pgrep's
+# process list over and over, is not shown; sv2 shell ssh localhost shows the one denial that
 # matters, this Mac's port 22, with the rule that closes it, and nothing
 # else of that session (the log daemon, interface addresses, and the
 # diagnostic service a running log stream makes it reach for).
@@ -542,7 +542,7 @@ WATCH_DIR="$SCRATCH/watch"
 /bin/mkdir -p "$WATCH_DIR"
 WATCH_STOP="/private/tmp/sv2-watch-stop-$$-$RANDOM"
 sb /bin/sh -c 'echo "sid=$SV_SESSION_ID"; i=0
-while [ ! -e "$1" ] && [ "$i" -lt 200 ]; do /bin/ps >/dev/null 2>&1; echo refused; /bin/sleep 0.3; i=$((i + 1)); done' \
+while [ ! -e "$1" ] && [ "$i" -lt 200 ]; do /usr/bin/pgrep -x sv2-nonesuch >/dev/null 2>&1; echo refused; /bin/sleep 0.3; i=$((i + 1)); done' \
     sh "$WATCH_STOP" >"$WATCH_DIR/busy.out" 2>&1 </dev/null &
 BUSY_PID=$!
 wait_file "$WATCH_DIR/busy.out" '^refused'
@@ -565,8 +565,8 @@ wait "$BUSY_PID" 2>/dev/null || true
 /bin/rm -f "$WATCH_STOP"
 check "audit watch: says which sessions it shows" "1" \
     "$(/usr/bin/grep -cxF 'sv2: each new denial of the sessions started from now on, once a profile, until ^C; -p PROFILE or --every-session shows others' "$WATCH_DIR/watch.err" || true)"
-check "audit watch: precondition, the other session was refused ps while it watched" "1" \
-    "$("$SV2" audit --session "$BUSY_SID" 2>&1 | /usr/bin/grep -cE '^  process-exec[^ ]* /bin/ps  \(x([2-9]|[1-9][0-9]+)\)$' || true)"
+check "audit watch: precondition, the other session was refused pgrep's process list while it watched" "1" \
+    "$("$SV2" audit --session "$BUSY_SID" 2>&1 | /usr/bin/grep -cE '^  mach-lookup com\.apple\.sysmond  \(x([2-9]|[1-9][0-9]+)\)$' || true)"
 check "audit watch: of ssh localhost and a session already running, only this Mac's port 22" \
     "1|1" \
     "$(/usr/bin/grep -c . "$WATCH_DIR/watch.out" || true)|$(/usr/bin/grep -cE "^[0-9:]{8} ${SSH_SID:0:8} $P network-outbound [^ ]*:22  by ssh; required: no policy can undo this, by design \(the rule that closes this Mac's SSH ports\)\$" "$WATCH_DIR/watch.out" || true)"
