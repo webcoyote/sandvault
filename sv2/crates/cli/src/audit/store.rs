@@ -8,6 +8,8 @@
 //! ```text
 //! sv2-audit-log: 1
 //! L TIMESTAMP<TAB>MESSAGE   a message read, as the log gave it, escaped
+//! M TIMESTAMP<TAB>MACH<TAB>MESSAGE
+//!                           the same, with the log's mach time
 //! R UNIX                    the log was read up to this time
 //! E UNIX                    the session was seen ended at this time
 //! ```
@@ -15,6 +17,11 @@
 //! The messages are the log's, so they are parsed again, as strictly, each
 //! time they are shown; a line of the file that is not one of these is
 //! counted, never shown.
+//!
+//! A message is saved once. `sv2 audit watch` reads it from `log stream`,
+//! and `sv2 audit` from `log show`, which gives the same event a time some
+//! milliseconds earlier but the same mach time (TASK-0121): so a message
+//! with a mach time is the same as another with that mach time and text.
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -23,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 use sv2_common::{valid_session_id, Error, Obelus};
 
-use super::parse::{valid_timestamp, Event, MAX_MESSAGE};
+use super::parse::{mach_time, valid_timestamp, Event, EventId, MAX_MESSAGE};
 
 /// Where the files go, below the home directory.
 pub const LOGS: &str = ".local/state/sandvault2/audit/logs";
@@ -40,7 +47,7 @@ const MAX_FILE: u64 = 32 * 1024 * 1024;
 #[derive(Debug, Default)]
 pub struct Saved {
     pub events: Vec<Event>,
-    seen: HashSet<Event>,
+    seen: HashSet<EventId>,
     /// The log was read for it up to this time.
     pub read_until: Option<i64>,
     /// It was first seen ended at this time.
@@ -59,10 +66,9 @@ impl Saved {
     }
 
     fn add(&mut self, e: Event) -> bool {
-        if self.seen.contains(&e) {
+        if !self.seen.insert(e.id()) {
             return false;
         }
-        self.seen.insert(e.clone());
         self.events.push(e);
         true
     }
@@ -115,17 +121,31 @@ fn unescape(s: &str) -> Option<String> {
     Some(out)
 }
 
-/// A line of the file, `L ...`.
+/// A line of the file, `L ...`, or `M ...` with a mach time.
 fn event_line(e: &Event) -> String {
-    format!("L {}\t{}\n", escape(&e.timestamp), escape(&e.message))
+    let (t, m) = (escape(&e.timestamp), escape(&e.message));
+    match e.mach {
+        Some(mach) => format!("M {t}\t{mach}\t{m}\n"),
+        None => format!("L {t}\t{m}\n"),
+    }
 }
 
-fn read_event(rest: &str) -> Option<Event> {
-    let (t, m) = rest.split_once('\t')?;
+/// What follows `L ` (`with_mach` false) or `M `.
+fn read_event(rest: &str, with_mach: bool) -> Option<Event> {
+    let (t, rest) = rest.split_once('\t')?;
+    let (mach, m) = if with_mach {
+        let (n, m) = rest.split_once('\t')?;
+        (Some(mach_time(n)?), m)
+    } else {
+        (None, rest)
+    };
     let timestamp = unescape(t)?;
     let message = unescape(m)?;
-    (valid_timestamp(&timestamp) && message.len() <= MAX_MESSAGE)
-        .then_some(Event { timestamp, message })
+    (valid_timestamp(&timestamp) && message.len() <= MAX_MESSAGE).then_some(Event {
+        timestamp,
+        message,
+        mach,
+    })
 }
 
 fn read_time(rest: &str) -> Option<i64> {
@@ -149,7 +169,7 @@ pub fn parse(text: &str) -> Saved {
             continue;
         };
         let ok = match line.split_at_checked(2) {
-            Some(("L ", rest)) => read_event(rest).map(|e| {
+            Some((kind @ ("L " | "M "), rest)) => read_event(rest, kind == "M ").map(|e| {
                 saved.add(e);
             }),
             Some(("R ", rest)) => read_time(rest).map(|t| {
@@ -360,6 +380,7 @@ mod tests {
         Event {
             timestamp: format!("2026-12-24 03:30:{n:02}.000000+0000"),
             message: message.to_string(),
+            mach: None,
         }
     }
 
@@ -419,6 +440,40 @@ mod tests {
         assert!(load(&dir, other).is_err());
         assert!(!target.exists());
         assert!(append(&dir, "../x", &mut s, &[event(1, "x")], None, None).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// What watch read from the stream and what log show gives of the
+    /// same event, some milliseconds apart: saved once (TASK-0121).
+    #[test]
+    fn one_event_read_twice_is_saved_once() {
+        let home = temp("mach");
+        let dir = dir(&home).unwrap();
+        let message = "Sandbox: ssh(5) deny(1) network-outbound 127.0.0.1:22\nsv2:x";
+        let stream = Event {
+            timestamp: "2026-12-24 04:56:39.859465+0000".to_string(),
+            message: message.to_string(),
+            mach: Some(334_548_320_596),
+        };
+        let show = Event {
+            timestamp: "2026-12-24 04:56:39.851444+0000".to_string(),
+            ..stream.clone()
+        };
+        // Another event, with the same text: a second report.
+        let again = Event {
+            mach: Some(334_548_999_999),
+            ..show.clone()
+        };
+        let mut saved = load(&dir, SID).unwrap();
+        append(&dir, SID, &mut saved, &[stream.clone()], None, None).unwrap();
+        let mut saved = load(&dir, SID).unwrap();
+        append(&dir, SID, &mut saved, &[show, again.clone()], None, None).unwrap();
+        let back = load(&dir, SID).unwrap();
+        assert_eq!(back.events, vec![stream, again]);
+        assert_eq!(back.not_understood, 0);
+        // A mach time that is not one is not understood.
+        let s = parse(&format!("{HEADER}\nM 2026-12-24 03:30:01.000000+0000\tx1\tok\nM 2026-12-24 03:30:01.000000+0000\tok\n"));
+        assert_eq!((s.events.len(), s.not_understood), (0, 2));
         let _ = std::fs::remove_dir_all(&home);
     }
 

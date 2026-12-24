@@ -1687,6 +1687,7 @@ mod tests {
         Event {
             timestamp: format!("2026-12-24 03:30:{n:02}.000000+0000"),
             message: format!("{first}\nsv2:pat-work-{SID}/{source}"),
+            mach: None,
         }
     }
 
@@ -1746,6 +1747,7 @@ mod tests {
             Event {
                 timestamp: "2026-12-24 03:30:07.000000+0000".to_string(),
                 message: "Sandbox: cat(1) deny(1) file-read-data /x\nsv2:pat-work-1A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D/unlisted".to_string(),
+                mach: None,
             },
             event(8, "Sandbox: cat(1) deny(1) file-read-data /a\nsv2:other-work-x/unlisted", "unlisted"),
         ];
@@ -1980,6 +1982,7 @@ mod tests {
         let e = |m: String| Event {
             timestamp: "2026-12-24 03:30:01.000000+0000".to_string(),
             message: m,
+            mach: None,
         };
         let own = e(format!(
             "Sandbox: cat(42) deny(1) file-read-data /private/etc/hosts\n{tag}"
