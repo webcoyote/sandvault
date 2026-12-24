@@ -4,9 +4,9 @@
 # harness_finish last.
 #
 # harness_start checks that DIR's helper is the one installed, picks a
-# throwaway profile name (P, P2, ACCOUNT, WS), makes a host-only scratch
+# throwaway profile name (P, ACCOUNT, WS), makes a host-only scratch
 # directory, starts the watcher that says where a stalled run is, and sets
-# an EXIT trap that removes the throwaway profiles. It defines pass, fail,
+# an EXIT trap that removes the throwaway profile. It defines pass, fail,
 # check, section, not_run, refused, sb and the rest, and HELPER, VERSION and
 # CALL for asking the helper directly.
 #
@@ -103,8 +103,6 @@ CALL=(/usr/bin/sudo -n -- "$HELPER" call "$VERSION")
 HOST_USER="$(id -un)"
 HOST_UID="$(id -u)"
 P="svt$((RANDOM % 90000 + 10000))"
-# A second throwaway profile, for the checks that add and remove one.
-P2="${P}b"
 ACCOUNT="sv2-$HOST_USER-$P"
 WS="/Users/sandvault/$HOST_USER/$P"
 SB="/Library/Application Support/sandvault2/profiles/$HOST_USER/$P.sb"
@@ -290,7 +288,6 @@ cleanup() {
     # wait: so that bash does not report the watcher as "Terminated".
     kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null
     discard_profile "$P"
-    discard_profile "$P2"
     /bin/rm -rf "$SCRATCH"
     /bin/rm -rf "$HOME/.local/state/sandvault2/deploy-keys/$P"
     /bin/rm -f "$HOME/.local/state/sandvault2/fine-grained-tokens/$P" "$HOME/.local/state/sandvault2/classic-tokens/$P"
