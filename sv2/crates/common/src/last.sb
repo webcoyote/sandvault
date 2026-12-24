@@ -18,10 +18,22 @@
   (global-name "com.apple.NetAuthSysAgent")
   (global-name "com.apple.appleeventsd"))
 
-;; Block raw disk and packet-capture devices, for reading too. Defense in
-;; depth: /dev/*disk* is already root:operator 640, but this removes
-;; reliance on POSIX perms alone. Probe "read a raw disk".
-(deny file-read* file-write*
+;; Block raw disk and packet-capture devices: no reading their contents,
+;; no writing. Defense in depth: /dev/*disk* is already root:operator 640,
+;; but this removes reliance on POSIX perms alone. Probes "read a raw
+;; disk", "raw disks and bpf refused for reading" and "raw disks and bpf
+;; refused for writing". file-read-xattr too, which can read a resource
+;; fork: on macOS 27.2 devfs refuses xattr calls before the sandbox is
+;; asked, and the deny holds if that changes.
+;; Their metadata (stat, lstat, getattrlist: type, owner, mode, device
+;; numbers, times) is allowed, file-read-metadata being left out here:
+;; libc's ttyname(), which zsh calls when it starts on a terminal, stats
+;; each /dev entry until it finds the terminal, and with file-read* denied
+;; here every session on a terminal was refused 92 of them (2026-12-24).
+;; Their names were visible already, by listing /dev. Probe "stat raw
+;; disks and bpf", and in tests/integration "tags: on a terminal, zsh is
+;; refused no stat of a raw disk or bpf".
+(deny file-read-data file-read-xattr file-write*
     (regex #"^/dev/r?disk")
     (regex #"^/private/dev/r?disk")
     (regex #"^/dev/bpf"))

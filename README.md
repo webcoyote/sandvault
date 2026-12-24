@@ -584,7 +584,7 @@ SandVault has limited access to your computer:
 
 - writable:  /tmp, /var/folders, /dev       -- temporary directories and devices
 - no access: /Volumes/*                     -- mounted/remote/network drives (the main disk stays readable)
-- no access: /dev/disk*, /dev/bpf*          -- raw disks and packet capture
+- no access: /dev/disk*, /dev/bpf*          -- raw disks and packet capture (stat only)
 - no access: /Library/Keychains            -- system keychains, except System.keychain
 ```
 

@@ -1493,8 +1493,8 @@ const BURST_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
 const BURST_NAMES: usize = 6;
 
 /// What makes denials one burst for watch: one process of one session
-/// refused one operation by one rule, as zsh is refused a stat of each
-/// /dev/disk* and /dev/bpf* as ttyname() looks for its terminal.
+/// refused one operation by one rule, as a process that tries to open
+/// each /dev/disk* and /dev/bpf* in turn is refused each of them.
 type BurstKey = (String, String, String, Source);
 
 /// Denials watch shows on one line: those of one `BurstKey` that arrive
@@ -2375,8 +2375,8 @@ mod tests {
         assert_ne!(watch_key(&d("work", one)), watch_key(&d("home", one)));
     }
 
-    /// The /dev targets zsh is refused as ttyname() looks for its
-    /// terminal: 54 in one burst.
+    /// The /dev targets a process is refused as it tries to open each raw
+    /// disk and bpf device in turn: 54 in one burst.
     fn dev_burst() -> Vec<String> {
         let mut t: Vec<String> = (0..4).map(|n| format!("/dev/bpf{n}")).collect();
         for d in 0..17 {
@@ -2430,24 +2430,19 @@ mod tests {
         for (i, t) in dev_burst().iter().enumerate() {
             add(
                 &mut bursts,
-                key("zsh", "file-read-metadata"),
+                key("python3", "file-read-data"),
                 i as u64 * 10,
                 t,
             );
             if i == 2 {
                 // Another process's denial in the midst: a burst of its own.
-                add(
-                    &mut bursts,
-                    key("ssh", "file-read-metadata"),
-                    25,
-                    "/dev/disk0",
-                );
+                add(&mut bursts, key("ssh", "file-read-data"), 25, "/dev/disk0");
             }
         }
         // Past the window: the next one begins a burst of its own.
         add(
             &mut bursts,
-            key("zsh", "file-read-metadata"),
+            key("python3", "file-read-data"),
             1500,
             "/dev/bpf9",
         );
@@ -2464,7 +2459,7 @@ mod tests {
         assert_eq!(first.len(), 1);
         assert!(
             first[0].starts_with(&format!(
-                "06:00:00 0A1B2C3D work file-read-metadata /dev/bpf0 and 53 more in /dev (bpf*, disk*, rdisk*)  by zsh; required: no policy can undo this, by design; line {line} of its last part: (deny file-read* file-write* (regex #\"^/dev/r?disk\")"
+                "06:00:00 0A1B2C3D work file-read-data /dev/bpf0 and 53 more in /dev (bpf*, disk*, rdisk*)  by python3; required: no policy can undo this, by design; line {line} of its last part: (deny file-read-data file-read-xattr file-write* (regex #\"^/dev/r?disk\")"
             )),
             "{}",
             first[0]
@@ -2473,7 +2468,7 @@ mod tests {
         assert_eq!(
             burst_lines(&due[1], &mut quoted),
             vec![format!(
-                "06:00:00 0A1B2C3D work file-read-metadata /dev/disk0  by ssh; required: last part, line {line}"
+                "06:00:00 0A1B2C3D work file-read-data /dev/disk0  by ssh; required: last part, line {line}"
             )]
         );
         let rest = bursts.take(None);

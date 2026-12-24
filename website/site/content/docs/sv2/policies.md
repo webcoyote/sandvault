@@ -148,7 +148,7 @@ Once you edit the rules by hand, `--again` refuses, and the file is yours to kee
 - **Paths** are absolute, or start with `$HOME` or `$WORKSPACE`, which mean the sandbox's own.
 - **Nothing else** of the `sandbox-exec` language is accepted: no variables, conditions, patterns or imports.
 - **A profile cannot have a component.** `profile set` refuses one: by itself it could not even start a program.
-- **Some denies no policy can undo:** this Mac's SSH ports, the keychains in `/Library/Keychains`, raw disks and packet-capture devices (`/dev/bpf*`), and four services that mount disks or drive the Finder. For that reason an `allow` may not name an operation narrower than those; for example, write `file-read*`, not `file-read-data`.
+- **Some denies no policy can undo:** this Mac's SSH ports, the keychains in `/Library/Keychains`, reading or writing raw disks and packet-capture devices (`/dev/bpf*`; looking at them with `stat` is allowed), and four services that mount disks or drive the Finder. For that reason an `allow` may not name an operation narrower than those; for example, write `file-read*`, not `file-read-data`.
 - **The network can be narrowed by port and to this Mac, not to a site.** There is no "GitHub only" policy.
 
 ## Rules that do nothing

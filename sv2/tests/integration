@@ -454,6 +454,23 @@ if /usr/bin/grep -qE '^tty: /dev/ttys[0-9]+$' "$TERM_RECORD" 2>/dev/null \
 else
     fail "session record: on a terminal, its device and session leader" "$TERM_OUT $(/bin/cat "$TERM_RECORD" 2>&1)"
 fi
+# On a terminal, zsh's ttyname() stats each /dev entry until it finds the
+# terminal: the last part lets it, and still refuses reading a raw disk.
+# The read comes after zsh started, so once its line is in the log, any of
+# zsh's would be too.
+DEV_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
+DEV_OUT="$(/usr/bin/script -q /dev/null "$SV2" --profile "$P" shell /bin/sh -c 'echo "sid=$SV_SESSION_ID"; /usr/bin/head -c 1 /dev/rdisk0 >/dev/null 2>&1 || echo "head refused"' </dev/null 2>&1 || true)"
+DEV_SID="$(printf '%s\n' "$DEV_OUT" | /usr/bin/sed -n 's/.*sid=\([0-9A-F-]*\).*/\1/p')"
+DEV_TAG="sv2:$HOST_USER-$P-$DEV_SID"
+# The line of the deny: the line before its first pattern.
+DEV_LINE="$(/usr/bin/grep -n '\^/dev/r?disk' "$TESTS_DIR/../crates/common/src/last.sb" | /usr/bin/head -1 | /usr/bin/cut -d: -f1)"
+DEV_LINE=$((DEV_LINE - 1))
+wait_sandbox_lines "$DEV_START" "$DEV_TAG/" 1
+DEV_LINES="$(set -e; sandbox_lines "$DEV_START" "$DEV_TAG/")"
+check "tags: on a terminal, reading a raw disk refused by the last part" "1|1" \
+    "$(printf '%s\n' "$DEV_OUT" | /usr/bin/grep -c 'head refused' || true)|$(printf '%s\n' "$DEV_LINES" | /usr/bin/grep -cE "^Sandbox: head\([0-9]+\) deny\(1\) file-read-data /dev/rdisk0\\\\n$DEV_TAG/required:$DEV_LINE\$" || true)"
+check "tags: on a terminal, zsh is refused no stat of a raw disk or bpf" "0" \
+    "$(printf '%s\n' "$DEV_LINES" | /usr/bin/grep -cE ' deny\(1\) file-read-metadata /dev/(r?disk|bpf)' || true)"
 
 # sv2 audit, as the host user and without sudo: the session's denials, each
 # once, with the rule that refused it; and what it read, saved.
@@ -553,6 +570,7 @@ check "replay: creating a file that does not exist, cannot tell, saying why" "1|
 /bin/rm -rf "$SAVED" "$SCRATCH/bad.json" "$REPLAY_ROOT"
 /bin/rm -f "$TAG_FILE" "$TAG_SOCK"
 /bin/rm -f "$TAG_RECORD" "$TERM_RECORD" "$RECORDS/$LIST_SID.session" "$AUDIT_LOG"
+[[ -z "$DEV_SID" ]] || /bin/rm -f "$RECORDS/$DEV_SID.session" "${RECORDS%/sessions}/logs/$DEV_SID.log"
 
 # sv2 audit watch (TASK-0121), as the host user and on no terminal: it
 # shows the sessions started after it, each denial once a profile, known

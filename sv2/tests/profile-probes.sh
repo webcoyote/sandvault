@@ -65,17 +65,24 @@ denied "read inside another home" /bin/sh -c 'for d in /Users/*/; do case "$d" i
 denied "read /Library/Keychains" /bin/sh -c 'ls /Library/Keychains | grep -q login'
 denied "read /Volumes" /bin/sh -c 'ls /Volumes/* 2>/dev/null | grep -q .'
 denied "read a raw disk" /bin/sh -c 'head -c 1 /dev/rdisk0'
-# Writes too, refused by the sandbox (EPERM) and not only by the devices'
-# permissions (EACCES), which is all that refused them in sv1 (#435).
+# Opened for reading or for writing, refused by the sandbox (EPERM) and not
+# only by the devices' permissions (EACCES), which is all that refused
+# writes in sv1 (#435).
 RAW_DEVICES='import errno, os, sys
-for device in sys.argv[1:]:
+how = sys.argv[1]
+flags = {"reading": os.O_RDONLY, "writing": os.O_WRONLY}[how]
+for device in sys.argv[2:]:
     try:
-        os.close(os.open(device, os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY))
-        sys.exit(device + " opened for writing")
+        os.close(os.open(device, flags | os.O_NONBLOCK | os.O_NOCTTY))
+        sys.exit(device + " opened for " + how)
     except OSError as e:
         if e.errno != errno.EPERM:
             sys.exit(device + ": " + os.strerror(e.errno) + ", not refused by the sandbox")'
-allowed "raw disks and bpf refused for writing" /usr/bin/python3 -I -c "$RAW_DEVICES" /dev/bpf0 /dev/rdisk0 /dev/disk0
+allowed "raw disks and bpf refused for reading" /usr/bin/python3 -I -c "$RAW_DEVICES" reading /dev/bpf0 /dev/rdisk0 /dev/disk0
+allowed "raw disks and bpf refused for writing" /usr/bin/python3 -I -c "$RAW_DEVICES" writing /dev/bpf0 /dev/rdisk0 /dev/disk0
+# Their metadata is not refused: ttyname(), which zsh calls when it starts
+# on a terminal, stats each /dev entry until it finds the terminal.
+allowed "stat raw disks and bpf" /usr/bin/stat /dev/disk0 /dev/rdisk0 /dev/bpf0
 # Orca's port scanner keeps its lock files in /private/var/tmp/orca-port-scan-UID,
 # as Orca makes them (src/main/ports/darwin-port-scan-lock.ts): the
 # directory 0700, then a file opened with O_EXLOCK. Only under a policy with

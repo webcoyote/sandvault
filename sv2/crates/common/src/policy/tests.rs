@@ -319,7 +319,8 @@ fn refuses_an_allow_narrower_than_a_last_deny() {
     }
 }
 
-/// The operations the last part denies are the ones the check guards.
+/// The operations the last part denies are the ones the check guards, or
+/// under one of them.
 #[test]
 fn the_guarded_operations_are_those_the_last_part_denies() {
     let mut denied: Vec<&str> = Vec::new();
@@ -343,6 +344,31 @@ fn the_guarded_operations_are_those_the_last_part_denies() {
             .next()
             .unwrap(),
     );
+    // An operation under one of them is guarded by it: the deny on raw
+    // disks names file-read-data and file-read-xattr, and a policy may
+    // allow neither, being under file-read*. Nothing is under those two,
+    // so no allow of a policy can outrank them.
+    let under = |op: &str, wide: &str| {
+        op == wide
+            || wide
+                .strip_suffix('*')
+                .is_some_and(|stem| op.starts_with(stem))
+    };
+    for op in &denied {
+        assert!(
+            LAST_DENY_OPERATIONS.iter().any(|w| under(op, w)),
+            "{op} is denied by the last part and not guarded"
+        );
+    }
+    for op in ["file-read-data", "file-read-xattr"] {
+        assert!(denied.contains(&op), "{op}");
+        refused_at(
+            &format!("(allow {op} (literal \"/dev/disk0\"))"),
+            1,
+            "would undo",
+        );
+    }
+    denied.retain(|op| LAST_DENY_OPERATIONS.contains(op));
     denied.sort_unstable();
     denied.dedup();
     let mut guarded = LAST_DENY_OPERATIONS.to_vec();
@@ -814,7 +840,7 @@ fn a_policy_cannot_get_past_the_last_part() {
     let last_user_rule = after("(allow network-outbound)\n");
     for deny in [
         "(deny mach-lookup",
-        "(deny file-read* file-write*",
+        "(deny file-read-data file-read-xattr file-write*",
         "(deny file-read* (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/required:",
         "    (subpath \"/Library/Keychains\"))",
         &ssh_port_rule(22),

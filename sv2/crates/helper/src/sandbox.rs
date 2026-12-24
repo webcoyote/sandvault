@@ -923,6 +923,26 @@ mod tests {
         let before = new_forms.len();
         new_forms.retain(|f| !added.contains(f));
         assert_eq!(new_forms.len(), before - 2);
+        // Narrowed since: the deny on raw disks and bpf leaves their
+        // metadata out, so that ttyname() may stat them (version 34).
+        let before = old_forms.len();
+        for f in old_forms.iter_mut() {
+            if f.starts_with("( deny file-read* file-write* ( regex #\"^/") && f.contains("/dev/") {
+                *f = f.replacen(
+                    "( deny file-read* file-write*",
+                    "( deny file-read-data file-read-xattr file-write*",
+                    1,
+                );
+            }
+        }
+        assert_eq!(
+            old_forms
+                .iter()
+                .filter(|f| f.starts_with("( deny file-read-data file-read-xattr file-write*"))
+                .count(),
+            3
+        );
+        assert_eq!(old_forms.len(), before);
         old_forms.sort();
         new_forms.sort();
         assert_eq!(old_forms, new_forms);

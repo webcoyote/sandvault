@@ -46,12 +46,14 @@ pub const DEFAULT_IOS_POLICY: &str = "sv2/default-ios";
 /// The component with ps, pgrep and pkill, which `sv2/default` leaves out.
 pub const PROCESS_LIST_COMPONENT: &str = "sv2/component/process-list";
 
-/// The operations the fixed last part of every profile denies. A rule wins
-/// over one of a wider operation whatever their order (measured on macOS
-/// 26.7.3: after `(allow file-read-data ...)`, a later `(deny file-read*
-/// ...)` does not stop the read), so a policy may not allow an operation
-/// narrower than one of these: it would undo the deny. Decided with Pat on
-/// 2026-11-30 (TASK-0005).
+/// The operations the fixed last part of every profile denies, or one
+/// they are under: its deny on raw disks and bpf names `file-read-data` and
+/// `file-read-xattr`, under `file-read*`, and nothing is narrower than
+/// those. A rule wins over one of a wider operation whatever their order
+/// (measured on macOS 26.7.3: after `(allow file-read-data ...)`, a later
+/// `(deny file-read* ...)` does not stop the read), so a policy may not
+/// allow an operation narrower than one of these: it would undo the deny.
+/// Decided with Pat on 2026-11-30 (TASK-0005).
 pub const LAST_DENY_OPERATIONS: &[&str] = &[
     "file-read*",
     "file-write*",
