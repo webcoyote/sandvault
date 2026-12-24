@@ -33,6 +33,7 @@
 //! sv2 host user allow USER | user deny USER
 //! sv2 doctor
 //! sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION] [--all]
+//!     [--every-session]
 //! sv2 audit --session ID --save FILE [--all]
 //! sv2 host completions zsh | bash | fish
 //! sv2 host completions complete [WORDS...] CURRENT   for the scripts, unlisted
@@ -1145,8 +1146,8 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
         }
     }
     let mut profile = before;
-    let (mut session, mut last, mut all, mut watch, mut suggest) =
-        (None, None, false, false, false);
+    let (mut session, mut last, mut all, mut watch, mut suggest, mut every) =
+        (None, None, false, false, false, false);
     let mut save: Option<String> = None;
     let mut it = words.iter().enumerate();
     while let Some((i, w)) = it.next() {
@@ -1183,6 +1184,7 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
                 })?);
             }
             "--all" => all = true,
+            "--every-session" => every = true,
             "--save" => save = Some(value("a file to write", Obelus("forgetful satchel"))?),
             w if w.starts_with('-') => {
                 return Err(wrong(Error::new(
@@ -1211,6 +1213,18 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
         return Err(wrong(Error::new(
             "--session names one session: give it without -p or --last",
             Obelus("solitary turnstile"),
+        )));
+    }
+    if every && !watch {
+        return Err(wrong(Error::new(
+            "--every-session is for sv2 audit watch, which shows the sessions of this terminal and those started after it without it",
+            Obelus("gregarious lamplighter"),
+        )));
+    }
+    if every && (profile.is_some() || session.is_some()) {
+        return Err(wrong(Error::new(
+            "--every-session shows every session: give it without -p or --session",
+            Obelus("crowded carousel"),
         )));
     }
     if let Some(file) = save {
@@ -1248,6 +1262,7 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
         Request::Watch {
             profile,
             session,
+            every,
             all,
         }
     } else if let Some(id) = session {
@@ -1952,7 +1967,26 @@ mod tests {
             audit(Request::Watch {
                 profile: Some("work".into()),
                 session: None,
+                every: false,
                 all: false
+            })
+        );
+        assert_eq!(
+            p(&["audit", "watch"]),
+            audit(Request::Watch {
+                profile: None,
+                session: None,
+                every: false,
+                all: false
+            })
+        );
+        assert_eq!(
+            p(&["audit", "watch", "--every-session", "--all"]),
+            audit(Request::Watch {
+                profile: None,
+                session: None,
+                every: true,
+                all: true
             })
         );
         let suggest = |profile: Option<&str>, session: Option<&str>, last| {
@@ -1980,6 +2014,11 @@ mod tests {
                 "--session names one session",
             ),
             (&["audit", "watch", "--last", "1h"][..], "takes no --last"),
+            (&["audit", "--every-session"][..], "is for sv2 audit watch"),
+            (
+                &["audit", "watch", "--every-session", "-p", "work"][..],
+                "give it without -p or --session",
+            ),
             (&["audit", "suggest", "--all"][..], "it takes no --all"),
             (
                 &["audit", "suggest", "--session", "x", "--last", "1h"][..],

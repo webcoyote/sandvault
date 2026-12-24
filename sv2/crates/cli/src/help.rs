@@ -553,7 +553,7 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "doctor" => &["sv2 doctor"],
         "audit" => &[
             "sv2 audit [--session=ID | [-p=PROFILE] [--last=DURATION]] [--all]",
-            "sv2 audit watch [-p=PROFILE | --session=ID] [--all]",
+            "sv2 audit watch [-p=PROFILE | --session=ID | --every-session] [--all]",
             "sv2 audit suggest [--session=ID | [-p=PROFILE] [--last=DURATION]]",
             "sv2 audit --session=ID --save=FILE [--all]",
         ],
@@ -1083,6 +1083,12 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             );
             p.row("    --all", "show known noise too", Note::None, COL);
             p.row(
+                "    --every-session",
+                "watch every session of yours",
+                Note::None,
+                COL,
+            );
+            p.row(
                 "    --save=FILE",
                 "write a session's denials to FILE",
                 Note::None,
@@ -1099,6 +1105,10 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("sv2 audit read it before, which saves what it reads for 30 days in");
             p.line("~/.local/state/sandvault2/audit/logs. The log cannot be searched by the");
             p.line("denied process; sv2 audit searches it by the tag.");
+            p.nl();
+            p.line("sv2 audit watch shows each new denial once a profile, as it happens, of");
+            p.line("the sessions of this terminal and of those started after it; -p=PROFILE,");
+            p.line("--session=ID or --every-session chooses others.");
             p.nl();
             p.line("sv2 audit suggest takes the sessions as sv2 audit does, and prints rules");
             p.line("to copy into a policy of your own, each with what else it lets through.");

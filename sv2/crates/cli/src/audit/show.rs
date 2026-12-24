@@ -85,11 +85,13 @@ pub enum Request {
         session: Option<String>,
         last: i64,
     },
-    /// `sv2 audit watch [-p PROFILE | --session ID]`: each new denial as it
-    /// happens.
+    /// `sv2 audit watch [-p PROFILE | --session ID | --every-session]`:
+    /// each new denial as it happens. Without one of them, of the sessions
+    /// of this terminal and those started from then on (`Watched`).
     Watch {
         profile: Option<String>,
         session: Option<String>,
+        every: bool,
         all: bool,
     },
     /// `sv2 audit --session ID --save FILE [--all]`: one session's distinct
@@ -387,6 +389,24 @@ fn rule_at(text: &str, line: u32) -> Option<String> {
     (out.starts_with("(deny") && depth == 0).then_some(out)
 }
 
+/// Which of sv2's fixed denies is at `line` of the last part, to follow
+/// what is said of it: the rule that closes this Mac's SSH ports, or the
+/// rule's text; nothing when there is no deny there.
+fn required_rule(line: u32) -> String {
+    let text = last_part();
+    let placeholder = text
+        .lines()
+        .nth(usize::try_from(line).unwrap_or(usize::MAX).saturating_sub(1))
+        .is_some_and(|l| l.contains("__SSH_PORT_RULES__"));
+    if placeholder {
+        " (the rule that closes this Mac's SSH ports)".to_string()
+    } else if let Some(r) = rule_at(text, line) {
+        format!("; line {line} of its last part: {r}")
+    } else {
+        String::new()
+    }
+}
+
 /// What to say of the rule that refused: which it is, and, when the rules
 /// are as they were in the session, its line and text.
 fn rule(source: &Source, policy: Option<&str>, changed: bool, now: &Installed) -> String {
@@ -397,20 +417,7 @@ fn rule(source: &Source, policy: Option<&str>, changed: bool, now: &Installed) -
         Source::Required(line) => {
             let mut s = "one of sv2's fixed denies: no policy can undo this, by design".to_string();
             if !changed {
-                let text = last_part();
-                let placeholder = text
-                    .lines()
-                    .nth(
-                        usize::try_from(*line)
-                            .unwrap_or(usize::MAX)
-                            .saturating_sub(1),
-                    )
-                    .is_some_and(|l| l.contains("__SSH_PORT_RULES__"));
-                if placeholder {
-                    s.push_str(" (the rule that closes this Mac's SSH ports)");
-                } else if let Some(r) = rule_at(text, *line) {
-                    s.push_str(&format!("; line {line} of its last part: {r}"));
-                }
+                s.push_str(&required_rule(*line));
             }
             s
         }
@@ -557,6 +564,7 @@ impl View {
 
 struct Ctx {
     user: String,
+    home: PathBuf,
     logs: PathBuf,
     records: Vec<Record>,
     now: i64,
@@ -582,6 +590,7 @@ impl Ctx {
         let (records, _) = records(&home, &user);
         Ok(Ctx {
             user,
+            home,
             logs,
             records,
             now,
@@ -594,6 +603,21 @@ impl Ctx {
 
     fn record(&self, session: &str) -> Option<&Record> {
         self.records.iter().find(|r| r.session == session)
+    }
+
+    /// The record of `session`, read again when it was not there before:
+    /// a session that started since.
+    fn record_now(&mut self, session: &str) -> Option<&Record> {
+        if self.record(session).is_none() && valid_session_id(session) {
+            let path = self
+                .home
+                .join(super::SESSIONS)
+                .join(format!("{session}.session"));
+            let r = super::read_record(&path)
+                .filter(|r| r.session == session && r.host_user == self.user)?;
+            self.records.push(r);
+        }
+        self.record(session)
     }
 
     fn tag_of(&self, profile: &str, session: &str) -> String {
@@ -772,8 +796,15 @@ pub fn run(req: &Request) -> ExitCode {
         Request::Watch {
             profile,
             session,
+            every,
             all,
-        } => watch(&mut ctx, profile.as_deref(), session.as_deref(), *all),
+        } => watch(
+            &mut ctx,
+            profile.as_deref(),
+            session.as_deref(),
+            *every,
+            *all,
+        ),
         Request::Save { id, file, all } => save(&mut ctx, id, file, *all),
     };
     match done {
@@ -1346,11 +1377,18 @@ fn span(seconds: i64) -> String {
     format!("{seconds}s")
 }
 
-/// A short name of the rule, for `watch`.
-fn rule_short(source: &Source, profile: &str) -> String {
+/// A short name of the rule, for `watch`; for one of sv2's fixed denies,
+/// which, as `sv2 audit --session` says, when the rules are as they were.
+fn rule_short(source: &Source, profile: &str, changed: bool) -> String {
     match source {
         Source::Unlisted => "unlisted: no rule allowed it".to_string(),
-        Source::Required(_) => "required: no policy can undo this, by design".to_string(),
+        Source::Required(line) => {
+            let mut s = "required: no policy can undo this, by design".to_string();
+            if !changed {
+                s.push_str(&required_rule(*line));
+            }
+            s
+        }
         Source::Builtin { name, line } => {
             let reference = BUILTINS
                 .iter()
@@ -1362,20 +1400,100 @@ fn rule_short(source: &Source, profile: &str) -> String {
     }
 }
 
+/// Which sessions `sv2 audit watch` shows.
+#[derive(Debug, PartialEq, Eq)]
+enum Watched {
+    /// Those of the terminal it runs in (none when it runs in none), and
+    /// those that started at or after this time.
+    Default {
+        tty: Option<String>,
+        leader: Option<i32>,
+        from: i64,
+    },
+    Profile(String),
+    Session(String),
+    Every,
+}
+
+impl Watched {
+    /// Whether the session of `record`, of `profile`, is shown. A session
+    /// without a record is shown only when every session, or its profile,
+    /// is.
+    fn shows(&self, session: &str, profile: &str, record: Option<&Record>) -> bool {
+        match self {
+            Watched::Every => true,
+            Watched::Profile(p) => p == profile,
+            Watched::Session(s) => s == session,
+            Watched::Default { tty, leader, from } => record.is_some_and(|r| {
+                r.started >= *from || of_this_terminal(r, tty.as_deref(), *leader)
+            }),
+        }
+    }
+
+    /// What it says as it starts.
+    fn said(&self) -> String {
+        let whose = match self {
+            Watched::Every => "of every session of yours".to_string(),
+            Watched::Profile(p) => format!("of profile {p}"),
+            Watched::Session(s) => format!("of session {}", &s[..s.len().min(8)]),
+            Watched::Default { tty: Some(_), .. } => {
+                "of the sessions of this terminal and of those started from now on".to_string()
+            }
+            Watched::Default { tty: None, .. } => {
+                "of the sessions started from now on".to_string()
+            }
+        };
+        let others = if matches!(self, Watched::Default { .. }) {
+            "; -p PROFILE or --every-session shows others"
+        } else {
+            ""
+        };
+        format!("sv2: each new denial {whose}, once a profile, until ^C{others}")
+    }
+}
+
+/// What tells one denial `sv2 audit watch` shows from another: the same
+/// operation on the same target, refused by the same rule, in a session
+/// of the same profile. A denial every new session meets is shown once.
+type WatchKey = (String, String, String, Source);
+
+fn watch_key(d: &Denial) -> WatchKey {
+    (
+        d.tag.profile.clone(),
+        d.operation.clone(),
+        d.target.clone(),
+        d.tag.source.clone(),
+    )
+}
+
 fn watch(
     ctx: &mut Ctx,
     profile: Option<&str>,
     session: Option<&str>,
+    every: bool,
     all: bool,
 ) -> Result<(), Error> {
     let session = session.map(|s| resolve_session(ctx, s)).transpose()?;
-    let needle = match (&session, profile) {
-        (Some(id), _) => match ctx.record(id) {
+    let watched = match (&session, profile) {
+        (Some(id), _) => Watched::Session(id.clone()),
+        (None, Some(p)) => Watched::Profile(p.to_string()),
+        (None, None) if every => Watched::Every,
+        (None, None) => {
+            let (tty, leader) = this_terminal();
+            Watched::Default {
+                tty,
+                leader,
+                from: ctx.now,
+            }
+        }
+    };
+    let needle = match &watched {
+        Watched::Session(id) => match ctx.record(id) {
             Some(r) => ctx.tag_of(&r.profile, id),
             None => format!("-{id}/"),
         },
-        (None, Some(p)) => format!("{TAG_PREFIX}{}-{p}-", ctx.user),
-        (None, None) => format!("{TAG_PREFIX}{}-", ctx.user),
+        Watched::Profile(p) => format!("{TAG_PREFIX}{}-{p}-", ctx.user),
+        _ => format!("{TAG_PREFIX}{}-", ctx.user),
     };
     let mut needles = vec![needle];
     if !needles[0].starts_with(TAG_PREFIX) {
@@ -1394,15 +1512,18 @@ fn watch(
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| failed(e.to_string()))?;
-    eprintln!("sv2: each new denial as it happens, until ^C");
+    eprintln!("{}", watched.said());
     let Some(stdout) = child.stdout.take() else {
         return Err(failed("no output".to_string()));
     };
     let mut r = std::io::BufReader::new(stdout);
     let mut buf = Vec::new();
     let mut first = true;
-    let mut seen: HashSet<(String, String, String, Source)> = HashSet::new();
+    let mut seen: HashSet<WatchKey> = HashSet::new();
     let mut saved: HashMap<String, Saved> = HashMap::new();
+    // By session: whether it is shown, and whether the rules changed since
+    // it started.
+    let mut shown: HashMap<String, (bool, bool)> = HashMap::new();
     let mut not_understood = 0usize;
     let mut out = std::io::stdout();
     while let Some(ok) = next_line(&mut r, &mut buf).map_err(|e| failed(e.to_string()))? {
@@ -1418,11 +1539,7 @@ fn watch(
         };
         first = false;
         let Some(e) = event else { continue };
-        let d = denial(&e.message).filter(|d| {
-            d.tag.host_user == ctx.user
-                && session.as_ref().is_none_or(|s| *s == d.tag.session)
-                && profile.is_none_or(|p| p == d.tag.profile)
-        });
+        let d = denial(&e.message).filter(|d| d.tag.host_user == ctx.user);
         if d.as_ref()
             .is_some_and(|d| d.tag.session == LOAD_TEST_SESSION_ID)
         {
@@ -1434,6 +1551,8 @@ fn watch(
             continue;
         };
         let id = d.tag.session.clone();
+        // Saved, whether it is shown or not, as sv2 audit saves what it
+        // reads of every session.
         if !saved.contains_key(&id) {
             let s = ctx.load(&id);
             saved.insert(id.clone(), s);
@@ -1442,13 +1561,23 @@ fn watch(
             ctx.save(&id, &mut s, std::slice::from_ref(&e), None, None);
             saved.insert(id.clone(), s);
         }
+        let (show, changed) = match shown.get(&id) {
+            Some(v) => *v,
+            None => {
+                let record = ctx.record_now(&id).cloned();
+                let show = watched.shows(&id, &d.tag.profile, record.as_ref());
+                let now = ctx.installed(&d.tag.profile);
+                let v = (show, changed(record.as_ref(), &now));
+                ctx.keep_installed(&d.tag.profile, now);
+                shown.insert(id.clone(), v);
+                v
+            }
+        };
+        if !show {
+            continue;
+        }
         let noise = ctx.known.noise(&d.operation, &d.target);
-        let key = (
-            id.clone(),
-            d.operation.clone(),
-            d.target.clone(),
-            d.tag.source.clone(),
-        );
+        let key = watch_key(&d);
         if (noise && !all) || seen.contains(&key) || seen.len() >= MAX_DISTINCT {
             continue;
         }
@@ -1468,7 +1597,7 @@ fn watch(
             d.tag.profile,
             clean(&d.operation),
             clean(&d.process),
-            rule_short(&d.tag.source, &d.tag.profile)
+            rule_short(&d.tag.source, &d.tag.profile, changed)
         );
         if let Some(remedy) = ctx.known.remedy(&d.operation, &d.target, &d.tag.profile) {
             let _ = writeln!(out, "    remedy: {remedy}");
@@ -1717,6 +1846,12 @@ mod tests {
         assert!(k.noise.iter().all(|e| e.why.is_some() && e.text.is_none()));
         assert!(k.remedy.iter().all(|e| e.text.is_some() && e.why.is_none()));
         assert!(k.noise("system-info", "vfs.disk-space"));
+        // What every session met in the report of TASK-0121.
+        assert!(k.noise("mach-lookup", "com.apple.logd"));
+        assert!(k.noise("system-info", "net.link.addr"));
+        assert!(k
+            .why_noise("mach-lookup", "com.apple.diagnosticd")
+            .is_some_and(|w| w.contains("log stream") && w.contains("sv2 audit watch")));
         assert!(k.noise("file-write-data", "/dev/dtracehelper"));
         assert!(!k.noise("file-write-data", "/dev/dtracehelper2"));
         assert!(!k.noise("file-read-data", "/dev/dtracehelper"));
@@ -1898,12 +2033,76 @@ mod tests {
         let ssh = u32::try_from(ssh + 1).unwrap();
         assert!(rule(&Source::Required(ssh), None, false, &now)
             .ends_with("(the rule that closes this Mac's SSH ports)"));
+        // sv2 audit watch says the same of it.
+        assert_eq!(
+            rule_short(&Source::Required(ssh), "work", false),
+            "required: no policy can undo this, by design (the rule that closes this Mac's SSH ports)"
+        );
+        assert!(rule_short(&Source::Required(keychains), "work", false)
+            .ends_with("(deny file-read* (subpath \"/Library/Keychains\"))"));
+        assert_eq!(
+            rule_short(&Source::Required(ssh), "work", true),
+            "required: no policy can undo this, by design"
+        );
         assert!(rule(&Source::Unlisted, None, false, &now)
             .contains("a rule in the profile's policy can"));
         assert_eq!(
             rule(&Source::Policy(3), Some("mine"), true, &now),
             "a deny of the policy mine"
         );
+    }
+
+    /// sv2 audit watch, by default: the sessions of its terminal and those
+    /// that start after it, not the others running (TASK-0121).
+    #[test]
+    fn watch_shows_this_terminal_and_new_sessions_by_default() {
+        let watched = Watched::Default {
+            tty: Some("/dev/ttys003".to_string()),
+            leader: Some(40),
+            from: 1000,
+        };
+        let mine = record("A", 10, Some("/dev/ttys003"), Some(40));
+        let new = record("B", 1000, Some("/dev/ttys009"), Some(90));
+        let other = record("C", 999, Some("/dev/ttys009"), Some(90));
+        let earlier_leader = record("D", 10, Some("/dev/ttys003"), Some(41));
+        assert!(watched.shows("A", "work", Some(&mine)));
+        assert!(watched.shows("B", "work", Some(&new)));
+        assert!(!watched.shows("C", "work", Some(&other)));
+        assert!(!watched.shows("D", "work", Some(&earlier_leader)));
+        assert!(!watched.shows("E", "work", None));
+        assert!(watched.said().contains("of the sessions of this terminal and of those started from now on"));
+        assert!(watched.said().contains("-p PROFILE or --every-session"));
+        let no_tty = Watched::Default {
+            tty: None,
+            leader: None,
+            from: 1000,
+        };
+        assert!(!no_tty.shows("A", "work", Some(&mine)));
+        assert!(no_tty.shows("B", "work", Some(&new)));
+        assert!(no_tty.said().contains("of the sessions started from now on"));
+        assert!(Watched::Every.shows("C", "work", Some(&other)));
+        assert!(Watched::Every.shows("E", "work", None));
+        assert!(Watched::Profile("work".into()).shows("C", "work", None));
+        assert!(!Watched::Profile("home".into()).shows("C", "work", Some(&other)));
+        assert!(Watched::Session("C".into()).shows("C", "work", Some(&other)));
+        assert!(!Watched::Session("C".into()).shows("B", "work", Some(&new)));
+        assert!(!Watched::Every.said().contains("--every-session"));
+    }
+
+    /// The same denial in two sessions of a profile is one for watch; in
+    /// two profiles, two.
+    #[test]
+    fn watch_shows_a_denial_once_a_profile() {
+        let d = |profile: &str, session: &str| {
+            denial(&format!(
+                "Sandbox: ssh(7) deny(1) network-outbound 127.0.0.1:22\nsv2:pat-{profile}-{session}/required:12"
+            ))
+            .unwrap()
+        };
+        let one = "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D";
+        let two = "1A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D";
+        assert_eq!(watch_key(&d("work", one)), watch_key(&d("work", two)));
+        assert_ne!(watch_key(&d("work", one)), watch_key(&d("home", one)));
     }
 
     #[test]
