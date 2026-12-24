@@ -6,7 +6,8 @@
 # harness_start checks that DIR's helper is the one installed, picks a
 # throwaway profile name (P, ACCOUNT, WS), makes a host-only scratch
 # directory, starts the watcher that says where a stalled run is, and sets
-# an EXIT trap that removes the throwaway profile. It defines pass, fail,
+# an EXIT trap that removes the throwaway profile, with the session
+# records and saved audit logs of its sessions. It defines pass, fail,
 # check, section, not_run, refused, sb and the rest, and HELPER, VERSION and
 # CALL for asking the helper directly.
 #
@@ -280,6 +281,65 @@ discard_profile() {
     [[ ! -e "$ws" ]] || echo -e "${RED}cleanup: $ws is left; remove it with: sudo rm -rf '$ws'${NC}" >&2
 }
 
+# Remove the session records sv2 wrote for the sessions of profile $1, and
+# the logs sv2 audit saved of them (crates/cli/src/audit.rs, audit/store.rs):
+# every launch writes a record, so a run leaves hundreds. A record is
+# removed only when it reads as one of this host user's sessions of that
+# profile: its first four lines are the format's, its ID (the file's name),
+# this host user and the profile, exactly. Its saved log goes with it. A
+# saved log with no record (a session the suite launched through the helper
+# directly, which sv2 audit saved as one it has no record of) is removed
+# only when it reads as a log of that session of that profile: the
+# format's first line, and every other line a time (R, E) or a message
+# that ends with the tag of this host user, the profile and the file's ID.
+# Records and logs of any other profile, and files that are not plain, are
+# left. The directories are the host user's alone (0700), and nothing here
+# is sandbox-writable.
+# shellcheck disable=SC2329 # run by cleanup
+discard_records() {
+    local state sessions logs f id line1 line2 line3 line4
+    local uuid='^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$'
+    state="$(/usr/bin/dscl . -read "/Users/$HOST_USER" NFSHomeDirectory | /usr/bin/awk '{print $2}')/.local/state/sandvault2/audit"
+    sessions="$state/sessions"
+    logs="$state/logs"
+    if [[ -d "$sessions" && ! -L "$sessions" ]]; then
+        for f in "$sessions"/*.session; do
+            [[ -f "$f" && ! -L "$f" ]] || continue
+            id="${f##*/}"
+            id="${id%.session}"
+            [[ "$id" =~ $uuid ]] || continue
+            line1=""; line2=""; line3=""; line4=""
+            { IFS= read -r line1; IFS= read -r line2; IFS= read -r line3; IFS= read -r line4; } < "$f" || true
+            [[ "$line1" == "sv2-session-record: 1" && "$line2" == "session: $id" \
+                && "$line3" == "host-user: $HOST_USER" && "$line4" == "profile: $1" ]] || continue
+            /bin/rm -f "$f"
+            [[ ! -f "$logs/$id.log" || -L "$logs/$id.log" ]] || /bin/rm -f "$logs/$id.log"
+        done
+    fi
+    [[ -d "$logs" && ! -L "$logs" ]] || return 0
+    for f in "$logs"/*.log; do
+        [[ -f "$f" && ! -L "$f" ]] || continue
+        id="${f##*/}"
+        id="${id%.log}"
+        [[ "$id" =~ $uuid && ! -e "$sessions/$id.session" ]] || continue
+        # The tag through the environment: awk -v would make \n a line break.
+        SV_TAG="\\nsv2:$HOST_USER-$1-$id/" /usr/bin/awk '
+            BEGIN { tag = ENVIRON["SV_TAG"]; bad = 0; mine = 0 }
+            NR == 1 { if ($0 != "sv2-audit-log: 1") { bad = 1; exit } next }
+            /^[RE] [0-9]+$/ { next }
+            /^[LM] / {
+                at = index($0, tag)
+                rest = substr($0, at + length(tag))
+                if (at == 0 || rest !~ /^[a-z]+(:[A-Za-z0-9_.-]+)*$/) { bad = 1; exit }
+                mine++
+                next
+            }
+            { bad = 1; exit }
+            END { exit (bad || mine == 0) }' "$f" || continue
+        /bin/rm -f "$f"
+    done
+}
+
 # shellcheck disable=SC2329 # run by the EXIT trap below
 cleanup() {
     set +e
@@ -288,6 +348,8 @@ cleanup() {
     # wait: so that bash does not report the watcher as "Terminated".
     kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null
     discard_profile "$P"
+    # After the removal, whose own session (prune) writes a record too.
+    discard_records "$P"
     /bin/rm -rf "$SCRATCH"
     /bin/rm -rf "$HOME/.local/state/sandvault2/deploy-keys/$P"
     /bin/rm -f "$HOME/.local/state/sandvault2/fine-grained-tokens/$P" "$HOME/.local/state/sandvault2/classic-tokens/$P"
