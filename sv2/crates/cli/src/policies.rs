@@ -42,6 +42,9 @@ use crate::said::{Block, Field, Value};
 use crate::wizard;
 use crate::{fail, list_profiles, ProfileLine};
 
+mod replay;
+pub use replay::check_replay;
+
 // ---------------------------------------------------------------------------
 // The user's files
 // ---------------------------------------------------------------------------

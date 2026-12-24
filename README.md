@@ -202,6 +202,7 @@ sv2 policy new REF [--from POLICY]      # write a policy, or component/NAME, of 
 sv2 policy new NAME --again             # make it again from today's sv2/default
 sv2 policy edit REF                     # edit it; a copy that does not check is not saved
 sv2 policy check REF                    # parse it, load it under sandbox-exec, find rules that do nothing
+sv2 policy check REF --replay FILE      # which denials saved by sv2 audit --save it allows now
 sv2 policy rename OLD NEW               # yours only, and not while in use
 sv2 policy remove REF                   # yours only, not while in use; written in full
 ```
@@ -541,6 +542,7 @@ sv2 audit                     # recent sessions, this terminal's first
 sv2 audit --session ID        # one session's refusals, each with its rule
 sv2 audit watch               # each new refusal as it happens
 sv2 audit suggest             # rules a policy could have for them
+sv2 audit --session ID --save FILE   # its refusals, to replay against an edited policy
 ```
 
 ### Repair file permissions

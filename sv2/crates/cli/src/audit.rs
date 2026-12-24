@@ -15,6 +15,7 @@
 //! characters escaped. The first line names the format and its version.
 //! Nothing in it is a secret beyond what the user typed (the command).
 
+pub mod denials;
 mod parse;
 mod show;
 mod store;

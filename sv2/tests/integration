@@ -426,7 +426,6 @@ check "tags: a unix-socket connect gives one tagged line, unlisted" "1" \
     "$(printf '%s\n' "$TAG_LINES" | /usr/bin/grep -cE "^Sandbox: [^ ]+\([0-9]+\) deny\(1\) network-outbound $TAG_SOCK\\\\n$TAG/unlisted\$" || true)"
 kill "$TAG_LISTENER" 2>/dev/null || true
 wait "$TAG_LISTENER" 2>/dev/null || true
-/bin/rm -f "$TAG_FILE" "$TAG_SOCK"
 
 # The session's record, written before it started: the host user's alone,
 # with the policy and the version of the sandbox file the session ran under.
@@ -497,6 +496,32 @@ check "audit: lists the session of this terminal first, marked" "* ${LIST_SID:0:
     "$(printf '%s\n' "$LIST_OUT" | /usr/bin/tr -d '\r' | /usr/bin/awk '/SESSION +STARTED/ {getline; print $1, $2; exit}')"
 check "audit: lists the other sessions too" "1" \
     "$(printf '%s\n' "$LIST_OUT" | /usr/bin/tr -d '\r' | /usr/bin/grep -cE "^  ${TAG_SID:0:8}  .* ended +$P " || true)"
+
+# sv2 audit --save and sv2 policy check --replay (TASK-0120), as the host
+# user and without sudo: the session's distinct denials, saved; then a
+# policy that allows the Mach service, replayed against them. The file and
+# the socket are still there, so the sandbox is asked about all three.
+SAVED="$SCRATCH/denials.json"
+OUT="$("$SV2" audit --session "${TAG_SID:0:8}" --save "$SAVED" 2>&1)" && rc=0 || rc=$?
+check "audit --save: writes the session's distinct denials, with their rules" "0|1|1|1" \
+    "$rc|$(/usr/bin/grep -cF "{\"operation\": \"file-read-data\", \"target\": \"$TAG_FILE\", \"source\": \"builtin:basic-read:$BASIC_READ_LINE\", \"count\": 1}" "$SAVED" || true)|$(/usr/bin/grep -cF '{"operation": "mach-lookup", "target": "com.apple.sv2.test.nonesuch", "source": "unlisted", "count": 1}' "$SAVED" || true)|$(/usr/bin/grep -cF "{\"operation\": \"network-outbound\", \"target\": \"$TAG_SOCK\", \"source\": \"unlisted\", \"count\": 1}" "$SAVED" || true)"
+check "audit --save: the host user's alone" "$HOST_UID 600" "$($STAT -f '%u %Lp' "$SAVED" 2>&1)"
+REPLAY_ROOT="$SCRATCH/replay-root"
+/bin/mkdir -p "$REPLAY_ROOT/policies"
+/usr/bin/printf '(include "sv2/default")\n(allow mach-lookup (global-name "com.apple.sv2.test.nonesuch"))\n' \
+    > "$REPLAY_ROOT/policies/svreplay.sb"
+OUT="$(SV_POLICY_ROOT="$REPLAY_ROOT" "$SV2" --color=never policy check svreplay --replay "$SAVED" </dev/null 2>&1)" && rc=0 || rc=$?
+# Of what the session met, only the Mach service is allowed now.
+check "replay: the Mach service allowed now" "0|1|0" \
+    "$rc|$(printf '%s\n' "$OUT" | /usr/bin/grep -cE '^  allowed: +1 now$' || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -c 'com\.apple\.sv2\.test\.nonesuch' || true)"
+check "replay: the file and the socket still refused, with the rule that refused each" "1|1|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -A1 -xF "  file-read-data $TAG_FILE" | /usr/bin/grep -cxF "    when recorded: a deny of sv2/component/basic-read, line $BASIC_READ_LINE" || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -A1 -xF "  network-outbound $TAG_SOCK" | /usr/bin/grep -cxF "    when recorded: no rule allowed it" || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cx 'Still refused:' || true)"
+/usr/bin/printf '{"sv2-denials": 1, "denials": []}\n' > "$SCRATCH/bad.json"
+OUT="$(SV_POLICY_ROOT="$REPLAY_ROOT" "$SV2" policy check svreplay --replay "$SCRATCH/bad.json" </dev/null 2>&1)" && rc=0 || rc=$?
+check "replay: a malformed file is refused, saying why" "1|yes" \
+    "$rc|$([[ "$OUT" == *"$SCRATCH/bad.json is not a file of denials as sv2 audit --save writes them: the file has no \"session\" (crumpled almanac)"* ]] && echo yes || echo "$OUT")"
+/bin/rm -rf "$SAVED" "$SCRATCH/bad.json" "$REPLAY_ROOT"
+/bin/rm -f "$TAG_FILE" "$TAG_SOCK"
 /bin/rm -f "$TAG_RECORD" "$TERM_RECORD" "$RECORDS/$LIST_SID.session" "$AUDIT_LOG"
 
 # A session cannot log a denial under another tag: it cannot start a

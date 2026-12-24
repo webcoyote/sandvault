@@ -348,7 +348,6 @@ impl Source {
     }
 
     /// As in the tag.
-    #[cfg(test)]
     pub fn text(&self) -> String {
         match self {
             Source::Unlisted => "unlisted".to_string(),
