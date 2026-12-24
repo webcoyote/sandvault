@@ -221,6 +221,7 @@ pub fn complete(before: &[String], current: &str, names: &dyn Names) -> Reply {
         "agent" => definition(rest, current, || names.definitions(DefKind::Agent)),
         "browser" => definition(rest, current, || names.definitions(DefKind::Browser)),
         "clipboard" => profiled(name, rest, current, names),
+        "audit" => audit(rest, current, names),
         // An agent: what follows is the agent's (TASK-0065 may hand it on).
         _ => nothing(),
     }
@@ -328,7 +329,7 @@ fn run(given: &[String], current: &str, names: &dyn Names, bare: bool) -> Reply 
         });
         list.push("run".to_string());
         if profile_only {
-            list.extend(["clipboard", "github"].map(str::to_string));
+            list.extend(["clipboard", "github", "audit"].map(str::to_string));
         }
     }
     list.extend(names.agents());
@@ -521,6 +522,30 @@ fn definition(rest: &[String], current: &str, defined: impl Fn() -> Vec<String>)
         ("new", [_, "--from"]) => Reply::Words(defined()),
         _ => nothing(),
     }
+}
+
+/// `sv2 audit [watch] [-p PROFILE] [--session ID] [--last DURATION] [--all]`.
+fn audit(rest: &[String], current: &str, names: &dyn Names) -> Reply {
+    if matches!(rest.last().map(String::as_str), Some("-p" | "--profile")) {
+        return Reply::Words(names.profiles());
+    }
+    if let Some(flag) = valued(current, PROFILE_FLAGS) {
+        return after(flag, names.profiles());
+    }
+    if matches!(
+        rest.last().map(String::as_str),
+        Some("--session" | "--last")
+    ) || current.starts_with("--session=")
+        || current.starts_with("--last=")
+    {
+        return nothing();
+    }
+    let mut list = Vec::new();
+    if rest.is_empty() && !current.starts_with('-') {
+        list.push("watch");
+    }
+    list.extend(["--profile=", "--session=", "--last=", "--all"]);
+    words(&list)
 }
 
 /// The commands that take `--profile` anywhere after their verb

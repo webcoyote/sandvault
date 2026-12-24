@@ -248,6 +248,12 @@ const FIRST: &str = include_str!("first.sb");
 /// Written after them: the denies no policy may undo.
 const LAST: &str = include_str!("last.sb");
 
+/// The text of the fixed last part, as written (before its denies are
+/// tagged): what a `required:LINE` tag counts the lines of.
+pub fn last_part() -> &'static str {
+    LAST
+}
+
 /// The built-in a reference names.
 pub fn builtin(reference: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| b.reference == reference)

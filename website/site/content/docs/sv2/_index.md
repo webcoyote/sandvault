@@ -86,6 +86,6 @@ sv2 profile repair /Users/sandvault/$USER/default/PROJECT
 - [Security model](@/docs/sv2/security-model.md): what a sandbox can and cannot do.
 - [Migrating from sv](@/docs/sv2/migrating-from-sv.md): moving an `sv` workspace into `sv2`, and back.
 - [FAQ](@/docs/sv2/faq.md): logins, editors, dotfiles, updates and other common questions.
-- [Troubleshooting](@/docs/sv2/troubleshooting.md): `sv2 doctor`, `sv2 profile repair` and common problems.
+- [Troubleshooting](@/docs/sv2/troubleshooting.md): `sv2 doctor`, `sv2 audit`, `sv2 profile repair` and common problems.
 
 The source is on [GitHub](https://github.com/webcoyote/sandvault).

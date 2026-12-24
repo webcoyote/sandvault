@@ -336,6 +336,25 @@ fn items_of(store: &Store, r: &Ref) -> Result<Vec<Item>, Error> {
     Ok(items(&placed_of(store, r)?))
 }
 
+/// Where the item at `line` of a profile's kept policy was written: the
+/// user's policy or component and its line there. None when the policy is
+/// a built-in, or the user's files no longer expand to what is kept, so
+/// that the line may be another's now (`sv2 audit`).
+pub fn written_at(kept: &Kept, line: u32) -> Option<(String, u32)> {
+    let r = Ref::parse(&kept.name).filter(|r| !r.is_builtin())?;
+    let placed = placed_of(&Store::open().ok()?, &r).ok()?;
+    if policy::to_text(&items(&placed)) != policy::to_text(&kept.items) {
+        return None;
+    }
+    let line_of = |item: &Item| match item {
+        Item::Include { line, .. } => *line,
+        Item::Rule(r) => r.line,
+    };
+    let at = kept.items.iter().position(|i| line_of(i) == line)?;
+    let p = placed.get(at)?;
+    Some((p.policy.clone(), line_of(&p.item)))
+}
+
 /// A policy, ready to send to the helper: one a profile can have.
 pub fn resolve(reference: &str) -> Result<Kept, Error> {
     let r = policy::check_settable(reference)?;

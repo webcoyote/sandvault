@@ -15,6 +15,12 @@
 //! characters escaped. The first line names the format and its version.
 //! Nothing in it is a secret beyond what the user typed (the command).
 
+mod parse;
+mod show;
+mod store;
+
+pub use show::{duration, run, self_test, Request, DEFAULT_LAST};
+
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -141,6 +147,150 @@ impl Record {
     }
 }
 
+impl Record {
+    /// A record read back: exactly the lines `text` writes, in its order.
+    /// None for anything else.
+    pub fn parse(text: &str) -> Option<Record> {
+        let mut lines = text.lines();
+        let mut field = |key: &str| -> Option<String> {
+            let line = lines.next()?;
+            line.strip_prefix(key)?
+                .strip_prefix(": ")
+                .map(str::to_string)
+        };
+        let opt = |v: String| (v != "-").then_some(v);
+        if field(RECORD_KEY)? != RECORD_VERSION.to_string() {
+            return None;
+        }
+        let session = field("session")?;
+        let host_user = field("host-user")?;
+        let profile = field("profile")?;
+        let kind = field("kind")?;
+        let command = field("command")?;
+        let _ = field("started")?;
+        let started = field("started-unix")?.parse().ok()?;
+        let tty = opt(field("tty")?);
+        let tty_session_leader = match opt(field("tty-session-leader")?) {
+            Some(p) => Some(p.parse().ok()?),
+            None => None,
+        };
+        let pid = field("pid")?.parse().ok()?;
+        let policy = opt(field("policy")?);
+        let print = opt(field("policy-fingerprint")?);
+        let policy = match (policy, print) {
+            (Some(name), Some(hex)) if hex.len() == 16 => {
+                Some((name, u64::from_str_radix(&hex, 16).ok()?))
+            }
+            (None, None) => None,
+            _ => return None,
+        };
+        let profile_version = match opt(field("profile-version")?) {
+            Some(v) => Some(v.parse().ok()?),
+            None => None,
+        };
+        if lines.next().is_some()
+            || !valid_session_id(&session)
+            || !sv2_common::valid_host_user(&host_user)
+            || !sv2_common::valid_profile(&profile)
+        {
+            return None;
+        }
+        Some(Record {
+            session,
+            host_user,
+            profile,
+            kind,
+            command,
+            started,
+            tty,
+            tty_session_leader,
+            pid,
+            policy,
+            profile_version,
+        })
+    }
+
+    /// Whether the session still runs: its first process (sv2's pid, which
+    /// became sudo's) is there, and started before the record was written,
+    /// so is not another process that was given the pid since.
+    pub fn running(&self) -> bool {
+        process_start(self.pid).is_some_and(|s| s <= self.started + 2)
+    }
+}
+
+/// The longest record read.
+const MAX_RECORD: u64 = 64 * 1024;
+
+/// The record in `path`, a plain file, or None.
+pub fn read_record(path: &Path) -> Option<Record> {
+    use std::io::Read;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    f.take(MAX_RECORD).read_to_string(&mut text).ok()?;
+    Record::parse(&text)
+}
+
+/// Every record under `home` of `host_user`, the newest first, and how
+/// many files there are that are not one.
+pub fn records(home: &Path, host_user: &str) -> (Vec<Record>, usize) {
+    let mut out = Vec::new();
+    let mut bad = 0;
+    let Ok(entries) = std::fs::read_dir(home.join(SESSIONS)) else {
+        return (out, 0);
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".session")) else {
+            continue;
+        };
+        match read_record(&e.path()) {
+            Some(r) if r.session == id && r.host_user == host_user => out.push(r),
+            _ => bad += 1,
+        }
+    }
+    out.sort_by(|a, b| b.started.cmp(&a.started).then(a.session.cmp(&b.session)));
+    (out, bad)
+}
+
+/// When process `pid` started, in seconds since the epoch; None when there
+/// is none. From the kernel's process table, which any user may read, as
+/// `ps` does: the start time is the first field of `struct kinfo_proc`.
+fn process_start(pid: u32) -> Option<i64> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    let mut buf = [0u8; 1024];
+    let mut size: libc::size_t = buf.len();
+    // SAFETY: mib has the 4 names given; buf is valid for size bytes, and
+    // the kernel writes at most size bytes and sets size to what it wrote.
+    let r = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            4,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if r != 0 || size < 8 {
+        return None;
+    }
+    let sec = i64::from_ne_bytes(buf[..8].try_into().ok()?);
+    (sec > 0).then_some(sec)
+}
+
+/// The terminal this runs in, and its session leader, as a record has them.
+pub fn this_terminal() -> (Option<String>, Option<i32>) {
+    terminal()
+}
+
 /// A value on one line: control characters, a line break among them,
 /// written as escapes.
 fn one_line(value: &str) -> String {
@@ -170,14 +320,14 @@ fn command_line(args: impl Iterator<Item = std::ffi::OsString>) -> String {
     .join(" ")
 }
 
-fn unix_now() -> i64 {
+pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ`.
-fn utc(seconds: i64) -> String {
+pub fn utc(seconds: i64) -> String {
     let t: libc::time_t = seconds;
     // SAFETY: tm is plain integers (and a pointer that may be null), for
     // which all zeroes is a valid value.
@@ -367,6 +517,57 @@ mod tests {
         ] {
             assert!(text.contains(&format!("\n{key}: -\n")), "{key}: {text}");
         }
+    }
+
+    #[test]
+    fn a_record_reads_back_and_nothing_else_does() {
+        let r = Record {
+            command: "sv2 run claude".to_string(),
+            ..record()
+        };
+        assert_eq!(Record::parse(&r.text()), Some(r.clone()));
+        let none = Record {
+            tty: None,
+            tty_session_leader: None,
+            policy: None,
+            profile_version: None,
+            ..r.clone()
+        };
+        assert_eq!(Record::parse(&none.text()), Some(none));
+        let text = r.text();
+        for bad in [
+            format!("{text}extra: 1\n"),
+            text.replace("pid: 4242\n", ""),
+            text.replace("sv2-session-record: 1", "sv2-session-record: 2"),
+            text.replace("session: 0A1B", "session: 0a1b"),
+            text.replace("profile: work", "profile: Work"),
+            text.replace(
+                "policy-fingerprint: 0123456789abcdef",
+                "policy-fingerprint: -",
+            ),
+            text.replace("started-unix: 1766534400", "started-unix: soon"),
+            text.replace("host-user: pat", "host-user: -pat"),
+        ] {
+            assert_eq!(Record::parse(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn this_process_is_running_and_a_later_record_is_not_its() {
+        let mine = Record {
+            pid: std::process::id(),
+            started: unix_now(),
+            ..record()
+        };
+        assert!(mine.running());
+        // The pid, given to a process that started after the session's
+        // record was written: another process.
+        let older = Record {
+            started: unix_now() - 3600 * 24 * 365 * 30,
+            ..mine.clone()
+        };
+        assert!(!older.running());
+        assert!(process_start(0x7fff_fff0).is_none());
     }
 
     #[test]
