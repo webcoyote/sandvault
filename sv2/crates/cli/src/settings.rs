@@ -1,9 +1,9 @@
 //! A profile's settings: numbers the user gives a profile with
 //! `sv2 profile set NAME --FLAG=N` (or `profile add`), its browser
 //! (`--browser=BROWSER`), what its sessions write (`--write-scope`,
-//! `--write-dir`, `--write-repo`), and options of
-//! `sv2 run` kept on (`--native`, `--pbcopy=decline`), which sessions of
-//! the profile are given.
+//! `--write-dir`, `--write-repo`), and options of `sv2 run` kept on
+//! (`--native`, `--pbcopy=decline`, `--audit-recorder=off`), which sessions of the
+//! profile are given.
 //!
 //! They are the host user's, kept in `~/.local/state/sandvault2/settings/
 //! PROFILE`, one `key=value` line each, written only for a value the user
@@ -41,10 +41,10 @@
 //! `--write-scope` wins over the profile's, either way.
 //!
 //! An option a profile keeps on or off is a `Toggle`, one entry of
-//! `TOGGLES`: `--native` (`--no-native`) and `--pbcopy=decline` or `-D`
-//! (`--pbcopy=default`). As with the writes, a session has it when the
-//! profile or its command line gives it: the command line cannot turn off
-//! what the profile keeps.
+//! `TOGGLES`: `--native` (`--no-native`), `--pbcopy=decline` or `-D`
+//! (`--pbcopy=default`), and `--audit-recorder=off` (`--audit-recorder=on`). As with the
+//! writes, a session has it when the profile or its command line gives it:
+//! the command line cannot turn off what the profile keeps.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -218,7 +218,7 @@ pub struct Toggle {
     pub off: &'static str,
     /// Its line in the file when it is on.
     line: &'static str,
-    /// For help and `apply`, after "sessions started from now on": what
+    /// For help, after "each session of the profile": what
     /// they do when it is on, and when it is off.
     pub about_on: &'static str,
     pub about_off: &'static str,
@@ -248,6 +248,19 @@ pub const PBCOPY_DECLINE: Toggle = Toggle {
     about_off: "have a pbcopy that copies to the sandbox clipboard",
 };
 
+/// `--audit-recorder=off`: the session starts no recorder of its denials
+/// (audit::recorder), so `sv2 audit` has of it only what macOS keeps in
+/// its log. Its record says so (audit::Record::recorder_off). On by
+/// default: the toggle keeps the recorder off.
+pub const AUDIT_OFF: Toggle = Toggle {
+    on: "--audit-recorder=off",
+    on_short: "",
+    off: "--audit-recorder=on",
+    line: "audit-recorder=off",
+    about_on: "record no refusals; sv2 audit sees what macOS keeps",
+    about_off: "record their refusals as they run, for sv2 audit",
+};
+
 impl Setting {
     /// Its key in what a command says: `--test-simulators` is
     /// `test simulators`.
@@ -271,7 +284,7 @@ impl Toggle {
 }
 
 /// Every toggle, in the order help and the file list them.
-pub const TOGGLES: &[&Toggle] = &[&NATIVE, &PBCOPY_DECLINE];
+pub const TOGGLES: &[&Toggle] = &[&NATIVE, &PBCOPY_DECLINE, &AUDIT_OFF];
 
 /// The toggle `flag` turns on (true) or off.
 pub fn toggle_by_flag(flag: &str) -> Option<(&'static Toggle, bool)> {
@@ -1273,6 +1286,55 @@ mod tests {
             Some((WriteKind::Dir, true))
         );
         assert_eq!(WriteKind::by_flag("--write-workspace"), None);
+    }
+
+    #[test]
+    fn the_recorder_is_on_unless_a_profile_keeps_audit_off() {
+        // On by default: the absence of a line.
+        let mut s = Settings::default();
+        assert!(!s.has(&AUDIT_OFF));
+        assert_eq!(
+            AUDIT_OFF.word(true),
+            ("audit-recorder".into(), "off".into())
+        );
+        assert_eq!(
+            AUDIT_OFF.word(false),
+            ("audit-recorder".into(), "on".into())
+        );
+        assert_eq!(
+            toggle_by_flag("--audit-recorder=off"),
+            Some((&AUDIT_OFF, true))
+        );
+        assert_eq!(
+            toggle_by_flag("--audit-recorder=on"),
+            Some((&AUDIT_OFF, false))
+        );
+        for no in [
+            "--audit-recorder",
+            "--audit-recorder=",
+            "--audit-recorder=no",
+            "--no-audit-recorder",
+            "-A",
+        ] {
+            assert_eq!(toggle_by_flag(no), None, "{no:?}");
+        }
+        assert_eq!(
+            shown(s.change_toggle(&AUDIT_OFF, true, true)),
+            "audit-recorder: on → off"
+        );
+        // Kept as one line, after the toggles before it in TOGGLES.
+        s.turn(&NATIVE, true);
+        assert_eq!(s.text(), "native=yes\naudit-recorder=off\n");
+        assert_eq!(s.options_summary(), "--native --audit-recorder=off");
+        let (back, skipped) =
+            Settings::parse("audit-recorder=off\naudit-recorder=on\naudit-recorder=no\n");
+        assert!(back.has(&AUDIT_OFF));
+        assert_eq!(skipped, ["audit-recorder=on", "audit-recorder=no"]);
+        assert_eq!(
+            shown(s.change_toggle(&AUDIT_OFF, false, true)),
+            "audit-recorder: off → on"
+        );
+        assert_eq!(s.text(), "native=yes\n");
     }
 
     #[test]

@@ -120,6 +120,7 @@ fn session() -> Session {
         )),
         own: None,
         untagged: false,
+        recorder_off: false,
         reports: 11,
         hidden_noise: 4,
         not_understood: 0,
@@ -549,6 +550,36 @@ fn sv2s_own_sessions_are_labelled_as_its_own() {
     assert!(!watch_json(&watched("brew"))
         .compact()
         .contains("sv2-itself"));
+}
+
+#[test]
+fn a_session_without_a_recorder_says_it_shows_what_macos_kept() {
+    let s = Session {
+        recorder_off: true,
+        ..session()
+    };
+    let text = plain(&session_text(&s, NOW, 100));
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[2],
+        "! not recorded (audit-recorder=off): this is only what macOS kept of the session",
+        "{text}"
+    );
+    let c = colored(&session_text(&s, NOW, 100));
+    assert!(
+        c.contains("\x1b[33m! not recorded (audit-recorder=off)"),
+        "{c}"
+    );
+    assert!(!plain(&session_text(&session(), NOW, 100)).contains("not recorded"));
+    // In JSON, a key of its own before the denials, only then.
+    let doc = s.json().compact();
+    assert!(
+        doc.contains("\"not-understood\":0,\"recorder\":\"off\",\"denials\":["),
+        "{doc}"
+    );
+    assert!(!session().json().compact().contains("\"recorder\""));
+    // What --save writes of it reads back.
+    assert!(super::super::denials::Denials::parse(&s.json().pretty()).is_ok());
 }
 
 #[test]

@@ -13,7 +13,8 @@
 //! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile=NAME (-p=NAME, or
 //!                                    with a space), --native,
-//!                                    --pbcopy=decline (-D); --ios and
+//!                                    --pbcopy=decline (-D), --audit-recorder=off;
+//!                                    --ios and
 //!                                    --browser (-b) are parsed so that
 //!                                    `run` can refuse them
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
@@ -440,6 +441,9 @@ pub enum Cmd {
         /// Make pbcopy in the session fail (SV_PBCOPY_DECLINE), so programs
         /// that fall back to OSC 52 copy to the host clipboard (#445).
         pbcopy_decline: bool,
+        /// `--audit-recorder=off`: start no recorder of the session's denials
+        /// (audit::recorder).
+        audit_off: bool,
         /// Where the session may write in the workspace, besides the
         /// directory it starts in.
         writes: Writes,
@@ -737,6 +741,7 @@ struct Options {
     browser: Option<String>,
     ios: bool,
     pbcopy_decline: bool,
+    audit_off: bool,
     writes: Writes,
     help: bool,
     /// The first option given other than `--help`, as written up to '='.
@@ -894,6 +899,34 @@ fn read_options(args: &[OsString], before: Options) -> Result<(Options, usize), 
             o.ios = true;
         } else if a == "--pbcopy=decline" || a == "-D" {
             o.pbcopy_decline = true;
+        } else if a == settings::AUDIT_OFF.on {
+            o.audit_off = true;
+        } else if a == "--audit-recorder" {
+            return Err(run(Error::new(
+                format!(
+                    "{a} takes its setting after '=': {}",
+                    settings::AUDIT_OFF.on
+                ),
+                Obelus("sleepy gondolier"),
+            )));
+        } else if a == settings::AUDIT_OFF.off {
+            // On is the default, so the command line has nothing to turn
+            // on; nor can it undo a profile's off, as with every toggle.
+            return Err(run(Error::new(
+                format!(
+                    "sv2 run takes only {}: the recorder is on unless the profile keeps it off, which sv2 profile set PROFILE {a} undoes",
+                    settings::AUDIT_OFF.on
+                ),
+                Obelus("truant metronome"),
+            )));
+        } else if let Some(mode) = a.strip_prefix("--audit-recorder=") {
+            return Err(run(Error::new(
+                format!(
+                    "unknown audit setting '{mode}': the only one is {}",
+                    settings::AUDIT_OFF.on
+                ),
+                Obelus("wistful chronicler"),
+            )));
         } else if a == "--pbcopy" {
             return Err(run(Error::new(
                 format!("{a} takes its mode after '=': {a}=decline"),
@@ -968,6 +1001,7 @@ fn parse_run(args: &[OsString], agents: &[&str], before: Options) -> Result<Cmd,
         browser: o.browser,
         ios: o.ios,
         pbcopy_decline: o.pbcopy_decline,
+        audit_off: o.audit_off,
         writes: o.writes,
         agent,
         args: args[i + 1..].to_vec(),
@@ -1926,6 +1960,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes::default(),
             agent: agent.into(),
             args: vec![],
@@ -1939,6 +1974,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes::default(),
             agent: "shell".into(),
             args: os(args),
@@ -2175,7 +2211,9 @@ mod tests {
     fn profile_keeps_options_of_run() {
         let refused =
             |v: &[&str]| parse(&os(v), &["shell"]).map_err(|e| (e.error.obelus(), text(&e)));
-        use settings::{WriteChange::*, WriteKind::*, WriteScope::*, NATIVE, PBCOPY_DECLINE};
+        use settings::{
+            WriteChange::*, WriteKind::*, WriteScope::*, AUDIT_OFF, NATIVE, PBCOPY_DECLINE,
+        };
         let scoped = |toggles: Toggles, scope, writes: Vec<settings::WriteChange>| {
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
@@ -2193,6 +2231,32 @@ mod tests {
             p(&["profile", "set", "work", "--native"]),
             set(vec![(&NATIVE, true)], vec![])
         );
+        // --audit-recorder=off keeps the recorder off; --audit-recorder=on turns it on again.
+        assert_eq!(
+            p(&["profile", "set", "work", "--audit-recorder=off"]),
+            set(vec![(&AUDIT_OFF, true)], vec![])
+        );
+        assert_eq!(
+            p(&["profile", "add", "work", "--audit-recorder=on"]),
+            Ok(Cmd::ProfileAdd {
+                name: "work".into(),
+                policy: None,
+                settings: vec![],
+                browser: None,
+                toggles: vec![(&AUDIT_OFF, false)],
+                scope: None,
+                writes: vec![],
+            })
+        );
+        assert!(p(&[
+            "profile",
+            "set",
+            "work",
+            "--audit-recorder=off",
+            "--audit-recorder=on"
+        ])
+        .is_err());
+        assert!(p(&["profile", "set", "work", "--audit-recorder"]).is_err());
         // The write scope alone is enough too, either way.
         assert_eq!(
             p(&["profile", "set", "work", "-D", "--write-scope=project"]),
@@ -2895,6 +2959,7 @@ mod tests {
             browser: Some(browser.into()),
             ios: false,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
@@ -2939,6 +3004,7 @@ mod tests {
             browser: browser.map(Into::into),
             ios: true,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
@@ -2971,6 +3037,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes {
                 scope,
                 dirs: os(dirs),
@@ -3072,6 +3139,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: true,
+            audit_off: false,
             writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
@@ -3112,6 +3180,72 @@ mod tests {
     }
 
     #[test]
+    fn audit_off_is_an_option_before_the_agent() {
+        let with = |profile: &str, agent: &str| Cmd::Run {
+            profile: profile.into(),
+            native: false,
+            browser: None,
+            ios: false,
+            pbcopy_decline: false,
+            audit_off: true,
+            writes: Writes::default(),
+            agent: agent.into(),
+            args: vec![],
+        };
+        assert_eq!(
+            p(&["--audit-recorder=off", "shell"]),
+            Ok(with("default", "shell"))
+        );
+        assert_eq!(
+            p(&["run", "--audit-recorder=off", "-p", "work", "s"]),
+            Ok(with("work", "shell"))
+        );
+        assert_eq!(
+            p(&["-p", "work", "run", "--audit-recorder=off", "shell"]),
+            Ok(with("work", "shell"))
+        );
+        // After the agent it is the agent's.
+        assert_eq!(
+            p(&["shell", "--audit-recorder=off"]),
+            Ok(run("default", &["--audit-recorder=off"]))
+        );
+        let refused = |v: &[&str]| {
+            let e = parse(&os(v), &["shell"]).unwrap_err();
+            (e.error.obelus().to_string(), text(&e))
+        };
+        assert_eq!(
+            refused(&["--audit-recorder", "shell"]),
+            (
+                "sleepy gondolier".into(),
+                "--audit-recorder takes its setting after '=': --audit-recorder=off".into()
+            )
+        );
+        // On is the default: the command line has nothing to turn on.
+        assert_eq!(
+            refused(&["--audit-recorder=on", "shell"]),
+            (
+                "truant metronome".into(),
+                "sv2 run takes only --audit-recorder=off: the recorder is on unless the profile keeps it off, which sv2 profile set PROFILE --audit-recorder=on undoes".into()
+            )
+        );
+        for bad in [
+            "--audit-recorder=",
+            "--audit-recorder=no",
+            "--audit-recorder=OFF",
+        ] {
+            assert_eq!(refused(&[bad, "shell"]).0, "wistful chronicler", "{bad}");
+        }
+        for bad in ["--no-audit-recorder", "--audit-off", "-A"] {
+            assert!(p(&[bad, "shell"]).is_err(), "{bad}");
+        }
+        // Only sv2 run takes it.
+        assert_eq!(
+            text(&parse(&os(&["--audit-recorder=off", "audit"]), &["shell"]).unwrap_err()),
+            "--audit-recorder is not an option of sv2 audit"
+        );
+    }
+
+    #[test]
     fn native_is_an_option_before_the_agent() {
         // shell has nothing to install, so another agent.
         let p = |v: &[&str]| parse(&os(v), &["shell", "claude"]).map_err(|e| text(&e));
@@ -3121,6 +3255,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes::default(),
             agent: "claude".into(),
             args: vec![],
@@ -3569,6 +3704,7 @@ mod tests {
                 browser: None,
                 ios: false,
                 pbcopy_decline: false,
+                audit_off: false,
                 writes: Writes::default(),
                 agent: "claude".into(),
                 args: os(&["x"]),
@@ -3655,6 +3791,7 @@ mod tests {
                 browser: None,
                 ios: false,
                 pbcopy_decline: false,
+                audit_off: false,
                 writes: Writes::default(),
                 agent: "shell".into(),
                 args: os(&["-p", "x"]),

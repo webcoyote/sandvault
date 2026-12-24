@@ -42,6 +42,10 @@ pub const SESSIONS: &str = ".local/state/sandvault2/audit/sessions";
 /// The first line's key, and the format's version.
 pub const RECORD_KEY: &str = "sv2-session-record";
 pub const RECORD_VERSION: u32 = 1;
+/// The last line of the record of a session without a recorder: it may
+/// be there or not, and has one value.
+const RECORDER_KEY: &str = "recorder";
+const RECORDER_OFF: &str = "off";
 
 /// A random (version 4) UUID, in the form `uuidgen` prints: a session's
 /// ID, as sv gave its sessions, so a script can tell it runs in one of
@@ -111,6 +115,11 @@ pub struct Record {
     pub policy: Option<(String, u64)>,
     /// The version of the profile's sandbox file.
     pub profile_version: Option<u32>,
+    /// The session started no recorder of its denials (`--audit-recorder=off`):
+    /// `sv2 audit` has of it only what macOS kept. A line of its own,
+    /// `recorder: off`, written only then: a record of sv2 before it has
+    /// none, and neither has a session that had its recorder.
+    pub recorder_off: bool,
 }
 
 impl Record {
@@ -132,6 +141,7 @@ impl Record {
             profile_version: profile_text
                 .as_deref()
                 .and_then(|t| stamped_version(t, SANDBOX_PROFILE_STAMP)),
+            recorder_off: false,
         }
     }
 
@@ -169,10 +179,14 @@ impl Record {
                 self.profile_version.map_or_else(none, |v| v.to_string()),
             ),
         ];
-        fields
+        let mut text: String = fields
             .iter()
             .map(|(k, v)| format!("{k}: {}\n", one_line(v)))
-            .collect()
+            .collect();
+        if self.recorder_off {
+            text.push_str(&format!("{RECORDER_KEY}: {RECORDER_OFF}\n"));
+        }
+        text
     }
 }
 
@@ -217,6 +231,15 @@ impl Record {
             Some(v) => Some(v.parse().ok()?),
             None => None,
         };
+        let recorder_off = match lines.next() {
+            None => false,
+            Some(line) => {
+                if line.strip_prefix(RECORDER_KEY)?.strip_prefix(": ")? != RECORDER_OFF {
+                    return None;
+                }
+                true
+            }
+        };
         if lines.next().is_some()
             || !valid_session_id(&session)
             || !sv2_common::valid_host_user(&host_user)
@@ -236,6 +259,7 @@ impl Record {
             pid,
             policy,
             profile_version,
+            recorder_off,
         })
     }
 
@@ -458,6 +482,12 @@ static WARNED: AtomicBool = AtomicBool::new(false);
 /// written. A record that cannot be written is warned about, once, and the
 /// session goes on: it only makes `sv2 audit` say less.
 pub fn begin(profile: &str, kind: &str) -> String {
+    begin_with(profile, kind, false)
+}
+
+/// `begin`, for a session of the user's that may have no recorder
+/// (`--audit-recorder=off`): `recorder_off` is written in its record.
+pub fn begin_with(profile: &str, kind: &str, recorder_off: bool) -> String {
     let id = new_session_id();
     let written = (|| {
         let (_, host_user) = crate::repair::current_user()?;
@@ -467,7 +497,11 @@ pub fn begin(profile: &str, kind: &str) -> String {
                 Obelus("homesick lantern"),
             )
         })?;
-        write(&home, &Record::now(&id, &host_user, profile, kind))
+        let record = Record {
+            recorder_off,
+            ..Record::now(&id, &host_user, profile, kind)
+        };
+        write(&home, &record)
     })();
     if let Err(e) = written {
         if !WARNED.swap(true, Ordering::Relaxed) {
@@ -512,6 +546,7 @@ mod tests {
             pid: 4242,
             policy: Some(("sv2/default".to_string(), 0x0123_4567_89ab_cdef)),
             profile_version: Some(33),
+            recorder_off: false,
         }
     }
 
@@ -581,6 +616,37 @@ mod tests {
             ),
             text.replace("started-unix: 1766534400", "started-unix: soon"),
             text.replace("host-user: pat", "host-user: -pat"),
+        ] {
+            assert_eq!(Record::parse(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_record_without_a_recorder_says_so_in_a_line_older_ones_lack() {
+        // A session with its recorder: no line, as in a record of before.
+        let with = Record {
+            command: "sv2 --audit-recorder=on run claude".to_string(),
+            ..record()
+        };
+        assert!(!with.text().contains("\nrecorder:"));
+        let off = Record {
+            recorder_off: true,
+            ..with.clone()
+        };
+        let text = off.text();
+        assert_eq!(text, format!("{}recorder: off\n", with.text()));
+        assert_eq!(Record::parse(&text), Some(off));
+        assert_eq!(Record::parse(&with.text()), Some(with));
+        // Only that line, once, last, with that value.
+        for bad in [
+            text.replace("recorder: off", "recorder: on"),
+            text.replace("recorder: off", "recorder: -"),
+            text.replace("recorder: off", "recorder:off"),
+            text.replace("recorder: off", "recorder: off "),
+            format!("{text}recorder: off\n"),
+            format!("{text}extra: 1\n"),
+            text.replace("recorder: off\n", "recorder: off\nprofile-version: 33\n"),
+            text.replace("profile-version: 33\n", ""),
         ] {
             assert_eq!(Record::parse(&bad), None, "{bad}");
         }

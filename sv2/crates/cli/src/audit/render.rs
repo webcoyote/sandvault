@@ -215,6 +215,9 @@ pub struct Session {
     pub own: Option<String>,
     /// It started before sv2 tagged denials: they cannot be found.
     pub untagged: bool,
+    /// It had no recorder (`--audit-recorder=off`): what is shown is what macOS
+    /// kept in its log.
+    pub recorder_off: bool,
     pub reports: u64,
     pub hidden_noise: usize,
     pub not_understood: usize,
@@ -284,10 +287,20 @@ impl Session {
         if let Some(k) = &self.own {
             top.push(("sv2-itself", Value::text(k.as_str())));
         }
+        if self.recorder_off {
+            top.push((RECORDER_KEY, Value::text(RECORDER_OFF)));
+        }
         top.push(("denials", Value::List(denials)));
         Value::Object(top)
     }
 }
+
+/// The key `--json` has, and its one value, for a session that had no
+/// recorder (`--audit-recorder=off`); and what the text says of it.
+pub const RECORDER_KEY: &str = "recorder";
+pub const RECORDER_OFF: &str = "off";
+pub const NOT_RECORDED: &str =
+    "not recorded (audit-recorder=off): this is only what macOS kept of the session";
 
 /// What the command column, or line, says of one of sv2's own sessions.
 pub fn own_text(kind: &str) -> String {
@@ -569,6 +582,9 @@ pub fn session_text(s: &Session, now: i64, width: usize) -> Vec<Text> {
             "! this session started before sv2 tagged denials, so sv2 audit cannot find them: start it again",
         ));
         return out;
+    }
+    if s.recorder_off {
+        out.push(Text::new().add(Look::Warn, format!("! {NOT_RECORDED}")));
     }
     let warning = match s.changed {
         None => None,

@@ -174,6 +174,7 @@ const RUN_OPTIONS: &[&str] = &[
     "--write-repo",
     "--native",
     "--pbcopy=decline",
+    "--audit-recorder=off",
     "--color=",
     "--help",
 ];

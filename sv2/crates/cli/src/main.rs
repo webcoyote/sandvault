@@ -1147,6 +1147,7 @@ struct RunOptions {
     browser: Option<String>,
     ios: bool,
     pbcopy_decline: bool,
+    audit_off: bool,
     writes: args::Writes,
 }
 
@@ -1162,6 +1163,7 @@ fn run(
         browser,
         ios,
         pbcopy_decline,
+        audit_off,
         writes,
     } = options;
     if ios {
@@ -1177,6 +1179,8 @@ fn run(
         settings::Settings::default()
     });
     let pbcopy_decline = pbcopy_decline || set.has(&settings::PBCOPY_DECLINE);
+    // --audit-recorder=off: the session gets no recorder, and its record says so.
+    let recorder = !(audit_off || set.has(&settings::AUDIT_OFF));
     // Read the definition first: a name that cannot be run should not
     // create a profile on the way to saying so.
     let def = if agent == SHELL {
@@ -1317,12 +1321,14 @@ fn run(
         // session itself, not for the one before it that unpacks the
         // user's configuration into the home and the workspace: that one
         // writes the whole workspace, as sv2's own sessions do.
-        let (browser, ios, write_dirs) = match kind {
-            shell::Kind::Unpack(_) => (&[][..], false, &[][..]),
-            _ => (&browser_env[..], ios, &start.writes[..]),
+        let (browser, ios, write_dirs, own) = match kind {
+            shell::Kind::Unpack(_) => (&[][..], false, &[][..], true),
+            _ => (&browser_env[..], ios, &start.writes[..], false),
         };
         let env: Vec<OsString> = env.iter().chain(browser).cloned().collect();
-        let session = audit::begin(profile, &kind.label());
+        // sv2's own sessions never get a recorder (audit::recorder), so
+        // only the user's says it had none.
+        let session = audit::begin_with(profile, &kind.label(), !recorder && !own);
         let mut cmd = launch_session(profile, &session);
         // The words tell the helper which directories of the workspace the
         // session may write.
@@ -1338,9 +1344,12 @@ fn run(
         ));
         (cmd, session)
     };
-    // The session: its recorder started, then sv2 becomes sudo.
+    // The session: its recorder started, unless --audit-recorder=off, then sv2
+    // becomes sudo.
     let exec = |(mut cmd, session): (Command, String)| {
-        audit::recorder::start(profile, &session);
+        if recorder {
+            audit::recorder::start(profile, &session);
+        }
         cmd.exec()
     };
     // Before the session, in sessions of their own: the user's files, for
@@ -1590,6 +1599,7 @@ fn main() -> ExitCode {
             browser,
             ios,
             pbcopy_decline,
+            audit_off,
             writes,
             agent,
             args,
@@ -1601,6 +1611,7 @@ fn main() -> ExitCode {
                 browser,
                 ios,
                 pbcopy_decline,
+                audit_off,
                 writes,
             },
             &agent,

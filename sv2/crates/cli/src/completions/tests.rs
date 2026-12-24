@@ -175,6 +175,8 @@ fn verbs_and_names_of_profile_and_policy() {
         "--no-native",
         "--pbcopy=decline",
         "--pbcopy=default",
+        "--audit-recorder=off",
+        "--audit-recorder=on",
         "--write-scope=workspace",
         "--write-scope=project",
     ];
@@ -230,12 +232,12 @@ fn verbs_and_names_of_profile_and_policy() {
         "--browser=",
     ];
     offers(
-        "profile set work --no-native -D --write-dir lib ",
-        &with(&all, &toggles[4..]),
+        "profile set work --no-native -D --audit-recorder=on --write-dir lib ",
+        &with(&all, &toggles[6..]),
     );
     offers(
         "profile set work --write-scope=project --write-dir=a --write-dir=b ",
-        &with(&all, &toggles[..4]),
+        &with(&all, &toggles[..6]),
     );
     assert_eq!(at("profile set work --write-dir "), Reply::Files);
     assert_eq!(

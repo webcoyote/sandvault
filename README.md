@@ -147,7 +147,8 @@ sv2 profile set default --write-scope=workspace    # the whole workspace again (
 
 `--write-scope` on the command line wins over the profile's for one session.
 
-It can keep `--native` and `-D` (`--pbcopy=decline`) the same way. See
+It can keep `--native`, `-D` (`--pbcopy=decline`) and `--audit-recorder=off` (no
+recorder of the session's refusals for `sv2 audit`) the same way. See
 [Options a profile keeps](https://sandvault.codeofhonor.com/docs/sv2/usage/#options-a-profile-keeps).
 
 Worktrees kept inside the git directory (as `.git/trees_/NAME`) are in

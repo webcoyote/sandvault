@@ -297,6 +297,12 @@ fn other_options(p: &mut Page) {
         Note::None,
         COL,
     );
+    p.row(
+        "    --audit-recorder=off",
+        "record no refusals; sv2 audit sees what macOS keeps",
+        Note::None,
+        COL,
+    );
 }
 
 /// Where the description of an option starts.
@@ -704,7 +710,7 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                     format!("{}, {}", t.on_short, t.on)
                 };
                 p.row(&on, t.about_on, Note::None, col);
-                p.row(t.off, "turn it off", Note::None, col);
+                p.row(t.off, t.about_off, Note::None, col);
             }
             p.heading("EXAMPLE");
             p.row(
@@ -1109,11 +1115,12 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("Run it on your Mac, not in a sandbox, after a command fails: it needs no");
             p.line("setup and no password. Each session records its denials as it runs,");
             p.line("with the tag sv2 gives each; sv2 audit reads those, and the system log");
-            p.line("where macOS keeps denials. Sessions of this terminal are listed");
-            p.line("first, in bold; sessions without a denial are counted, not listed. The");
-            p.line("sessions sv2 runs for itself, such as copying your files into the");
-            p.line("sandbox, are listed only when refused something, as \"sv2 itself\". It");
-            p.line("changes no policy.");
+            p.line("where macOS keeps denials: all there is of a session run with");
+            p.line("--audit-recorder=off, which records nothing. Sessions of this terminal are");
+            p.line("listed first, in bold; sessions without a denial are counted, not");
+            p.line("listed. The sessions sv2 runs for itself, such as copying your files");
+            p.line("into the sandbox, are listed only when refused something, as \"sv2");
+            p.line("itself\". It changes no policy.");
             p.nl();
             p.line("A session's denials are grouped by what you can do: allowed by a rule in");
             p.line("your policy (green), refused on purpose by a built-in or by your policy");

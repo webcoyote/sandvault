@@ -30,7 +30,8 @@
 //! `line`, `text` and `note` as they apply), and, when there is one,
 //! `remedy`, and `noise` for known noise kept with --all; at the top, when
 //! the session was one of sv2's own (unpacking files into the sandbox
-//! home, say), `sv2-itself`, what it was for. Replay uses only
+//! home, say), `sv2-itself`, what it was for; and when the session had no
+//! recorder (`--audit-recorder=off`), `recorder`, which is `"off"`. Replay uses only
 //! version 1's keys, so both versions are read the same; the keys of
 //! version 2 must still be exactly these, each of the type it has, and a
 //! version this sv2 does not know is refused.
@@ -77,7 +78,7 @@ const TOP_KEYS_2: [&str; 9] = [
     "hidden-noise",
     "not-understood",
 ];
-const TOP_OPTIONAL_2: [&str; 1] = ["sv2-itself"];
+const TOP_OPTIONAL_2: [&str; 2] = ["sv2-itself", "recorder"];
 const DENIAL_KEYS_2: [&str; 5] = ["processes", "first-seen", "last-seen", "allowable", "rule"];
 const DENIAL_OPTIONAL_2: [&str; 2] = ["remedy", "noise"];
 const RULE_KEYS: [&str; 6] = ["kind", "part", "component", "line", "text", "note"];
@@ -290,6 +291,11 @@ impl<'a> Fields<'a> {
             self.check(key, |v| short_text(v) || *v == Json::Null, "text or null")?;
         }
         self.check("sv2-itself", short_text, "text")?;
+        self.check(
+            "recorder",
+            |v| matches!(v, Json::Text(t) if t == "off"),
+            "\"off\"",
+        )?;
         self.check(
             "command",
             |v| *v == Json::Null || texts(v),
@@ -683,7 +689,25 @@ mod tests {
             "\"not-understood\": 0, \"sv2-itself\": \"unpack home\",",
         );
         assert_eq!(Denials::parse(&own).unwrap(), sample());
+        // A session without a recorder says so.
+        let unrecorded = text.replace(
+            "\"not-understood\": 0,",
+            "\"not-understood\": 0, \"recorder\": \"off\",",
+        );
+        assert_eq!(Denials::parse(&unrecorded).unwrap(), sample());
         for (bad, says) in [
+            (
+                unrecorded.replace("\"recorder\": \"off\"", "\"recorder\": \"on\""),
+                "\"recorder\" of the file is not \"off\"",
+            ),
+            (
+                unrecorded.replace("\"recorder\": \"off\"", "\"recorder\": false"),
+                "\"recorder\" of the file is not \"off\"",
+            ),
+            (
+                unrecorded.replace("\"sv2-denials\": 2", "\"sv2-denials\": 1"),
+                "the file has a key sv2 does not know: \"policy-changed\"",
+            ),
             (
                 own.replace("\"unpack home\"", "null"),
                 "\"sv2-itself\" of the file is not text",

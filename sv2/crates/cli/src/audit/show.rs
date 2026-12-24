@@ -1250,6 +1250,7 @@ fn session_view(
         command: record.map(|r| render::command_words(&r.command)),
         own: record.and_then(Record::own).map(str::to_string),
         untagged: record.is_some_and(untagged),
+        recorder_off: record.is_some_and(|r| r.recorder_off),
         reports: total,
         hidden_noise: hidden,
         not_understood: v.not_understood,
@@ -1315,6 +1316,9 @@ fn suggest_session(
     if record.is_some_and(untagged) {
         say!("{c}  This session started before sv2 tagged denials, so sv2 audit cannot find them; start the session again, and sv2 audit will show what it is refused.");
         return;
+    }
+    if record.is_some_and(|r| r.recorder_off) {
+        say!("{c}  {}.", render::NOT_RECORDED);
     }
     let user = ctx.user.clone();
     let now = ctx.installed(profile);
@@ -2263,6 +2267,7 @@ mod tests {
             pid: 1,
             policy: Some(("sv2/default".to_string(), 7)),
             profile_version: Some(SANDBOX_PROFILE_VERSION),
+            recorder_off: false,
         }
     }
 

@@ -636,6 +636,86 @@ check "replay: creating a file that does not exist, cannot tell, saying why" "1|
 /bin/rm -f "$TAG_RECORD" "$TERM_RECORD" "$RECORDS/$LIST_SID.session" "$AUDIT_LOG"
 [[ -z "$DEV_SID" ]] || /bin/rm -f "$RECORDS/$DEV_SID.session" "${RECORDS%/sessions}/logs/$DEV_SID.log"
 
+# --audit-recorder=off (TASK-0124): the session starts no recorder, so nothing is
+# saved for it until sv2 audit reads the log, and its record says so; a
+# profile keeps it with profile set --audit-recorder=off, and --audit-recorder=on undoes it.
+# Judged while the session runs (no __record-session process for its ID,
+# where the checks above found one for every session) and after it (no
+# file of its own in the store).
+OFF_DIR="$SCRATCH/audit-off"
+/bin/mkdir -p "$OFF_DIR"
+AUDIT_SETTINGS="${RECORDS%/audit/sessions}/settings/$P"
+# off_session NAME [SV2-OPTIONS...]: a session of 2 seconds, in the
+# background; its ID, once it runs, and whether a recorder of it ran
+# meanwhile, are in $OFF_DIR/NAME.sid and NAME.rec.
+off_session() {
+    local name="$1" sid="" rec="" deadline
+    shift
+    "$SV2" --profile "$P" "$@" shell /bin/sh -c 'echo "sid=$SV_SESSION_ID"; /bin/sleep 2' \
+        </dev/null >"$OFF_DIR/$name.out" 2>&1 &
+    local pid=$!
+    wait_file "$OFF_DIR/$name.out" '^sid=[0-9A-F-]+'
+    sid="$(/usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p' "$OFF_DIR/$name.out")"
+    deadline=$((SECONDS + 2))
+    while [[ -z "$rec" && "$SECONDS" -lt "$deadline" && -n "$sid" ]]; do
+        rec="$(set -e; recorders "$P" "$sid")"
+        /bin/sleep 0.2
+    done
+    wait "$pid" 2>/dev/null || true
+    printf '%s' "$sid" >"$OFF_DIR/$name.sid"
+    printf '%s' "${rec:-none}" >"$OFF_DIR/$name.rec"
+}
+# off_state NAME: whether a recorder ran, whether the store has a file of
+# the session (after the recorder's bound to stop, had there been one), and
+# the record's recorder line.
+off_state() {
+    local sid
+    sid="$(/bin/cat "$OFF_DIR/$1.sid")"
+    if [[ -z "$sid" ]]; then echo "no session: $(/bin/cat "$OFF_DIR/$1.out")"; return; fi
+    [[ "$(/bin/cat "$OFF_DIR/$1.rec")" == none ]] && printf 'no recorder|' || printf 'recorder|'
+    /bin/sleep 4
+    [[ -e "$LOGS/$sid.log" ]] && printf 'saved|' || printf 'nothing saved|'
+    /usr/bin/sed -n 's/^recorder: //p' "$RECORDS/$sid.session" 2>/dev/null
+    [[ -e "$RECORDS/$sid.session" ]] || printf 'no record'
+}
+off_session flag --audit-recorder=off
+OFF_SID="$(/bin/cat "$OFF_DIR/flag.sid")"
+check "audit-recorder=off: --audit-recorder=off starts no recorder and saves nothing; the record says so" \
+    "no recorder|nothing saved|off" "$(set -e; off_state flag)"
+OUT="$("$SV2" profile set "$P" --audit-recorder=off 2>&1)" && rc=0 || rc=$?
+check "audit-recorder=off: profile set --audit-recorder=off is kept, and said" "0|audit-recorder=off|--audit-recorder=off|yes" \
+    "$rc|$(/usr/bin/grep '^audit-recorder=' "$AUDIT_SETTINGS" 2>/dev/null || true)|$(set -e; said_field options "$("$SV2" profile show "$P")")|$([[ "$(set -e; said_field audit-recorder "$OUT")" == "on → off" ]] && echo yes || echo "$OUT")"
+off_session kept
+check "audit-recorder=off: a session of the profile that keeps it starts no recorder" \
+    "no recorder|nothing saved|off" "$(set -e; off_state kept)"
+OUT="$("$SV2" profile set "$P" --audit-recorder=on 2>&1)" && rc=0 || rc=$?
+check "audit-recorder=off: profile set --audit-recorder=on takes it out of the profile" "0||yes" \
+    "$rc|$(/usr/bin/grep '^audit-recorder=' "$AUDIT_SETTINGS" 2>/dev/null || true)|$([[ "$(set -e; said_field audit-recorder "$OUT")" == "off → on" ]] && echo yes || echo "$OUT")"
+off_session on
+check "audit-recorder=off: then a session has its recorder again, and a record without the line" \
+    "recorder|saved|" "$(set -e; off_state on)"
+OUT="$("$SV2" --profile "$P" --audit-recorder=on shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
+check "audit-recorder=off: sv2 run refuses --audit-recorder=on, naming profile set" "2|yes" \
+    "$rc|$([[ "$OUT" == *"sv2 run takes only --audit-recorder=off"*"sv2 profile set PROFILE --audit-recorder=on undoes"*"(truant metronome)"* ]] && echo yes || echo "$OUT")"
+# sv2 audit says, of the session without one, that it was not recorded and
+# shows only what macOS kept: in text, and in JSON.
+OUT="$("$SV2" audit --session "$OFF_SID" 2>&1 || true)"
+check "audit-recorder=off: sv2 audit says the session was not recorded" "1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -cxF '! not recorded (audit-recorder=off): this is only what macOS kept of the session' || true)"
+[[ "$OUT" == *"not recorded"* ]] || printf '%s\n' "$OUT" | /usr/bin/sed 's/^/     /'
+OUT="$("$SV2" audit --session "$(/bin/cat "$OFF_DIR/on.sid")" 2>&1 || true)"
+check "audit-recorder=off: of a recorded session it says nothing of the kind" "0" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -c 'not recorded' || true)"
+OUT="$("$SV2" audit --session "$OFF_SID" --json 2>&1 | /usr/bin/tr -d ' \n' || true)"
+check "audit-recorder=off: sv2 audit --json says it too" "1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -cF '"recorder":"off","denials":[' || true)"
+for n in flag kept on; do
+    sid="$(/bin/cat "$OFF_DIR/$n.sid" 2>/dev/null || true)"
+    [[ -z "$sid" ]] || /bin/rm -f "$RECORDS/$sid.session" "$LOGS/$sid.log"
+    /bin/rm -f "$OFF_DIR/$n.out" "$OFF_DIR/$n.sid" "$OFF_DIR/$n.rec"
+done
+/bin/rmdir "$OFF_DIR"
+
 # sv2 audit watch (TASK-0121), as the host user and on no terminal: it
 # shows the sessions started after it, each denial once a profile, known
 # noise left out. A session that was running before it, refused pgrep's
