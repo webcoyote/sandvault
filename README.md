@@ -46,6 +46,7 @@ New `sv2` capabilities:
 - **Add new AI agents** An agent is a small definition file, so you can add your own agents without changing any code (`sv2 agent new`).
 - **Sandboxed browsers** `sv2` supports four sandboxed browser configurations, and you can add your own with no code changes (`sv2 browser new`).
 - **Configuration doctor** Find sandbox problems and how to fix them (`sv2 doctor`).
+- **See what a sandbox refused** After a command fails, list each session's refusals and the rule behind each (`sv2 audit`).
 - **Supports non-administrative users** You can grant the ability to create sandboxes to users who don't have `sudo`.
 - **Migration to/from `sv`** Migrate your existing `sv` sandbox to `sv2` (`sv2 profile migrate`). Moving back to `sv` is also supported.
 
@@ -529,6 +530,16 @@ and its arguments, and runs it (`sv2/agents/herdr/run.sh` is one).
 
 ```bash
 sv2 doctor
+```
+
+### See what the sandbox refused
+
+Run on your Mac, not in a sandbox, after a command fails:
+
+```bash
+sv2 audit                     # recent sessions, this terminal's first
+sv2 audit --session ID        # one session's refusals, each with its rule
+sv2 audit watch               # each new refusal as it happens
 ```
 
 ### Repair file permissions

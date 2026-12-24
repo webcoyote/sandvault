@@ -455,7 +455,31 @@ if /usr/bin/grep -qE '^tty: /dev/ttys[0-9]+$' "$TERM_RECORD" 2>/dev/null \
 else
     fail "session record: on a terminal, its device and session leader" "$TERM_OUT $(/bin/cat "$TERM_RECORD" 2>&1)"
 fi
-/bin/rm -f "$TAG_RECORD" "$TERM_RECORD"
+
+# sv2 audit, as the host user and without sudo: the session's denials, each
+# once, with the rule that refused it; and what it read, saved.
+AUDIT_OUT="$("$SV2" audit --session "$TAG_SID" 2>&1 || true)"
+check "audit: names the session" "yes" \
+    "$([[ "$AUDIT_OUT" == "Session $TAG_SID, profile $P, started "*", ended"* ]] && echo yes || echo "$AUDIT_OUT")"
+check "audit: the file read, once, by the built-in that refused it" "1|1" \
+    "$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/grep -cxF "  file-read-data $TAG_FILE  (x1)" || true)|$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/grep -cF "    rule:   a deny of sv2/component/basic-read, on purpose; line $BASIC_READ_LINE: (deny file-read*" || true)"
+check "audit: the mach-lookup and the socket, unlisted" "1|1" \
+    "$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/grep -cxF "  mach-lookup com.apple.sv2.test.nonesuch  (x1)" || true)|$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/grep -cxF "  network-outbound $TAG_SOCK  (x1)" || true)"
+check "audit: by the processes that met them" "yes" \
+    "$([[ "$AUDIT_OUT" == *"    by:     cat"* ]] && echo yes || echo "$AUDIT_OUT")"
+check "audit: needs a prefix of the ID only" "$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/head -1)" \
+    "$("$SV2" audit --session "${TAG_SID:0:8}" 2>&1 | /usr/bin/head -1)"
+AUDIT_LOG="${RECORDS%/sessions}/logs/$TAG_SID.log"
+check "audit: what it read is saved, the host user's alone" "$HOST_UID 600|$HOST_UID 700" \
+    "$($STAT -f '%u %Lp' "$AUDIT_LOG" 2>&1)|$($STAT -f '%u %Lp' "${AUDIT_LOG%/*}" 2>&1)"
+# Run on a terminal, the sessions of that terminal come first, marked.
+LIST_OUT="$(/usr/bin/script -q /dev/null /bin/sh -c '"$1" --profile "$2" shell /bin/sh -c "echo sid=\$SV_SESSION_ID"; "$1" --color=never audit' sh "$SV2" "$P" </dev/null 2>&1 || true)"
+LIST_SID="$(printf '%s\n' "$LIST_OUT" | /usr/bin/sed -n 's/.*sid=\([0-9A-F-]*\).*/\1/p')"
+check "audit: lists the session of this terminal first, marked" "* ${LIST_SID:0:8}" \
+    "$(printf '%s\n' "$LIST_OUT" | /usr/bin/tr -d '\r' | /usr/bin/awk '/SESSION +STARTED/ {getline; print $1, $2; exit}')"
+check "audit: lists the other sessions too" "1" \
+    "$(printf '%s\n' "$LIST_OUT" | /usr/bin/tr -d '\r' | /usr/bin/grep -cE "^  ${TAG_SID:0:8}  .* ended +$P " || true)"
+/bin/rm -f "$TAG_RECORD" "$TERM_RECORD" "$RECORDS/$LIST_SID.session" "$AUDIT_LOG"
 
 # A session cannot log a denial under another tag: it cannot start a
 # sandbox of its own, with a tag of its choosing (a sandbox cannot start
@@ -1368,6 +1392,19 @@ check "policy: profile set" "0" "$rc"
 check "policy: profile list shows it" "svtest" \
     "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $3}')"
 check "policy: with the rule, the session is refused" "refused" "$(set -e; write_there)"
+# sv2 audit names the rule where the user wrote it.
+wait_audit() { # WANT: sv2 audit -p P until its output has WANT, bounded
+    local deadline=$((SECONDS + 30)) out
+    while :; do
+        out="$("$SV2" audit -p "$P" --last 5m 2>&1 || true)"
+        [[ "$out" == *"$1"* || "$SECONDS" -ge "$deadline" ]] && break
+        /bin/sleep 1
+    done
+    printf '%s\n' "$out"
+}
+OUT="$(set -e; wait_audit 'written in svtest')"
+check "audit: a deny of the user's policy, where it is written" "yes" \
+    "$([[ "$OUT" == *"    rule:   a deny of the policy svtest; written in svtest at line 2: (deny file-write* (subpath \"\$WORKSPACE/sv2-policy-test\"))"* ]] && echo yes || echo "$OUT")"
 check "policy: the rest of default is still there" "wrote" \
     "$(set -e; sb /bin/sh -c 'echo x > "$SV_WORKSPACE/sv2-policy-other" && echo wrote || echo refused')"
 check "policy: the kept copy is root's and read-only" "0 444" "$($STAT -f '%u %Lp' "${SB%.sb}.policy")"
@@ -1380,11 +1417,22 @@ check "policy: saving the file does not apply it" "refused" "$(set -e; write_the
 OUT="$("$SV2" doctor 2>&1 || true)"
 check "policy: doctor says the file differs, and how to apply it" "yes" \
     "$([[ "$OUT" == *"policy svtest has changed"*"sv2 profile set $P --policy svtest"* ]] && echo yes || echo "$OUT")"
+check "doctor: the self-test of sv2 audit finds a tagged denial in the log" "yes" \
+    "$([[ "$OUT" == *"a tagged denial reaches the system log, and sv2 audit reads it"* ]] && echo yes || echo "$OUT")"
+# The file no longer says what was set: the rule is quoted as it was set,
+# not as a line of the file.
+OUT="$("$SV2" audit -p "$P" --last 5m 2>&1 || true)"
+check "audit: an edited file is not quoted by line" "yes" \
+    "$([[ "$OUT" == *"a deny of the policy svtest; rule 2 of it as it was set: (deny file-write*"* && "$OUT" != *"written in svtest"* ]] && echo yes || echo "$OUT")"
 OUT="$(set -e; sb /usr/bin/true 2>&1 || true)"
 check "policy: run says it too" "yes" \
     "$([[ "$(set -e; flat "$OUT")" == *"policy svtest has changed"* ]] && echo yes || echo "$OUT")"
 "$SV2" profile set "$P" --policy svtest </dev/null >/dev/null 2>&1
 check "policy: set again, the edit applies" "wrote" "$(set -e; write_there)"
+# The policy has changed since the session that was refused.
+OUT="$("$SV2" audit -p "$P" --last 5m 2>&1 || true)"
+check "audit: says the policy changed since, and quotes no line" "yes" \
+    "$([[ "$OUT" == *"The policy or the profile has changed since the session, so no rule is quoted by line."* && "$OUT" == *"    rule:   a deny of the policy svtest"$'\n'* ]] && echo yes || echo "$OUT")"
 # What the helper is sent is checked there too, whatever sv2 did.
 OUT="$(/usr/bin/printf '(allow default)\n' | "${CALL[@]}" profile-set "$P" bad 2>&1 || true)"
 check "helper: refuses a policy with (allow default)" "yes" \

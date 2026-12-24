@@ -1,6 +1,6 @@
 +++
 title = "Troubleshooting"
-description = "Diagnose sv2 problems with sv2 doctor, fix workspace permissions with sv2 profile repair, and handle common errors."
+description = "Diagnose sv2 problems with sv2 doctor, see what a sandbox refused with sv2 audit, fix workspace permissions with sv2 profile repair, and handle common errors."
 weight = 120
 +++
 
@@ -15,6 +15,41 @@ sv2 doctor
 It also shows which profiles have an up-to-date copy of `~/.config/sandvault2/home`, and whether a profile's policy file has changed since the policy was set.
 
 When `sv2 host install` or the creation of a profile (`sv2 profile add`, or the first `sv2 run`) stops partway, its error ends with `to find what is wrong, run: sv2 doctor`. Errors that already say what to do, such as a name sv2 needs being taken, don't.
+
+It also checks that `sv2 audit` can read the system log: it makes one refusal under a test sandbox, with sv2's tag, and looks for it in the log. If that fails, it says `sv2 audit`'s self-test failed and why, such as that the log format is not understood.
+
+## A command fails in a sandbox: see what was refused
+
+When a command fails in a session and you suspect the sandbox, run this on your Mac, not in the sandbox:
+
+```bash
+sv2 audit
+```
+
+It needs no setup before the failure and no password. macOS writes each refusal to the system log, and sv2 tags it with the session and the rule that refused it (see [Refusals in the system log](@/docs/sv2/policies.md#refusals-in-the-system-log)). `sv2 audit` reads the log as you, and lists your recent sessions, newest first, with the command, profile, terminal, start time, whether it's still running, and how many distinct refusals it had. The sessions of the terminal you run it in come first, marked `*`. It lists 20 and says how many more there are.
+
+```bash
+sv2 audit --session 0A1B2C3D          # one session; the start of its ID is enough
+sv2 audit -p work --last 2h           # every session of profile work in the last 2 hours
+sv2 audit watch -p work               # each new refusal as it happens, until ^C
+```
+
+Each refusal is shown once: the operation and what it was refused (a file, a Mach service, a socket), up to five of the processes that met it, how many times, and the rule that refused it:
+
+- **unlisted**: no rule allowed it. A rule in the profile's policy can.
+- **a deny of a built-in** (`sv2/component/...`), on purpose, with the line and the rule.
+- **a deny of your policy**, with the file and line where you wrote it.
+- **one of sv2's fixed denies**: no policy can undo this, by design.
+
+If the policy or the profile has changed since the session, `sv2 audit` says so and quotes no rule by line, because the line may be another rule's now. Where sv2 knows what to do about a refusal, such as `ps` needing `sv2/default-ps`, it prints a remedy beside it. Refusals that happen in nearly every command and break nothing, such as a look at the free disk space, are hidden but counted; `--all` shows them. A line of the log it can't read exactly is counted as not understood and never shown: the log holds paths and names a session chose.
+
+`sv2 audit` changes no policy. To allow something, edit your policy (see [Policies](@/docs/sv2/policies.md)).
+
+Some things to know:
+
+- **Old refusals.** macOS drops old log entries; how long it keeps them varies. A refusal it has dropped is gone, unless `sv2 audit` read it before: it saves what it reads in `~/.local/state/sandvault2/audit/logs`, readable by you alone, for 30 days. Session records older than 30 days are removed too.
+- **Sessions from before tags.** A session started before the `sv2 host install` that added tags logs its refusals without one, so `sv2 audit` can't find them and says so. Start the session again.
+- **Searching the log yourself.** The log can't be searched by the refused process: the kernel writes those lines, and a predicate on the process matches nothing. Search for sv2's tag instead, as `sv2 audit` does: `log show --last 1h --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "sv2:"'`.
 
 ## Reading sv2's messages
 

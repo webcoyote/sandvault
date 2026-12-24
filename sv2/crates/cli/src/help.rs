@@ -325,6 +325,7 @@ fn short(p: &mut Page, agents: &[String]) {
         Note::None,
         col,
     );
+    p.row("audit", "what the sandbox refused", Note::None, col);
     p.row(
         "doctor",
         "find problems and how to fix them",
@@ -416,6 +417,12 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         col,
     );
     p.heading("SETUP");
+    p.row(
+        "audit [watch] [-p PROFILE]",
+        "what the sandbox refused each session",
+        Note::None,
+        col,
+    );
     p.row(
         "doctor",
         "find problems and how to fix them",
@@ -544,6 +551,10 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "host uninstall" => &["sv2 host uninstall [--all-profiles]"],
         "host user" => &["sv2 host user allow|deny USER"],
         "doctor" => &["sv2 doctor"],
+        "audit" => &[
+            "sv2 audit [--session=ID | [-p=PROFILE] [--last=DURATION]] [--all]",
+            "sv2 audit watch [-p=PROFILE | --session=ID] [--all]",
+        ],
         "profile list" => &["sv2 profile [list]"],
         "profile show" => &["sv2 profile show NAME"],
         "profile add" => &["sv2 profile add NAME [--policy=POLICY] [SETTING]..."],
@@ -1011,6 +1022,60 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.heading("USAGE");
             p.row("sv2 host user allow USER", "", Note::Sudo, 0);
             p.row("sv2 host user deny USER", "", Note::Sudo, 0);
+        }
+        "audit" => {
+            p.command_title("audit", "what the sandbox refused each session");
+            p.heading("USAGE");
+            let col = 40;
+            p.row(
+                "sv2 audit",
+                "recent sessions, their denials",
+                Note::None,
+                col,
+            );
+            p.row(
+                "sv2 audit --session=ID",
+                "what one session was refused",
+                Note::None,
+                col,
+            );
+            p.row(
+                "sv2 audit -p=PROFILE [--last=DURATION]",
+                "a profile's, lately",
+                Note::None,
+                col,
+            );
+            p.row(
+                "sv2 audit watch [-p=PROFILE]",
+                "each new one as it happens",
+                Note::None,
+                col,
+            );
+            p.heading("OPTIONS");
+            p.row(
+                "    --session=ID",
+                "a session, or the start of its ID",
+                Note::None,
+                COL,
+            );
+            p.row(
+                "    --last=DURATION",
+                "30m, 2h, 7d, up to 30d",
+                Note::Dim("(default: 1h)"),
+                COL,
+            );
+            p.row("    --all", "show known noise too", Note::None, COL);
+            p.nl();
+            p.line("Run it on your Mac, not in a sandbox, after a command fails: it needs no");
+            p.line("setup and no password. It reads the system log, where macOS keeps each");
+            p.line("denial, with the tag sv2 gives it. Each denial is shown once, with the");
+            p.line("processes that met it, how often, and the rule that refused it. Sessions");
+            p.line("of this terminal are listed first, marked *. It changes no policy.");
+            p.nl();
+            p.line("macOS drops old log entries: a denial is gone once it does, unless");
+            p.line("sv2 audit read it before, which saves what it reads for 30 days in");
+            p.line("~/.local/state/sandvault2/audit/logs. The log cannot be searched by the");
+            p.line("denied process; sv2 audit searches it by the tag.");
         }
         "doctor" => {
             p.command_title("doctor", "find problems and how to fix them");

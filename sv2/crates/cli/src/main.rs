@@ -1609,6 +1609,7 @@ fn main() -> ExitCode {
             }
         }
         Cmd::Doctor => doctor::run(&sources),
+        Cmd::Audit(request) => audit::run(&request),
         Cmd::DeployKey {
             profile,
             repo,
