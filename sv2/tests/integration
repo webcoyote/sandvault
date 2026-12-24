@@ -73,7 +73,7 @@ check "sandbox profile: carries its version" ";; sv2-profile-version: $(set -e; 
     "$(/usr/bin/grep -m1 '^;; sv2-profile-version: ' "$SB")"
 # The sandbox file closes this Mac's SSH port to a session; the helper reads
 # these rules back before it starts one. (What the rule does is a probe.)
-if /usr/bin/grep -qxF '(deny network-outbound (remote tcp "localhost:22"))' "$SB"; then
+if /usr/bin/grep -qxE '\(deny network-outbound \(with message \(string-append "sv2:" \(param "SV_TAG"\) "/required:[0-9]+"\)\) \(remote tcp "localhost:22"\)\)' "$SB"; then
     pass "sandbox profile: closes this Mac's port 22"
 else
     fail "sandbox profile: closes this Mac's port 22" "$(/usr/bin/grep -n 'localhost' "$SB")"
@@ -253,7 +253,7 @@ echo deep > "$SCRATCH/home/.config/sv2-test/conf"
 /bin/chmod 600 "$SCRATCH/home/.config/sv2-test/conf"
 sb /bin/sh -c 'echo mine > ~/sv2-test-kept'
 /usr/bin/tar -c -f - -C "$SCRATCH/home" ./.zshenv ./.config \
-    | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
+    | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- \
         /bin/bash -c "$(/bin/cat "$TESTS_DIR/../guest/launch.sh")" sv2-launch "$WS" unpack home \
     && rc=0 || rc=$?
 check "home copy: the sandbox unpacks the host's archive" "0" "$rc"
@@ -271,7 +271,7 @@ WS_MODE="$($STAT -f '%u %Lp' "$WS")"
 echo rules > "$SCRATCH/root/sv2-test-AGENTS.md"
 echo deep > "$SCRATCH/root/.sv2-test/conf"
 /usr/bin/tar -c -f - -C "$SCRATCH/root" ./sv2-test-AGENTS.md ./.sv2-test \
-    | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
+    | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- \
         /bin/bash -c "$(/bin/cat "$TESTS_DIR/../guest/launch.sh")" sv2-launch "$WS" unpack workspace \
     && rc=0 || rc=$?
 check "root copy: the sandbox unpacks the host's archive" "0" "$rc"
@@ -288,7 +288,7 @@ check "root copy: the workspace keeps its owner and mode" "$WS_MODE" "$($STAT -f
 # of the sandbox's own stay, and so does the directory that holds one.
 root_prune() {
     /usr/bin/tar -c -f - -C "$SCRATCH/root" ./sv2-test-AGENTS.md ./.sv2-test \
-        | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
+        | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- \
             /bin/bash -c "$(/bin/cat "$TESTS_DIR/../guest/launch.sh")" sv2-launch "$WS" prune
 }
 # Which of the copies, and of what was put beside them, the workspace has.
@@ -345,6 +345,151 @@ SID2="$(set -e; sb /bin/sh -c 'echo "$SV_SESSION_ID"')"
 check "environment: SV_SESSION_ID is a UUID" "yes" \
     "$( [[ "$SID1" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$ ]] && echo yes || echo "$SID1")"
 check "environment: SV_SESSION_ID differs per session" "yes" "$( [[ "$SID1" != "$SID2" ]] && echo yes || echo "$SID2")"
+
+###############################################################################
+# denial tags: every denial a session's sandbox logs carries
+# sv2:HOSTUSER-PROFILE-SESSIONID/SOURCE as the last line of its message, and
+# sv2 writes a record of the session before it starts (decision-0002). Judged
+# from the host's log, as the host user reads it.
+###############################################################################
+section "denial tags"
+# The tagged lines of the Sandbox in the log since START whose message holds
+# NEEDLE, one a line with its line breaks as \n.
+sandbox_lines() { # START NEEDLE
+    /usr/bin/log show --start "$1" --style ndjson \
+        --predicate "sender == \"Sandbox\" AND eventMessage CONTAINS \"$2\"" 2>/dev/null \
+        | /usr/bin/python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        m = json.loads(line).get("eventMessage")
+    except ValueError:
+        continue
+    if m:
+        print(m.replace("\n", "\\n"))'
+}
+# Wait, bounded, until COUNT lines hold NEEDLE: the log takes a moment.
+wait_sandbox_lines() { # START NEEDLE COUNT
+    local deadline=$((SECONDS + 30)) n
+    while :; do
+        n="$(set -e; sandbox_lines "$1" "$2" | /usr/bin/grep -c . || true)"
+        [[ "$n" -ge "$3" || "$SECONDS" -ge "$deadline" ]] && break
+        /bin/sleep 1
+    done
+}
+TAG_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
+TAG_FILE="/Users/Shared/sv2-test-tag-$$-$RANDOM"
+TAG_SOCK="/Users/Shared/sv2-sock-$$-$RANDOM"
+echo secret >"$TAG_FILE"
+/bin/chmod 644 "$TAG_FILE"
+# A listener of the host's: what the session connects to exists, so the
+# sandbox, not a missing file, refuses it.
+/usr/bin/python3 -I -c '
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+s.listen(1)
+time.sleep(60)' "$TAG_SOCK" &
+TAG_LISTENER=$!
+deadline=$((SECONDS + 10))
+until [[ -S "$TAG_SOCK" || "$SECONDS" -ge "$deadline" ]]; do /bin/sleep 0.2; done
+# One session, one command a denial: a file read, a Mach service, a Unix
+# socket. The service is one nobody has, which the profile does not list.
+TAG_PROBE='import ctypes, socket, sys
+lib = ctypes.CDLL(None)
+port = ctypes.c_uint(0)
+print("lookup", lib.bootstrap_look_up(ctypes.c_uint.in_dll(lib, "bootstrap_port"), b"com.apple.sv2.test.nonesuch", ctypes.byref(port)))
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(sys.argv[1])
+    print("connected")
+except OSError as e:
+    print("connect", e.errno)'
+TAG_OUT="$(set -e; sb /bin/sh -c '
+echo "$SV_SESSION_ID"
+/bin/cat "$1" 2>/dev/null || echo "cat refused"
+/usr/bin/python3 -I -c "$2" "$3"' sh "$TAG_FILE" "$TAG_PROBE" "$TAG_SOCK" 2>&1 || true)"
+TAG_SID="$(printf '%s\n' "$TAG_OUT" | /usr/bin/head -1)"
+check "tags: the session's commands were refused" "cat refused|lookup 1100|connect 1" \
+    "$(printf '%s\n' "$TAG_OUT" | /usr/bin/sed 1d | /usr/bin/paste -sd '|' -)"
+TAG="sv2:$HOST_USER-$P-$TAG_SID"
+wait_sandbox_lines "$TAG_START" "$TAG/" 3
+TAG_LINES="$(set -e; sandbox_lines "$TAG_START" "$TAG/")"
+BASIC_READ_LINE="$(/usr/bin/grep -n '^(deny file-read\*' "$TESTS_DIR/../crates/common/src/components/basic-read.sb" | /usr/bin/head -1 | /usr/bin/cut -d: -f1)"
+# Each denial once, and its tag the last line of the message: the deny of
+# /Users in sv2/component/basic-read, and what no rule allowed.
+check "tags: a file read gives one tagged line, naming the built-in" "1" \
+    "$(printf '%s\n' "$TAG_LINES" | /usr/bin/grep -cE "^Sandbox: cat\([0-9]+\) deny\(1\) file-read-data $TAG_FILE\\\\n$TAG/builtin:basic-read:$BASIC_READ_LINE\$" || true)"
+check "tags: a mach-lookup gives one tagged line, unlisted" "1" \
+    "$(printf '%s\n' "$TAG_LINES" | /usr/bin/grep -cE "^Sandbox: [^ ]+\([0-9]+\) deny\(1\) mach-lookup com\.apple\.sv2\.test\.nonesuch\\\\n$TAG/unlisted\$" || true)"
+check "tags: a unix-socket connect gives one tagged line, unlisted" "1" \
+    "$(printf '%s\n' "$TAG_LINES" | /usr/bin/grep -cE "^Sandbox: [^ ]+\([0-9]+\) deny\(1\) network-outbound $TAG_SOCK\\\\n$TAG/unlisted\$" || true)"
+kill "$TAG_LISTENER" 2>/dev/null || true
+wait "$TAG_LISTENER" 2>/dev/null || true
+/bin/rm -f "$TAG_FILE" "$TAG_SOCK"
+
+# The session's record, written before it started: the host user's alone,
+# with the policy and the version of the sandbox file the session ran under.
+RECORDS="$(/usr/bin/dscl . -read "/Users/$HOST_USER" NFSHomeDirectory | /usr/bin/awk '{print $2}')/.local/state/sandvault2/audit/sessions"
+TAG_RECORD="$RECORDS/$TAG_SID.session"
+check "session record: there, the host user's alone" "$HOST_UID 600" "$($STAT -f '%u %Lp' "$TAG_RECORD" 2>&1)"
+check "session record: its directory, the host user's alone" "$HOST_UID 700" "$($STAT -f '%u %Lp' "${TAG_RECORD%/*}" 2>&1)"
+record_field() { /usr/bin/sed -n "s/^$1: //p" "$TAG_RECORD"; }
+SB_POLICY="$(/usr/bin/sed -n 's/^;; sv2-policy: //p' "$SB")"
+check "session record: names the session, profile, policy and version" \
+    "1|$TAG_SID|$HOST_USER|$P|shell|$SB_POLICY|$(set -e; artifact_version profile)" \
+    "$(set -e; record_field sv2-session-record)|$(set -e; record_field session)|$(set -e; record_field host-user)|$(set -e; record_field profile)|$(set -e; record_field kind)|$(set -e; record_field policy) $(set -e; record_field policy-fingerprint)|$(set -e; record_field profile-version)"
+if [[ "$(set -e; record_field command)" == *"--profile $P shell /bin/sh -c"* && "$(set -e; record_field pid)" =~ ^[0-9]+$ \
+    && "$(set -e; record_field started)" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]]; then
+    pass "session record: the command, sv2's pid and the start time"
+else
+    fail "session record: the command, sv2's pid and the start time" "$(/bin/cat "$TAG_RECORD")"
+fi
+# Run on a terminal, the record names it and the session leader of it.
+TERM_OUT="$(/usr/bin/script -q /dev/null "$SV2" --profile "$P" shell /bin/sh -c 'echo "sid=$SV_SESSION_ID"' </dev/null 2>&1 || true)"
+TERM_SID="$(printf '%s\n' "$TERM_OUT" | /usr/bin/sed -n 's/.*sid=\([0-9A-F-]*\).*/\1/p')"
+TERM_RECORD="$RECORDS/$TERM_SID.session"
+if /usr/bin/grep -qE '^tty: /dev/ttys[0-9]+$' "$TERM_RECORD" 2>/dev/null \
+    && /usr/bin/grep -qE '^tty-session-leader: [0-9]+$' "$TERM_RECORD"; then
+    pass "session record: on a terminal, its device and session leader"
+else
+    fail "session record: on a terminal, its device and session leader" "$TERM_OUT $(/bin/cat "$TERM_RECORD" 2>&1)"
+fi
+/bin/rm -f "$TAG_RECORD" "$TERM_RECORD"
+
+# A session cannot log a denial under another tag: it cannot start a
+# sandbox of its own, with a tag of its choosing (a sandbox cannot start
+# another), and what it writes to the log itself is not the Sandbox's.
+FORGED="sv2:$HOST_USER-$P-00000000-0000-4000-8000-$(/usr/bin/printf '%012d' $$)"
+FORGE_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
+FORGE_OUT="$(set -e; sb /bin/sh -c '
+/usr/bin/sandbox-exec -D "SV_TAG=$1" -p "(version 1)(allow default)(deny file-read-data (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/unlisted\")) (literal \"/etc/hosts\") (literal \"/private/etc/hosts\"))" /bin/cat /etc/hosts >/dev/null 2>&1 && echo started || echo refused
+/usr/bin/logger "Sandbox: cat(1) deny(1) file-read-data /etc/hosts
+$1/unlisted"' sh "${FORGED#sv2:}" 2>&1 || true)"
+check "tags: a session cannot start a sandbox of its own" "refused" "$FORGE_OUT"
+# The control: from the host, the same sandbox-exec writes the line.
+/usr/bin/sandbox-exec -D "SV_TAG=${FORGED#sv2:}" -p "(version 1)(allow default)(deny file-read-data (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/unlisted\")) (literal \"/etc/hosts\") (literal \"/private/etc/hosts\"))" /bin/cat /etc/hosts >/dev/null 2>&1 || true
+wait_sandbox_lines "$FORGE_START" "$FORGED/" 1
+check "tags: of the forged tag, only the host's control line is the Sandbox's" "1" \
+    "$(set -e; sandbox_lines "$FORGE_START" "$FORGED/" | /usr/bin/grep -c . || true)"
+# A name with a line break puts a line that reads like a tag into the
+# message, before the tag: the session's own tag is always the last line,
+# so that is the only line sv2 audit takes for one.
+FORGE_START="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
+NL_DIR="/Users/Shared/sv2-test-nl-$$-$RANDOM"
+NL_FORGED="sv2:$HOST_USER-$P-00000000-0000-4000-9000-$(/usr/bin/printf '%012d' $$)"
+/bin/mkdir -p "$NL_DIR/x
+$NL_FORGED"
+/usr/bin/touch "$NL_DIR/x
+$NL_FORGED/unlisted"
+NL_SID="$(set -e; sb /bin/sh -c 'echo "$SV_SESSION_ID"; /bin/cat "$1" >/dev/null 2>&1 || true' sh "$NL_DIR/x
+$NL_FORGED/unlisted" 2>&1 || true)"
+wait_sandbox_lines "$FORGE_START" "$NL_FORGED/" 1
+check "tags: a forged line in a name is never the message's last" \
+    "sv2:$HOST_USER-$P-$NL_SID/builtin:basic-read:$BASIC_READ_LINE" \
+    "$(set -e; sandbox_lines "$FORGE_START" "$NL_FORGED/" | /usr/bin/sed 's/.*\\n//' | /usr/bin/sort -u | /usr/bin/paste -sd '|' -)"
+/bin/rm -rf "$NL_DIR"
+/bin/rm -f "$RECORDS/$NL_SID.session"
 
 ###############################################################################
 # writes: a session writes the whole workspace by default; with
@@ -566,9 +711,9 @@ check "writes: an old write-workspace=yes is left out by the next change" "" "$(
 # sv2 sends.
 for dir in /tmp "/Users/sandvault/$HOST_USER" "$WS/../$P" "$WS/" sv2-proj-a; do
     refused "writes: the helper refuses a directory outside the workspace ($dir)" \
-        "${CALL[@]}" launch "$P" write "$dir" -- /usr/bin/true
+        "${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" write "$dir" -- /usr/bin/true
 done
-if "${CALL[@]}" launch "$P" write "$WS/sv2-proj-a" -- /usr/bin/true >/dev/null 2>&1; then
+if "${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" write "$WS/sv2-proj-a" -- /usr/bin/true >/dev/null 2>&1; then
     pass "writes: the helper takes a directory in the workspace"
 else
     fail "writes: the helper takes a directory in the workspace"
@@ -583,7 +728,7 @@ LINKED="/Users/Shared/sv2-test-link-$$-$RANDOM"
 /bin/mkdir -m 777 "$LINKED"
 /bin/ln -s "$LINKED" "$WS/sv2-proj-link"
 for dir in "$WS/sv2-proj-link" "$WS"; do
-    OUT="$("${CALL[@]}" launch "$P" write "$dir" -- /bin/sh -c \
+    OUT="$("${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" write "$dir" -- /bin/sh -c \
         '/usr/bin/touch "$1/sv2-w" 2>/dev/null; echo ran' sh "$WS/sv2-proj-link" 2>&1)" || true
     check "writes: a link in the workspace to outside it adds nothing (write $dir)" "ran absent" \
         "$OUT $([[ -e "$LINKED/sv2-w" ]] && echo made || echo absent)"
@@ -705,7 +850,7 @@ check "sandbox: cannot read the host home" "" "$(set -e; sb /bin/ls "$HOME" 2>/d
 sb /usr/bin/touch "/Users/Shared/$MARK" 2>/dev/null || true
 if [[ -e "/Users/Shared/$MARK" ]]; then
     fail "sandbox: cannot write outside the workspace" "/Users/Shared/$MARK was created"
-    /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- /bin/rm -f "/Users/Shared/$MARK" || true
+    /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- /bin/rm -f "/Users/Shared/$MARK" || true
 else
     pass "sandbox: cannot write outside the workspace"
 fi
@@ -801,7 +946,7 @@ if /usr/bin/nc -z -G 2 127.0.0.1 22 >/dev/null 2>&1; then
     fi
     if [[ -e "/private/tmp/$MARK-ssh" ]]; then
         fail "ssh: a key the sandbox authorized does not log in to its account" "/private/tmp/$MARK-ssh was created"
-        /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- /bin/rm -f "/private/tmp/$MARK-ssh" || true
+        /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- /bin/rm -f "/private/tmp/$MARK-ssh" || true
     else
         pass "ssh: a key the sandbox authorized does not log in to its account"
     fi
@@ -849,7 +994,7 @@ PLIST
 for route in $LAUNCHD_ROUTES; do
     if [[ -e "/private/tmp/$MARK-launchd-$route" ]]; then
         fail "launchd: the sandbox cannot run a job through launchctl ($route)" "/private/tmp/$MARK-launchd-$route was created"
-        /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- /bin/rm -f "/private/tmp/$MARK-launchd-$route" || true
+        /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- /bin/rm -f "/private/tmp/$MARK-launchd-$route" || true
     else
         pass "launchd: the sandbox cannot run a job through launchctl ($route)"
     fi
@@ -1162,14 +1307,14 @@ fi
 ###############################################################################
 section "the helper refuses what it must"
 # sandbox-exec would read a leading -p as "use this profile instead".
-OUT="$("${CALL[@]}" launch "$P" -- -p '(version 1)(allow default)' /usr/bin/touch "/Users/Shared/$MARK" 2>&1 || true)"
+OUT="$("${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" -- -p '(version 1)(allow default)' /usr/bin/touch "/Users/Shared/$MARK" 2>&1 || true)"
 if [[ ! -e "/Users/Shared/$MARK" && "$OUT" == *"absolute path"* ]]; then
     pass "helper: command cannot be a sandbox-exec option"
 else
     fail "helper: command cannot be a sandbox-exec option" "$OUT"
-    /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- /bin/rm -f "/Users/Shared/$MARK" || true
+    /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- /bin/rm -f "/Users/Shared/$MARK" || true
 fi
-refused "helper: unknown profile" "${CALL[@]}" launch nosuchprofile -- /usr/bin/true
+refused "helper: unknown profile" "${CALL[@]}" launch nosuchprofile session "$(/usr/bin/uuidgen)" -- /usr/bin/true
 refused "helper: invalid profile name" "${CALL[@]}" profile-add "../x"
 refused "helper: invalid profile name (dash)" "${CALL[@]}" profile-add "a-b"
 rc=0; /usr/bin/sudo -n -- "$HELPER" call "${VERSION/sshd=/sshd=9}" profile-list >/dev/null 2>&1 || rc=$?
@@ -1873,7 +2018,7 @@ check "ios: a session has no simulator of its own" "unset" \
     "$(set -e; sb /bin/sh -c 'echo "${SV_IOS_SIMULATOR_UDID-unset}"')"
 # The helper's word of --ios is gone with it.
 for WORD in ios other; do
-    if "${CALL[@]}" launch "$P" "$WORD" -- /usr/bin/true >/dev/null 2>&1; then
+    if "${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" "$WORD" -- /usr/bin/true >/dev/null 2>&1; then
         fail "helper: no word may stand before -- ($WORD)"
     else
         pass "helper: no word may stand before -- ($WORD)"
@@ -2060,7 +2205,7 @@ else
     pass "remove: and the host user can delete what was immutable"
 fi
 check "remove: no longer listed" "" "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p')"
-refused "remove: no session after removal" "${CALL[@]}" launch "$P" -- /usr/bin/true
+refused "remove: no session after removal" "${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" -- /usr/bin/true
 if [[ -e "$HOME/.local/state/sandvault2/deploy-keys/$P" ]]; then
     fail "remove: the host's copies of the profile's deploy keys are forgotten"
 else

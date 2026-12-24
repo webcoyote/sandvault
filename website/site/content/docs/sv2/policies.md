@@ -178,6 +178,36 @@ A rule of yours that overrides one of sv2's is reported as a note, and nothing i
 
 After modifying a policy with `sv2 policy edit`, run the `sv2 profile set` command to use it with a sandbox profile. `sv2 run` and `sv2 doctor` tell you when a profile's policy file has changed since it was set.
 
+## Refusals in the system log
+
+Each time a sandbox refuses something, macOS writes a line to the system log. sv2 ends that line with a tag that says whose session was refused and which rule refused it:
+
+```text
+Sandbox: cat(4242) deny(1) file-read-data /Users/Shared/notes.txt
+sv2:pat-work-0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D/builtin:basic-read:20
+```
+
+The tag is `sv2:USER-PROFILE-SESSION/SOURCE`: your user name on the Mac, the profile, the session's `SV_SESSION_ID`, and where the rule that refused is:
+
+| SOURCE | The refusal came from |
+|---|---|
+| `unlisted` | No rule allowed it. A rule in a policy can. |
+| `builtin:COMPONENT:LINE` | A deny in one of sv2's components, at that line of it (`sv2 policy show sv2/component/COMPONENT`). |
+| `policy:LINE` | A deny in the profile's policy. LINE counts the rules and includes of the policy as it was set, one a line, with the includes of your own policies put in their place. |
+| `required:LINE` | A deny no policy can undo, such as this Mac's SSH ports or `/Library/Keychains`. |
+
+Every deny of a profile's sandbox file carries the tag; a session that started before the `sv2 host install` that added tags logs refusals without one. The tag is always the last line of the message: a file name can hold a line break, so a line before it that looks like a tag can be part of a path. A session cannot write a Sandbox line with another session's tag; a sandbox cannot start another.
+
+To see a session's refusals, on the Mac and not in a sandbox:
+
+```bash
+log show --last 1h --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "sv2:"'
+```
+
+**Who can read it.** The system log is readable by every administrator of this Mac, so they can see your user name, your profile names, the session IDs, and what each session was refused, paths included, as they could already see the refusals themselves.
+
+**The session record.** Before each session starts, sv2 writes down what it knows of it in `~/.local/state/sandvault2/audit/sessions/SESSION.session`, readable by you alone: the session ID, the profile, what the session was for and the command you gave sv2, when it started, the terminal it was started in and that terminal's session leader, sv2's process ID, the policy and its fingerprint, and the version of the profile's sandbox file. With it, a tag's session ID tells which of your sessions it was, and the fingerprint tells whether the policy has changed since, which would make a tag's line number out of date.
+
 ## Not there yet
 
 - A narrower reading of files, `sv2/component/read-system`.

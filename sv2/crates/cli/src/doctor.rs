@@ -744,7 +744,7 @@ mod tests {
         let closes = |ports: &[u16]| -> String {
             ports
                 .iter()
-                .map(|p| sv2_common::local_port_rule(*p) + "\n")
+                .map(|p| sv2_common::policy::ssh_port_rule(*p) + "\n")
                 .collect()
         };
         let lines = |ports: &[u16],

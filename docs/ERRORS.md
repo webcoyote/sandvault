@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-655 obelus.
+663 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -43,6 +43,7 @@ obelus stays the one of the place that found the problem.
 | bewildered platypus | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `placed_of` |
 | bewildered rutabaga | error | the sandbox file of profile '«profile»' does not say which policy it has; run: sv2 profile add «profile» | `helper/src/ops.rs` `policy_matches` |
 | bewildered signpost | usage error | `sv2 «old»` is now `sv2 «new»`; the old name goes away in a later release | `cli/src/args.rs` `take_moved` |
+| bewildered sundial | error | who am I? | `cli/src/policies.rs` `load` |
 | bewildered teapot | error | cannot ask GitHub what the token's scopes are: «e» | `cli/src/credentials.rs` `classic_scopes` |
 | blithe bagpipe | error | grants must be a short line of plain text | `cli/src/agent.rs` `parse` |
 | blithe metronome | error | «file»: «e» | `cli/src/agent.rs` `read_script` |
@@ -128,6 +129,7 @@ obelus stays the one of the place that found the problem.
 | drowsy bumblebee | error | unsafe value for the «key» in a sandbox profile | `common/src/policy.rs` `parts` |
 | drowsy buttonhook | usage error | … | `cli/src/args.rs` `parse_host` |
 | drowsy hornpipe | error | cannot render a sandbox profile for an invalid name | `helper/src/sandbox.rs` `render` |
+| drowsy ledger | error | cannot create «…»: «e» | `cli/src/audit.rs` `write` |
 | drowsy sextant | usage error | sv2 host: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_host` |
 | dusty harpsichord | error | cannot read «…»: «e» | `cli/src/settings.rs` `load_from` |
 | earnest basilisk | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
@@ -191,6 +193,7 @@ obelus stays the one of the place that found the problem.
 | gallant chinchilla | error | '«s»' in install.host.binary: the host's install is outside the sandbox home, so the path starts with {brew}/ or / | `cli/src/browser.rs` `parse` |
 | gallant clarinet | error | cannot read the policy from standard input: «e» | `helper/src/ops.rs` `read_policy_from_stdin` |
 | gallant locket | error | cannot find your home directory | `cli/src/home.rs` `state` |
+| gangly ocarina | error | line «number» of a built-in has a deny whose operations are not on its first line | `common/src/policy.rs` `tag_denies` |
 | garrulous periwinkle | usage error | unexpected '«…»' after the shell | `cli/src/args.rs` `parse_completions` |
 | giddy aardvark | error | cannot run sudo: «e» | `cli/src/clipboard.rs` `copy` |
 | giddy nutmeg | error | the sandbox's clipboard holds «…» bytes, more than the «MAX_COPY» that sv2 clipboard copy takes; your clipboard was not changed | `cli/src/clipboard.rs` `check_copied` |
@@ -246,6 +249,7 @@ obelus stays the one of the place that found the problem.
 | hobnobbing sextant | usage error | «flag» gives the profile again: it was given before sv2 run; give it once | `cli/src/args.rs` `read_options` |
 | hollow weathervane | usage error | «flag»= needs a path: «flag»=PATH | `cli/src/args.rs` `read_options` |
 | homeless tumbleweed | error | cannot find your home directory in the account record | `cli/src/settings.rs` `apply` |
+| homesick lantern | error | cannot find your home directory | `cli/src/audit.rs` `begin` |
 | homesick pelican | error | an account named «RESERVED_ACCOUNT» already exists, and sandvault2 did not create it. sandvault2 keeps its workspaces in «WORKSPACE_ROOT», which is that account's home folder. Rename or delete the account, then run the install again. | `helper/src/ops.rs` `reserve_workspace_name` |
 | hopeful caravel | error | '«both»' is in both no_inject and inject_last | `cli/src/agent.rs` `parse` |
 | hopeful cobbler | error | the sandbox could not keep the text in its clipboard («status», see above) | `cli/src/clipboard.rs` `paste` |
@@ -273,7 +277,7 @@ obelus stays the one of the place that found the problem.
 | intrepid alpaca | error | the registry lists profile '«profile»' for another user named «…»; an admin must remove it. | `helper/src/ops.rs` `add_profile` |
 | intrepid armadillo | error | read «path»: «e» (is sandvault2 installed? run: sv2 host install) | `helper/src/ops.rs` `load_registry` |
 | intrepid bellows | error | SUDO_UID is out of range | `helper/src/main.rs` `caller_from_sudo` |
-| intrepid griffin | error | usage: launch NAME [write DIR]... -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
+| intrepid griffin | error | usage: launch NAME session UUID [write DIR]... -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
 | intrepid radish | error | cannot run /usr/bin/osascript: «e» | `cli/src/clipboard.rs` `copy` |
 | intrepid saxophone | error | invalid profile name '«profile»' | `helper/src/launch.rs` `stage1` |
 | jaunty gondola | usage error | '«word»' is short for '«one»', which must be written in full | `cli/src/args.rs` `resolve` |
@@ -350,6 +354,7 @@ obelus stays the one of the place that found the problem.
 | mournful gazebo | usage error | an argument is not valid UTF-8 | `cli/src/args.rs` `parse` |
 | mournful nutmeg | error | registry line «lineno»: duplicate next-id | `helper/src/registry.rs` `parse` |
 | mournful seahorse | error | «…»: «e» | `cli/src/home.rs` `source` |
+| muddled abacus | error | not a session ID: «…» | `cli/src/audit.rs` `write` |
 | muddled spyglass | usage error | … | `cli/src/args.rs` `profile_options` |
 | muffled bagpipe | error | GitHub did not say what the token's scopes are | `cli/src/credentials.rs` `parse_scopes` |
 | mumbling lighthouse | error | «…» does not name a git directory: its first line is not 'gitdir: PATH' | `cli/src/shell.rs` `repo_dirs` |
@@ -388,7 +393,7 @@ obelus stays the one of the place that found the problem.
 | pensive bagpipe | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | pensive blunderbuss | error | cancelled; nothing was written | `cli/src/wizard.rs` `ask` |
 | pensive chinchilla | error | no account has UID «uid» | `helper/src/main.rs` `caller_from_sudo` |
-| pensive crankshaft | error | usage: launch NAME [write DIR]... -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
+| pensive crankshaft | error | usage: launch NAME session UUID [write DIR]... -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
 | pensive dumpling | error | invalid profile name '«profile»' | `helper/src/ops.rs` `active_entry` |
 | pensive gondola | error | line «line»: a rule names no operation | `common/src/shadow.rs` `rule` |
 | pensive pancake | error | unexpected character '«…»' | `common/src/policy.rs` `tokenize` |
@@ -482,6 +487,7 @@ obelus stays the one of the place that found the problem.
 | rumpled flagon | error | «…»: «e» | `cli/src/migrate.rs` `open_source` |
 | rumpled flugelhorn | error | cannot parse it: «…» | `cli/src/agent.rs` `parse` |
 | rumpled griffin | error | SUDO_UID is not a number | `helper/src/main.rs` `caller_from_sudo` |
+| rumpled harmonium | error | line «number» of a built-in has a deny that sv2 cannot tag | `common/src/policy.rs` `tag_denies` |
 | rumpled harpsichord | error | the token has characters a token does not have; paste it again | `cli/src/credentials.rs` `check_token` |
 | rumpled lamppost | error | --native does not apply to shell: there is nothing to install | `cli/src/main.rs` `run` |
 | rumpled pocketwatch | error | fork: «…» | `helper/src/sys.rs` `kill_all_processes_of` |
@@ -498,6 +504,7 @@ obelus stays the one of the place that found the problem.
 | scatterbrained dirigible | error | «noun» definition «…»: «file»: «e» | `cli/src/agent.rs` `open` |
 | scatterbrained pickle | error | invalid user name '«user»' | `helper/src/ops.rs` `user_deny` |
 | scatterbrained pocketwatch | error | «…»: «e» | `cli/src/agent.rs` `refuse_if_sandbox_writable_as` |
+| scribbling heron | error | cannot write «…»: «e» | `cli/src/audit.rs` `write` |
 | sheepish foghorn | error | unknown form '«head»': a policy holds only include, allow and deny | `common/src/policy.rs` `form` |
 | sheepish saxophone | error | «path» exists and belongs to UID «…»; refusing to use it. | `helper/src/ops.rs` `ensure_workspace` |
 | sheepish trombone | error | «path» is missing; «fix» / read «path»: «e» / «path» is version «v» and this helper writes version «wanted»; «fix» / «path» carries no version; «fix» | `helper/src/ops.rs` `check_profile_file` |
@@ -572,6 +579,7 @@ obelus stays the one of the place that found the problem.
 | sullen dormouse | error | no workspace for profile '«profile»'; create it with: sv2 profile add «profile» | `cli/src/repair.rs` `open_workspace` |
 | sullen griffin | error | unexpected ACL entry: «line» | `cli/src/repair.rs` `inherited_acl_text` |
 | tangled clothesline | error | cannot write «…»: «e» | `cli/src/settings.rs` `save_in` |
+| tangled kazoo | error | line «number» of a built-in has a deny that does not start its line, which would not be tagged | `common/src/policy.rs` `tag_denies` |
 | tangled spelunker | error | /usr/bin/find could not look through the source («status»). | `cli/src/migrate.rs` `foreign_directories` |
 | tardy ferret | error | «path»: «e» | `cli/src/repair.rs` `open_workspace` |
 | testy alpaca | error | «WORKSPACE_ROOT»: «e» (is sandvault2 installed?) | `cli/src/repair.rs` `open_workspace` |

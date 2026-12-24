@@ -33,8 +33,8 @@ use sv2_common::policy::{
 };
 use sv2_common::Error;
 use sv2_common::{
-    account_name, home_path, kept_policy_file, workspace_path, workspace_user_dir, Obelus,
-    WORKSPACE_ROOT,
+    account_name, home_path, kept_policy_file, tag_params, workspace_path, workspace_user_dir,
+    Obelus, DEFAULT_PROFILE, LOAD_TEST_SESSION_ID, WORKSPACE_ROOT,
 };
 
 use crate::agent::{refuse_if_sandbox_writable_as, Guarded};
@@ -998,9 +998,16 @@ fn check_items(r: &Ref, items: &[Item]) -> Result<(), Error> {
     result
 }
 
-/// Load the profile at `path` under sandbox-exec; `what` names it.
+/// Load the profile at `path` under sandbox-exec; `what` names it. It is
+/// given the tag parameter, without which a rendered profile does not
+/// load, as the helper gives it: for this user's default profile (which
+/// `render_for_user` renders for), with the session ID of a load test.
 fn load(path: &Path, what: &str) -> Result<(), Error> {
+    let me = crate::accounts::by_uid(crate::accounts::uid())
+        .ok_or_else(|| Error::new("who am I?", Obelus("bewildered sundial")))?;
+    let user = me.name.to_string_lossy().into_owned();
     let mut child = Command::new("/usr/bin/sandbox-exec")
+        .args(tag_params(&user, DEFAULT_PROFILE, LOAD_TEST_SESSION_ID))
         .arg("-f")
         .arg(path)
         .arg("/usr/bin/true")
