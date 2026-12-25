@@ -270,7 +270,9 @@ mod tests {
 
     /// Every one compiles, as sandbox-exec reads a profile: a name not
     /// there would be an unbound variable. Those that are message filters
-    /// or storage classes compile only in their own place.
+    /// or storage classes compile only in their own place. Only on the
+    /// macOS the list was read from or later: an earlier one lacks some,
+    /// such as `asr-parser-enter`, which macOS 26 does not have.
     #[test]
     fn sandbox_exec_knows_each() {
         let run = |profile: &str| {
@@ -280,6 +282,17 @@ mod tests {
         };
         // Not where sandbox-exec cannot run, such as in a sandbox.
         if !run("(version 1)(allow default)").is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        let major = std::process::Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .and_then(|o| {
+                let v = String::from_utf8_lossy(&o.stdout).into_owned();
+                v.trim().split('.').next()?.parse::<u32>().ok()
+            });
+        if major.is_none_or(|m| m < 27) {
             return;
         }
         let elsewhere = [
