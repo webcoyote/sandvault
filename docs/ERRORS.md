@@ -649,7 +649,7 @@ obelus stays the one of the place that found the problem.
 | tattered almanac | error | cannot read «…»: «e» | `cli/src/audit/store.rs` `load` |
 | testy alpaca | error | «WORKSPACE_ROOT»: «e» (is sandvault2 installed?) | `cli/src/repair.rs` `open_workspace` |
 | testy kettle | error | '«p»' is not a plain Homebrew package name | `cli/src/agent.rs` `parse` |
-| testy macaroon | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
+| testy macaroon | usage error | sv2 repair: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_repair` |
 | testy platypus | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `edit_inner` |
 | testy umbrella | error | no token was entered | `cli/src/credentials.rs` `check_token` |
 | tetchy lamplighter | usage error | unexpected '«v»' after the topic | `cli/src/args.rs` `parse_help` |

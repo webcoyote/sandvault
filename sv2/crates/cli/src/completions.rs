@@ -229,6 +229,7 @@ pub fn complete(before: &[String], current: &str, names: &dyn Names) -> Reply {
         "browser" => definition(rest, current, || names.definitions(DefKind::Browser)),
         "clipboard" => profiled(name, rest, current, names),
         "audit" => audit(rest, current, names),
+        "repair" => repair(rest),
         // An agent: what follows is the agent's (TASK-0065 may hand it on).
         _ => nothing(),
     }
@@ -395,19 +396,30 @@ fn split<'a>(words: &'a [String], flags: &[&str]) -> Vec<&'a str> {
     out
 }
 
-/// `sv2 profile add|set|remove|list|show|migrate|repair ...`.
+/// `sv2 repair PATH`.
+fn repair(rest: &[String]) -> Reply {
+    if rest.is_empty() {
+        Reply::Files
+    } else {
+        nothing()
+    }
+}
+
+/// `sv2 profile add|set|remove|list|show|migrate ...`, and `profile repair`,
+/// which is `repair` (`args::ALSO`): never offered, but completed when
+/// written in full.
 fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     let Some(first) = rest.first() else {
         return words(PROFILE_VERBS);
     };
+    if args::also("profile", Some(first)) == Some("repair") {
+        return repair(&rest[1..]);
+    }
     let Some(verb) = resolve(first, PROFILE_VERBS) else {
         return nothing();
     };
-    match verb {
-        "migrate" => return migrate(&rest[1..], current, names),
-        "repair" if rest.len() == 1 => return Reply::Files,
-        "repair" => return nothing(),
-        _ => {}
+    if verb == "migrate" {
+        return migrate(&rest[1..], current, names);
     }
     use crate::settings::{self, WriteKind};
     let browser = settings::BROWSER_FLAG;

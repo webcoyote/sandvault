@@ -398,8 +398,14 @@ fn the_other_commands() {
     offers("audit suggest ", &["--profile=", "--session=", "--last="]);
     offers("audit suggest --session 0A1B ", &[]);
     offers("audit suggest -p work ", &["--last="]);
+    assert_eq!(at("repair "), Reply::Files);
+    offers_nothing("repair x ");
+    // `profile repair` is `repair`: completed in full, never offered, and
+    // not a prefix's match.
     assert_eq!(at("profile repair "), Reply::Files);
     offers_nothing("profile repair x ");
+    assert!(!PROFILE_VERBS.contains(&"repair"));
+    offers_nothing("profile rep ");
     offers("profile migrate ", &["default", "work"]);
     offers_nothing("profile migrate work ");
     offers("profile migrate -", &["--from", "--dry-run"]);
@@ -573,7 +579,7 @@ fn bash_script_asks_sv2_and_offers_its_words() {
     assert_eq!(complete("sv2 --profile=w"), "[work ]\n");
     // A path: bash's own completion (-o default), so nothing here.
     scratch.stub("files\n");
-    assert_eq!(complete("sv2 profile repair "), "[]\n");
+    assert_eq!(complete("sv2 repair "), "[]\n");
 }
 
 /// The zsh script, with compadd and _files stood in for: zsh has them
@@ -602,5 +608,5 @@ fn zsh_script_asks_sv2_and_offers_its_words() {
         ["host", "completions", "complete", "-p", "work", "pol"]
     );
     scratch.stub("files\n");
-    assert_eq!(complete("sv2 profile repair ''", 4), "_files\n");
+    assert_eq!(complete("sv2 repair ''", 3), "_files\n");
 }

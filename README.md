@@ -563,7 +563,7 @@ removes their own with `rm -r ~/.local/state/sandvault2/audit`.
 ### Repair file permissions
 
 ```bash
-sv2 profile repair PATH
+sv2 repair PATH
 ```
 
 ## Uninstall
@@ -648,7 +648,7 @@ xcodebuild \
 
 ![macOS security keychain login dialog](https://webcoyote.github.io/images/shared/sandvault/security-keychain.jpg)
 
-If you see a security popup above, it may be because files in the shared sandvault directory don't have the correct ACLs, which occurs when another user's files are copied into the sandvault shared directory. This can be corrected by running the repair command (`sv2 profile repair PATH`).
+If you see a security popup above, it may be because files in the shared sandvault directory don't have the correct ACLs, which occurs when another user's files are copied into the sandvault shared directory. This can be corrected by running the repair command (`sv2 repair PATH`).
 
 
 ## Running GUI Applications

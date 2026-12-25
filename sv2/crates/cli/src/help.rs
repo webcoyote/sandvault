@@ -333,6 +333,12 @@ fn short(p: &mut Page, agents: &[String]) {
     );
     p.row("audit", "what the sandbox refused", Note::None, col);
     p.row(
+        "repair",
+        "fix access to files in a workspace",
+        Note::None,
+        col,
+    );
+    p.row(
         "doctor",
         "find problems and how to fix them",
         Note::None,
@@ -379,7 +385,7 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         col,
     );
     p.row(
-        "profile repair PATH",
+        "repair PATH",
         "fix access to files in a workspace",
         Note::None,
         col,
@@ -559,7 +565,7 @@ fn examples(p: &mut Page) {
 pub fn brief(command: &str) -> &'static [&'static str] {
     match command {
         "run" => &["sv2 [run] [OPTIONS] AGENT [ARGS...]"],
-        "profile" => &["sv2 profile [list]|show|add|set|remove|migrate|repair ..."],
+        "profile" => &["sv2 profile [list]|show|add|set|remove|migrate ..."],
         "policy" => &["sv2 policy [list]|show|new|edit|check|rename|remove ..."],
         "clipboard" => &["sv2 clipboard [-p=PROFILE] copy|paste [--force]"],
         "github" => &["sv2 github key|token ..."],
@@ -588,7 +594,7 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "profile add" => &["sv2 profile add NAME [--policy=POLICY] [SETTING]..."],
         "profile set" => &["sv2 profile set NAME [--policy=POLICY] [SETTING]..."],
         "profile remove" => &["sv2 profile remove NAME"],
-        "profile repair" => &["sv2 profile repair PATH"],
+        "repair" => &["sv2 repair PATH"],
         "profile migrate" => &["sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]"],
         "policy list" => &["sv2 policy [list [all|policies|components]]"],
         "policy show" => &["sv2 policy show NAME [--expanded]"],
@@ -655,7 +661,6 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.usage("sv2 profile set NAME [--policy=POLICY] [SETTING]...");
             p.usage("sv2 profile remove NAME");
             p.usage("sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]");
-            p.usage("sv2 profile repair PATH");
             p.nl();
             p.line("list is the default.");
             p.heading("SETTINGS");
@@ -1197,14 +1202,15 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("Changes nothing and needs no password. Each line is ok, note or PROBLEM,");
             p.line("and a problem says what to run.");
         }
-        "profile repair" => {
-            p.command_title("profile repair", "fix access to files in a workspace");
+        "repair" => {
+            p.command_title("repair", "fix access to files in a workspace");
             p.heading("USAGE");
-            p.usage("sv2 profile repair PATH");
+            p.usage("sv2 repair PATH");
             p.nl();
             p.line("Files moved into a workspace from elsewhere lack the permissions that");
             p.line("files created there get. repair puts them right, and logs what it had");
-            p.line("to skip in ~/.local/state/sandvault2/logs.");
+            p.line("to skip in ~/.local/state/sandvault2/logs. sv2 profile repair PATH is");
+            p.line("another way to write it.");
         }
         "profile migrate" => {
             p.command_title("profile migrate", "move a sandvault 1 workspace into sv2");
@@ -1470,6 +1476,7 @@ mod tests {
             "  shell  agy  claude  codex  gemini  herdr  muse  opencode  pi\n",
             "  -p, --profile=PROFILE     which sandbox (default: default)\n",
             "  clipboard   move between sandbox and host clipboards\n",
+            "  repair      fix access to files in a workspace\n",
             "  doctor      find problems and how to fix them\n",
             "More:  sv2 help all · sv2 help examples · sv2 help COMMAND\n",
         ] {
@@ -1477,6 +1484,26 @@ mod tests {
         }
         // The rarer options are a page away.
         assert!(!text.contains("--native") && !text.contains("--pbcopy"));
+    }
+
+    #[test]
+    fn repair_is_named_at_the_top_level() {
+        let all = page(Topic::All, &agents(), &browsers(), false);
+        assert!(
+            all.lines()
+                .any(|l| l.starts_with("  repair PATH ") && l.ends_with("in a workspace")),
+            "{all}"
+        );
+        let repair = page(Topic::Command("repair"), &agents(), &browsers(), false);
+        assert!(repair.contains("  sv2 repair PATH\n"), "{repair}");
+        assert_eq!(brief("repair"), ["sv2 repair PATH"]);
+        // `profile repair` still works, but no page lists it as a verb.
+        for t in [Topic::Short, Topic::All, Topic::Command("profile")] {
+            let text = page(t, &agents(), &browsers(), false);
+            assert!(!text.contains("profile repair"), "{t:?}: {text}");
+            assert!(!text.contains("|repair"), "{t:?}: {text}");
+        }
+        assert!(!brief("profile")[0].contains("repair"));
     }
 
     #[test]

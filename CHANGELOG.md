@@ -39,6 +39,7 @@ sv's version, and those before 1.44.0 are sv only.
 - Before each session, sv2 writes a record of it in `~/.local/state/sandvault2/audit/sessions`, readable by you alone: the session ID, profile, what it was for, the command, when it started, its terminal, the policy and the version of the profile's sandbox file. `sv2 audit` reads it to say which session is which. Records and saved logs older than 30 days are removed by the recorders (at most once a day) and when `sv2 audit` runs. `sv2 profile remove NAME` deletes your records and saved logs of that profile's sessions, and `sv2 host uninstall` deletes all of yours and the folder, stopping their recorders first; another user's are theirs to remove
 
 #### Changed
+- `sv2 repair PATH` is a top-level command again, with no warning; `sv2 profile repair PATH` still works, also without one. Help, tab completion and messages name `sv2 repair`
 - A session may look at the raw disk and packet-filter devices in `/dev` (zsh does as it starts on a terminal, to find the terminal's name), but still not read or write them. Every session on a terminal was refused this about 90 times
 - Run `sv2 host install` after upgrading: the helper and the sandbox profiles changed. A session started before it runs under the old profile, whose denials have no tag, so `sv2 audit` cannot find them and says so: start it again
 

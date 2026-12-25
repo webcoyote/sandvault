@@ -6,7 +6,7 @@
 //!     --test-simulators=N (each also =default), --browser=BROWSER (also =none)
 //! sv2 profile remove NAME | profile [list]
 //! sv2 profile migrate [PROFILE] [--from PATH] [--dry-run]
-//! sv2 profile repair PATH
+//! sv2 repair PATH                     also written: sv2 profile repair PATH
 //! sv2 policy [list [all | policies | components]]
 //! sv2 policy show NAME [--expanded] | check NAME [--replay FILE] | edit NAME
 //! sv2 policy new NAME [--from POLICY | --again] | rename OLD NEW
@@ -42,7 +42,7 @@
 //!
 //! The commands that were at the top level before they moved into
 //! `profile`, `github` and `host` still work for a while, named in full,
-//! with a warning: see `MOVED`.
+//! with a warning: see `MOVED`. `repair` moved too, and came back: `ALSO`.
 //!
 //! Options come before NAME. Everything after NAME goes to the agent
 //! unchanged. The same options may come before a command
@@ -79,6 +79,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "host",
     "audit",
     "doctor",
+    "repair",
     "help",
 ];
 
@@ -86,7 +87,6 @@ pub const SUBCOMMANDS: &[&str] = &[
 /// "COMMAND VERB". With `SUBCOMMANDS`, every page there is.
 pub const PAGES: &[&str] = &[
     "profile migrate",
-    "profile repair",
     "github key",
     "github token",
     "host install",
@@ -108,10 +108,29 @@ pub const MOVED: &[(&str, &str)] = &[
     ("user", "host user"),
     ("completions", "host completions"),
     ("migrate", "profile migrate"),
-    ("repair", "profile repair"),
     ("deploy-key", "github key"),
     ("gh-token", "github token"),
 ];
+
+/// Other ways to write a command, and the command they are (TASK-0125).
+/// `repair` was `profile repair` for a while (TASK-0084); it is at the top
+/// level again, and the longer name still works, with no warning. As with
+/// `MOVED`, only in full: it is never a prefix's match, so the verbs of
+/// `profile` keep their shortcuts. Help and messages name the command.
+pub const ALSO: &[(&str, &str)] = &[("profile repair", "repair")];
+
+/// The command that `command word` is another way to write (`ALSO`).
+pub fn also(command: &str, word: Option<&str>) -> Option<&'static str> {
+    let word = word?;
+    ALSO.iter()
+        .find(|(other, _)| {
+            other
+                .strip_prefix(command)
+                .and_then(|r| r.strip_prefix(' '))
+                .is_some_and(|r| r == word)
+        })
+        .map(|(_, name)| *name)
+}
 
 /// `args` with a command's old name (`MOVED`) put as its new one, and the
 /// warning to print; `args` unchanged and no warning otherwise.
@@ -161,6 +180,9 @@ fn verbs_of(command: &str) -> Option<&'static [&'static str]> {
 /// The page of `command` and the verb `word` stands for: the verb's own,
 /// when it has one, else the command's.
 fn page_of(command: &'static str, word: Option<&str>) -> &'static str {
+    if let Some(name) = also(command, word) {
+        return name;
+    }
     let verb = word.and_then(|w| resolve(w, verbs_of(command)?).ok().flatten());
     verb.and_then(|v| {
         PAGES.iter().copied().find(|p| {
@@ -310,7 +332,6 @@ fn bad_use(
 fn wanted(command: &str, verb: &str) -> Option<&'static str> {
     Some(match (command, verb) {
         ("profile", "add" | "set" | "remove" | "show") => "a profile name",
-        ("profile", "repair") => "a path",
         ("policy", "show" | "new" | "edit" | "check" | "remove") => "a policy name",
         ("policy", "rename") => "the policy's name and its new name",
         ("agent", "describe" | "new") => "an agent name",
@@ -683,7 +704,7 @@ fn profile_options(words: &[&str]) -> Result<Option<ProfileOptions>, UsageError>
 
 pub const USER_VERBS: &[&str] = &["allow", "deny"];
 pub const DEF_VERBS: &[&str] = &["list", "describe", "new"];
-pub const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list", "show", "migrate", "repair"];
+pub const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list", "show", "migrate"];
 pub const GITHUB_VERBS: &[&str] = &["key", "token"];
 pub const HOST_VERBS: &[&str] = &["install", "uninstall", "user", "completions"];
 pub const POLICY_VERBS: &[&str] = &["list", "show", "check", "edit", "new", "rename", "remove"];
@@ -1570,6 +1591,15 @@ fn parse_host(verb: Option<&str>, rest: &[OsString]) -> Result<Cmd, UsageError> 
     }
 }
 
+/// `sv2 repair PATH`, also written `sv2 profile repair PATH`. PATH may be
+/// any bytes, and is never read as an option.
+fn parse_repair(rest: &[OsString]) -> Result<Cmd, UsageError> {
+    match rest {
+        [path] => Ok(Cmd::Repair(path.clone())),
+        _ => Err(bad_use("repair", &[], rest, Obelus("testy macaroon"))),
+    }
+}
+
 /// `sv2 help [TOPIC [VERB]]`: a topic is shortened as a command is, a
 /// verb as after its command, and an agent's name is the page of `run`. A
 /// command's old name (`MOVED`), in full, is the page of its new one.
@@ -1607,6 +1637,11 @@ fn parse_help(rest: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         Some("examples") => Topic::Examples,
         Some("help") => Topic::Short,
         Some(name) => match SUBCOMMANDS.iter().find(|s| **s == name) {
+            // `help profile repair` is the page of `repair`, and takes no
+            // more words.
+            Some(command) if also(command, verb.as_deref()).is_some() => {
+                return Ok(Cmd::Help(Topic::Command(page_of(command, verb.as_deref()))));
+            }
             Some(command) => Topic::Command(page_of(command, verb.as_deref())),
             None => Topic::Command("run"),
         },
@@ -1753,6 +1788,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             none(rest, "doctor", &[], rest, Obelus("gregarious bandicoot")).map(|()| Cmd::Doctor)
         }
         "audit" => parse_audit(rest, profile),
+        "repair" => parse_repair(rest),
         "github" => match verb(GITHUB_VERBS)? {
             Some("key") => parse_deploy_key(&rest[1..], profile),
             Some("token") => parse_gh_token(&rest[1..], profile),
@@ -1765,21 +1801,13 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         },
         "profile" => {
             // PATH may be any bytes, so these two come before the words
-            // are read as text.
-            match verb(PROFILE_VERBS)? {
-                Some("migrate") => return parse_migrate(&rest[1..]),
-                Some("repair") => {
-                    return match &rest[1..] {
-                        [path] => Ok(Cmd::Repair(path.clone())),
-                        _ => Err(bad_use(
-                            "profile repair",
-                            &[],
-                            &rest[1..],
-                            Obelus("testy macaroon"),
-                        )),
-                    }
-                }
-                _ => {}
+            // are read as text. `profile repair` is `repair` (`ALSO`).
+            let word = rest.first().and_then(|a| a.to_str());
+            if also("profile", word) == Some("repair") {
+                return parse_repair(&rest[1..]);
+            }
+            if verb(PROFILE_VERBS)? == Some("migrate") {
+                return parse_migrate(&rest[1..]);
             }
             let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
             let words = words.ok_or_else(|| {
@@ -2170,12 +2198,48 @@ mod tests {
             Ok(Cmd::ProfileShow("work".into()))
         );
         assert_eq!(p(&["doctor"]), Ok(Cmd::Doctor));
-        assert_eq!(p(&["profile", "repair", "x"]), Ok(Cmd::Repair("x".into())));
+        assert_eq!(p(&["repair", "x"]), Ok(Cmd::Repair("x".into())));
         // The path is not an option list and not an agent line.
+        assert_eq!(
+            p(&["repair", "--profile"]),
+            Ok(Cmd::Repair("--profile".into()))
+        );
         assert_eq!(
             p(&["profile", "repair", "--profile"]),
             Ok(Cmd::Repair("--profile".into()))
         );
+    }
+
+    #[test]
+    fn profile_repair_is_repair_with_no_warning() {
+        for words in [&["repair", "x"][..], &["profile", "repair", "x"]] {
+            let (args, warning) = take_moved(os(words));
+            assert_eq!(args, os(words), "{words:?}");
+            assert!(warning.is_none(), "{words:?}");
+            assert_eq!(p(words), Ok(Cmd::Repair("x".into())), "{words:?}");
+        }
+        // Only in full: the verbs of `profile` keep their shortcuts.
+        assert!(p(&["profile", "rep", "x"]).is_err());
+        assert_eq!(
+            p(&["profile", "r", "x"]).unwrap_err(),
+            "'r' is short for 'remove', which must be written in full"
+        );
+        // The usage, the help and the page are repair's.
+        let e = |v: &[&str]| parse(&os(v), &["shell"]).unwrap_err();
+        assert_eq!(e(&["profile", "repair"]), e(&["repair"]));
+        assert_eq!(e(&["repair"]).command, Some("repair"));
+        let page = Ok(Cmd::Help(Topic::Command("repair")));
+        for words in [
+            &["help", "repair"][..],
+            &["help", "profile", "repair"],
+            &["help", "prof", "repair"],
+            &["repair", "--help"],
+            &["profile", "repair", "--help"],
+            &["profile", "repair", "x", "-h"],
+        ] {
+            assert_eq!(p(words), page, "{words:?}");
+        }
+        assert!(p(&["help", "profile", "repair", "x"]).is_err());
     }
 
     #[test]
@@ -2940,6 +3004,8 @@ mod tests {
             &["profile", "list", "x"][..],
             &["profile", "repair"][..],
             &["profile", "repair", "a", "b"][..],
+            &["repair"][..],
+            &["repair", "a", "b"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
@@ -3355,7 +3421,7 @@ mod tests {
         assert_eq!(p(&["ho", "i"]), Ok(Cmd::Install));
         assert_eq!(p(&["hel"]), Ok(Cmd::Help(Topic::Short)));
         assert_eq!(p(&["do"]), Ok(Cmd::Doctor));
-        assert_eq!(p(&["pr", "rep", "x"]), Ok(Cmd::Repair("x".into())));
+        assert_eq!(p(&["rep", "x"]), Ok(Cmd::Repair("x".into())));
         assert!(p(&["pr", "m"]).is_ok());
         assert_eq!(
             p(&["ho", "us", "a", "sam"]),
@@ -3397,8 +3463,8 @@ mod tests {
         assert_eq!(err, "'h' is ambiguous: it could be host, help");
         let err = p(&["host", "u"]).unwrap_err();
         assert_eq!(err, "'u' is ambiguous: it could be uninstall, user");
-        let err = p(&["profile", "r", "x"]).unwrap_err();
-        assert_eq!(err, "'r' is ambiguous: it could be remove, repair");
+        let err = p(&["r", "x"]).unwrap_err();
+        assert_eq!(err, "'r' is ambiguous: it could be run, repair");
         // Among agents, and between an agent and a subcommand.
         let agents = &["shell", "shout", "pi", "sh"][..];
         let err = text(&parse(&os(&["s"]), agents).unwrap_err());
@@ -3640,11 +3706,9 @@ mod tests {
             text(&e(&["host", "install", "x"])),
             "wrong arguments for sv2 host install"
         );
-        assert_eq!(
-            text(&e(&["profile", "repair"])),
-            "sv2 profile repair needs arguments"
-        );
-        assert_eq!(e(&["profile", "repair"]).command, Some("profile repair"));
+        assert_eq!(text(&e(&["repair"])), "sv2 repair needs arguments");
+        assert_eq!(e(&["repair"]).command, Some("repair"));
+        assert_eq!(e(&["profile", "repair"]).command, Some("repair"));
         assert_eq!(text(&e(&["host"])), "sv2 host needs a subcommand");
         assert_eq!(
             text(&e(&["host", "user", "allow"])),
@@ -4154,7 +4218,7 @@ mod tests {
             &["policy", "list", "x"],
             &["policy", "shw"],
             &["policy", "new", "web", "--from="],
-            &["profile", "repair"],
+            &["repair"],
             &["doctor", "x"],
             &["host", "completions"],
             &["host", "completions", "tcsh"],

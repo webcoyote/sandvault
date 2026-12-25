@@ -23,7 +23,7 @@
 //!   already in the workspace is skipped, never replaced. A link is moved
 //!   as the link. sandvault 1's own entries (`LEFT_BEHIND`) stay where they
 //!   are.
-//! - **What was moved is repaired** as `sv2 profile repair` would, over the whole
+//! - **What was moved is repaired** as `sv2 repair` would, over the whole
 //!   workspace, and what the repair skips is reported with what to do.
 //! - **What the move broke in the repositories** (worktree paths, a
 //!   `core.sshCommand` that uses a key in `_sandvault`) is put right by the
@@ -40,10 +40,10 @@
 //! `~/.local/state/sandvault2/migrate` says that the repair and the fixes
 //! are still to do. A run after one that finished moves nothing.
 //!
-//! This is the second place, after `sv2 profile repair`, where `sv2` works in a
+//! This is the second place, after `sv2 repair`, where `sv2` works in a
 //! workspace ("The rule sv2 is built on", website/site/content/security.md). It reads
 //! only the names at the top of the two directories and renames them; it
-//! opens no file in either, beyond what `sv2 profile repair` does and the copy of
+//! opens no file in either, beyond what `sv2 repair` does and the copy of
 //! `user/`, which reads without following links (review guidelines, §1).
 
 use std::ffi::{CString, OsStr, OsString};

@@ -38,9 +38,11 @@ Some commands moved under `host`, `github` and `profile`. The old names still wo
 | `sv2 install`, `uninstall` | `sv2 host install`, `host uninstall` |
 | `sv2 user allow\|deny USER` | `sv2 host user allow\|deny USER` |
 | `sv2 completions SHELL` | `sv2 host completions SHELL` |
-| `sv2 migrate`, `repair PATH` | `sv2 profile migrate`, `profile repair PATH` |
+| `sv2 migrate` | `sv2 profile migrate` |
 | `sv2 deploy-key OWNER/REPO` | `sv2 github key OWNER/REPO` |
 | `sv2 gh-token ...` | `sv2 github token ...` |
+
+`sv2 repair PATH` moved to `sv2 profile repair PATH` too, and is back at the top level, with no warning. `sv2 profile repair PATH` still works, also without one.
 
 A completion script installed before the move keeps working. Print it again with `sv2 host completions SHELL` so it keeps working once the old names are gone.
 
@@ -217,7 +219,7 @@ sv2 --write-scope=project --write-repo ../../tools claude # and the repository t
 
 Project scope keeps an agent from changing other projects by mistake. It isn't a wall between projects against an agent that's trying: every session of a profile is the same account with the same home, so one session can change the startup files in the home that the next session runs, or reach a program another session left running. A session can also write a `.git` file naming another project of the workspace as its git directory, so that the next session started there writes that project too. Keep projects that must not reach each other in [separate profiles](#profiles).
 
-> **Note:** Files you move into a workspace from somewhere else may not get the permissions that files created there get. `sv2 profile repair PATH` fixes them. See [Troubleshooting](@/docs/sv2/troubleshooting.md#you-or-the-sandbox-can-t-open-files-in-the-workspace).
+> **Note:** Files you move into a workspace from somewhere else may not get the permissions that files created there get. `sv2 repair PATH` fixes them. See [Troubleshooting](@/docs/sv2/troubleshooting.md#you-or-the-sandbox-can-t-open-files-in-the-workspace).
 
 ### Writing outside the workspace
 

@@ -22,7 +22,7 @@ Yes. The workspace, `/Users/sandvault/$USER/PROFILE`, is a normal folder that yo
 
 ## How do I get my project into the sandbox?
 
-Clone it from inside the sandbox, or move it into the workspace and run `sv2 profile repair` on it. See [Your first session](@/docs/sv2/_index.md#your-first-session).
+Clone it from inside the sandbox, or move it into the workspace and run `sv2 repair` on it. See [Your first session](@/docs/sv2/_index.md#your-first-session).
 
 ## Does the agent see my dotfiles?
 

@@ -157,13 +157,17 @@ not_run() {
     echo "     skip $1: $2"
     [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" != "1" ]] || fail "$1: checks ran" "$2"
 }
-# repaired ARGS...: what sv2 profile repair ARGS says it did, from its
+# repaired ARGS...: what sv2 repair ARGS says it did, from its
 # repair: field ("3 repaired, 1 already right"), when it said that and
-# nothing more (the header, the path, the repair); otherwise all it said. The
-# mark at the start of the field is the locale's, so it is not compared.
+# nothing more (the header, the path, the repair); otherwise all it said, so
+# a warning fails the check. The mark at the start of the field is the
+# locale's, so it is not compared. REPAIRED_BY="profile repair" runs the
+# command by that name instead.
 repaired() {
-    local out counts
-    out="$("$SV2" profile repair "$@" 2>&1)" || true
+    local out counts by
+    by=(repair)
+    [[ -z "${REPAIRED_BY:-}" ]] || read -r -a by <<<"$REPAIRED_BY"
+    out="$("$SV2" "${by[@]}" "$@" 2>&1)" || true
     counts="$(set -e; said_field repair "$out")"
     counts="${counts#*checked: }"
     if [[ "$counts" == *" already right" && "$(set -e; said_field path "$out")" != "" \

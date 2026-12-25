@@ -1,6 +1,6 @@
 +++
 title = "Troubleshooting"
-description = "Diagnose sv2 problems with sv2 doctor, see what a sandbox refused with sv2 audit, fix workspace permissions with sv2 profile repair, and handle common errors."
+description = "Diagnose sv2 problems with sv2 doctor, see what a sandbox refused with sv2 audit, fix workspace permissions with sv2 repair, and handle common errors."
 weight = 120
 +++
 
@@ -36,7 +36,7 @@ The recorder costs about 30 ms at the start of each session, one `log stream` pr
 
 `sv2 audit` reads what was saved and the log as you, and lists your recent sessions, newest first, with the start time, profile, terminal, how many distinct denials each had, and the command you ran in it (cut to the width of the terminal). The sessions of the terminal you run it in come first, in bold, and the line under the list says so when there are any. It looks at the 20 most recent; sessions with no denials are counted on one line, not listed, and so are older ones; `--all` lists every session. In a narrow terminal the list leaves out the terminal, then the command, then the start time: at 40 columns it is the session, start, profile and denials.
 
-sv2 also starts short sessions of its own in a profile: to copy your files into the sandbox home and the workspace before a session, to prune the workspace before a profile is removed, for `sv2 clipboard`, `sv2 github key` and `sv2 github token`, the hand-back of `sv2 profile repair` and the fixes of `sv2 profile migrate`. Their denials are tagged like any other's, but these sessions get no recorder, which would make each of them slower to start: `sv2 audit` finds their denials where macOS keeps them, or `sv2 audit watch` shows them as they happen. `sv2 audit` lists one only when it was refused something, with `sv2 itself: unpack home` (what it was for) in place of the command, dimmed; otherwise it leaves them out and does not count them. `--all` lists them too. `sv2 audit --session` says the same on the line above the command, and in JSON they have `"sv2-itself"`.
+sv2 also starts short sessions of its own in a profile: to copy your files into the sandbox home and the workspace before a session, to prune the workspace before a profile is removed, for `sv2 clipboard`, `sv2 github key` and `sv2 github token`, the hand-back of `sv2 repair` and the fixes of `sv2 profile migrate`. Their denials are tagged like any other's, but these sessions get no recorder, which would make each of them slower to start: `sv2 audit` finds their denials where macOS keeps them, or `sv2 audit watch` shows them as they happen. `sv2 audit` lists one only when it was refused something, with `sv2 itself: unpack home` (what it was for) in place of the command, dimmed; otherwise it leaves them out and does not count them. `--all` lists them too. `sv2 audit --session` says the same on the line above the command, and in JSON they have `"sv2-itself"`.
 
 ```text
 SESSION   STARTED      PROFILE   TTY       DENIALS  COMMAND
@@ -166,7 +166,7 @@ The integration suite (`scripts/tests-sv2`) removes profiles too. Run unattended
 Files you move into a workspace from somewhere else don't get the permissions that files created there get. The same goes for files an agent moves in from its own home. Fix them with:
 
 ```bash
-sv2 profile repair PATH
+sv2 repair PATH
 ```
 
 It prints how many entries it checked and repaired. If it has to skip some, it groups them by reason and, for each reason, says how many there are, where most of them are, gives an example and says what to do. Every skipped entry is listed in a log file, which it names: `~/.local/state/sandvault2/logs/repair-PROFILE-DATE-TIME.log`.

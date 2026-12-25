@@ -3,7 +3,7 @@
 //! Runs as the host user and never as root. Everything privileged goes
 //! through `sv2-helper` under sudo. `sv2` itself does not open, read, or
 //! write anything inside a workspace or a sandbox home, with two
-//! exceptions: `sv2 profile repair` (see `repair.rs`), and the renames of
+//! exceptions: `sv2 repair` (see `repair.rs`), and the renames of
 //! `sv2 profile migrate` (see `migrate.rs`).
 
 mod accounts;

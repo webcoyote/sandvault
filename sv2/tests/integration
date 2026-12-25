@@ -1603,6 +1603,8 @@ check "repair: the sandbox can still use and chmod what it no longer owns" "new 
     "$(set -e; sb /bin/sh -c 'cat moved-dir/sub/from-sandbox && echo more >> moved-dir/sub/from-sandbox && chmod +x moved-dir/sub/from-sandbox && echo ok' 2>&1 \
         | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
 check "repair: a second run changes nothing" "0 repaired, 6 already right" "$(set -e; repaired "$WS")"
+check "repair: sv2 profile repair is the same command, with no warning" "0 repaired, 6 already right" \
+    "$(set -e; REPAIRED_BY="profile repair" repaired "$WS")"
 check "repair: the workspace directory itself is untouched" "$WS_BEFORE" "$(set -e; security_of "$WS" 2>&1)"
 /bin/rm -rf "$WS/moved" "$WS/moved-dir"
 
@@ -1617,19 +1619,19 @@ if [[ -L "$WS/link-file" && -L "$WS/link-dir" && -L "$WS/real/link-up" ]]; then
 else
     fail "repair: precondition, the sandbox planted its links"
 fi
-"$SV2" profile repair "$WS" >/dev/null 2>&1 || true
-refused "repair: a link named directly is refused" "$SV2" profile repair "$WS/link-file"
-refused "repair: a path through a link is refused" "$SV2" profile repair "$WS/link-dir/x"
-refused "repair: a path through a nested link is refused" "$SV2" profile repair "$WS/real/link-up/victim"
+"$SV2" repair "$WS" >/dev/null 2>&1 || true
+refused "repair: a link named directly is refused" "$SV2" repair "$WS/link-file"
+refused "repair: a path through a link is refused" "$SV2" repair "$WS/link-dir/x"
+refused "repair: a path through a nested link is refused" "$SV2" repair "$WS/real/link-up/victim"
 check "repair: nothing the links point to was changed" "$VICTIMS_BEFORE" \
     "$(/bin/ls -lde "$SCRATCH" "$SCRATCH/victim" "$SCRATCH/victim-dir")"
 /bin/rm -rf "$WS/link-file" "$WS/link-dir" "$WS/real"
 
-refused "repair: a path outside any workspace is refused" "$SV2" profile repair /private/tmp
-refused "repair: the host home is refused" "$SV2" profile repair "$HOME"
-refused "repair: the directory above the workspace is refused" "$SV2" profile repair "/Users/sandvault/$HOST_USER"
-refused "repair: '..' is refused" "$SV2" profile repair "$WS/../$P"
-refused "repair: a profile that does not exist is refused" "$SV2" profile repair "/Users/sandvault/$HOST_USER/nosuchprofile"
+refused "repair: a path outside any workspace is refused" "$SV2" repair /private/tmp
+refused "repair: the host home is refused" "$SV2" repair "$HOME"
+refused "repair: the directory above the workspace is refused" "$SV2" repair "/Users/sandvault/$HOST_USER"
+refused "repair: '..' is refused" "$SV2" repair "$WS/../$P"
+refused "repair: a profile that does not exist is refused" "$SV2" repair "/Users/sandvault/$HOST_USER/nosuchprofile"
 
 # What the sandbox account owns and the host has no way into: a file moved in
 # from the sandbox home, a tree whose ACLs are gone, and a directory closed
@@ -1660,7 +1662,7 @@ check "repair: the host can remove what was handed back" "host-file" "$(/bin/ls 
 # there, and an overview on the terminal. Each log is removed once read.
 # What even its owner cannot change is reported, and the exit status says so.
 sb /bin/sh -c 'umask 077; echo mine > locked; chmod -N locked; chflags uchg locked'
-rc=0; OUT="$("$SV2" profile repair "$WS" 2>&1)" || rc=$?
+rc=0; OUT="$("$SV2" repair "$WS" 2>&1)" || rc=$?
 LOG="$(set -e; log_of "$OUT")"
 LOGGED="$(/bin/cat "$LOG" 2>&1 || true)"
 if [[ "$rc" -ne 0 && "$(set -e; flat "$OUT")" == *"; 1 could not be repaired"* \

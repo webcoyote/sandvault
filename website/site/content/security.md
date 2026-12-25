@@ -118,7 +118,7 @@ the sandbox controls. So sv2 starts from one rule:
 
 The rule binds sv2's own code (`sv2` and its root helper), not you: you can
 still edit files in the workspace by hand. It has two stated exceptions:
-`sv2 profile repair`, and the renames done by `sv2 profile migrate`.
+`sv2 repair`, and the renames done by `sv2 profile migrate`.
 
 Features that broke the rule were removed: SSH mode, `sv-clone`, the
 agentsview setup, nested `sv`, and `SANDVAULT_ARGS`. The only code that

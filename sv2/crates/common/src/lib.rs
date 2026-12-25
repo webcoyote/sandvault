@@ -309,7 +309,7 @@ pub fn workspace_path(user: &str, profile: &str) -> String {
 /// sandbox home, or the ACL was removed) is closed to the host user, who can
 /// neither take it over nor repair it. Only its owner can change that, so
 /// the owner does: on each file and directory it owns it adds an entry that
-/// lets the host user open it, take ownership and write its ACL. `sv2 profile repair`
+/// lets the host user open it, take ownership and write its ACL. `sv2 repair`
 /// does the rest as the host user. Links are not followed and not changed.
 ///
 /// A directory the account has closed to itself is opened (`u+rx`) before
@@ -338,7 +338,7 @@ pub fn hand_back_argv(
 /// What the hand-back does with the flags the sandbox account set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileFlags {
-    /// The account stays and can clear them itself: `sv2 profile repair` reports
+    /// The account stays and can clear them itself: `sv2 repair` reports
     /// such an entry instead.
     Keep,
     /// The account is about to be deleted, and nobody but root could clear
