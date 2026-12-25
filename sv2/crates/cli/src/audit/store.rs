@@ -476,10 +476,16 @@ pub fn sessions(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// How old a record's temporary file (`.ID.session.tmp`, audit::write) is
+/// when it is left over: writing one takes a moment, and the file is gone
+/// at once after, unless sv2 was killed then.
+const LEFTOVER_SECONDS: i64 = 60 * 60;
+
 /// Remove what is older than `KEEP_SECONDS` at `now`: the session records
 /// of sessions that started before then, with their saved logs, and saved
-/// logs last written before then. Only plain files of the names this code
-/// writes are removed. How many of each.
+/// logs last written before then; and the temporary files of records left
+/// over for `LEFTOVER_SECONDS`. Only plain files of the names this code
+/// writes are removed. How many records and saved logs.
 pub fn prune(home: &Path, now: i64) -> (usize, usize) {
     let cutoff = now - KEEP_SECONDS;
     let mtime = |p: &Path| -> Option<i64> {
@@ -498,6 +504,18 @@ pub fn prune(home: &Path, now: i64) -> (usize, usize) {
     let (mut records, mut saved) = (0, 0);
     if let Ok(entries) = std::fs::read_dir(home.join(super::SESSIONS)) {
         for e in entries.flatten() {
+            let leftover = e
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix('.')?.strip_suffix(".session.tmp"))
+                .is_some_and(valid_session_id);
+            if leftover {
+                let path = e.path();
+                if mtime(&path).is_some_and(|t| t < now - LEFTOVER_SECONDS) {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
             let Some(id) = e
                 .file_name()
                 .to_str()
@@ -866,6 +884,24 @@ mod tests {
         }
         // Not a name it writes: left alone.
         std::fs::write(logs.join("notes.txt"), "mine").unwrap();
+        // A record's temporary file left over (TASK-0127): it goes once
+        // it is an hour old, by when it was written; a link never.
+        let tmp = sessions.join(format!(".{new}.session.tmp"));
+        std::fs::write(&tmp, "half a record").unwrap();
+        let linked = sessions.join(format!(".{orphan}.session.tmp"));
+        std::os::unix::fs::symlink(logs.join("notes.txt"), &linked).unwrap();
+        assert_eq!(prune(&home, now + 10), (2, 2));
+        assert!(tmp.exists());
+        assert_eq!(prune(&home, now + LEFTOVER_SECONDS + 10), (0, 0));
+        assert!(!tmp.exists());
+        assert!(linked.symlink_metadata().is_ok());
+        std::fs::remove_file(&linked).unwrap();
+        // The rest as it was, for the checks below.
+        record(old, now - KEEP_SECONDS - 1);
+        record(own, now - KEEP_SECONDS - 1);
+        for id in [old, own] {
+            std::fs::write(logs.join(format!("{id}.log")), HEADER).unwrap();
+        }
         // The orphan log was last written now, so it stays.
         assert_eq!(prune(&home, now), (2, 2));
         for id in [old, own] {

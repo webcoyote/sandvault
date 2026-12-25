@@ -28,6 +28,9 @@ impl Names for Fake {
             Which::Yours => strings(&["mine"]),
         }
     }
+    fn sessions(&self) -> Vec<String> {
+        strings(&["0A1B2C3D", "9F8E7D6C"])
+    }
 }
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -357,24 +360,44 @@ fn the_other_commands() {
     first.extend(audit_options);
     offers("audit ", &first);
     offers("audit --", &audit_options);
+    // watch takes no --last and no --save (TASK-0127).
     offers(
         "audit watch ",
         &[
             "--profile=",
             "--session=",
-            "--last=",
+            "--every-session",
             "--all",
             "--json",
-            "--every-session",
         ],
     );
+    offers("audit watch -p work ", &["--all", "--json"]);
+    offers("audit watch --every-session --json ", &["--all"]);
+    offers("audit watch --session=0A1B ", &["--all", "--json"]);
     assert_eq!(at("audit --session 0A1B --save "), Reply::Files);
+    offers("audit --session 0A1B --save x ", &["--all", "--force"]);
+    offers("audit --save=x --force ", &["--session=", "--all"]);
+    offers("audit --session=0A1B ", &["--all", "--json", "--save"]);
     offers("audit -p ", &["default", "work"]);
     offers("audit --profile=", &["--profile=default", "--profile=work"]);
-    offers_nothing("audit --session ");
+    // --session: the caller's recent sessions, as Names gives them.
+    offers("audit --session ", &["0A1B2C3D", "9F8E7D6C"]);
+    offers(
+        "audit --session=",
+        &["--session=0A1B2C3D", "--session=9F8E7D6C"],
+    );
+    offers("audit watch --session ", &["0A1B2C3D", "9F8E7D6C"]);
+    offers(
+        "audit suggest --session=0",
+        &["--session=0A1B2C3D", "--session=9F8E7D6C"],
+    );
     offers_nothing("audit --last ");
-    offers("audit -p work ", &audit_options);
+    offers_nothing("audit --last=");
+    offers("audit -p work ", &["--last=", "--all", "--json"]);
+    offers("audit -p=work --last=2h ", &["--all", "--json"]);
     offers("audit suggest ", &["--profile=", "--session=", "--last="]);
+    offers("audit suggest --session 0A1B ", &[]);
+    offers("audit suggest -p work ", &["--last="]);
     assert_eq!(at("profile repair "), Reply::Files);
     offers_nothing("profile repair x ");
     offers("profile migrate ", &["default", "work"]);

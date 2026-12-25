@@ -102,12 +102,15 @@ pub enum Request {
         all: bool,
         json: bool,
     },
-    /// `sv2 audit --session ID --save FILE [--all]`: one session's distinct
-    /// denials, written to FILE for `sv2 policy check NAME --replay FILE`.
+    /// `sv2 audit --session ID --save FILE [--force] [--all]`: one
+    /// session's distinct denials, written to FILE for `sv2 policy check
+    /// NAME --replay FILE`. A FILE that is there is replaced only with
+    /// --force.
     Save {
         id: String,
         file: PathBuf,
         all: bool,
+        force: bool,
     },
 }
 
@@ -327,10 +330,14 @@ struct Installed {
     version: Option<u32>,
     policy: Option<(String, u64)>,
     kept: Option<Kept>,
+    /// There is no sandbox file: the profile was removed (or never was).
+    removed: bool,
 }
 
 fn installed(host_user: &str, profile: &str) -> Installed {
-    let text = std::fs::read_to_string(sandbox_profile_file(host_user, profile)).ok();
+    let read = std::fs::read_to_string(sandbox_profile_file(host_user, profile));
+    let removed = matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let text = read.ok();
     // A profile from before policies keeps none: it has sv2/default.
     let kept = match std::fs::read_to_string(kept_policy_file(host_user, profile)) {
         Ok(t) => Kept::parse(&t).ok(),
@@ -343,7 +350,31 @@ fn installed(host_user: &str, profile: &str) -> Installed {
             .and_then(|t| stamped_version(t, SANDBOX_PROFILE_STAMP)),
         policy: text.as_deref().and_then(rendered_policy),
         kept,
+        removed,
     }
+}
+
+/// Whether `profile` of `host_user` is installed: its sandbox file, which
+/// the helper writes when it adds a profile and removes with it, is there.
+fn profile_exists(host_user: &str, profile: &str) -> bool {
+    std::path::Path::new(&sandbox_profile_file(host_user, profile))
+        .symlink_metadata()
+        .is_ok()
+}
+
+/// Why the rules of a session are named and not quoted, or None when they
+/// are as they were. A removed profile is said whether or not there is a
+/// record of the session: `sv2 profile remove` removes its records.
+fn why_changed(record: Option<&Record>, now: &Installed) -> Option<Changed> {
+    if !changed(record, now) {
+        return None;
+    }
+    Some(match record {
+        _ if now.removed => Changed::ProfileRemoved,
+        None => Changed::NoRecord,
+        Some(_) if now.version.is_none() => Changed::ProfileUnreadable,
+        Some(_) => Changed::Policy,
+    })
 }
 
 /// Whether the rules may have changed since the session: what the record
@@ -609,7 +640,12 @@ impl View {
         let mut v = View::default();
         let mut index: HashMap<(String, String, Source), usize> = HashMap::new();
         let mut sorted: Vec<&Event> = events.iter().collect();
-        sorted.sort();
+        // By the time, not its text, whose offset changes with summer time.
+        sorted.sort_by(|a, b| {
+            time_key(&a.timestamp)
+                .cmp(&time_key(&b.timestamp))
+                .then_with(|| a.cmp(b))
+        });
         for e in sorted {
             let Some(d) = denial(&e.message)
                 .filter(|d| d.tag.session == session && d.tag.host_user == host_user)
@@ -654,7 +690,7 @@ impl View {
         };
         let g = &mut self.groups[at];
         g.count = g.count.saturating_add(d.count);
-        if timestamp > g.last.as_str() {
+        if time_key(timestamp) > time_key(&g.last) {
             g.last = timestamp.to_string();
         }
         if !g.processes.contains(&d.process) {
@@ -980,7 +1016,12 @@ pub fn run(req: &Request) -> ExitCode {
             *all,
             *json,
         ),
-        Request::Save { id, file, all } => save(&mut ctx, id, file, *all),
+        Request::Save {
+            id,
+            file,
+            all,
+            force,
+        } => save(&mut ctx, id, file, *all, *force),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -1029,6 +1070,15 @@ pub(super) fn timestamp_seconds(t: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     Some(days * 86400 + hh * 3600 + mm * 60 + ss - sign * (zh * 3600 + zm * 60))
+}
+
+/// What orders times as the log writes them: seconds since the epoch, and
+/// the microseconds. Their text does not: it is local time, and its offset
+/// changes with summer time, so an hour can come twice. A time that is not
+/// one comes first.
+pub(super) fn time_key(t: &str) -> (i64, u32) {
+    let micros = t.get(20..26).and_then(|m| m.parse().ok()).unwrap_or(0);
+    timestamp_seconds(t).map_or((i64::MIN, 0), |s| (s, micros))
 }
 
 /// `/dev/ttys003` as `ttys003`; None when the session ran on none.
@@ -1314,18 +1364,13 @@ fn session_view(
     all: bool,
 ) -> render::Session {
     let now = ctx.installed(profile);
-    let changed = changed(record, &now);
-    let why = match record {
-        _ if !changed => None,
-        None => Some(Changed::NoRecord),
-        Some(_) if now.version.is_none() => Some(Changed::ProfileGone),
-        Some(_) => Some(Changed::Policy),
-    };
+    let why = why_changed(record, &now);
+    let changed = why.is_some();
     let policy = record.and_then(|r| r.policy.as_ref().map(|p| p.0.clone()));
     let v = View::of(events, id, &ctx.user, &ctx.known);
     let (_, hidden, total) = v.counts(all);
     let mut groups: Vec<&Group> = v.groups.iter().filter(|g| all || !g.noise).collect();
-    groups.sort_by(|a, b| a.first.cmp(&b.first));
+    groups.sort_by_key(|g| time_key(&g.first));
     let denials = groups
         .iter()
         .map(|g| render::Denial {
@@ -1447,13 +1492,19 @@ fn suggest_session(
     }
     let user = ctx.user.clone();
     let now = ctx.installed(profile);
-    let changed = changed(record, &now);
-    if changed && record.is_some() {
-        if now.version.is_none() {
-            say!("{c}  The profile is gone, or its sandbox file cannot be read, so no rule is quoted by line.");
-        } else {
-            say!("{c}  The policy or the profile has changed since the session, so no rule is quoted by line.");
-        }
+    let why = why_changed(record, &now);
+    let changed = why.is_some();
+    match why {
+        Some(Changed::ProfileRemoved) => say!(
+            "{c}  Profile {profile} was removed since the session, so no rule is quoted by line."
+        ),
+        Some(Changed::ProfileUnreadable) => say!(
+            "{c}  The profile's sandbox file cannot be read, so no rule is quoted by line."
+        ),
+        Some(Changed::Policy) => say!(
+            "{c}  The policy or the profile has changed since the session, so no rule is quoted by line."
+        ),
+        Some(Changed::NoRecord) | None => {}
     }
     let v = View::of(events, id, &user, &ctx.known);
     let (shown, hidden, total) = v.counts(false);
@@ -1487,7 +1538,7 @@ fn suggest_session(
         );
     }
     let mut groups: Vec<&Group> = v.groups.iter().filter(|g| !g.noise).collect();
-    groups.sort_by(|a, b| a.first.cmp(&b.first));
+    groups.sort_by_key(|g| time_key(&g.first));
     if !groups.is_empty() && !ctx.told_how {
         ctx.told_how = true;
         say_how_to_use(profile, policy.as_deref());
@@ -1689,15 +1740,18 @@ fn recent(
     }
     let started = |id: &str| ctx.record(id).map_or(i64::MAX, |r| r.started);
     sessions.sort_by_key(|(id, _, _, _)| std::cmp::Reverse(started(id)));
-    let whose = match profile {
-        Some(p) => format!("profile {p}"),
-        None => "your sessions".to_string(),
-    };
+    if sessions.is_empty() {
+        if let Some(p) = profile {
+            if !profile_exists(&ctx.user, p) && !ctx.records.iter().any(|r| r.profile == p) {
+                return Err(Error::new(
+                    format!("no profile named '{p}', and no record of one; sv2 profile list lists yours"),
+                    Obelus("phantom turnstile"),
+                ));
+            }
+        }
+    }
     if sessions.is_empty() && mode != Mode::Json {
-        say!(
-            "sv2: no tagged denials of {whose} in the last {}",
-            span(last)
-        );
+        say!("{}", nothing_in_time(profile, last, mode));
     }
     let mut docs = Vec::new();
     for (i, (id, p, events, marks)) in sessions.iter().enumerate() {
@@ -1752,6 +1806,33 @@ fn recent(
         say!("sv2: the log had more lines than sv2 reads at once; this is the first of them");
     }
     Ok(())
+}
+
+/// What `sv2 audit [-p PROFILE] --last DURATION` says when it found no
+/// denial: and, but at the longest time, how to look further back.
+fn nothing_in_time(profile: Option<&str>, last: i64, mode: Mode) -> String {
+    let whose = match profile {
+        Some(p) => format!("profile {p}"),
+        None => "your sessions".to_string(),
+    };
+    let mut line = format!(
+        "sv2: no tagged denials of {whose} in the last {}",
+        span(last)
+    );
+    let longer = [7 * 86400, KEEP_SECONDS].into_iter().find(|t| *t > last);
+    if let Some(longer) = longer {
+        line.push_str(&format!(
+            "; sv2 audit{}{} --last {} looks further back",
+            if mode == Mode::Suggest {
+                " suggest"
+            } else {
+                ""
+            },
+            profile.map_or(String::new(), |p| format!(" -p {p}")),
+            span(longer)
+        ));
+    }
+    line
 }
 
 /// `3600` as `1h`.
@@ -1991,6 +2072,16 @@ fn watch(
     use std::os::unix::process::ExitStatusExt;
     use std::sync::atomic::Ordering;
     let session = session.map(|s| resolve_session(ctx, s)).transpose()?;
+    // A profile that is not there has no session to watch: say so, rather
+    // than wait for what cannot come.
+    if let Some(p) = profile.filter(|p| !profile_exists(&ctx.user, p)) {
+        return Err(Error::new(
+            format!(
+                "no profile named '{p}', so nothing of it to watch; sv2 profile list lists yours"
+            ),
+            Obelus("phantom periscope"),
+        ));
+    }
     let watched = match (&session, profile) {
         (Some(id), _) => Watched::Session(id.clone()),
         (None, Some(p)) => Watched::Profile(p.to_string()),
@@ -2238,8 +2329,20 @@ fn watch(
 
 /// Write the distinct denials of session `id` to `file` (denials.rs), for
 /// `sv2 policy check NAME --replay FILE`: what `sv2 audit --session ID
-/// --json` prints, known noise left out unless `all`.
-fn save(ctx: &mut Ctx, id: &str, file: &std::path::Path, all: bool) -> Result<(), Error> {
+/// --json` prints, known noise left out unless `all`. A file that is
+/// there is replaced only with `force`.
+fn save(
+    ctx: &mut Ctx,
+    id: &str,
+    file: &std::path::Path,
+    all: bool,
+    force: bool,
+) -> Result<(), Error> {
+    // Said before the log is read; the write refuses it again, should one
+    // appear meanwhile.
+    if !force {
+        super::denials::nothing_at(file)?;
+    }
     let id = resolve_session(ctx, id)?;
     let record = ctx.record(&id).cloned();
     let (profile, events, running, marks) = match &record {
@@ -2284,12 +2387,18 @@ fn save(ctx: &mut Ctx, id: &str, file: &std::path::Path, all: bool) -> Result<()
         &events,
         all,
     );
-    super::denials::write(file, &s.json().pretty())?;
+    let replaced = force && file.symlink_metadata().is_ok();
+    super::denials::write(file, &s.json().pretty(), force)?;
     let n = s.denials.len();
     let mut line = format!(
-        "sv2: saved {n} distinct denial{} of session {id} to {}",
+        "sv2: saved {n} distinct denial{} of session {id} to {}{}",
         if n == 1 { "" } else { "s" },
-        clean(&file.display().to_string())
+        clean(&file.display().to_string()),
+        if replaced {
+            ", replacing what was there"
+        } else {
+            ""
+        }
     );
     let noise = s.hidden_noise;
     if noise > 0 {
@@ -2560,6 +2669,33 @@ mod tests {
         assert_eq!(v.counts(true), (3, 0, 9));
     }
 
+    /// When summer time ends, 01:30 -0700 comes before 01:10 -0800, which
+    /// the text of the times says the other way round (TASK-0127).
+    #[test]
+    fn events_are_ordered_by_time_across_a_change_of_summer_time() {
+        let at = |t: &str, first: &str| Event {
+            timestamp: t.to_string(),
+            message: format!("{first}\nsv2:pat-work-{SID}/unlisted"),
+            mach: None,
+        };
+        let pdt = "2026-11-01 01:30:00.000000-0700";
+        let pst = "2026-11-01 01:10:00.000000-0800";
+        assert!(pst < pdt);
+        assert!(time_key(pdt) < time_key(pst));
+        assert!(time_key("2026-11-01 01:10:00.000001-0800") > time_key(pst));
+        let events = vec![
+            at(pst, "Sandbox: cat(1) deny(1) file-read-data /a"),
+            at(pst, "Sandbox: cat(1) deny(1) mach-lookup com.x"),
+            at(pdt, "Sandbox: cat(1) deny(1) mach-lookup com.x"),
+        ];
+        let v = View::of(&events, SID, "pat", &known());
+        // The Mach lookup was first, by an hour less twenty minutes.
+        assert_eq!(v.groups[0].operation, "mach-lookup");
+        assert_eq!(v.groups[0].first, pdt);
+        assert_eq!(v.groups[0].last, pst);
+        assert_eq!(v.groups[1].operation, "file-read-data");
+    }
+
     #[test]
     fn lists_up_to_five_process_names() {
         let events: Vec<Event> = (0..8)
@@ -2614,12 +2750,29 @@ mod tests {
     }
 
     #[test]
+    fn nothing_in_the_time_says_how_to_look_further_back() {
+        assert_eq!(
+            nothing_in_time(Some("work"), 3600, Mode::Show),
+            "sv2: no tagged denials of profile work in the last 1h; sv2 audit -p work --last 7d looks further back"
+        );
+        assert_eq!(
+            nothing_in_time(None, 7 * 86400, Mode::Suggest),
+            "sv2: no tagged denials of your sessions in the last 7d; sv2 audit suggest --last 30d looks further back"
+        );
+        assert_eq!(
+            nothing_in_time(Some("work"), KEEP_SECONDS, Mode::Show),
+            "sv2: no tagged denials of profile work in the last 30d"
+        );
+    }
+
+    #[test]
     fn a_rule_is_quoted_only_while_the_rules_are_as_they_were() {
         let r = record(SID, 0, None, None);
         let same = Installed {
             version: Some(SANDBOX_PROFILE_VERSION),
             policy: Some(("sv2/default".to_string(), 7)),
             kept: None,
+            removed: false,
         };
         // The kept policy's fingerprint is 7 only in a test's record.
         assert!(changed(Some(&r), &same));
@@ -2632,6 +2785,7 @@ mod tests {
             version: Some(SANDBOX_PROFILE_VERSION),
             policy: Some(("sv2/default".to_string(), kept.fingerprint())),
             kept: Some(kept.clone()),
+            removed: false,
         };
         assert!(!changed(Some(&r), &now));
         assert!(changed(None, &now));
@@ -2640,6 +2794,24 @@ mod tests {
             ..r.clone()
         };
         assert!(changed(Some(&older), &now));
+        // Why (TASK-0127): a removed profile is said as such, with a
+        // record of the session or without; not as a changed policy.
+        assert_eq!(why_changed(Some(&r), &now), None);
+        assert_eq!(why_changed(None, &now), Some(Changed::NoRecord));
+        assert_eq!(why_changed(Some(&older), &now), Some(Changed::Policy));
+        let removed = Installed {
+            removed: true,
+            ..Installed::default()
+        };
+        assert_eq!(
+            why_changed(Some(&r), &removed),
+            Some(Changed::ProfileRemoved)
+        );
+        assert_eq!(why_changed(None, &removed), Some(Changed::ProfileRemoved));
+        assert_eq!(
+            why_changed(Some(&r), &Installed::default()),
+            Some(Changed::ProfileUnreadable)
+        );
 
         let line = sv2_common::policy::builtin("sv2/component/basic-read")
             .unwrap()

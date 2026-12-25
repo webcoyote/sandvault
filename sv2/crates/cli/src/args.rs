@@ -35,7 +35,7 @@
 //! sv2 doctor
 //! sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION] [--all] [--json]
 //!     [--every-session]
-//! sv2 audit --session ID --save FILE [--all]
+//! sv2 audit --session ID --save FILE [--force] [--all]
 //! sv2 host completions zsh | bash | fish
 //! sv2 host completions complete [WORDS...] CURRENT   for the scripts, unlisted
 //! ```
@@ -1184,6 +1184,7 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
     let (mut session, mut last, mut all, mut watch, mut suggest, mut every) =
         (None, None, false, false, false, false);
     let mut json = false;
+    let mut force = false;
     let mut save: Option<String> = None;
     let mut it = words.iter().enumerate();
     while let Some((i, w)) = it.next() {
@@ -1222,6 +1223,7 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
             "--all" => all = true,
             "--json" => json = true,
             "--every-session" => every = true,
+            "--force" => force = true,
             "--save" => save = Some(value("a file to write", Obelus("forgetful satchel"))?),
             w if w.starts_with('-') => {
                 return Err(wrong(Error::new(
@@ -1276,6 +1278,12 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
             Obelus("redundant inkpot"),
         )));
     }
+    if force && save.is_none() {
+        return Err(wrong(Error::new(
+            "--force lets --save replace its FILE: give it with --save FILE",
+            Obelus("headstrong bulldozer"),
+        )));
+    }
     if let Some(file) = save {
         let id = session.filter(|_| !watch && !suggest).ok_or_else(|| {
             wrong(Error::new(
@@ -1287,6 +1295,7 @@ fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageEr
             id,
             file: std::path::PathBuf::from(file),
             all,
+            force,
         }));
     }
     let request = if suggest {
@@ -4199,20 +4208,25 @@ mod tests {
     #[test]
     fn save_and_replay() {
         use crate::audit::Request;
-        let save = |file: &str, all| {
+        let save = |file: &str, all, force| {
             Ok(Cmd::Audit(Request::Save {
                 id: "0A1B".into(),
                 file: PathBuf::from(file),
                 all,
+                force,
             }))
         };
         assert_eq!(
             p(&["audit", "--session", "0A1B", "--save", "d.json"]),
-            save("d.json", false)
+            save("d.json", false, false)
         );
         assert_eq!(
             p(&["audit", "--save=d.json", "--all", "--session=0A1B"]),
-            save("d.json", true)
+            save("d.json", true, false)
+        );
+        assert_eq!(
+            p(&["audit", "--force", "--session=0A1B", "--save=d.json"]),
+            save("d.json", false, true)
         );
         for (bad, says) in [
             (
@@ -4226,6 +4240,10 @@ mod tests {
             (
                 &["audit", "--session", "0A1B", "--save"][..],
                 "--save needs a file",
+            ),
+            (
+                &["audit", "--session", "0A1B", "--force"][..],
+                "--force lets --save replace its FILE",
             ),
         ] {
             let e = p(bad).expect_err(&format!("{bad:?}"));

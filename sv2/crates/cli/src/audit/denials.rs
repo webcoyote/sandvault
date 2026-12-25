@@ -514,10 +514,33 @@ pub fn read(path: &Path) -> Result<Denials, Error> {
     text.map_err(|e| e.context(|m| format!("{shown} is {m}")))
 }
 
+/// The error of `--save FILE` where FILE is there already, and is not to
+/// be replaced.
+fn there_already(path: &Path, obelus: Obelus) -> Error {
+    Error::new(
+        format!(
+            "{} is there already: sv2 audit --save replaces a file only with --force",
+            path.display()
+        ),
+        obelus,
+    )
+}
+
+/// That nothing is at `path` (a file, a link, a directory), for `--save`
+/// without `--force` to say before it reads the log; `write` makes sure.
+pub fn nothing_at(path: &Path) -> Result<(), Error> {
+    match path.symlink_metadata() {
+        Ok(_) => Err(there_already(path, Obelus("possessive bookend"))),
+        Err(_) => Ok(()),
+    }
+}
+
 /// Write `text`, the JSON of a session's denials, to `path`, for the host
-/// user alone: a new file beside it, renamed into place, so that a link at
-/// `path` is replaced, not followed, and a reader never sees half of it.
-pub fn write(path: &Path, text: &str) -> Result<(), Error> {
+/// user alone: a new file beside it, so that a reader never sees half of
+/// it. Without `replace`, it is linked into place, which never replaces
+/// anything there (a file, a link, a directory); with it, renamed into
+/// place, so that a link at `path` is replaced, not followed.
+pub fn write(path: &Path, text: &str, replace: bool) -> Result<(), Error> {
     let shown = path.display();
     let name = path.file_name().ok_or_else(|| {
         Error::new(
@@ -539,17 +562,28 @@ pub fn write(path: &Path, text: &str) -> Result<(), Error> {
             .open(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
-        std::fs::rename(&tmp, path)
+        if replace {
+            std::fs::rename(&tmp, path)
+        } else {
+            let linked = std::fs::hard_link(&tmp, path);
+            let _ = std::fs::remove_file(&tmp);
+            linked
+        }
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    written.map_err(|e| {
-        Error::new(
-            format!("cannot write {shown}: {e}"),
-            Obelus("smudged postcard"),
-        )
-    })
+    match written {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && !replace => {
+            Err(there_already(path, Obelus("stubborn bookend")))
+        }
+        w => w.map_err(|e| {
+            Error::new(
+                format!("cannot write {shown}: {e}"),
+                Obelus("smudged postcard"),
+            )
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -850,15 +884,39 @@ mod tests {
         // A link where the file goes is replaced, not followed.
         let target = dir.join("target");
         std::os::unix::fs::symlink(&target, &path).unwrap();
-        write(&path, &sample().text()).unwrap();
+        // Without replace, the link is left as it is, and not followed.
+        let e = write(&path, &sample().text(), false).unwrap_err();
+        assert_eq!(e.obelus(), "stubborn bookend");
+        assert!(e.message().contains("--force"), "{}", e.message());
+        assert!(!target.exists());
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        write(&path, &sample().text(), true).unwrap();
         assert!(!target.exists());
         let meta = std::fs::symlink_metadata(&path).unwrap();
         assert!(meta.is_file());
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         assert_eq!(read(&path).unwrap(), sample());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        write(&path, &sample_2()).unwrap();
+        // A file there is not replaced without replace, and nothing is
+        // left beside it.
+        assert!(write(&path, &sample_2(), false).is_err());
         assert_eq!(read(&path).unwrap(), sample());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        write(&path, &sample_2(), true).unwrap();
+        assert_eq!(read(&path).unwrap(), sample());
+        // A new file is written without replace.
+        let new = dir.join("new.json");
+        write(&new, &sample().text(), false).unwrap();
+        assert_eq!(read(&new).unwrap(), sample());
+        assert_eq!(
+            std::fs::symlink_metadata(&new)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        std::fs::remove_file(&new).unwrap();
         // A directory is not a file; a malformed file names itself.
         assert!(read(&dir).unwrap_err().message().contains("not a file"));
         std::fs::write(&path, "{\"sv2-denials\": 1}").unwrap();

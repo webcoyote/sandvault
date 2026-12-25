@@ -454,11 +454,11 @@ fn the_list_folds_what_had_no_denials() {
     let today = format!("today {}", &hms(STARTED)[..5]);
     let yesterday = &super::super::show::local(STARTED - 86400)[..10];
     let want = format!(
-        "SESSION   STARTED        PROFILE   TTY       DENIALS  COMMAND
-F24AA680  {today:<13}  default   ttys004         6  sh /bin/zsh -c 'cat /Library/Keychains/apsd.k…
-836F9E68  {today:<13}  default   ttys004        11  sh /bin/zsh -c 'cat /Library/Keychains/apsd.k…
-AB437A99  {yesterday}     svt37038  -               5  sh /usr/bin/true
-99999999  -              work      -               1  (no record of this session)
+        "SESSION   STARTED      PROFILE   TTY       DENIALS  COMMAND
+F24AA680  {today:<11}  default   ttys004         6  sh /bin/zsh -c 'cat /Library/Keychains/apsd.key…
+836F9E68  {today:<11}  default   ttys004        11  sh /bin/zsh -c 'cat /Library/Keychains/apsd.key…
+AB437A99  {yesterday}   svt37038  -               5  sh /usr/bin/true
+99999999  -            work      -               1  (no record of this session)
           … 1,014 older sessions; 1,003 with no denials are not listed (--all lists them)
           ▸ this terminal's sessions come first; sv2 audit --session ID for one"
     );
@@ -486,11 +486,59 @@ AB437A99  {yesterday}     svt37038  -               5  sh /usr/bin/true
         ..list()
     };
     assert!(!plain(&list_text(&all, NOW, 100)).contains("not listed"));
-    // A narrow terminal cuts the command, never the columns.
-    let narrow = plain(&list_text(&l, NOW, 60));
+    // A narrower terminal cuts the command, and then leaves out the
+    // terminal, the command and the start, in that order (TASK-0127).
+    let width = |w: usize| {
+        let lines = list_text(&l, NOW, w);
+        let text = plain(&lines);
+        for line in text.lines().take(l.sessions.len() + 1) {
+            assert!(line.chars().count() <= w.max(40), "{w}: {line}\n{text}");
+        }
+        text
+    };
+    let at = |w: usize, line: usize| width(w).lines().nth(line).unwrap().to_string();
+    assert_eq!(
+        at(80, 1),
+        format!("F24AA680  {today:<11}  default   ttys004         6  sh /bin/zsh -c 'cat /Librar…")
+    );
+    assert_eq!(
+        at(64, 0),
+        "SESSION   STARTED      PROFILE   DENIALS  COMMAND"
+    );
+    assert_eq!(
+        at(64, 1),
+        format!("F24AA680  {today:<11}  default         6  sh /bin/zsh -c 'cat /…")
+    );
+    assert_eq!(at(60, 0), "SESSION   STARTED      PROFILE   DENIALS");
+    assert_eq!(at(40, 0), "SESSION   STARTED      PROFILE   DENIALS");
+    assert_eq!(
+        at(40, 3),
+        format!("AB437A99  {yesterday}   svt37038        5")
+    );
+    assert_eq!(at(39, 0), "SESSION   PROFILE   DENIALS");
+    assert_eq!(at(30, 2), "836F9E68  default        11");
+    // The lines under the table start at the left when it is narrow.
     assert!(
-        narrow.contains("ttys004         6  sh /bin/zsh -c 'cat…\n"),
-        "{narrow}"
+        width(40)
+            .ends_with("\n▸ this terminal's sessions come first; sv2 audit --session ID for one"),
+        "{}",
+        width(40)
+    );
+}
+
+#[test]
+fn the_list_says_this_terminals_come_first_only_when_one_is_listed() {
+    let mut l = list();
+    let hint = "this terminal's sessions come first";
+    assert!(plain(&list_text(&l, NOW, 100)).contains(hint));
+    for s in &mut l.sessions {
+        s.this_terminal = false;
+    }
+    let text = plain(&list_text(&l, NOW, 100));
+    assert!(!text.contains(hint), "{text}");
+    assert!(
+        text.ends_with("\n          ▸ sv2 audit --session ID for one session's denials"),
+        "{text}"
     );
 }
 
@@ -510,7 +558,7 @@ fn sv2s_own_sessions_are_labelled_as_its_own() {
     let got = plain(&list_text(&l, NOW, 100));
     assert!(
         got.contains(&format!(
-            "\n7C1D0000  {:<13}  default   -               2  sv2 itself: unpack home\n",
+            "\n7C1D0000  {:<11}  default   -               2  sv2 itself: unpack home\n",
             format!("today {}", &hms(STARTED)[..5])
         )),
         "\n{got}"

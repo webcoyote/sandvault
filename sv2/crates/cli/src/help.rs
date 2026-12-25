@@ -396,6 +396,24 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         Note::None,
         col,
     );
+    p.row(
+        "audit [-p=PROFILE | --session=ID]",
+        "what the sandbox denied each session",
+        Note::None,
+        col,
+    );
+    p.row(
+        "audit watch [-p=PROFILE]",
+        "each new denial, as it happens",
+        Note::None,
+        col,
+    );
+    p.row(
+        "audit suggest [--session=ID]",
+        "policy rules that would allow them",
+        Note::None,
+        col,
+    );
     p.heading("GITHUB");
     p.row(
         "github key OWNER/REPO [--write]",
@@ -423,12 +441,6 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         col,
     );
     p.heading("SETUP");
-    p.row(
-        "audit [watch] [-p PROFILE]",
-        "what the sandbox refused each session",
-        Note::None,
-        col,
-    );
     p.row(
         "doctor",
         "find problems and how to fix them",
@@ -521,6 +533,14 @@ fn examples(p: &mut Page) {
         "sv2 clipboard copy",
         "sandbox clipboard to host clipboard",
     );
+    p.heading("WHEN SOMETHING FAILS");
+    ex(p, "sv2 audit", "a command failed: what was denied");
+    ex(
+        p,
+        "sv2 audit suggest --session=ID",
+        "rules that would allow it",
+    );
+    ex(p, "sv2 doctor", "find problems and how to fix them");
     p.heading("MORE SANDBOXES");
     ex(p, "sv2 profile add work", "a second, separate sandbox");
     ex(
@@ -561,7 +581,7 @@ pub fn brief(command: &str) -> &'static [&'static str] {
             "sv2 audit [--session=ID | [-p=PROFILE] [--last=DURATION]] [--all] [--json]",
             "sv2 audit watch [-p=PROFILE | --session=ID | --every-session] [--all] [--json]",
             "sv2 audit suggest [--session=ID | [-p=PROFILE] [--last=DURATION]]",
-            "sv2 audit --session=ID --save=FILE [--all]",
+            "sv2 audit --session=ID --save=FILE [--force] [--all]",
         ],
         "profile list" => &["sv2 profile [list]"],
         "profile show" => &["sv2 profile show NAME"],
@@ -1111,6 +1131,12 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                 Note::None,
                 COL,
             );
+            p.row(
+                "    --force",
+                "with --save: replace FILE if it exists",
+                Note::None,
+                COL,
+            );
             p.nl();
             p.line("Run it on your Mac, not in a sandbox, after a command fails: it needs no");
             p.line("setup and no password. Each session records its denials as it runs,");
@@ -1158,7 +1184,8 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("prints only: no policy changes until you edit and set one.");
             p.nl();
             p.line("sv2 audit --session=ID --save=FILE writes that session's distinct denials");
-            p.line("to FILE, as JSON (version 2 of the format; replay reads 1 and 2). After");
+            p.line("to FILE, as JSON (version 2 of the format; replay reads 1 and 2). It");
+            p.line("does not replace a file that is there unless you give --force. After");
             p.line("you edit a policy, sv2 policy check NAME --replay=FILE says which of them");
             p.line("it allows now, without starting a session.");
         }
@@ -1489,6 +1516,32 @@ mod tests {
             examples.contains("sv2 profile set work --browser=chrome"),
             "{examples}"
         );
+    }
+
+    #[test]
+    fn audit_is_with_the_commands_in_help_all_and_has_an_example() {
+        let all = page(Topic::All, &agents(), &browsers(), false);
+        let commands = all
+            .split("\nCOMMANDS")
+            .nth(1)
+            .and_then(|s| s.split("\nGITHUB").next())
+            .unwrap_or_default();
+        for row in [
+            "audit [-p=PROFILE | --session=ID]",
+            "audit watch [-p=PROFILE]",
+            "audit suggest [--session=ID]",
+        ] {
+            assert!(commands.contains(row), "{row} not in COMMANDS of:\n{all}");
+        }
+        let setup = all.split("\nSETUP").nth(1).unwrap_or_default();
+        assert!(!setup.contains("audit"), "{all}");
+        let examples = page(Topic::Examples, &agents(), &browsers(), false);
+        assert!(
+            examples.contains("sv2 audit ") && examples.contains("a command failed"),
+            "{examples}"
+        );
+        let audit = page(Topic::Command("audit"), &agents(), &browsers(), false);
+        assert!(audit.contains("--force"), "{audit}");
     }
 
     #[test]

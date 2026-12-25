@@ -34,14 +34,14 @@ A session never looks recorded whole when it was not. If its saved log reaches i
 
 The recorder costs about 30 ms at the start of each session, one `log stream` process while it runs, and one test denial in the log. To do without it, run `sv2 run --audit-recorder=off` (or `sv2 --audit-recorder=off shell`) for one session, or `sv2 profile set NAME --audit-recorder=off` for every session of a profile; `sv2 profile set NAME --audit-recorder=on` turns it back on. Such a session's record says it had no recorder, and `sv2 audit --session` says `! not recorded (audit-recorder=off): this is only what macOS kept of the session` (in JSON, `"recorder": "off"`; `"not-admin"` for a session of a user who was not an administrator then): on a Mac that doesn't keep denials, that is nothing.
 
-`sv2 audit` reads what was saved and the log as you, and lists your recent sessions, newest first, with the start time, profile, terminal, how many distinct denials each had, and the command you ran in it (cut to the width of the terminal). The sessions of the terminal you run it in come first, in bold. It looks at the 20 most recent; sessions with no denials are counted on one line, not listed, and so are older ones; `--all` lists every session.
+`sv2 audit` reads what was saved and the log as you, and lists your recent sessions, newest first, with the start time, profile, terminal, how many distinct denials each had, and the command you ran in it (cut to the width of the terminal). The sessions of the terminal you run it in come first, in bold, and the line under the list says so when there are any. It looks at the 20 most recent; sessions with no denials are counted on one line, not listed, and so are older ones; `--all` lists every session. In a narrow terminal the list leaves out the terminal, then the command, then the start time: at 40 columns it is the session, start, profile and denials.
 
 sv2 also starts short sessions of its own in a profile: to copy your files into the sandbox home and the workspace before a session, to prune the workspace before a profile is removed, for `sv2 clipboard`, `sv2 github key` and `sv2 github token`, the hand-back of `sv2 profile repair` and the fixes of `sv2 profile migrate`. Their denials are tagged like any other's, but these sessions get no recorder, which would make each of them slower to start: `sv2 audit` finds their denials where macOS keeps them, or `sv2 audit watch` shows them as they happen. `sv2 audit` lists one only when it was refused something, with `sv2 itself: unpack home` (what it was for) in place of the command, dimmed; otherwise it leaves them out and does not count them. `--all` lists them too. `sv2 audit --session` says the same on the line above the command, and in JSON they have `"sv2-itself"`.
 
 ```text
-SESSION   STARTED        PROFILE   TTY       DENIALS  COMMAND
-F24AA680  today 07:51    default   ttys004         6  sh /bin/zsh -c 'cat /Library/Keychains/apsd.k…
-AB437A99  today 07:09    work      -               5  --profile work shell /usr/bin/true
+SESSION   STARTED      PROFILE   TTY       DENIALS  COMMAND
+F24AA680  today 07:51  default   ttys004         6  sh /bin/zsh -c 'cat /Library/Keychains/apsd.key…
+AB437A99  today 07:09  work      -               5  --profile work shell /usr/bin/true
           … 1,014 older sessions; 12 with no denials are not listed (--all lists them)
           ▸ this terminal's sessions come first; sv2 audit --session ID for one
 ```
@@ -52,8 +52,11 @@ sv2 audit -p work --last 2h           # every session of profile work in the las
 sv2 audit watch                       # each new denial as it happens, until ^C
 sv2 audit suggest --session 0A1B2C3D  # rules a policy could have for them
 sv2 audit --session 0A1B2C3D --save ~/refused.json  # its denials, to replay after an edit
+sv2 audit --session 0A1B2C3D --save ~/refused.json --force  # the same, over the file
 sv2 audit --session 0A1B2C3D --json   # the same as JSON
 ```
+
+`sv2 audit -p work` with no denials in the time says so, and how to look further back (`--last 7d`, then `30d`). Of a profile that doesn't exist and that sv2 has no record of, it says there is no such profile; `sv2 audit watch -p` of a profile that doesn't exist says so and stops, rather than wait. `sv2 profile remove` deletes what sv2 recorded of a profile, but its denials may still be in the system log: `sv2 audit -p` then shows them, and says the profile was removed.
 
 `sv2 audit --session` starts with the session: its ID, profile, start time, whether it is running, its terminal and its policy, then the command. Its denials follow, grouped by what you can do about them, each shown once: how many times, the operation, what it was refused (a file, a Mach service, a socket), and up to five of the processes that met it; under it, the rule that refused it:
 
@@ -85,7 +88,7 @@ Can't be undone by any policy, by design (3)
 - **Refused on purpose by a built-in** (yellow): a deny of a built-in such as `sv2/component/basic-read`, named by its short name and line (`basic-read:20`), with the rule. **Refused on purpose by your policy** (yellow) is a deny of your own policy (`policy:LINE`), with the file and line where you wrote it.
 - **Can't be undone by any policy, by design** (red): one of sv2's fixed denies, in the last part of every profile (`last:50`).
 
-Within a group, the denials of one operation are together, the most frequent first. Denials of one rule, process and operation that came within about a second of each other share a line, such as `/dev/rdisk0, /dev/bpf0` (never those no rule allowed: each of them is one a rule could allow). If the policy or the profile has changed since the session, `sv2 audit` says so in yellow and names each rule without its line or text (`basic-read`, `last`), because the line may be another rule's now. Where sv2 knows what to do about a denial, such as `ps` needing `sv2/default-ps`, it prints a remedy under it, in yellow. Denials that happen in nearly every command and break nothing, such as a look at the free disk space, are hidden but counted; `--all` shows them. A line of the log it can't read exactly is counted as not understood and never shown: the log holds paths and names a session chose.
+Within a group, the denials of one operation are together, the most frequent first. Denials of one rule, process and operation that came within about a second of each other share a line, such as `/dev/rdisk0, /dev/bpf0` (never those no rule allowed: each of them is one a rule could allow). If the policy or the profile has changed since the session, `sv2 audit` says so in yellow and names each rule without its line or text (`basic-read`, `last`), because the line may be another rule's now; if the profile was removed since, it says that instead. Where sv2 knows what to do about a denial, such as `ps` needing `sv2/default-ps`, it prints a remedy under it, in yellow. Denials that happen in nearly every command and break nothing, such as a look at the free disk space, are hidden but counted; `--all` shows them. A line of the log it can't read exactly is counted as not understood and never shown: the log holds paths and names a session chose.
 
 `sv2 audit watch` follows the log as denials happen, until ^C. By default it shows the sessions of the terminal you run it in and the sessions started after it, and says so as it starts: other sessions running at the time, such as a test suite's, don't fill the screen. `-p work` shows every session of profile `work`, `--session 0A1B2C3D` one session, and `--every-session` all of yours. A denial is shown once a profile, the first time a session of that profile meets it, not again for each new session; known noise is left out unless you give `--all`. Each line has the time, the session, a mark, the operation, what was refused, the process and the rule by its short name; the mark and the rule are green, yellow or red as the groups of `sv2 audit --session` are: `+` a rule in your policy can allow it, `~` refused on purpose, `×` no policy can undo it. It quotes a rule's text on the line under it the first time it shows that rule, and after that names it only, such as `last:50`; the rule that closes this Mac's SSH ports is named so. Denials of one process, operation and rule that arrive within about a second are one line: the first target, how many more, and what they are. A program that tries to open each disk device in `/dev` in turn shows as one line, such as `file-read-data /dev/disk0 +33 (disk*, rdisk*)  NAME  last:36`:
 
@@ -176,7 +179,9 @@ A policy takes effect when you set it with `sv2 profile set`, not when you save 
 
 ## ps, pgrep or pkill fails in a sandbox
 
-`ps` says `Operation not permitted`, and `pgrep` and `pkill` say `Cannot get process list`. The default policy refuses them, because they show the command lines of every user's processes. To allow them for a profile, see [Process list](@/docs/sv2/process-list.md).
+`ps` says `Operation not permitted`, and `pgrep` and `pkill` say `Cannot get process list`. As whenever a command in a sandbox says `Operation not permitted`, run `sv2 audit` on your Mac first: it shows what the sandbox denied and the rule that denied it (see [above](#a-command-fails-in-a-sandbox-see-what-was-refused)), and here it names the policy that allows them.
+
+The default policy refuses them, because they show the command lines of every user's processes. To allow them for a profile, see [Process list](@/docs/sv2/process-list.md).
 
 ## brew fails in a sandbox with Operation not permitted
 
@@ -185,6 +190,8 @@ Commands that look up a formula or cask in Homebrew's package data fail in a san
 ```text
 Error: Operation not permitted @ rb_sysopen - /opt/homebrew/var/homebrew/locks/...download.lock
 ```
+
+`sv2 audit` on your Mac shows the denied write of the lock file, with a note that Homebrew's folder is yours (see [above](#a-command-fails-in-a-sandbox-see-what-was-refused)), as for any command that fails in a sandbox.
 
 `HOMEBREW_NO_AUTO_UPDATE=1` changes nothing, and with `HOMEBREW_NO_INSTALL_FROM_API=1` brew fails because it can't write the Cellar.
 

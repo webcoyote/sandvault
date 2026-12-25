@@ -194,8 +194,10 @@ pub struct Denial {
 pub enum Changed {
     /// sv2 has no record of the session.
     NoRecord,
-    /// The profile is gone, or its sandbox file cannot be read.
-    ProfileGone,
+    /// The profile was removed: its sandbox file is not there.
+    ProfileRemoved,
+    /// The profile's sandbox file cannot be read.
+    ProfileUnreadable,
     /// The policy or the profile has changed since the session.
     Policy,
 }
@@ -649,9 +651,8 @@ pub fn session_text(s: &Session, now: i64, width: usize) -> Vec<Text> {
     let warning = match s.changed {
         None => None,
         Some(Changed::NoRecord) => Some("sv2 has no record of this session"),
-        Some(Changed::ProfileGone) => {
-            Some("the profile is gone, or its sandbox file cannot be read")
-        }
+        Some(Changed::ProfileRemoved) => Some("the profile was removed since this session"),
+        Some(Changed::ProfileUnreadable) => Some("the profile's sandbox file cannot be read"),
         Some(Changed::Policy) => Some("the policy has changed since this session"),
     };
     if let Some(w) = warning {
@@ -872,6 +873,44 @@ fn started(t: i64, now: i64) -> String {
     }
 }
 
+/// How wide the STARTED column is: `today 07:51`, or a date.
+const STARTED_WIDTH: usize = 11;
+/// The narrowest COMMAND column shown.
+const MIN_COMMAND: usize = 20;
+
+/// The columns of the list that fit: SESSION, PROFILE and DENIALS always;
+/// as the terminal narrows, TTY goes first, then COMMAND, then STARTED.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Columns {
+    started: bool,
+    tty: bool,
+    command: bool,
+}
+
+impl Columns {
+    fn fit(profile_width: usize, width: usize) -> Columns {
+        let base = 8 + 2 + profile_width + 2 + 7;
+        let (started, tty, command) = (2 + STARTED_WIDTH, 2 + 8, 2 + MIN_COMMAND);
+        let fits = |n: usize| n <= width;
+        Columns {
+            started: fits(base + started),
+            command: fits(base + started + command),
+            tty: fits(base + started + command + tty),
+        }
+    }
+
+    /// Where COMMAND starts.
+    fn lead(self, profile_width: usize) -> usize {
+        8 + usize::from(self.started) * (2 + STARTED_WIDTH)
+            + 2
+            + profile_width
+            + usize::from(self.tty) * (2 + 8)
+            + 2
+            + 7
+            + 2
+    }
+}
+
 pub fn list_text(l: &List, now: i64, width: usize) -> Vec<Text> {
     let mut out = Vec::new();
     let pw = l
@@ -881,16 +920,21 @@ pub fn list_text(l: &List, now: i64, width: usize) -> Vec<Text> {
         .max()
         .unwrap_or(0)
         .max(8);
-    out.push(Text::new().bold(format!(
-        "{}  {}  {}  {}  {:>7}  COMMAND",
-        pad("SESSION", 8),
-        pad("STARTED", 13),
-        pad("PROFILE", pw),
-        pad("TTY", 8),
-        "DENIALS"
-    )));
-    let lead = 8 + 2 + 13 + 2 + pw + 2 + 8 + 2 + 7 + 2;
-    let room = width.saturating_sub(lead).max(20);
+    let cols = Columns::fit(pw, width);
+    let mut head = pad("SESSION", 8);
+    if cols.started {
+        head.push_str(&format!("  {}", pad("STARTED", STARTED_WIDTH)));
+    }
+    head.push_str(&format!("  {}", pad("PROFILE", pw)));
+    if cols.tty {
+        head.push_str(&format!("  {}", pad("TTY", 8)));
+    }
+    head.push_str(&format!("  {:>7}", "DENIALS"));
+    if cols.command {
+        head.push_str("  COMMAND");
+    }
+    out.push(Text::new().bold(head));
+    let room = width.saturating_sub(cols.lead(pw)).max(MIN_COMMAND);
     for s in &l.sessions {
         let id = &s.session[..s.session.len().min(8)];
         let mut line = if s.this_terminal {
@@ -898,14 +942,18 @@ pub fn list_text(l: &List, now: i64, width: usize) -> Vec<Text> {
         } else {
             Text::new().plain(id)
         };
-        let at = s.started.map_or("-".to_string(), |t| started(t, now));
-        let tty = s.terminal.as_deref().map_or("-".to_string(), clean);
-        line = line.plain(format!(
-            "  {}  {}  {}  ",
-            pad(&at, 13),
-            pad(&s.profile, pw),
-            pad(&tty, 8)
-        ));
+        let mut middle = String::new();
+        if cols.started {
+            let at = s.started.map_or("-".to_string(), |t| started(t, now));
+            middle.push_str(&format!("  {}", pad(&at, STARTED_WIDTH)));
+        }
+        middle.push_str(&format!("  {}", pad(&s.profile, pw)));
+        if cols.tty {
+            let tty = s.terminal.as_deref().map_or("-".to_string(), clean);
+            middle.push_str(&format!("  {}", pad(&tty, 8)));
+        }
+        middle.push_str("  ");
+        line = line.plain(middle);
         let mut n = s.denials.map_or("-".to_string(), |n| thousands(n as u64));
         if s.stopped.is_some() {
             n.push('!');
@@ -916,15 +964,18 @@ pub fn list_text(l: &List, now: i64, width: usize) -> Vec<Text> {
         } else {
             line.plain(n)
         };
-        line = line.plain("  ");
-        line = match (&s.own, &s.command) {
-            (Some(k), _) => line.dim(cut(&own_text(k), room)),
-            (None, Some(c)) => line.plain(cut(&clean(&shell_words(c)), room)),
-            (None, None) => line.dim("(no record of this session)"),
-        };
+        if cols.command {
+            line = line.plain("  ");
+            line = match (&s.own, &s.command) {
+                (Some(k), _) => line.dim(cut(&own_text(k), room)),
+                (None, Some(c)) => line.plain(cut(&clean(&shell_words(c)), room)),
+                (None, None) => line.dim(cut("(no record of this session)", room)),
+            };
+        }
         out.push(line);
     }
-    let indent = " ".repeat(10);
+    // Under STARTED, where there is room for it.
+    let indent = " ".repeat(if cols.command { 10 } else { 0 });
     if l.more > 0 {
         let older = format!(
             "{} older session{}",
@@ -989,11 +1040,12 @@ pub fn list_text(l: &List, now: i64, width: usize) -> Vec<Text> {
             ),
         ));
     }
-    out.push(
-        Text::new()
-            .plain(&indent)
-            .dim("▸ this terminal's sessions come first; sv2 audit --session ID for one"),
-    );
+    let hint = if l.sessions.iter().any(|s| s.this_terminal) {
+        "▸ this terminal's sessions come first; sv2 audit --session ID for one"
+    } else {
+        "▸ sv2 audit --session ID for one session's denials"
+    };
+    out.push(Text::new().plain(&indent).dim(hint));
     out
 }
 

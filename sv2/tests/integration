@@ -537,6 +537,35 @@ check "audit --json: version 2, the file read with its rule and process" "1|1|1"
     "$(printf '%s\n' "$AUDIT_JSON" | /usr/bin/grep -cF "{\"sv2-denials\":2,\"session\":\"$TAG_SID\",\"host-user\":\"$HOST_USER\",\"profile\":\"$P\"," || true)|$(printf '%s\n' "$AUDIT_JSON" | /usr/bin/grep -cF "{\"operation\":\"file-read-data\",\"target\":\"$TAG_FILE\",\"source\":\"builtin:basic-read:$BASIC_READ_LINE\",\"count\":1,\"processes\":[\"cat\"]," || true)|$(printf '%s\n' "$AUDIT_JSON" | /usr/bin/grep -cF "\"allowable\":false,\"rule\":{\"kind\":\"builtin\",\"component\":\"sv2/component/basic-read\",\"line\":$BASIC_READ_LINE,\"text\":\"(denyfile-read*" || true)"
 check "audit: needs a prefix of the ID only" "$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/head -1)" \
     "$("$SV2" audit --session "${TAG_SID:0:8}" 2>&1 | /usr/bin/head -1)"
+# Tab completion of --session offers the user's recent sessions, newest
+# first (TASK-0127); watch is not offered --last.
+OUT="$("$SV2" host completions complete audit --session "" 2>&1 || true)"
+check "completion: audit --session offers the session just audited" "words|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/head -1)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cxF "$TAG_SID" || true)"
+OUT="$("$SV2" host completions complete audit watch "" 2>&1 || true)"
+check "completion: audit watch offers no --last" "0|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -c '^--last' || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cxF -- '--every-session' || true)"
+# A profile that does not exist (TASK-0127): sv2 audit -p says so, and so
+# does watch, at once, rather than wait for what cannot come.
+OUT="$("$SV2" audit -p svnosuch 2>&1)" && rc=0 || rc=$?
+check "audit -p: of a profile that does not exist, says so" "1|yes" \
+    "$rc|$([[ "$OUT" == *"no profile named 'svnosuch', and no record of one; sv2 profile list lists yours (phantom turnstile)"* ]] && echo yes || echo "$OUT")"
+"$SV2" audit watch -p svnosuch >"$SCRATCH/watch-nosuch.out" 2>&1 </dev/null &
+NOSUCH_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    /bin/kill -0 "$NOSUCH_PID" 2>/dev/null || break
+    /bin/sleep 0.5
+done
+if /bin/kill -0 "$NOSUCH_PID" 2>/dev/null; then
+    /bin/kill "$NOSUCH_PID" 2>/dev/null || true
+    wait "$NOSUCH_PID" 2>/dev/null || true
+    rc=still-watching
+else
+    wait "$NOSUCH_PID" && rc=0 || rc=$?
+fi
+check "audit watch -p: of a profile that does not exist, says so and stops" "1|1" \
+    "$rc|$(/usr/bin/grep -cF "no profile named 'svnosuch', so nothing of it to watch" "$SCRATCH/watch-nosuch.out" || true)"
+/bin/rm -f "$SCRATCH/watch-nosuch.out"
 # sv2 audit suggest: a rule for what no rule allowed, none for the deny of
 # the built-in; what it prints, put in a policy whole, passes sv2 policy
 # check; and it writes no policy.
@@ -615,7 +644,15 @@ META_OUT="$("$SV2" --profile "$P" shell /bin/sh -c 'echo "$SV_SESSION_ID"; /usr/
 META_SID="$(printf '%s\n' "$META_OUT" | /usr/bin/head -1)"
 # The log takes a moment: wait for the recorder, as the tag checks do.
 wait_recorded "$META_SID"
+# --save does not replace the file the first session saved (TASK-0127),
+# unless told to with --force, and then it says so.
+BEFORE_SAVE="$(/sbin/md5 -q "$SAVED")"
 OUT="$("$SV2" audit --session "$META_SID" --save "$SAVED" 2>&1)" && rc=0 || rc=$?
+check "audit --save: refuses to replace a file that is there, which stays as it was" "1|yes|yes" \
+    "$rc|$([[ "$OUT" == *"$SAVED is there already: sv2 audit --save replaces a file only with --force (possessive bookend)"* ]] && echo yes || echo "$OUT")|$([[ "$(/sbin/md5 -q "$SAVED")" == "$BEFORE_SAVE" ]] && echo yes || echo changed)"
+OUT="$("$SV2" audit --session "$META_SID" --save "$SAVED" --force 2>&1)" && rc=0 || rc=$?
+check "audit --save --force: replaces it, and says so" "0|1" \
+    "$rc|$(printf '%s\n' "$OUT" | /usr/bin/grep -cF ", replacing what was there" || true)"
 check "audit --save: saves the metadata and create denials" "0|2|3" \
     "$rc|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -oF "{\"operation\":\"file-read-metadata\",\"target\":\"$META_DIR/" | /usr/bin/grep -c . || true)|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -oF "{\"operation\":\"file-write-create\",\"target\":\"$META_DIR/new" | /usr/bin/grep -c . || true)"
 echo x >"$META_DIR/new1"

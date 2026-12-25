@@ -21,9 +21,8 @@ use sv2_common::{valid_host_user, valid_profile, valid_session_id, TAG_PREFIX};
 pub const MAX_LOG_LINE: usize = 64 * 1024;
 /// The longest message read; a longer one is not understood.
 pub const MAX_MESSAGE: usize = 8 * 1024;
-/// The longest process name, operation and target kept.
+/// The longest process name and target kept.
 const MAX_PROCESS: usize = 64;
-const MAX_OPERATION: usize = 64;
 const MAX_TARGET: usize = 4096;
 /// How deep a JSON value may nest.
 const MAX_DEPTH: usize = 16;
@@ -494,7 +493,48 @@ pub fn denial(message: &str) -> Option<Denial> {
         _ => (1, first),
     };
     let rest = rest.strip_prefix("Sandbox: ")?;
-    let (who, after) = rest.split_once(") deny(")?;
+    // The process name is the session's to choose, and may hold ") deny("
+    // itself: each place it is found is tried, and the message is a denial
+    // only when exactly one of them reads as one, of a known operation. A
+    // macOS of another release may name an operation this list lacks: when
+    // no place gives a known one, exactly one that reads as one, with an
+    // operation shaped as the sandbox's are, is taken.
+    const DENY: &str = ") deny(";
+    let one = |known: bool| {
+        let mut found = None;
+        for (at, _) in rest.match_indices(DENY) {
+            if let Some(fields) = fields(&rest[..at], &rest[at + DENY.len()..], known) {
+                if found.replace(fields).is_some() {
+                    return Err(());
+                }
+            }
+        }
+        Ok(found)
+    };
+    let (process, pid, operation, target) = match one(true).ok()? {
+        Some(f) => f,
+        None => one(false).ok()??,
+    };
+    Some(Denial {
+        tag,
+        process: process.to_string(),
+        pid,
+        operation: operation.to_string(),
+        target: target.to_string(),
+        count,
+    })
+}
+
+/// The fields of a denial split at one `) deny(`: `who` is
+/// `PROCESS(PID`, `after` is `N) OPERATION[ TARGET]`. None unless each is
+/// as it must be, the operation one of the sandbox's
+/// (`operations::known`), or with `known` false, shaped as one
+/// (`operation_shaped`).
+fn fields<'a>(
+    who: &'a str,
+    after: &'a str,
+    known: bool,
+) -> Option<(&'a str, u32, &'a str, &'a str)> {
     let (process, pid) = who.rsplit_once('(')?;
     if process.is_empty() || process.len() > MAX_PROCESS || pid.is_empty() || pid.len() > 10 {
         return None;
@@ -508,22 +548,29 @@ pub fn denial(message: &str) -> Option<Denial> {
         return None;
     }
     let (operation, target) = after.split_once(' ').unwrap_or((after, ""));
-    let op_ok = !operation.is_empty()
-        && operation.len() <= MAX_OPERATION
-        && operation
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'*');
-    if !op_ok || target.len() > MAX_TARGET || (after.contains(' ') && target.is_empty()) {
+    let operation_ok = if known {
+        super::operations::known(operation)
+    } else {
+        operation_shaped(operation)
+    };
+    if !operation_ok || target.len() > MAX_TARGET || (after.contains(' ') && target.is_empty()) {
         return None;
     }
-    Some(Denial {
-        tag,
-        process: process.to_string(),
-        pid,
-        operation: operation.to_string(),
-        target: target.to_string(),
-        count,
-    })
+    Some((process, pid, operation, target))
+}
+
+/// Whether `op` is shaped as the sandbox's operations are: lower-case
+/// words of letters and digits joined by '-', '*' at the end at most
+/// (`file-read*`), as every one of `operations::OPERATIONS` is.
+fn operation_shaped(op: &str) -> bool {
+    let body = op.strip_suffix('*').unwrap_or(op);
+    !body.is_empty()
+        && body.len() <= 64
+        && body.split('-').all(|w| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
 }
 
 /// `s` with what a terminal would act on taken out: control characters,
@@ -743,6 +790,108 @@ mod tests {
             (d.operation.as_str(), d.target.as_str()),
             ("process-fork", "")
         );
+    }
+
+    /// A process name that holds ") deny(" cannot move the fields
+    /// (TASK-0127): only the split with a known operation is a denial, and
+    /// a message that reads as two is none.
+    #[test]
+    fn a_process_name_cannot_shift_the_fields() {
+        let d = denial(&message(
+            "Sandbox: a(1) deny(1) x (812) deny(1) file-read-data /etc/x",
+        ))
+        .unwrap();
+        assert_eq!(d.process, "a(1) deny(1) x ");
+        assert_eq!(d.pid, 812);
+        assert_eq!(d.operation, "file-read-data");
+        assert_eq!(d.target, "/etc/x");
+        // Two splits that each read as a denial: not understood.
+        assert_eq!(
+            denial(&message(
+                "Sandbox: a(1) deny(1) mach-lookup x(812) deny(1) file-read-data /etc/x"
+            )),
+            None
+        );
+        // An operation this list lacks, as another macOS may name one, is
+        // taken when it is shaped as one and the only reading.
+        for op in [
+            "x",
+            "file-read",
+            "file-read-nonesuch",
+            "network",
+            "file-read2*",
+        ] {
+            let m = message(&format!("Sandbox: cat(1) deny(1) {op} /x"));
+            let d = denial(&m).unwrap_or_else(|| panic!("{op}"));
+            assert_eq!((d.operation.as_str(), d.target.as_str()), (op, "/x"));
+        }
+        // But not one shaped otherwise.
+        for op in ["File-read", "file_read", "file--read", "-x", "x*y", "a.b"] {
+            let m = message(&format!("Sandbox: cat(1) deny(1) {op} /x"));
+            assert_eq!(denial(&m), None, "{op}");
+        }
+        // A known operation wins over a split with an unknown one; two
+        // unknown ones are not understood.
+        let d = denial(&message(
+            "Sandbox: a(1) deny(1) zz (812) deny(1) file-read-data /etc/x",
+        ))
+        .unwrap();
+        assert_eq!((d.pid, d.operation.as_str()), (812, "file-read-data"));
+        assert_eq!(
+            denial(&message(
+                "Sandbox: a(1) deny(1) zz x(812) deny(1) yy /etc/x"
+            )),
+            None
+        );
+        // Every operation of the list is shaped as one.
+        for op in super::super::operations::OPERATIONS {
+            assert!(operation_shaped(op), "{op}");
+        }
+        // Real messages, as macOS 27 writes them.
+        for (line, process, op, target) in [
+            (
+                "Sandbox: ps(4402) deny(1) process-info-pidinfo 1",
+                "ps",
+                "process-info-pidinfo",
+                "1",
+            ),
+            (
+                "Sandbox: pgrep(4403) deny(1) mach-lookup com.apple.sysmond",
+                "pgrep",
+                "mach-lookup",
+                "com.apple.sysmond",
+            ),
+            (
+                "Sandbox: nc(4398) deny(1) network-outbound 127.0.0.1:22",
+                "nc",
+                "network-outbound",
+                "127.0.0.1:22",
+            ),
+            (
+                "Sandbox: diskutil(77) deny(1) iokit-open-user-client IOMediaBSDClient",
+                "diskutil",
+                "iokit-open-user-client",
+                "IOMediaBSDClient",
+            ),
+            (
+                "Sandbox: touch(9) deny(1) file-write-create /Users/Shared/new",
+                "touch",
+                "file-write-create",
+                "/Users/Shared/new",
+            ),
+            (
+                "Sandbox: sysctl(5) deny(1) sysctl-write kern.x",
+                "sysctl",
+                "sysctl-write",
+                "kern.x",
+            ),
+        ] {
+            let d = denial(&message(line)).unwrap_or_else(|| panic!("{line}"));
+            assert_eq!(
+                (d.process.as_str(), d.operation.as_str(), d.target.as_str()),
+                (process, op, target)
+            );
+        }
     }
 
     #[test]

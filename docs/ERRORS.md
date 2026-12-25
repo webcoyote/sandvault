@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-732 obelus.
+737 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -267,6 +267,7 @@ obelus stays the one of the place that found the problem.
 | hasty croquet | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | hasty gumdrop | error | no account for UID «uid» | `cli/src/repair.rs` `current_user` |
 | hasty porcupine | error | «path»: «e» | `cli/src/policies.rs` `kept_for` |
+| headstrong bulldozer | usage error | --force lets --save replace its FILE: give it with --save FILE | `cli/src/args.rs` `parse_audit` |
 | hesitant beanstalk | error | a group named «SANDBOX_GROUP» already exists ('«real»') and was not created by sv2; refusing to use it. | `helper/src/ops.rs` `ensure_sandbox_group` |
 | hesitant clarinet | error | «…» is where sv2 keeps its own workspaces, not a sandvault 1 workspace. «…» | `cli/src/migrate.rs` `source_path` |
 | hesitant dumpling | error | that is not a fine-grained GitHub token (they begin with github_pat_) | `cli/src/credentials.rs` `check_token` |
@@ -457,6 +458,8 @@ obelus stays the one of the place that found the problem.
 | petulant puffin | error | «…»: «e» | `cli/src/policies.rs` `check_items` |
 | phantom coatrack | error | profile '«profile»' has no «…» «path» to take out (a relative path is from the current directory); its «…» paths, from the top of its workspace: «kept» | `cli/src/settings.rs` `change_writes` |
 | phantom drawbridge | error | «…» names the git directory «named»: «e» | `cli/src/shell.rs` `repo_dirs` |
+| phantom periscope | error | no profile named '«p»', so nothing of it to watch; sv2 profile list lists yours | `cli/src/audit/show.rs` `watch` |
+| phantom turnstile | error | no profile named '«p»', and no record of one; sv2 profile list lists yours | `cli/src/audit/show.rs` `recent` |
 | placid bagpipe | error | internal error: entry vanished. | `helper/src/ops.rs` `remove_entry` |
 | placid bumblebee | error | «…»: «e» | `cli/src/agent.rs` `open` |
 | placid cuttlefish | error | «what» is installed with Homebrew, which is not installed (https://brew.sh) | `cli/src/main.rs` `browser_ready` |
@@ -474,6 +477,7 @@ obelus stays the one of the place that found the problem.
 | pompous okapi | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | pompous sundial | usage error | invalid profile name '«p»': use 1-16 characters from a-z and 0-9 | `cli/src/args.rs` `parse_audit` |
 | pompous umbrella | error | sshd does not read «…»: «shown» needs the line 'Include «SSHD_DROPIN_DIR»/*' before any other setting; add it and run the install again. | `helper/src/ops.rs` `check_sshd_reads_dropin` |
+| possessive bookend | error | «…» is there already: sv2 audit --save replaces a file only with --force | `cli/src/audit/denials.rs` `nothing_at` |
 | prickly doormat | error | cannot read «…»: «e» | `cli/src/shell.rs` `repo_dirs` |
 | prim abacus | error | «form» has more in it than it may: expected ) | `common/src/policy.rs` `close` |
 | prim chinchilla | error | unsupported user name '«host_user»' | `cli/src/repair.rs` `run` |
@@ -629,6 +633,7 @@ obelus stays the one of the place that found the problem.
 | stranded ferryman | error | This directory ('«…»') is not in the workspace of profile '«profile»'. Because «who» --write-scope=project sv2 must start there cd «…» then run sv2 again, or add --write-scope=workspace to write the whole workspace | `cli/src/shell.rs` `start` |
 | stranded tapir | error | uv, with which a session installs iosef, is installed with Homebrew, which is not installed (https://brew.sh); so iosef cannot be installed in the sandbox home, and a session without it cannot tap or read the simulator's screen | `cli/src/main.rs` `uv_ready` |
 | stray compass | error | the session's directories to write are not all in the workspace of profile '«profile»' («…») | `cli/src/policies/replay.rs` `judge` |
+| stubborn bookend | error | «…» is there already: sv2 audit --save replaces a file only with --force | `cli/src/audit/denials.rs` `write` |
 | stubborn burrow | error | stopped before moving anything: «these» not belong to you or sandvault 1's sandbox | `cli/src/migrate.rs` `migrate` |
 | stubborn satchel | error | the sandbox could not unpack it into its «…» («status»). | `cli/src/home.rs` `copy` |
 | sulky tuningfork | error | cannot run sandbox-exec: «e» | `cli/src/audit/recorder.rs` `probe` |

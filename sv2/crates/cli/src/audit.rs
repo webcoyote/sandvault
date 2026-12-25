@@ -17,6 +17,7 @@
 
 pub mod denials;
 mod json;
+mod operations;
 mod parse;
 pub mod recorder;
 mod render;
@@ -403,6 +404,33 @@ pub fn records(home: &Path, host_user: &str) -> (Vec<Record>, usize) {
     }
     out.sort_by(|a, b| b.started.cmp(&a.started).then(a.session.cmp(&b.session)));
     (out, bad)
+}
+
+/// How many session IDs tab completion offers after `--session`.
+pub const COMPLETED_SESSIONS: usize = 10;
+
+/// The IDs of the invoking user's most recent sessions, newest first, at
+/// most `max`, for tab completion: none when they cannot be read. sv2's
+/// own sessions (`Record::own`) are left out: one comes before most of
+/// the user's.
+pub fn recent_session_ids(max: usize) -> Vec<String> {
+    let Ok((_, user)) = crate::repair::current_user() else {
+        return Vec::new();
+    };
+    let Some(home) = crate::passwd_home() else {
+        return Vec::new();
+    };
+    newest_sessions(&home, &user, max)
+}
+
+fn newest_sessions(home: &Path, host_user: &str, max: usize) -> Vec<String> {
+    records(home, host_user)
+        .0
+        .into_iter()
+        .filter(|r| r.own().is_none())
+        .take(max)
+        .map(|r| r.session)
+        .collect()
 }
 
 /// When process `pid` started, in seconds since the epoch; None when there
@@ -917,6 +945,29 @@ mod tests {
             ..record()
         };
         assert!(write(&home, &bad).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// What tab completion offers after --session (TASK-0127).
+    #[test]
+    fn the_newest_sessions_of_the_user_for_completion() {
+        let home = std::env::temp_dir().join(format!("sv2-newest-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let id = |n: u32| format!("{n:08X}-4E5F-4A6B-8C7D-9E0F1A2B3C4D");
+        for n in 1..=5 {
+            let r = Record {
+                session: id(n),
+                started: 1_766_534_400 + i64::from(n),
+                // The fourth is sv2's own; the fifth another user's.
+                kind: if n == 4 { "hand-back" } else { "agent claude" }.to_string(),
+                host_user: if n == 5 { "kim" } else { "pat" }.to_string(),
+                ..record()
+            };
+            write(&home, &r).unwrap();
+        }
+        assert_eq!(newest_sessions(&home, "pat", 10), [id(3), id(2), id(1)]);
+        assert_eq!(newest_sessions(&home, "pat", 2), [id(3), id(2)]);
+        assert!(newest_sessions(&home.join("none"), "pat", 10).is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -257,7 +257,7 @@ sv2 policy check NAME --replay ~/refused.json                # 4. which it allow
 sv2 profile set PROFILE --policy NAME                        # 5. use it, and run the command again
 ```
 
-`--save FILE` writes the session's distinct denials, as `sv2 audit --session` shows them, as JSON: what `sv2 audit --session ID --json` prints. Known noise is left out; `--all` keeps it, each entry of it with `"noise": true`. The file is yours alone (mode 0600); save it in a folder of yours, not in a workspace, where a sandbox could change it.
+`--save FILE` writes the session's distinct denials, as `sv2 audit --session` shows them, as JSON: what `sv2 audit --session ID --json` prints. Known noise is left out; `--all` keeps it, each entry of it with `"noise": true`. The file is yours alone (mode 0600); save it in a folder of yours, not in a workspace, where a sandbox could change it. It does not replace a file that is there, or follow a link there, and says so; `--force` replaces it, and says it did.
 
 The file is version 2 of the format (`"sv2-denials": 2`):
 

@@ -543,7 +543,7 @@ sv2 audit                     # recent sessions with denials, this terminal's fi
 sv2 audit --session ID        # one session's denials, grouped by what you can do
 sv2 audit watch               # each new denial of this terminal's and new sessions
 sv2 audit suggest             # rules a policy could have for them
-sv2 audit --session ID --save FILE   # its denials, to replay against an edited policy
+sv2 audit --session ID --save FILE   # its denials, to replay against an edited policy (--force: over FILE)
 sv2 audit --session ID --json # the same as JSON (also: sv2 audit --json, watch --json)
 sv2 --color=always audit      # color in a pipe (--color goes before the command)
 ```
@@ -601,7 +601,7 @@ SandVault has limited access to your computer:
 
 - writable:  /tmp, /var/folders, /dev       -- temporary directories and devices
 - no access: /Volumes/*                     -- mounted/remote/network drives (the main disk stays readable)
-- no access: /dev/disk*, /dev/bpf*          -- raw disks and packet capture (stat only)
+- no read/write: /dev/disk*, /dev/bpf*      -- raw disks and packet capture (stat still works)
 - no access: /Library/Keychains            -- system keychains, except System.keychain
 ```
 

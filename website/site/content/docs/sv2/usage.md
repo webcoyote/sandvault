@@ -46,7 +46,7 @@ A completion script installed before the move keeps working. Print it again with
 
 ### Tab completion
 
-TAB completes commands, agents, browsers, profiles and policies in zsh, bash and fish. The completion script asks `sv2` at each TAB, so it keeps up with new profiles, policies and upgrades.
+TAB completes commands, agents, browsers, profiles and policies in zsh, bash and fish, and after `sv2 audit --session` your most recent sessions' IDs. The completion script asks `sv2` at each TAB, so it keeps up with new profiles, policies and upgrades.
 
 Homebrew installs the scripts with `sv2`, where its shells look for them. Open a new shell after `brew install sandvault` or `brew upgrade sandvault`:
 
