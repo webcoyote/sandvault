@@ -12,7 +12,10 @@ Cloudflare, so attaching the domain creates its DNS record.
 
 ## 1. Environment variables
 
-Copy `website/.env.example` to `website/.env` and fill in values.
+Run `scripts/setup` from `website/`, then fill in the values it lists in
+`website/.env`. The file lives in `.git/secrets_/website/.env`, where
+`git clean` can't delete it and every worktree shares it; `website/.env` is
+a link to it. Running setup again adds any new settings from `example.env`.
 `website/.envrc` sources it automatically when you `cd` into `website/` (requires `direnv allow`).
 
 | Variable | Purpose |
