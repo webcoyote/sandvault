@@ -28,6 +28,9 @@ impl Names for Fake {
             Which::Yours => strings(&["mine"]),
         }
     }
+    fn sessions(&self) -> Vec<String> {
+        strings(&["0A1B2C3D", "9F8E7D6C"])
+    }
 }
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -106,7 +109,15 @@ fn options_before_the_agent() {
     offers("-p work --native ", &["run", "shell", "claude", "codex"]);
     offers("-p ", &["default", "work"]);
     offers("--profile ", &["default", "work"]);
-    let with_profile = &["run", "clipboard", "github", "shell", "claude", "codex"];
+    let with_profile = &[
+        "run",
+        "clipboard",
+        "github",
+        "audit",
+        "shell",
+        "claude",
+        "codex",
+    ];
     offers("-p work ", with_profile);
     offers("--profile=work ", with_profile);
     offers("-p=work --profile work ", with_profile);
@@ -167,6 +178,8 @@ fn verbs_and_names_of_profile_and_policy() {
         "--no-native",
         "--pbcopy=decline",
         "--pbcopy=default",
+        "--audit-recorder=off",
+        "--audit-recorder=on",
         "--write-scope=workspace",
         "--write-scope=project",
     ];
@@ -222,12 +235,12 @@ fn verbs_and_names_of_profile_and_policy() {
         "--browser=",
     ];
     offers(
-        "profile set work --no-native -D --write-dir lib ",
-        &with(&all, &toggles[4..]),
+        "profile set work --no-native -D --audit-recorder=on --write-dir lib ",
+        &with(&all, &toggles[6..]),
     );
     offers(
         "profile set work --write-scope=project --write-dir=a --write-dir=b ",
-        &with(&all, &toggles[..4]),
+        &with(&all, &toggles[..6]),
     );
     assert_eq!(at("profile set work --write-dir "), Reply::Files);
     assert_eq!(
@@ -259,6 +272,8 @@ fn verbs_and_names_of_profile_and_policy() {
         "policy check ",
         &["sv2/default", "sv2/component/core", "mine"],
     );
+    offers("policy check mine ", &["--replay"]);
+    assert_eq!(at("policy check mine --replay "), Reply::Files);
     offers("policy edit ", &["mine"]);
     offers("policy remove ", &["mine"]);
     offers("policy rename ", &["mine"]);
@@ -333,8 +348,64 @@ fn the_other_commands() {
     offers("host user ", USER_VERBS);
     offers_nothing("host install ");
     offers_nothing("doctor ");
+    let audit_options = [
+        "--profile=",
+        "--session=",
+        "--last=",
+        "--all",
+        "--json",
+        "--save",
+    ];
+    let mut first = vec!["watch", "suggest"];
+    first.extend(audit_options);
+    offers("audit ", &first);
+    offers("audit --", &audit_options);
+    // watch takes no --last and no --save (TASK-0127).
+    offers(
+        "audit watch ",
+        &[
+            "--profile=",
+            "--session=",
+            "--every-session",
+            "--all",
+            "--json",
+        ],
+    );
+    offers("audit watch -p work ", &["--all", "--json"]);
+    offers("audit watch --every-session --json ", &["--all"]);
+    offers("audit watch --session=0A1B ", &["--all", "--json"]);
+    assert_eq!(at("audit --session 0A1B --save "), Reply::Files);
+    offers("audit --session 0A1B --save x ", &["--all", "--force"]);
+    offers("audit --save=x --force ", &["--session=", "--all"]);
+    offers("audit --session=0A1B ", &["--all", "--json", "--save"]);
+    offers("audit -p ", &["default", "work"]);
+    offers("audit --profile=", &["--profile=default", "--profile=work"]);
+    // --session: the caller's recent sessions, as Names gives them.
+    offers("audit --session ", &["0A1B2C3D", "9F8E7D6C"]);
+    offers(
+        "audit --session=",
+        &["--session=0A1B2C3D", "--session=9F8E7D6C"],
+    );
+    offers("audit watch --session ", &["0A1B2C3D", "9F8E7D6C"]);
+    offers(
+        "audit suggest --session=0",
+        &["--session=0A1B2C3D", "--session=9F8E7D6C"],
+    );
+    offers_nothing("audit --last ");
+    offers_nothing("audit --last=");
+    offers("audit -p work ", &["--last=", "--all", "--json"]);
+    offers("audit -p=work --last=2h ", &["--all", "--json"]);
+    offers("audit suggest ", &["--profile=", "--session=", "--last="]);
+    offers("audit suggest --session 0A1B ", &[]);
+    offers("audit suggest -p work ", &["--last="]);
+    assert_eq!(at("repair "), Reply::Files);
+    offers_nothing("repair x ");
+    // `profile repair` is `repair`: completed in full, never offered, and
+    // not a prefix's match.
     assert_eq!(at("profile repair "), Reply::Files);
     offers_nothing("profile repair x ");
+    assert!(!PROFILE_VERBS.contains(&"repair"));
+    offers_nothing("profile rep ");
     offers("profile migrate ", &["default", "work"]);
     offers_nothing("profile migrate work ");
     offers("profile migrate -", &["--from", "--dry-run"]);
@@ -508,7 +579,7 @@ fn bash_script_asks_sv2_and_offers_its_words() {
     assert_eq!(complete("sv2 --profile=w"), "[work ]\n");
     // A path: bash's own completion (-o default), so nothing here.
     scratch.stub("files\n");
-    assert_eq!(complete("sv2 profile repair "), "[]\n");
+    assert_eq!(complete("sv2 repair "), "[]\n");
 }
 
 /// The zsh script, with compadd and _files stood in for: zsh has them
@@ -537,5 +608,5 @@ fn zsh_script_asks_sv2_and_offers_its_words() {
         ["host", "completions", "complete", "-p", "work", "pol"]
     );
     scratch.stub("files\n");
-    assert_eq!(complete("sv2 profile repair ''", 4), "_files\n");
+    assert_eq!(complete("sv2 repair ''", 3), "_files\n");
 }

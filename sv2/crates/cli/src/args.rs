@@ -6,14 +6,15 @@
 //!     --test-simulators=N (each also =default), --browser=BROWSER (also =none)
 //! sv2 profile remove NAME | profile [list]
 //! sv2 profile migrate [PROFILE] [--from PATH] [--dry-run]
-//! sv2 profile repair PATH
+//! sv2 repair PATH                     also written: sv2 profile repair PATH
 //! sv2 policy [list [all | policies | components]]
-//! sv2 policy show NAME [--expanded] | check NAME | edit NAME
+//! sv2 policy show NAME [--expanded] | check NAME [--replay FILE] | edit NAME
 //! sv2 policy new NAME [--from POLICY | --again] | rename OLD NEW
 //! sv2 policy remove NAME
 //! sv2 run [OPTIONS] NAME [ARGS...]   OPTIONS: --profile=NAME (-p=NAME, or
 //!                                    with a space), --native,
-//!                                    --pbcopy=decline (-D); --ios and
+//!                                    --pbcopy=decline (-D), --audit-recorder=off;
+//!                                    --ios and
 //!                                    --browser (-b) are parsed so that
 //!                                    `run` can refuse them
 //! sv2 [OPTIONS] NAME [ARGS...]        shorthand for sv2 run
@@ -32,13 +33,16 @@
 //! sv2 host install | uninstall [--all-profiles]
 //! sv2 host user allow USER | user deny USER
 //! sv2 doctor
+//! sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION] [--all] [--json]
+//!     [--every-session]
+//! sv2 audit --session ID --save FILE [--force] [--all]
 //! sv2 host completions zsh | bash | fish
 //! sv2 host completions complete [WORDS...] CURRENT   for the scripts, unlisted
 //! ```
 //!
 //! The commands that were at the top level before they moved into
 //! `profile`, `github` and `host` still work for a while, named in full,
-//! with a warning: see `MOVED`.
+//! with a warning: see `MOVED`. `repair` moved too, and came back: `ALSO`.
 //!
 //! Options come before NAME. Everything after NAME goes to the agent
 //! unchanged. The same options may come before a command
@@ -52,6 +56,7 @@
 //! are `sv2 shell`. See `resolve` for the rules.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use sv2_common::{valid_profile, Error, Obelus, DEFAULT_PROFILE};
 
@@ -72,7 +77,9 @@ pub const SUBCOMMANDS: &[&str] = &[
     "browser",
     "github",
     "host",
+    "audit",
     "doctor",
+    "repair",
     "help",
 ];
 
@@ -80,7 +87,6 @@ pub const SUBCOMMANDS: &[&str] = &[
 /// "COMMAND VERB". With `SUBCOMMANDS`, every page there is.
 pub const PAGES: &[&str] = &[
     "profile migrate",
-    "profile repair",
     "github key",
     "github token",
     "host install",
@@ -102,10 +108,29 @@ pub const MOVED: &[(&str, &str)] = &[
     ("user", "host user"),
     ("completions", "host completions"),
     ("migrate", "profile migrate"),
-    ("repair", "profile repair"),
     ("deploy-key", "github key"),
     ("gh-token", "github token"),
 ];
+
+/// Other ways to write a command, and the command they are (TASK-0125).
+/// `repair` was `profile repair` for a while (TASK-0084); it is at the top
+/// level again, and the longer name still works, with no warning. As with
+/// `MOVED`, only in full: it is never a prefix's match, so the verbs of
+/// `profile` keep their shortcuts. Help and messages name the command.
+pub const ALSO: &[(&str, &str)] = &[("profile repair", "repair")];
+
+/// The command that `command word` is another way to write (`ALSO`).
+pub fn also(command: &str, word: Option<&str>) -> Option<&'static str> {
+    let word = word?;
+    ALSO.iter()
+        .find(|(other, _)| {
+            other
+                .strip_prefix(command)
+                .and_then(|r| r.strip_prefix(' '))
+                .is_some_and(|r| r == word)
+        })
+        .map(|(_, name)| *name)
+}
 
 /// `args` with a command's old name (`MOVED`) put as its new one, and the
 /// warning to print; `args` unchanged and no warning otherwise.
@@ -155,6 +180,9 @@ fn verbs_of(command: &str) -> Option<&'static [&'static str]> {
 /// The page of `command` and the verb `word` stands for: the verb's own,
 /// when it has one, else the command's.
 fn page_of(command: &'static str, word: Option<&str>) -> &'static str {
+    if let Some(name) = also(command, word) {
+        return name;
+    }
     let verb = word.and_then(|w| resolve(w, verbs_of(command)?).ok().flatten());
     verb.and_then(|v| {
         PAGES.iter().copied().find(|p| {
@@ -304,7 +332,6 @@ fn bad_use(
 fn wanted(command: &str, verb: &str) -> Option<&'static str> {
     Some(match (command, verb) {
         ("profile", "add" | "set" | "remove" | "show") => "a profile name",
-        ("profile", "repair") => "a path",
         ("policy", "show" | "new" | "edit" | "check" | "remove") => "a policy name",
         ("policy", "rename") => "the policy's name and its new name",
         ("agent", "describe" | "new") => "an agent name",
@@ -402,6 +429,11 @@ pub enum Cmd {
         expanded: bool,
     },
     PolicyCheck(String),
+    /// `sv2 policy check NAME --replay FILE`.
+    PolicyReplay {
+        name: String,
+        file: PathBuf,
+    },
     PolicyEdit(String),
     PolicyNew {
         name: String,
@@ -430,6 +462,9 @@ pub enum Cmd {
         /// Make pbcopy in the session fail (SV_PBCOPY_DECLINE), so programs
         /// that fall back to OSC 52 copy to the host clipboard (#445).
         pbcopy_decline: bool,
+        /// `--audit-recorder=off`: start no recorder of the session's denials
+        /// (audit::recorder).
+        audit_off: bool,
         /// Where the session may write in the workspace, besides the
         /// directory it starts in.
         writes: Writes,
@@ -440,6 +475,8 @@ pub enum Cmd {
     /// Move a sandvault 1 workspace into a profile.
     Migrate(crate::migrate::Request),
     Doctor,
+    /// `sv2 audit ...`: what sessions were refused.
+    Audit(crate::audit::Request),
     /// Make a deploy key for a repository in a profile's sandbox.
     DeployKey {
         profile: String,
@@ -667,7 +704,7 @@ fn profile_options(words: &[&str]) -> Result<Option<ProfileOptions>, UsageError>
 
 pub const USER_VERBS: &[&str] = &["allow", "deny"];
 pub const DEF_VERBS: &[&str] = &["list", "describe", "new"];
-pub const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list", "show", "migrate", "repair"];
+pub const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list", "show", "migrate"];
 pub const GITHUB_VERBS: &[&str] = &["key", "token"];
 pub const HOST_VERBS: &[&str] = &["install", "uninstall", "user", "completions"];
 pub const POLICY_VERBS: &[&str] = &["list", "show", "check", "edit", "new", "rename", "remove"];
@@ -725,6 +762,7 @@ struct Options {
     browser: Option<String>,
     ios: bool,
     pbcopy_decline: bool,
+    audit_off: bool,
     writes: Writes,
     help: bool,
     /// The first option given other than `--help`, as written up to '='.
@@ -740,7 +778,7 @@ impl Options {
     fn check(&self, command: &'static str, words: &[OsString]) -> Result<(), UsageError> {
         let wrong = match command {
             "run" => None,
-            "github" | "clipboard" => self.run_only.as_deref(),
+            "github" | "clipboard" | "audit" => self.run_only.as_deref(),
             _ => self.first.as_deref(),
         };
         let Some(option) = wrong else {
@@ -882,6 +920,34 @@ fn read_options(args: &[OsString], before: Options) -> Result<(Options, usize), 
             o.ios = true;
         } else if a == "--pbcopy=decline" || a == "-D" {
             o.pbcopy_decline = true;
+        } else if a == settings::AUDIT_OFF.on {
+            o.audit_off = true;
+        } else if a == "--audit-recorder" {
+            return Err(run(Error::new(
+                format!(
+                    "{a} takes its setting after '=': {}",
+                    settings::AUDIT_OFF.on
+                ),
+                Obelus("sleepy gondolier"),
+            )));
+        } else if a == settings::AUDIT_OFF.off {
+            // On is the default, so the command line has nothing to turn
+            // on; nor can it undo a profile's off, as with every toggle.
+            return Err(run(Error::new(
+                format!(
+                    "sv2 run takes only {}: the recorder is on unless the profile keeps it off, which sv2 profile set PROFILE {a} undoes",
+                    settings::AUDIT_OFF.on
+                ),
+                Obelus("truant metronome"),
+            )));
+        } else if let Some(mode) = a.strip_prefix("--audit-recorder=") {
+            return Err(run(Error::new(
+                format!(
+                    "unknown audit setting '{mode}': the only one is {}",
+                    settings::AUDIT_OFF.on
+                ),
+                Obelus("wistful chronicler"),
+            )));
         } else if a == "--pbcopy" {
             return Err(run(Error::new(
                 format!("{a} takes its mode after '=': {a}=decline"),
@@ -956,6 +1022,7 @@ fn parse_run(args: &[OsString], agents: &[&str], before: Options) -> Result<Cmd,
         browser: o.browser,
         ios: o.ios,
         pbcopy_decline: o.pbcopy_decline,
+        audit_off: o.audit_off,
         writes: o.writes,
         agent,
         args: args[i + 1..].to_vec(),
@@ -1113,6 +1180,184 @@ fn parse_deploy_key(rest: &[OsString], before: Option<String>) -> Result<Cmd, Us
         })?,
         write,
     })
+}
+
+/// `sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION]
+/// [--all] [--json]`. `before` is the profile given before `audit` (`sv2 -p
+/// work audit`).
+fn parse_audit(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageError> {
+    use crate::audit::Request;
+    let wrong = |error: Error| UsageError::of("audit", error);
+    let mut words = Vec::new();
+    for a in rest {
+        let a = utf8(a, "argument")?;
+        match a.split_once('=') {
+            Some((flag, value))
+                if ["-p", "--profile", "--session", "--last", "--save"].contains(&flag) =>
+            {
+                words.push(flag.to_string());
+                words.push(value.to_string());
+            }
+            _ => words.push(a),
+        }
+    }
+    let mut profile = before;
+    let (mut session, mut last, mut all, mut watch, mut suggest, mut every) =
+        (None, None, false, false, false, false);
+    let mut json = false;
+    let mut force = false;
+    let mut save: Option<String> = None;
+    let mut it = words.iter().enumerate();
+    while let Some((i, w)) = it.next() {
+        let mut value = |what: &str, obelus| {
+            it.next()
+                .map(|(_, v)| v.clone())
+                .ok_or_else(|| wrong(Error::new(format!("{w} needs {what}"), obelus)))
+        };
+        match w.as_str() {
+            "watch" if i == 0 => watch = true,
+            "suggest" if i == 0 => suggest = true,
+            "-p" | "--profile" => {
+                let v = value("a profile name", Obelus("wayward sundial"))?;
+                if profile.replace(v).is_some() {
+                    return Err(wrong(Error::new(
+                        format!("{w} gives the profile again; give it once"),
+                        Obelus("echoing gazebo"),
+                    )));
+                }
+            }
+            "--session" => {
+                session = Some(value(
+                    "a session ID, as sv2 audit lists them",
+                    Obelus("absent stagecoach"),
+                )?);
+            }
+            "--last" => {
+                let v = value("a time, such as 30m, 2h or 7d", Obelus("tardy hourglass"))?;
+                last = Some(crate::audit::duration(&v).ok_or_else(|| {
+                    wrong(Error::new(
+                        format!("--last takes a time such as 30m, 2h or 7d, up to 30d, not '{v}'"),
+                        Obelus("lopsided hourglass"),
+                    ))
+                })?);
+            }
+            "--all" => all = true,
+            "--json" => json = true,
+            "--every-session" => every = true,
+            "--force" => force = true,
+            "--save" => save = Some(value("a file to write", Obelus("forgetful satchel"))?),
+            w if w.starts_with('-') => {
+                return Err(wrong(Error::new(
+                    format!("unknown option '{w}'"),
+                    Obelus("bemused stethoscope"),
+                )))
+            }
+            _ => {
+                return Err(bad_use(
+                    "audit",
+                    &["watch", "suggest"],
+                    rest,
+                    Obelus("muddled sextant"),
+                ))
+            }
+        }
+    }
+    if let Some(p) = profile.as_deref().filter(|p| !valid_profile(p)) {
+        return Err(Error::new(
+            format!("invalid profile name '{p}': use 1-16 characters from a-z and 0-9"),
+            Obelus("pompous sundial"),
+        )
+        .into());
+    }
+    if session.is_some() && (profile.is_some() || last.is_some()) {
+        return Err(wrong(Error::new(
+            "--session names one session: give it without -p or --last",
+            Obelus("solitary turnstile"),
+        )));
+    }
+    if every && !watch {
+        return Err(wrong(Error::new(
+            "--every-session is for sv2 audit watch, which shows the sessions of this terminal and those started after it without it",
+            Obelus("gregarious lamplighter"),
+        )));
+    }
+    if every && (profile.is_some() || session.is_some()) {
+        return Err(wrong(Error::new(
+            "--every-session shows every session: give it without -p or --session",
+            Obelus("crowded carousel"),
+        )));
+    }
+    if json && suggest {
+        return Err(wrong(Error::new(
+            "sv2 audit suggest prints rules to copy into a policy, not JSON: give it without --json (sv2 audit --session ID --json has the denials)",
+            Obelus("bilingual scarecrow"),
+        )));
+    }
+    if json && save.is_some() {
+        return Err(wrong(Error::new(
+            "--save writes the JSON to FILE: give it without --json",
+            Obelus("redundant inkpot"),
+        )));
+    }
+    if force && save.is_none() {
+        return Err(wrong(Error::new(
+            "--force lets --save replace its FILE: give it with --save FILE",
+            Obelus("headstrong bulldozer"),
+        )));
+    }
+    if let Some(file) = save {
+        let id = session.filter(|_| !watch && !suggest).ok_or_else(|| {
+            wrong(Error::new(
+                "--save writes the denials of one session: give it with --session ID, as sv2 audit lists them",
+                Obelus("homeless satchel"),
+            ))
+        })?;
+        return Ok(Cmd::Audit(Request::Save {
+            id,
+            file: std::path::PathBuf::from(file),
+            all,
+            force,
+        }));
+    }
+    let request = if suggest {
+        if all {
+            return Err(wrong(Error::new(
+                "sv2 audit suggest leaves known noise out: it takes no --all",
+                Obelus("fastidious scarecrow"),
+            )));
+        }
+        Request::Suggest {
+            profile,
+            session,
+            last: last.unwrap_or(crate::audit::DEFAULT_LAST),
+        }
+    } else if watch {
+        if last.is_some() {
+            return Err(wrong(Error::new(
+                "sv2 audit watch shows what happens from now on: it takes no --last",
+                Obelus("impatient weathercock"),
+            )));
+        }
+        Request::Watch {
+            profile,
+            session,
+            every,
+            all,
+            json,
+        }
+    } else if let Some(id) = session {
+        Request::Session { id, all, json }
+    } else if profile.is_some() || last.is_some() {
+        Request::Recent {
+            profile,
+            last: last.unwrap_or(crate::audit::DEFAULT_LAST),
+            all,
+            json,
+        }
+    } else {
+        Request::List { all, json }
+    };
+    Ok(Cmd::Audit(request))
 }
 
 fn parse_clipboard(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageError> {
@@ -1346,6 +1591,15 @@ fn parse_host(verb: Option<&str>, rest: &[OsString]) -> Result<Cmd, UsageError> 
     }
 }
 
+/// `sv2 repair PATH`, also written `sv2 profile repair PATH`. PATH may be
+/// any bytes, and is never read as an option.
+fn parse_repair(rest: &[OsString]) -> Result<Cmd, UsageError> {
+    match rest {
+        [path] => Ok(Cmd::Repair(path.clone())),
+        _ => Err(bad_use("repair", &[], rest, Obelus("testy macaroon"))),
+    }
+}
+
 /// `sv2 help [TOPIC [VERB]]`: a topic is shortened as a command is, a
 /// verb as after its command, and an agent's name is the page of `run`. A
 /// command's old name (`MOVED`), in full, is the page of its new one.
@@ -1383,6 +1637,11 @@ fn parse_help(rest: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         Some("examples") => Topic::Examples,
         Some("help") => Topic::Short,
         Some(name) => match SUBCOMMANDS.iter().find(|s| **s == name) {
+            // `help profile repair` is the page of `repair`, and takes no
+            // more words.
+            Some(command) if also(command, verb.as_deref()).is_some() => {
+                return Ok(Cmd::Help(Topic::Command(page_of(command, verb.as_deref()))));
+            }
             Some(command) => Topic::Command(page_of(command, verb.as_deref())),
             None => Topic::Command("run"),
         },
@@ -1528,6 +1787,8 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         "doctor" => {
             none(rest, "doctor", &[], rest, Obelus("gregarious bandicoot")).map(|()| Cmd::Doctor)
         }
+        "audit" => parse_audit(rest, profile),
+        "repair" => parse_repair(rest),
         "github" => match verb(GITHUB_VERBS)? {
             Some("key") => parse_deploy_key(&rest[1..], profile),
             Some("token") => parse_gh_token(&rest[1..], profile),
@@ -1540,21 +1801,13 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         },
         "profile" => {
             // PATH may be any bytes, so these two come before the words
-            // are read as text.
-            match verb(PROFILE_VERBS)? {
-                Some("migrate") => return parse_migrate(&rest[1..]),
-                Some("repair") => {
-                    return match &rest[1..] {
-                        [path] => Ok(Cmd::Repair(path.clone())),
-                        _ => Err(bad_use(
-                            "profile repair",
-                            &[],
-                            &rest[1..],
-                            Obelus("testy macaroon"),
-                        )),
-                    }
-                }
-                _ => {}
+            // are read as text. `profile repair` is `repair` (`ALSO`).
+            let word = rest.first().and_then(|a| a.to_str());
+            if also("profile", word) == Some("repair") {
+                return parse_repair(&rest[1..]);
+            }
+            if verb(PROFILE_VERBS)? == Some("migrate") {
+                return parse_migrate(&rest[1..]);
             }
             let words: Option<Vec<&str>> = rest.iter().map(|a| a.to_str()).collect();
             let words = words.ok_or_else(|| {
@@ -1629,7 +1882,11 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
             let words = words.ok_or_else(|| {
                 Error::new("an argument is not valid UTF-8", Obelus("mournful gazebo"))
             })?;
-            let after = split_equals("policy", words.get(1..).unwrap_or(&[]), &["--from"])?;
+            let after = split_equals(
+                "policy",
+                words.get(1..).unwrap_or(&[]),
+                &["--from", "--replay"],
+            )?;
             let name = |n: &str| n.to_string();
             match (verb(POLICY_VERBS)?, &after[..]) {
                 // Bare, it only looks: `sv2 policy` lists.
@@ -1649,6 +1906,10 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                     expanded: true,
                 }),
                 (Some("check"), [n]) => Ok(Cmd::PolicyCheck(name(n))),
+                (Some("check"), [n, "--replay", file]) => Ok(Cmd::PolicyReplay {
+                    name: name(n),
+                    file: PathBuf::from(file),
+                }),
                 (Some("edit"), [n]) => Ok(Cmd::PolicyEdit(name(n))),
                 (Some("new"), [n]) => Ok(Cmd::PolicyNew {
                     name: name(n),
@@ -1736,6 +1997,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes::default(),
             agent: agent.into(),
             args: vec![],
@@ -1749,9 +2011,151 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes::default(),
             agent: "shell".into(),
             args: os(args),
+        }
+    }
+
+    #[test]
+    fn audit() {
+        use crate::audit::Request;
+        let audit = |r| Ok(Cmd::Audit(r));
+        let list = |all, json| audit(Request::List { all, json });
+        assert_eq!(p(&["audit"]), list(false, false));
+        assert_eq!(p(&["au"]), list(false, false));
+        assert_eq!(p(&["audit", "--all", "--json"]), list(true, true));
+        assert_eq!(
+            p(&["audit", "--session", "0A1B"]),
+            audit(Request::Session {
+                id: "0A1B".into(),
+                all: false,
+                json: false
+            })
+        );
+        assert_eq!(
+            p(&["audit", "--session=0A1B", "--all", "--json"]),
+            audit(Request::Session {
+                id: "0A1B".into(),
+                all: true,
+                json: true
+            })
+        );
+        let recent = |profile: Option<&str>, last| {
+            audit(Request::Recent {
+                profile: profile.map(Into::into),
+                last,
+                all: false,
+                json: false,
+            })
+        };
+        assert_eq!(
+            p(&["audit", "-p", "work", "--json"]),
+            audit(Request::Recent {
+                profile: Some("work".into()),
+                last: 3600,
+                all: false,
+                json: true,
+            })
+        );
+        assert_eq!(p(&["audit", "-p", "work"]), recent(Some("work"), 3600));
+        assert_eq!(p(&["-p", "work", "audit"]), recent(Some("work"), 3600));
+        assert_eq!(
+            p(&["audit", "--profile=work", "--last", "2h"]),
+            recent(Some("work"), 7200)
+        );
+        assert_eq!(p(&["audit", "--last=1d"]), recent(None, 86400));
+        assert_eq!(
+            p(&["audit", "watch", "-p", "work"]),
+            audit(Request::Watch {
+                profile: Some("work".into()),
+                session: None,
+                every: false,
+                all: false,
+                json: false
+            })
+        );
+        assert_eq!(
+            p(&["audit", "watch", "--json"]),
+            audit(Request::Watch {
+                profile: None,
+                session: None,
+                every: false,
+                all: false,
+                json: true
+            })
+        );
+        assert_eq!(
+            p(&["audit", "watch", "--every-session", "--all"]),
+            audit(Request::Watch {
+                profile: None,
+                session: None,
+                every: true,
+                all: true,
+                json: false
+            })
+        );
+        let suggest = |profile: Option<&str>, session: Option<&str>, last| {
+            audit(Request::Suggest {
+                profile: profile.map(Into::into),
+                session: session.map(Into::into),
+                last,
+            })
+        };
+        assert_eq!(p(&["audit", "suggest"]), suggest(None, None, 3600));
+        assert_eq!(
+            p(&["audit", "suggest", "--session=0A1B"]),
+            suggest(None, Some("0A1B"), 3600)
+        );
+        assert_eq!(
+            p(&["-p", "work", "audit", "suggest", "--last", "2h"]),
+            suggest(Some("work"), None, 7200)
+        );
+        for (bad, says) in [
+            (&["audit", "--last", "1w"][..], "--last takes a time"),
+            (&["audit", "--last"][..], "--last needs a time"),
+            (&["audit", "--session"][..], "--session needs a session ID"),
+            (
+                &["audit", "--session", "x", "-p", "work"][..],
+                "--session names one session",
+            ),
+            (&["audit", "watch", "--last", "1h"][..], "takes no --last"),
+            (&["audit", "--every-session"][..], "is for sv2 audit watch"),
+            (
+                &["audit", "watch", "--every-session", "-p", "work"][..],
+                "give it without -p or --session",
+            ),
+            (&["audit", "suggest", "--all"][..], "it takes no --all"),
+            (
+                &["audit", "suggest", "--json"][..],
+                "sv2 audit suggest prints rules to copy into a policy, not JSON: give it without --json",
+            ),
+            (
+                &["audit", "--session", "0A1B", "--save", "d.json", "--json"][..],
+                "--save writes the JSON to FILE",
+            ),
+            (
+                &["audit", "suggest", "--session", "x", "--last", "1h"][..],
+                "give it without -p or --last",
+            ),
+            (&["audit", "--bogus"][..], "unknown option '--bogus'"),
+            (
+                &["audit", "list"][..],
+                "unknown subcommand 'list' for sv2 audit",
+            ),
+            (&["audit", "-p", "Work"][..], "invalid profile name 'Work'"),
+            (
+                &["-p", "a", "audit", "-p", "b"][..],
+                "gives the profile again",
+            ),
+            (
+                &["--native", "audit"][..],
+                "--native is not an option of sv2 audit",
+            ),
+        ] {
+            let e = p(bad).expect_err(&format!("{bad:?}"));
+            assert!(e.contains(says), "{bad:?}: {e}");
         }
     }
 
@@ -1794,12 +2198,48 @@ mod tests {
             Ok(Cmd::ProfileShow("work".into()))
         );
         assert_eq!(p(&["doctor"]), Ok(Cmd::Doctor));
-        assert_eq!(p(&["profile", "repair", "x"]), Ok(Cmd::Repair("x".into())));
+        assert_eq!(p(&["repair", "x"]), Ok(Cmd::Repair("x".into())));
         // The path is not an option list and not an agent line.
+        assert_eq!(
+            p(&["repair", "--profile"]),
+            Ok(Cmd::Repair("--profile".into()))
+        );
         assert_eq!(
             p(&["profile", "repair", "--profile"]),
             Ok(Cmd::Repair("--profile".into()))
         );
+    }
+
+    #[test]
+    fn profile_repair_is_repair_with_no_warning() {
+        for words in [&["repair", "x"][..], &["profile", "repair", "x"]] {
+            let (args, warning) = take_moved(os(words));
+            assert_eq!(args, os(words), "{words:?}");
+            assert!(warning.is_none(), "{words:?}");
+            assert_eq!(p(words), Ok(Cmd::Repair("x".into())), "{words:?}");
+        }
+        // Only in full: the verbs of `profile` keep their shortcuts.
+        assert!(p(&["profile", "rep", "x"]).is_err());
+        assert_eq!(
+            p(&["profile", "r", "x"]).unwrap_err(),
+            "'r' is short for 'remove', which must be written in full"
+        );
+        // The usage, the help and the page are repair's.
+        let e = |v: &[&str]| parse(&os(v), &["shell"]).unwrap_err();
+        assert_eq!(e(&["profile", "repair"]), e(&["repair"]));
+        assert_eq!(e(&["repair"]).command, Some("repair"));
+        let page = Ok(Cmd::Help(Topic::Command("repair")));
+        for words in [
+            &["help", "repair"][..],
+            &["help", "profile", "repair"],
+            &["help", "prof", "repair"],
+            &["repair", "--help"],
+            &["profile", "repair", "--help"],
+            &["profile", "repair", "x", "-h"],
+        ] {
+            assert_eq!(p(words), page, "{words:?}");
+        }
+        assert!(p(&["help", "profile", "repair", "x"]).is_err());
     }
 
     #[test]
@@ -1844,7 +2284,9 @@ mod tests {
     fn profile_keeps_options_of_run() {
         let refused =
             |v: &[&str]| parse(&os(v), &["shell"]).map_err(|e| (e.error.obelus(), text(&e)));
-        use settings::{WriteChange::*, WriteKind::*, WriteScope::*, NATIVE, PBCOPY_DECLINE};
+        use settings::{
+            WriteChange::*, WriteKind::*, WriteScope::*, AUDIT_OFF, NATIVE, PBCOPY_DECLINE,
+        };
         let scoped = |toggles: Toggles, scope, writes: Vec<settings::WriteChange>| {
             Ok(Cmd::ProfileSet {
                 name: "work".into(),
@@ -1862,6 +2304,32 @@ mod tests {
             p(&["profile", "set", "work", "--native"]),
             set(vec![(&NATIVE, true)], vec![])
         );
+        // --audit-recorder=off keeps the recorder off; --audit-recorder=on turns it on again.
+        assert_eq!(
+            p(&["profile", "set", "work", "--audit-recorder=off"]),
+            set(vec![(&AUDIT_OFF, true)], vec![])
+        );
+        assert_eq!(
+            p(&["profile", "add", "work", "--audit-recorder=on"]),
+            Ok(Cmd::ProfileAdd {
+                name: "work".into(),
+                policy: None,
+                settings: vec![],
+                browser: None,
+                toggles: vec![(&AUDIT_OFF, false)],
+                scope: None,
+                writes: vec![],
+            })
+        );
+        assert!(p(&[
+            "profile",
+            "set",
+            "work",
+            "--audit-recorder=off",
+            "--audit-recorder=on"
+        ])
+        .is_err());
+        assert!(p(&["profile", "set", "work", "--audit-recorder"]).is_err());
         // The write scope alone is enough too, either way.
         assert_eq!(
             p(&["profile", "set", "work", "-D", "--write-scope=project"]),
@@ -2215,7 +2683,9 @@ mod tests {
             p(&["agent", "new", "mine", "--from", "claude"]),
             new(agent, "mine", Some("claude"))
         );
-        assert_eq!(p(&["a", "n", "codex"]), new(agent, "codex", None));
+        assert_eq!(p(&["ag", "n", "codex"]), new(agent, "codex", None));
+        // `a` could be agent or audit since audit came.
+        assert!(p(&["a", "n", "codex"]).is_err());
         assert_eq!(
             p(&["browser", "new", "lite", "--from", "moli"]),
             new(browser, "lite", Some("moli"))
@@ -2534,6 +3004,8 @@ mod tests {
             &["profile", "list", "x"][..],
             &["profile", "repair"][..],
             &["profile", "repair", "a", "b"][..],
+            &["repair"][..],
+            &["repair", "a", "b"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
@@ -2562,6 +3034,7 @@ mod tests {
             browser: Some(browser.into()),
             ios: false,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
@@ -2606,6 +3079,7 @@ mod tests {
             browser: browser.map(Into::into),
             ios: true,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
@@ -2638,6 +3112,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes {
                 scope,
                 dirs: os(dirs),
@@ -2739,6 +3214,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: true,
+            audit_off: false,
             writes: Writes::default(),
             agent: "shell".into(),
             args: vec![],
@@ -2779,6 +3255,72 @@ mod tests {
     }
 
     #[test]
+    fn audit_off_is_an_option_before_the_agent() {
+        let with = |profile: &str, agent: &str| Cmd::Run {
+            profile: profile.into(),
+            native: false,
+            browser: None,
+            ios: false,
+            pbcopy_decline: false,
+            audit_off: true,
+            writes: Writes::default(),
+            agent: agent.into(),
+            args: vec![],
+        };
+        assert_eq!(
+            p(&["--audit-recorder=off", "shell"]),
+            Ok(with("default", "shell"))
+        );
+        assert_eq!(
+            p(&["run", "--audit-recorder=off", "-p", "work", "s"]),
+            Ok(with("work", "shell"))
+        );
+        assert_eq!(
+            p(&["-p", "work", "run", "--audit-recorder=off", "shell"]),
+            Ok(with("work", "shell"))
+        );
+        // After the agent it is the agent's.
+        assert_eq!(
+            p(&["shell", "--audit-recorder=off"]),
+            Ok(run("default", &["--audit-recorder=off"]))
+        );
+        let refused = |v: &[&str]| {
+            let e = parse(&os(v), &["shell"]).unwrap_err();
+            (e.error.obelus().to_string(), text(&e))
+        };
+        assert_eq!(
+            refused(&["--audit-recorder", "shell"]),
+            (
+                "sleepy gondolier".into(),
+                "--audit-recorder takes its setting after '=': --audit-recorder=off".into()
+            )
+        );
+        // On is the default: the command line has nothing to turn on.
+        assert_eq!(
+            refused(&["--audit-recorder=on", "shell"]),
+            (
+                "truant metronome".into(),
+                "sv2 run takes only --audit-recorder=off: the recorder is on unless the profile keeps it off, which sv2 profile set PROFILE --audit-recorder=on undoes".into()
+            )
+        );
+        for bad in [
+            "--audit-recorder=",
+            "--audit-recorder=no",
+            "--audit-recorder=OFF",
+        ] {
+            assert_eq!(refused(&[bad, "shell"]).0, "wistful chronicler", "{bad}");
+        }
+        for bad in ["--no-audit-recorder", "--audit-off", "-A"] {
+            assert!(p(&[bad, "shell"]).is_err(), "{bad}");
+        }
+        // Only sv2 run takes it.
+        assert_eq!(
+            text(&parse(&os(&["--audit-recorder=off", "audit"]), &["shell"]).unwrap_err()),
+            "--audit-recorder is not an option of sv2 audit"
+        );
+    }
+
+    #[test]
     fn native_is_an_option_before_the_agent() {
         // shell has nothing to install, so another agent.
         let p = |v: &[&str]| parse(&os(v), &["shell", "claude"]).map_err(|e| text(&e));
@@ -2788,6 +3330,7 @@ mod tests {
             browser: None,
             ios: false,
             pbcopy_decline: false,
+            audit_off: false,
             writes: Writes::default(),
             agent: "claude".into(),
             args: vec![],
@@ -2878,7 +3421,7 @@ mod tests {
         assert_eq!(p(&["ho", "i"]), Ok(Cmd::Install));
         assert_eq!(p(&["hel"]), Ok(Cmd::Help(Topic::Short)));
         assert_eq!(p(&["do"]), Ok(Cmd::Doctor));
-        assert_eq!(p(&["pr", "rep", "x"]), Ok(Cmd::Repair("x".into())));
+        assert_eq!(p(&["rep", "x"]), Ok(Cmd::Repair("x".into())));
         assert!(p(&["pr", "m"]).is_ok());
         assert_eq!(
             p(&["ho", "us", "a", "sam"]),
@@ -2920,8 +3463,8 @@ mod tests {
         assert_eq!(err, "'h' is ambiguous: it could be host, help");
         let err = p(&["host", "u"]).unwrap_err();
         assert_eq!(err, "'u' is ambiguous: it could be uninstall, user");
-        let err = p(&["profile", "r", "x"]).unwrap_err();
-        assert_eq!(err, "'r' is ambiguous: it could be remove, repair");
+        let err = p(&["r", "x"]).unwrap_err();
+        assert_eq!(err, "'r' is ambiguous: it could be run, repair");
         // Among agents, and between an agent and a subcommand.
         let agents = &["shell", "shout", "pi", "sh"][..];
         let err = text(&parse(&os(&["s"]), agents).unwrap_err());
@@ -3163,11 +3706,9 @@ mod tests {
             text(&e(&["host", "install", "x"])),
             "wrong arguments for sv2 host install"
         );
-        assert_eq!(
-            text(&e(&["profile", "repair"])),
-            "sv2 profile repair needs arguments"
-        );
-        assert_eq!(e(&["profile", "repair"]).command, Some("profile repair"));
+        assert_eq!(text(&e(&["repair"])), "sv2 repair needs arguments");
+        assert_eq!(e(&["repair"]).command, Some("repair"));
+        assert_eq!(e(&["profile", "repair"]).command, Some("repair"));
         assert_eq!(text(&e(&["host"])), "sv2 host needs a subcommand");
         assert_eq!(
             text(&e(&["host", "user", "allow"])),
@@ -3236,6 +3777,7 @@ mod tests {
                 browser: None,
                 ios: false,
                 pbcopy_decline: false,
+                audit_off: false,
                 writes: Writes::default(),
                 agent: "claude".into(),
                 args: os(&["x"]),
@@ -3322,6 +3864,7 @@ mod tests {
                 browser: None,
                 ios: false,
                 pbcopy_decline: false,
+                audit_off: false,
                 writes: Writes::default(),
                 agent: "shell".into(),
                 args: os(&["-p", "x"]),
@@ -3675,7 +4218,7 @@ mod tests {
             &["policy", "list", "x"],
             &["policy", "shw"],
             &["policy", "new", "web", "--from="],
-            &["profile", "repair"],
+            &["repair"],
             &["doctor", "x"],
             &["host", "completions"],
             &["host", "completions", "tcsh"],
@@ -3722,5 +4265,64 @@ mod tests {
         seen.sort();
         seen.dedup_by(|a, b| a.0 == b.0);
         assert!(seen.len() >= 35, "only {} places", seen.len());
+    }
+
+    /// `sv2 audit --session ID --save FILE` and `sv2 policy check NAME
+    /// --replay FILE` (TASK-0120).
+    #[test]
+    fn save_and_replay() {
+        use crate::audit::Request;
+        let save = |file: &str, all, force| {
+            Ok(Cmd::Audit(Request::Save {
+                id: "0A1B".into(),
+                file: PathBuf::from(file),
+                all,
+                force,
+            }))
+        };
+        assert_eq!(
+            p(&["audit", "--session", "0A1B", "--save", "d.json"]),
+            save("d.json", false, false)
+        );
+        assert_eq!(
+            p(&["audit", "--save=d.json", "--all", "--session=0A1B"]),
+            save("d.json", true, false)
+        );
+        assert_eq!(
+            p(&["audit", "--force", "--session=0A1B", "--save=d.json"]),
+            save("d.json", false, true)
+        );
+        for (bad, says) in [
+            (
+                &["audit", "--save", "d.json"][..],
+                "give it with --session ID",
+            ),
+            (
+                &["audit", "watch", "--session", "0A1B", "--save", "d.json"][..],
+                "give it with --session ID",
+            ),
+            (
+                &["audit", "--session", "0A1B", "--save"][..],
+                "--save needs a file",
+            ),
+            (
+                &["audit", "--session", "0A1B", "--force"][..],
+                "--force lets --save replace its FILE",
+            ),
+        ] {
+            let e = p(bad).expect_err(&format!("{bad:?}"));
+            assert!(e.contains(says), "{bad:?}: {e}");
+        }
+        let replay = Ok(Cmd::PolicyReplay {
+            name: "mine".into(),
+            file: PathBuf::from("d.json"),
+        });
+        assert_eq!(
+            p(&["policy", "check", "mine", "--replay", "d.json"]),
+            replay
+        );
+        assert_eq!(p(&["policy", "check", "mine", "--replay=d.json"]), replay);
+        assert!(p(&["policy", "check", "mine", "--replay"]).is_err());
+        assert!(p(&["policy", "check", "mine", "--replay="]).is_err());
     }
 }

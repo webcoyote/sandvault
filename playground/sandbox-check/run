@@ -1,0 +1,273 @@
+#!/bin/bash
+# Spikes TASK-0119 and TASK-0122: compare sandbox_check with the real
+# operation under sandbox-exec, for mach-lookup, file read, file write,
+# unix-socket connect, file metadata (stat and lstat, through symbolic
+# links) and file create (of a new path, of a path that exists, and asked
+# of the parent directory), each allowed and refused, under an
+# allow-default and a deny-default profile. Also checks a sandboxed process from outside
+# (probe -p PID). Needs no sudo; everything it makes is in a host-only
+# mktemp directory, removed on exit.
+#
+# Usage: playground/sandbox-check/run [--sv2] [EXTRA_PROFILE.sb]
+#   --sv2             also render sv2's built-in default policy for this
+#                     user's default profile (builds a scratch crate on
+#                     sv2-common with cargo) and ask everything under it
+#   EXTRA_PROFILE.sb  also ask everything under this profile; it must
+#                     allow the probe to run.
+# Under every profile it also asks about every MachServices name in the
+# launchd plists of /System/Library and /Library, and prints a tally.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+SV2=false
+if [[ "${1:-}" == "--sv2" ]]; then
+    SV2=true
+    shift
+fi
+D="$(mktemp -d /tmp/sbcheck.XXXXXX)"
+D="$(cd "$D" && pwd -P)"   # /tmp is a symlink; rules name the real path
+# A file and a socket in the host's home, which sv2's profiles refuse.
+H="$(mktemp -d "$HOME/Library/Caches/sbcheck.XXXXXX")"
+H="$(cd "$H" && pwd -P)"
+LISTENER_PID=""
+SLEEPER_PID=""
+cleanup() {
+    if [[ -n "$LISTENER_PID" ]]; then
+        kill "$LISTENER_PID" 2>/dev/null || true
+        wait "$LISTENER_PID" 2>/dev/null || true
+    fi
+    [[ -n "$SLEEPER_PID" ]] && kill "$SLEEPER_PID" 2>/dev/null || true
+    /bin/rm -rf "$D" "$H"
+}
+trap cleanup EXIT
+
+cc -Wall -Wextra -O1 -o "$D/probe" "$HERE/probe.c"
+
+mkdir -p "$D/f/ro" "$D/f/rw" "$D/s"
+for f in f/ok-read f/no-read f/re-no-read f/ro/file f/rw/file f/no-meta; do
+    echo data > "$D/$f"
+done
+# Symbolic links: to a file whose metadata is refused; one refused itself,
+# to a file that is not; one to nothing.
+ln -s "$D/f/no-meta" "$D/f/link-to-no-meta"
+ln -s "$D/f/ok-read" "$D/f/link-no-meta"
+ln -s "$D/f/missing" "$D/f/dangling"
+echo data > "$H/file"
+
+# Unix-socket listeners, outside any sandbox, for the connects.
+/usr/bin/python3 -I - "$D/s" "$H" <<'PY' &
+import os, socket, sys, threading
+socks = []
+for name in ("ok.sock", "no.sock", "ok2.sock", "no2.sock", "h.sock"):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(os.path.join(sys.argv[2] if name == "h.sock" else sys.argv[1], name))
+    s.listen(16)
+    socks.append(s)
+def serve(s):
+    while True:
+        c, _ = s.accept()
+        c.close()
+for s in socks:
+    threading.Thread(target=serve, args=(s,), daemon=True).start()
+threading.Event().wait()
+PY
+LISTENER_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [[ -S "$H/h.sock" ]] && break
+    sleep 0.2
+done
+
+cat > "$D/allow-default.sb" <<SB
+(version 1)
+(allow default)
+(deny mach-lookup (global-name "com.apple.cfprefsd.daemon"))
+(deny mach-lookup (global-name "org.example.not-registered"))
+(deny mach-lookup (global-name-prefix "com.apple.pasteboard"))
+(deny file-read-data (literal "$D/f/no-read"))
+(deny file-read* (regex #"/re-no-read\$"))
+(deny file-write* (subpath "$D/f/ro"))
+(deny file-read-data (literal "/etc/shells"))
+(deny network-outbound (literal "$D/s/no.sock"))
+(deny network-outbound (remote unix-socket (path-literal "$D/s/no2.sock")))
+(deny network-outbound (literal "$D/s/missing-no.sock"))
+(deny file-read-metadata (literal "$D/f/no-meta"))
+(deny file-read-metadata (literal "$D/f/link-no-meta"))
+(deny file-read-metadata (literal "/private/etc/hosts"))
+(deny file-read-metadata (literal "/etc/services"))
+(deny file-write-create (regex #"/f/rw/re-no[^/]*\$"))
+SB
+
+cat > "$D/deny-default.sb" <<SB
+(version 1)
+(deny default)
+(allow process-exec process-fork signal sysctl-read)
+(allow file-read*)
+(deny file-read-data (literal "$D/f/no-read"))
+(deny file-read-metadata (literal "$D/f/no-meta"))
+(deny file-read-metadata (literal "$D/f/link-no-meta"))
+(allow file-write* (subpath "$D/f/rw"))
+(deny file-write-create (regex #"/f/rw/re-no[^/]*\$"))
+(allow mach-lookup (global-name "com.apple.cfprefsd.agent"))
+(allow mach-lookup (global-name "org.example.not-registered"))
+(allow network-outbound (literal "$D/s/ok.sock"))
+(allow network-outbound (remote unix-socket (path-literal "$D/s/ok2.sock")))
+SB
+
+QUESTIONS=(
+    mach:com.apple.cfprefsd.agent
+    mach:com.apple.cfprefsd.daemon
+    mach:com.apple.pasteboard.1
+    mach:org.example.not-registered
+    mach:org.example.other-not-registered
+    read:"$D/f/ok-read"
+    read:"$D/f/no-read"
+    read:"$D/f/re-no-read"
+    read:/etc/shells
+    read:/private/etc/shells
+    read:/etc/hosts
+    read:"$D/f/missing"
+    read:/private/var/root/.forward
+    write:"$D/f/rw/file"
+    write:"$D/f/ro/file"
+    create:"$D/f/rw/new"
+    create:"$D/f/ro/new"
+    connect:"$D/s/ok.sock"
+    connect:"$D/s/no.sock"
+    connect:"$D/s/ok2.sock"
+    connect:"$D/s/no2.sock"
+    connect:"$D/s/missing-no.sock"
+    connect:"$D/s/missing-ok.sock"
+    connect:/private/var/run/mDNSResponder
+    read:"$H/file"
+    write:"$H/file"
+    connect:"$H/h.sock"
+    read:/Library/Keychains/apsd.keychain
+    meta:"$D/f/ok-read"
+    meta:"$D/f/no-meta"
+    meta:"$D/f/link-to-no-meta"
+    lmeta:"$D/f/link-to-no-meta"
+    meta:"$D/f/link-no-meta"
+    lmeta:"$D/f/link-no-meta"
+    lmeta:"$D/f/dangling"
+    meta:/etc/hosts
+    meta:/private/etc/hosts
+    meta:/etc/services
+    meta:"$D/f/missing"
+    meta:"$H/file"
+    meta:"$H"
+    pcreate:"$D/f/rw/new2"
+    pcreate:"$D/f/ro/new2"
+    pcreate:"$D/f/rw/re-no2"
+    create:"$D/f/rw/re-no3"
+)
+# file-write-create of a path that exists: checked (from outside) while it
+# exists, then removed and created for real under the profile.
+EXISTING=(
+    "$D/f/rw/exist"
+    "$D/f/ro/exist"
+    "$D/f/rw/re-no-exist"
+    "$H/exist"
+)
+
+profiles=("$D/allow-default.sb" "$D/deny-default.sb")
+# The parameters the helper gives a rendered profile (TASK-0116): a tag (of
+# a nil session) and the workspace it may write in. Other profiles ignore
+# them.
+PARAMS=(-D "SV_TAG=$USER-default-00000000-0000-0000-0000-000000000000"
+        -D "SV_WRITE_0=/Users/Shared/sv-$USER/user")
+if $SV2; then
+    # sv2's default policy, rendered as the helper renders it for this
+    # user's default profile (account sandvault-$USER).
+    mkdir -p "$D/render/src"
+    cat > "$D/render/Cargo.toml" <<TOML
+[package]
+name = "render"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+sv2-common = { path = "$HERE/../../sv2/crates/common" }
+[workspace]
+TOML
+    cat > "$D/render/src/main.rs" <<'RS'
+use sv2_common::policy::{render, Kept, Vars};
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let vars = Vars {
+        workspace_root: a[1].clone(),
+        workspace_user_dir: a[2].clone(),
+        workspace: a[2].clone(),
+        home: a[3].clone(),
+        uid: a[4].parse().ok(),
+    };
+    print!("{}", render(&Kept::default_policy(), &vars, &[]).unwrap());
+}
+RS
+    account="sandvault-$USER"
+    (cd "$D/render" && CARGO_INCREMENTAL=0 cargo run -q -- \
+        "/Users/Shared/sv-$USER" "/Users/Shared/sv-$USER/user" \
+        "/Users/$account" "$(id -u "$account" 2>/dev/null || echo none)") \
+        > "$D/sv2-default.sb"
+    profiles+=("$D/sv2-default.sb")
+fi
+if [[ $# -gt 0 ]]; then
+    profiles+=("$1")
+fi
+
+# Every MachServices name launchd plists declare, NUL-separated.
+for f in /System/Library/LaunchDaemons/*.plist /System/Library/LaunchAgents/*.plist \
+         /Library/LaunchDaemons/*.plist /Library/LaunchAgents/*.plist; do
+    plutil -extract MachServices json -o - "$f" 2>/dev/null || true
+    echo
+done | /usr/bin/python3 -I -c '
+import json, sys
+names = set()
+for line in sys.stdin:
+    if line.strip():
+        names.update(json.loads(line))
+for n in sorted(names):
+    sys.stdout.write("mach:" + n + "\0")
+' > "$D/mach-names"
+mach_count="$(tr -cd '\0' < "$D/mach-names" | wc -c | tr -d ' ')"
+
+sw_vers | tr '\n' ' '; echo
+for p in "${profiles[@]}"; do
+    name="$(basename "$p")"
+    /bin/rm -f "$D/f/rw/new" "$D/f/ro/new" "$D"/f/r?/new2 "$D"/f/rw/re-no?
+    echo "== $name: self-check under sandbox-exec"
+    sandbox-exec "${PARAMS[@]}" -f "$p" "$D/probe" "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    echo "== $name: self-check, SANDBOX_CHECK_NOFOLLOW"
+    /bin/rm -f "$D/f/rw/new" "$D/f/ro/new" "$D"/f/r?/new2 "$D"/f/rw/re-no?
+    sandbox-exec "${PARAMS[@]}" -f "$p" "$D/probe" -n "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    echo "== $name: self-check, SANDBOX_CHECK_CANONICAL"
+    /bin/rm -f "$D/f/rw/new" "$D/f/ro/new" "$D"/f/r?/new2 "$D"/f/rw/re-no?
+    sandbox-exec "${PARAMS[@]}" -f "$p" "$D/probe" -c "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    echo "== $name: checked from outside (probe -p PID of a sandboxed sleep)"
+    /bin/rm -f "$D/f/rw/new" "$D/f/ro/new" "$D"/f/r?/new2 "$D"/f/rw/re-no?
+    sandbox-exec "${PARAMS[@]}" -f "$p" /bin/sleep 30 &
+    SLEEPER_PID=$!
+    sleep 0.5
+    "$D/probe" -p "$SLEEPER_PID" "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    echo "== $name: checked from outside, SANDBOX_CHECK_NOFOLLOW"
+    "$D/probe" -p "$SLEEPER_PID" -n "${QUESTIONS[@]}" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    echo "== $name: file-write-create of a path that exists (check while it exists, then real create)"
+    for f in "${EXISTING[@]}"; do echo data > "$f"; done
+    "$D/probe" -p "$SLEEPER_PID" "${EXISTING[@]/#/create:}" | cut -f1-3 > "$D/checks"
+    /bin/rm -f "${EXISTING[@]}"
+    sandbox-exec "${PARAMS[@]}" -f "$p" "$D/probe" "${EXISTING[@]/#/create:}" | cut -f3- > "$D/reals"
+    paste "$D/checks" "$D/reals" | awk -F'\t' -v OFS='\t' '{
+        w = substr($5, 6)
+        r = w == "ok" ? 0 : (w == "Operation not permitted" ? 1 : -1)
+        c = substr($3, 7)
+        print $1, $2, $3, $5, (r < 0 ? "n/a" : (c == r ? "agree" : "DISAGREE"))
+    }' | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"
+    /bin/rm -f "${EXISTING[@]}"
+    kill "$SLEEPER_PID" 2>/dev/null || true
+    wait "$SLEEPER_PID" 2>/dev/null || true
+    SLEEPER_PID=""
+    echo "== $name: $mach_count launchd mach names (count verdict check real)"
+    xargs -0 sandbox-exec "${PARAMS[@]}" -f "$p" "$D/probe" < "$D/mach-names" \
+        | awk -F'\t' '{print $5, $3, $4}' | sed 's/real=kr=.*/real=other/' \
+        | sort | uniq -c
+done
+echo "== not sandboxed: self-check"
+"$D/probe" mach:com.apple.cfprefsd.daemon read:"$D/f/no-read" | sed -e "s#$D#\$D#g" -e "s#$H#\$H#g"

@@ -33,14 +33,17 @@ use sv2_common::policy::{
 };
 use sv2_common::Error;
 use sv2_common::{
-    account_name, home_path, kept_policy_file, workspace_path, workspace_user_dir, Obelus,
-    WORKSPACE_ROOT,
+    account_name, home_path, kept_policy_file, tag_params, workspace_path, workspace_user_dir,
+    Obelus, DEFAULT_PROFILE, LOAD_TEST_SESSION_ID, WORKSPACE_ROOT,
 };
 
 use crate::agent::{refuse_if_sandbox_writable_as, Guarded};
 use crate::said::{Block, Field, Value};
 use crate::wizard;
 use crate::{fail, list_profiles, ProfileLine};
+
+mod replay;
+pub use replay::check_replay;
 
 // ---------------------------------------------------------------------------
 // The user's files
@@ -334,6 +337,25 @@ fn placed_of(store: &Store, r: &Ref) -> Result<Vec<Placed>, Error> {
 /// The items of `placed_of`, alone.
 fn items_of(store: &Store, r: &Ref) -> Result<Vec<Item>, Error> {
     Ok(items(&placed_of(store, r)?))
+}
+
+/// Where the item at `line` of a profile's kept policy was written: the
+/// user's policy or component and its line there. None when the policy is
+/// a built-in, or the user's files no longer expand to what is kept, so
+/// that the line may be another's now (`sv2 audit`).
+pub fn written_at(kept: &Kept, line: u32) -> Option<(String, u32)> {
+    let r = Ref::parse(&kept.name).filter(|r| !r.is_builtin())?;
+    let placed = placed_of(&Store::open().ok()?, &r).ok()?;
+    if policy::to_text(&items(&placed)) != policy::to_text(&kept.items) {
+        return None;
+    }
+    let line_of = |item: &Item| match item {
+        Item::Include { line, .. } => *line,
+        Item::Rule(r) => r.line,
+    };
+    let at = kept.items.iter().position(|i| line_of(i) == line)?;
+    let p = placed.get(at)?;
+    Some((p.policy.clone(), line_of(&p.item)))
 }
 
 /// A policy, ready to send to the helper: one a profile can have.
@@ -998,9 +1020,16 @@ fn check_items(r: &Ref, items: &[Item]) -> Result<(), Error> {
     result
 }
 
-/// Load the profile at `path` under sandbox-exec; `what` names it.
+/// Load the profile at `path` under sandbox-exec; `what` names it. It is
+/// given the tag parameter, without which a rendered profile does not
+/// load, as the helper gives it: for this user's default profile (which
+/// `render_for_user` renders for), with the session ID of a load test.
 fn load(path: &Path, what: &str) -> Result<(), Error> {
+    let me = crate::accounts::by_uid(crate::accounts::uid())
+        .ok_or_else(|| Error::new("who am I?", Obelus("bewildered sundial")))?;
+    let user = me.name.to_string_lossy().into_owned();
     let mut child = Command::new("/usr/bin/sandbox-exec")
+        .args(tag_params(&user, DEFAULT_PROFILE, LOAD_TEST_SESSION_ID))
         .arg("-f")
         .arg(path)
         .arg("/usr/bin/true")

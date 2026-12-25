@@ -1,0 +1,90 @@
+# Denials sv2 audit knows, built into sv2 (decision-0002: remedies live
+# here, not in the policies).
+#
+# [[noise]]: denials that fire on nearly every command and break nothing.
+# sv2 audit hides them but counts them; --all shows them. Each was seen in
+# the system log of sv2 sessions on macOS 27.2 (TASK-0072, TASK-0117,
+# TASK-0121, and later as noted).
+#
+# [[remedy]]: what to do about a denial, printed beside it. PROFILE in the
+# text is the session's profile.
+#
+# Each entry matches an operation (a name ending in * matches every
+# operation that starts with what is before it) and either a target
+# exactly (target) or a target that starts with a text (target-prefix).
+
+[[noise]]
+operation = "system-info"
+target = "vfs.disk-space"
+why = "asked by most programs as they start; they go on without it"
+
+[[noise]]
+operation = "mach-lookup"
+target = "com.apple.system.notification_center"
+why = "the notification center of the system, which a session does without"
+
+[[noise]]
+operation = "ipc-posix-shm-read-data"
+target = "apple.shm.notification_center"
+why = "the notification center of the system, which a session does without"
+
+[[noise]]
+operation = "file-write-data"
+target = "/dev/dtracehelper"
+why = "every program tries to register with DTrace as it starts"
+
+[[noise]]
+operation = "sysctl-write"
+target = "kern.grade_cputype"
+why = "set by programs that start others for another CPU type; they go on without it"
+
+[[noise]]
+operation = "mach-lookup"
+target = "com.apple.logd"
+why = "the log daemon, which programs reach for as they start; they log without it"
+
+[[noise]]
+operation = "mach-lookup"
+target = "com.apple.diagnosticd"
+why = "reached for only while a log stream runs, as sv2 audit watch does; programs go on without it"
+
+[[noise]]
+operation = "system-info"
+target = "net.link.addr"
+why = "the addresses of the network interfaces, which ssh, curl and git read as they start; they connect without them"
+
+# Seen from ssh on 2026-12-24.
+[[noise]]
+operation = "mach-lookup"
+target = "com.apple.dnssd.service"
+why = "mDNSResponder's service, which Network.framework (NSURLSession) uses to look up names; ssh, curl and git look them up through the /var/run/mDNSResponder socket instead. If an app that uses Network.framework cannot resolve a name, look again with --all"
+
+[[noise]]
+operation = "mach-lookup"
+target = "com.apple.usymptomsd"
+why = "Apple's Symptoms agent, which collects network statistics; programs connect without it"
+
+[[remedy]]
+operation = "process-exec*"
+target = "/bin/ps"
+text = "ps needs sv2/component/process-list, which sv2/default-ps has: sv2 profile set PROFILE --policy=sv2/default-ps"
+
+[[remedy]]
+operation = "mach-lookup"
+target = "com.apple.sysmond"
+text = "pgrep and pkill need sv2/component/process-list, which sv2/default-ps has: sv2 profile set PROFILE --policy=sv2/default-ps"
+
+[[remedy]]
+operation = "file-write*"
+target-prefix = "/opt/homebrew/"
+text = "Homebrew's folder is yours, and no session may write it, by design: run brew on your Mac, outside the sandbox"
+
+[[remedy]]
+operation = "file-write*"
+target-prefix = "/usr/local/Homebrew/"
+text = "Homebrew's folder is yours, and no session may write it, by design: run brew on your Mac, outside the sandbox"
+
+[[remedy]]
+operation = "mach-lookup"
+target-prefix = "com.apple.pasteboard"
+text = "the macOS pasteboard is closed to a session, which has a clipboard of its own for text (pbcopy, pbpaste); move text between it and yours on your Mac with sv2 clipboard copy and sv2 clipboard paste"

@@ -27,7 +27,7 @@ These `sv` features are not in `sv2`:
 | The agentsview setup | None |
 | Nested `sv` | None |
 | `SANDVAULT_ARGS` | A shell alias |
-| `--fix-permissions` | `sv2 profile repair` |
+| `--fix-permissions` | `sv2 repair` |
 
 ### A session, side by side
 
@@ -79,7 +79,7 @@ sv2 profile migrate NAME --from /Users/Shared/sv-$USER-default
 - **Logs every detail.** Each entry moved, skipped, repaired or copied goes to a log it names at the end: `~/.local/state/sandvault2/logs/migrate-PROFILE-DATE-TIME.log`.
 - **Creates the sv2 profile** when there is none.
 - **Never replaces anything.** It moves each entry at the top of the workspace. A name the sv2 workspace already has is skipped and listed. Run it again after a stop halfway and it goes on; after a run that finished, it moves nothing.
-- **Repairs permissions.** It gives what it moved the access `sv2 profile repair` gives, and lists what it could not repair with what to do. Files that `sv`'s sandbox account still owns are made yours too, with no `sudo`.
+- **Repairs permissions.** It gives what it moved the access `sv2 repair` gives, and lists what it could not repair with what to do. Files that `sv`'s sandbox account still owns are made yours too, with no `sudo`.
 - **Handles hard links.** A file with a second hard link (cargo's `target/` and pnpm's `node_modules/` are full of them) cannot be repaired, because its other name may be outside the workspace. In a session, the sandbox gives each such name a file of its own, an APFS clone, which takes no extra space. A file the sandbox cannot read is left, and listed.
 - **Fixes repositories.** In a session of the profile, the sandbox repairs the paths that linked git worktrees record (`git worktree repair`), and removes a `core.sshCommand` that `sv-clone` set to a key in `_sandvault`.
 - **Copies your settings, for the default workspace only.** It copies `sv`'s `user/` into `~/.config/sandvault2/home`, since `sv2` has one such directory for every profile. For another profile it lists how that profile's `user/` differs, and copies nothing. It copies only files and directories: no symbolic links, no file with a second hard link, and no `.git`. It replaces nothing already there.

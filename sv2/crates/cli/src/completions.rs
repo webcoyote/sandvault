@@ -85,6 +85,8 @@ pub trait Names {
     /// The caller's profiles; none when they cannot be read.
     fn profiles(&self) -> Vec<String>;
     fn policies(&self, which: Which) -> Vec<String>;
+    /// The caller's most recent sessions' IDs, newest first.
+    fn sessions(&self) -> Vec<String>;
 }
 
 /// The names on this Mac.
@@ -108,6 +110,10 @@ impl Names for Live<'_> {
 
     fn policies(&self, which: Which) -> Vec<String> {
         crate::policies::names(which)
+    }
+
+    fn sessions(&self) -> Vec<String> {
+        crate::audit::recent_session_ids(crate::audit::COMPLETED_SESSIONS)
     }
 }
 
@@ -174,6 +180,7 @@ const RUN_OPTIONS: &[&str] = &[
     "--write-repo",
     "--native",
     "--pbcopy=decline",
+    "--audit-recorder=off",
     "--color=",
     "--help",
 ];
@@ -221,6 +228,8 @@ pub fn complete(before: &[String], current: &str, names: &dyn Names) -> Reply {
         "agent" => definition(rest, current, || names.definitions(DefKind::Agent)),
         "browser" => definition(rest, current, || names.definitions(DefKind::Browser)),
         "clipboard" => profiled(name, rest, current, names),
+        "audit" => audit(rest, current, names),
+        "repair" => repair(rest),
         // An agent: what follows is the agent's (TASK-0065 may hand it on).
         _ => nothing(),
     }
@@ -328,7 +337,7 @@ fn run(given: &[String], current: &str, names: &dyn Names, bare: bool) -> Reply 
         });
         list.push("run".to_string());
         if profile_only {
-            list.extend(["clipboard", "github"].map(str::to_string));
+            list.extend(["clipboard", "github", "audit"].map(str::to_string));
         }
     }
     list.extend(names.agents());
@@ -387,19 +396,30 @@ fn split<'a>(words: &'a [String], flags: &[&str]) -> Vec<&'a str> {
     out
 }
 
-/// `sv2 profile add|set|remove|list|show|migrate|repair ...`.
+/// `sv2 repair PATH`.
+fn repair(rest: &[String]) -> Reply {
+    if rest.is_empty() {
+        Reply::Files
+    } else {
+        nothing()
+    }
+}
+
+/// `sv2 profile add|set|remove|list|show|migrate ...`, and `profile repair`,
+/// which is `repair` (`args::ALSO`): never offered, but completed when
+/// written in full.
 fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     let Some(first) = rest.first() else {
         return words(PROFILE_VERBS);
     };
+    if args::also("profile", Some(first)) == Some("repair") {
+        return repair(&rest[1..]);
+    }
     let Some(verb) = resolve(first, PROFILE_VERBS) else {
         return nothing();
     };
-    match verb {
-        "migrate" => return migrate(&rest[1..], current, names),
-        "repair" if rest.len() == 1 => return Reply::Files,
-        "repair" => return nothing(),
-        _ => {}
+    if verb == "migrate" {
+        return migrate(&rest[1..], current, names);
     }
     use crate::settings::{self, WriteKind};
     let browser = settings::BROWSER_FLAG;
@@ -490,11 +510,13 @@ fn policy(rest: &[String], current: &str, names: &dyn Names) -> Reply {
     let Some(verb) = resolve(first, POLICY_VERBS) else {
         return nothing();
     };
-    let args = split(&rest[1..], &["--from"]);
+    let args = split(&rest[1..], &["--from", "--replay"]);
     match (verb, args.as_slice()) {
         ("list", []) => words(Listed::WORDS),
         ("show" | "check", []) => Reply::Words(names.policies(Which::All)),
         ("show", [_]) => words(&["--expanded"]),
+        ("check", [_]) if !current.starts_with("--replay=") => words(&["--replay"]),
+        ("check", [_, "--replay"]) => Reply::Files,
         ("edit" | "remove" | "rename", []) => Reply::Words(names.policies(Which::Yours)),
         ("new", [_]) if current.starts_with("--from=") => {
             after("--from=", names.policies(Which::All))
@@ -521,6 +543,112 @@ fn definition(rest: &[String], current: &str, defined: impl Fn() -> Vec<String>)
         ("new", [_, "--from"]) => Reply::Words(defined()),
         _ => nothing(),
     }
+}
+
+/// `sv2 audit [watch | suggest] ...`: of the options, those the
+/// subcommand takes (`args::parse_audit`), each once, and none that a
+/// given one rules out.
+///
+/// ```text
+/// sv2 audit [--session ID | [-p PROFILE] [--last DURATION]] [--all] [--json]
+/// sv2 audit --session ID --save FILE [--force] [--all]
+/// sv2 audit watch [-p PROFILE | --session ID | --every-session] [--all] [--json]
+/// sv2 audit suggest [--session ID | [-p PROFILE] [--last DURATION]]
+/// ```
+fn audit(rest: &[String], current: &str, names: &dyn Names) -> Reply {
+    let args = split(rest, &["-p", "--profile", "--session", "--last", "--save"]);
+    match args.last().copied() {
+        Some("-p" | "--profile") => return Reply::Words(names.profiles()),
+        Some("--session") => return Reply::Words(names.sessions()),
+        Some("--save") => return Reply::Files,
+        Some("--last") => return nothing(),
+        _ => {}
+    }
+    if let Some(flag) = valued(current, PROFILE_FLAGS) {
+        return after(flag, names.profiles());
+    }
+    if current.starts_with("--session=") {
+        return after("--session=", names.sessions());
+    }
+    if current.starts_with("--last=") || current.starts_with("--save=") {
+        return nothing();
+    }
+    let verb = match args.first().copied() {
+        Some(v @ ("watch" | "suggest")) => Some(v),
+        _ => None,
+    };
+    // What was given: the flags, not their values.
+    let mut given: Vec<&str> = Vec::new();
+    let mut it = args.iter().copied().skip(usize::from(verb.is_some()));
+    while let Some(w) = it.next() {
+        if matches!(w, "-p" | "--profile" | "--session" | "--last" | "--save") {
+            it.next();
+        }
+        given.push(if w == "-p" { "--profile" } else { w });
+    }
+    let has = |f: &str| given.contains(&f);
+    let session = has("--session");
+    let profile = has("--profile");
+    let mut list: Vec<&str> = Vec::new();
+    if args.is_empty() && !current.starts_with('-') {
+        list.extend(["watch", "suggest"]);
+    }
+    let save = has("--save");
+    match verb {
+        None => {
+            let recent = !session && !save;
+            if recent {
+                list.push("--profile=");
+            }
+            if !profile && !has("--last") {
+                list.push("--session=");
+            }
+            if recent {
+                list.push("--last=");
+            }
+            list.push("--all");
+            if !save {
+                list.push("--json");
+            }
+            // --save is for one session: offered with or before --session.
+            if !profile && !has("--last") && !has("--json") {
+                list.push("--save");
+                if save {
+                    list.push("--force");
+                }
+            }
+        }
+        Some("watch") => {
+            let every = has("--every-session");
+            if !session && !every {
+                list.push("--profile=");
+            }
+            if !profile && !every {
+                list.push("--session=");
+            }
+            if !profile && !session {
+                list.push("--every-session");
+            }
+            list.extend(["--all", "--json"]);
+        }
+        _ => {
+            if !session {
+                list.push("--profile=");
+            }
+            if !profile && !has("--last") {
+                list.push("--session=");
+            }
+            if !session {
+                list.push("--last=");
+            }
+        }
+    }
+    // Each once; --profile= stands for -p too.
+    list.retain(|o| {
+        let flag = o.trim_end_matches('=');
+        !given.contains(&flag)
+    });
+    words(&list)
 }
 
 /// The commands that take `--profile` anywhere after their verb

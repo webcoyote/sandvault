@@ -1,4 +1,4 @@
-//! What `sv2 profile migrate` and `sv2 profile repair` say about a workspace: an overview
+//! What `sv2 profile migrate` and `sv2 repair` say about a workspace: an overview
 //! on the terminal, and everything in a log file.
 //!
 //! A real workspace holds about a million files, and a list of each one
@@ -66,6 +66,7 @@ pub enum Look {
     Dim,
     Path,
     Good,
+    GoodBold,
     /// Something for the user to do.
     Warn,
     WarnBold,
@@ -84,6 +85,7 @@ impl Look {
             Look::Dim => "2",
             Look::Path => "36",
             Look::Good => "32",
+            Look::GoodBold => "1;32",
             Look::Warn => "33",
             Look::WarnBold => "1;33",
             Look::Bad => "31",
@@ -977,7 +979,7 @@ mod tests {
         );
         a.step(Mark::Done, "Move", Text::from("3 entries moved"), &[]);
         a.log("moved \"x\"");
-        a.attention(Item::new("do this").command(&["sv2 profile repair PATH"]));
+        a.attention(Item::new("do this").command(&["sv2 repair PATH"]));
         a.items("Needs your attention", true);
         drop(a);
         let text = std::fs::read_to_string(&pa).unwrap();
@@ -985,10 +987,7 @@ mod tests {
         assert!(text.contains(" 3 entries moved\n"), "{text}");
         assert!(text.contains("moved \"x\"\n"), "{text}");
         assert!(text.contains("  1. do this\n"), "{text}");
-        assert!(
-            text.contains("       $ sv2 profile repair PATH\n"),
-            "{text}"
-        );
+        assert!(text.contains("       $ sv2 repair PATH\n"), "{text}");
         assert!(!text.contains('\x1b'), "{text}");
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&pa).unwrap().permissions().mode();

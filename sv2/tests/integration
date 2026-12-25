@@ -33,7 +33,7 @@ harness_start integration "$@"
 # profile add
 ###############################################################################
 section "profile add"
-"$SV2" profile add "$P" >/dev/null
+quiet "$SV2" profile add "$P"
 # A session starts only in its workspace, and by default writes all of it:
 # the suite's sessions start at the top of the workspace, so that they write
 # all of it whatever the scope, as the checks below expect. Section "writes"
@@ -73,7 +73,7 @@ check "sandbox profile: carries its version" ";; sv2-profile-version: $(set -e; 
     "$(/usr/bin/grep -m1 '^;; sv2-profile-version: ' "$SB")"
 # The sandbox file closes this Mac's SSH port to a session; the helper reads
 # these rules back before it starts one. (What the rule does is a probe.)
-if /usr/bin/grep -qxF '(deny network-outbound (remote tcp "localhost:22"))' "$SB"; then
+if /usr/bin/grep -qxE '\(deny network-outbound \(with message \(string-append "sv2:" \(param "SV_TAG"\) "/required:[0-9]+"\)\) \(remote tcp "localhost:22"\)\)' "$SB"; then
     pass "sandbox profile: closes this Mac's port 22"
 else
     fail "sandbox profile: closes this Mac's port 22" "$(/usr/bin/grep -n 'localhost' "$SB")"
@@ -102,7 +102,7 @@ check "sandbox profile: root-owned, read-only" "0 444" "$($STAT -f '%u %Lp' "$SB
 check "the name of the workspace root is taken by sandvault2's hidden account" "sandvault2 reserved name" \
     "$(/usr/bin/dscl . -read /Users/sandvault RealName 2>/dev/null | /usr/bin/sed -n '2s/^ *//p')"
 
-if "$SV2" profile add "$P" >/dev/null; then pass "profile add: repeatable"; else fail "profile add: repeatable"; fi
+if quiet "$SV2" profile add "$P"; then pass "profile add: repeatable"; else fail "profile add: repeatable"; fi
 check "profile add: repeat keeps the UID" "$SB_UID" \
     "$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{print $2}')"
 
@@ -253,7 +253,7 @@ echo deep > "$SCRATCH/home/.config/sv2-test/conf"
 /bin/chmod 600 "$SCRATCH/home/.config/sv2-test/conf"
 sb /bin/sh -c 'echo mine > ~/sv2-test-kept'
 /usr/bin/tar -c -f - -C "$SCRATCH/home" ./.zshenv ./.config \
-    | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
+    | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- \
         /bin/bash -c "$(/bin/cat "$TESTS_DIR/../guest/launch.sh")" sv2-launch "$WS" unpack home \
     && rc=0 || rc=$?
 check "home copy: the sandbox unpacks the host's archive" "0" "$rc"
@@ -271,7 +271,7 @@ WS_MODE="$($STAT -f '%u %Lp' "$WS")"
 echo rules > "$SCRATCH/root/sv2-test-AGENTS.md"
 echo deep > "$SCRATCH/root/.sv2-test/conf"
 /usr/bin/tar -c -f - -C "$SCRATCH/root" ./sv2-test-AGENTS.md ./.sv2-test \
-    | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
+    | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- \
         /bin/bash -c "$(/bin/cat "$TESTS_DIR/../guest/launch.sh")" sv2-launch "$WS" unpack workspace \
     && rc=0 || rc=$?
 check "root copy: the sandbox unpacks the host's archive" "0" "$rc"
@@ -288,7 +288,7 @@ check "root copy: the workspace keeps its owner and mode" "$WS_MODE" "$($STAT -f
 # of the sandbox's own stay, and so does the directory that holds one.
 root_prune() {
     /usr/bin/tar -c -f - -C "$SCRATCH/root" ./sv2-test-AGENTS.md ./.sv2-test \
-        | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- \
+        | /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- \
             /bin/bash -c "$(/bin/cat "$TESTS_DIR/../guest/launch.sh")" sv2-launch "$WS" prune
 }
 # Which of the copies, and of what was put beside them, the workspace has.
@@ -345,6 +345,613 @@ SID2="$(set -e; sb /bin/sh -c 'echo "$SV_SESSION_ID"')"
 check "environment: SV_SESSION_ID is a UUID" "yes" \
     "$( [[ "$SID1" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$ ]] && echo yes || echo "$SID1")"
 check "environment: SV_SESSION_ID differs per session" "yes" "$( [[ "$SID1" != "$SID2" ]] && echo yes || echo "$SID2")"
+
+###############################################################################
+# denial tags: every denial a session's sandbox logs carries
+# sv2:HOSTUSER-PROFILE-SESSIONID/SOURCE as the last line of its message, and
+# sv2 writes a record of the session before it starts (decision-0002). Each
+# session records its own denials: a recorder that sv2 starts before the
+# session follows log stream for its tag and saves what it reads in the
+# session's audit log (TASK-0123). Judged from that file, as the recorder
+# leaves it with no sv2 audit run: on some Macs macOS keeps no denials for
+# log show to find afterwards, so the suite never reads log show itself.
+###############################################################################
+section "denial tags"
+RECORDS="$(/usr/bin/dscl . -read "/Users/$HOST_USER" NFSHomeDirectory | /usr/bin/awk '{print $2}')/.local/state/sandvault2/audit/sessions"
+LOGS="${RECORDS%/sessions}/logs"
+# The messages saved for session SID that hold NEEDLE, one a line with its
+# line breaks as \n (as the file escapes them), as often as the file has
+# them: before any sv2 audit runs, only the recorder wrote it.
+saved_lines() { # SID NEEDLE
+    /usr/bin/awk -F '\t' '/^M / {print $3; next} /^L / {print $2}' "$LOGS/$1.log" 2>/dev/null \
+        | /usr/bin/grep -F -- "$2" || true
+}
+# wait_file FILE PATTERN: until a line of FILE matches PATTERN, bounded.
+wait_file() {
+    local deadline=$((SECONDS + 30))
+    until /usr/bin/grep -qE "$2" "$1" 2>/dev/null || [[ "$SECONDS" -ge "$deadline" ]]; do
+        /bin/sleep 0.5
+    done
+}
+# Wait, bounded, until the recorder of session SID is done: it writes when
+# the session ended (an E line) as it stops.
+wait_recorded() { # SID
+    local deadline=$((SECONDS + 30))
+    until /usr/bin/grep -q '^E ' "$LOGS/$1.log" 2>/dev/null || [[ "$SECONDS" -ge "$deadline" ]]; do
+        /bin/sleep 0.2
+    done
+}
+TAG_FILE="/Users/Shared/sv2-test-tag-$$-$RANDOM"
+TAG_SOCK="/Users/Shared/sv2-sock-$$-$RANDOM"
+echo secret >"$TAG_FILE"
+/bin/chmod 644 "$TAG_FILE"
+# A listener of the host's: what the session connects to exists, so the
+# sandbox, not a missing file, refuses it.
+/usr/bin/python3 -I -c '
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+s.listen(1)
+time.sleep(60)' "$TAG_SOCK" &
+TAG_LISTENER=$!
+deadline=$((SECONDS + 10))
+until [[ -S "$TAG_SOCK" || "$SECONDS" -ge "$deadline" ]]; do /bin/sleep 0.2; done
+# One session, one command a denial: a file read, a Mach service, a Unix
+# socket. The service is one nobody has, which the profile does not list.
+TAG_PROBE='import ctypes, socket, sys
+lib = ctypes.CDLL(None)
+port = ctypes.c_uint(0)
+print("lookup", lib.bootstrap_look_up(ctypes.c_uint.in_dll(lib, "bootstrap_port"), b"com.apple.sv2.test.nonesuch", ctypes.byref(port)))
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(sys.argv[1])
+    print("connected")
+except OSError as e:
+    print("connect", e.errno)'
+TAG_OUT="$(set -e; sb /bin/sh -c '
+echo "$SV_SESSION_ID"
+/bin/cat "$1" 2>/dev/null || echo "cat refused"
+/usr/bin/python3 -I -c "$2" "$3"' sh "$TAG_FILE" "$TAG_PROBE" "$TAG_SOCK" 2>&1 || true)"
+TAG_SID="$(printf '%s\n' "$TAG_OUT" | /usr/bin/head -1)"
+check "tags: the session's commands were refused" "cat refused|lookup 1100|connect 1" \
+    "$(printf '%s\n' "$TAG_OUT" | /usr/bin/sed 1d | /usr/bin/paste -sd '|' -)"
+TAG="sv2:$HOST_USER-$P-$TAG_SID"
+# Right after the session, its recorder still reads (the log delivers a
+# moment late), and then stops by itself, within its bound of 3 seconds
+# and the moment it takes to stop.
+TAG_RECORDER="$(set -e; recorders "$P" "$TAG_SID")"
+deadline=$((SECONDS + 8))
+while [[ -n "$(set -e; recorders "$P" "$TAG_SID")" && "$SECONDS" -lt "$deadline" ]]; do /bin/sleep 0.2; done
+check "recorder: runs after its session, then stops by itself within the bound" "yes|" \
+    "$([[ -n "$TAG_RECORDER" ]] && echo yes || echo "no recorder")|$(set -e; recorders "$P" "$TAG_SID")"
+wait_recorded "$TAG_SID"
+TAG_LINES="$(set -e; saved_lines "$TAG_SID" "$TAG/")"
+check "recorder: the session's denials are in its audit log, with no sv2 audit run" "yes" \
+    "$(if [[ -n "$TAG_LINES" ]]; then echo yes; else /bin/cat "$LOGS/$TAG_SID.log" 2>&1; fi)"
+BASIC_READ_LINE="$(/usr/bin/grep -n '^(deny file-read\*' "$TESTS_DIR/../crates/common/src/components/basic-read.sb" | /usr/bin/head -1 | /usr/bin/cut -d: -f1)"
+# Each denial once, and its tag the last line of the message: the deny of
+# /Users in sv2/component/basic-read, and what no rule allowed.
+check "tags: a file read gives one tagged line, naming the built-in" "1" \
+    "$(printf '%s\n' "$TAG_LINES" | /usr/bin/grep -cE "^Sandbox: cat\([0-9]+\) deny\(1\) file-read-data $TAG_FILE\\\\n$TAG/builtin:basic-read:$BASIC_READ_LINE\$" || true)"
+check "tags: a mach-lookup gives one tagged line, unlisted" "1" \
+    "$(printf '%s\n' "$TAG_LINES" | /usr/bin/grep -cE "^Sandbox: [^ ]+\([0-9]+\) deny\(1\) mach-lookup com\.apple\.sv2\.test\.nonesuch\\\\n$TAG/unlisted\$" || true)"
+check "tags: a unix-socket connect gives one tagged line, unlisted" "1" \
+    "$(printf '%s\n' "$TAG_LINES" | /usr/bin/grep -cE "^Sandbox: [^ ]+\([0-9]+\) deny\(1\) network-outbound $TAG_SOCK\\\\n$TAG/unlisted\$" || true)"
+kill "$TAG_LISTENER" 2>/dev/null || true
+wait "$TAG_LISTENER" 2>/dev/null || true
+
+# The session's record, written before it started: the host user's alone,
+# with the policy and the version of the sandbox file the session ran under.
+TAG_RECORD="$RECORDS/$TAG_SID.session"
+check "session record: there, the host user's alone" "$HOST_UID 600" "$($STAT -f '%u %Lp' "$TAG_RECORD" 2>&1)"
+check "session record: its directory, the host user's alone" "$HOST_UID 700" "$($STAT -f '%u %Lp' "${TAG_RECORD%/*}" 2>&1)"
+record_field() { /usr/bin/sed -n "s/^$1: //p" "$TAG_RECORD"; }
+SB_POLICY="$(/usr/bin/sed -n 's/^;; sv2-policy: //p' "$SB")"
+check "session record: names the session, profile, policy and version" \
+    "1|$TAG_SID|$HOST_USER|$P|shell|$SB_POLICY|$(set -e; artifact_version profile)" \
+    "$(set -e; record_field sv2-session-record)|$(set -e; record_field session)|$(set -e; record_field host-user)|$(set -e; record_field profile)|$(set -e; record_field kind)|$(set -e; record_field policy) $(set -e; record_field policy-fingerprint)|$(set -e; record_field profile-version)"
+if [[ "$(set -e; record_field command)" == *"--profile $P shell /bin/sh -c"* && "$(set -e; record_field pid)" =~ ^[0-9]+$ \
+    && "$(set -e; record_field started)" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]]; then
+    pass "session record: the command, sv2's pid and the start time"
+else
+    fail "session record: the command, sv2's pid and the start time" "$(/bin/cat "$TAG_RECORD")"
+fi
+# Run on a terminal, the record names it and the session leader of it.
+TERM_OUT="$(/usr/bin/script -q /dev/null "$SV2" --profile "$P" shell /bin/sh -c 'echo "sid=$SV_SESSION_ID"' </dev/null 2>&1 || true)"
+TERM_SID="$(printf '%s\n' "$TERM_OUT" | /usr/bin/sed -n 's/.*sid=\([0-9A-F-]*\).*/\1/p')"
+TERM_RECORD="$RECORDS/$TERM_SID.session"
+if /usr/bin/grep -qE '^tty: /dev/ttys[0-9]+$' "$TERM_RECORD" 2>/dev/null \
+    && /usr/bin/grep -qE '^tty-session-leader: [0-9]+$' "$TERM_RECORD"; then
+    pass "session record: on a terminal, its device and session leader"
+else
+    fail "session record: on a terminal, its device and session leader" "$TERM_OUT $(/bin/cat "$TERM_RECORD" 2>&1)"
+fi
+# On a terminal, zsh's ttyname() stats each /dev entry until it finds the
+# terminal: the last part lets it, and still refuses reading a raw disk.
+# The read comes after zsh started, so once its line is in the log, any of
+# zsh's would be too.
+DEV_OUT="$(/usr/bin/script -q /dev/null "$SV2" --profile "$P" shell /bin/sh -c 'echo "sid=$SV_SESSION_ID"; /usr/bin/head -c 1 /dev/rdisk0 >/dev/null 2>&1 || echo "head refused"' </dev/null 2>&1 || true)"
+DEV_SID="$(printf '%s\n' "$DEV_OUT" | /usr/bin/sed -n 's/.*sid=\([0-9A-F-]*\).*/\1/p')"
+DEV_TAG="sv2:$HOST_USER-$P-$DEV_SID"
+# The line of the deny: the line before its first pattern.
+DEV_LINE="$(/usr/bin/grep -n '\^/dev/r?disk' "$TESTS_DIR/../crates/common/src/last.sb" | /usr/bin/head -1 | /usr/bin/cut -d: -f1)"
+DEV_LINE=$((DEV_LINE - 1))
+wait_recorded "$DEV_SID"
+DEV_LINES="$(set -e; saved_lines "$DEV_SID" "$DEV_TAG/")"
+check "tags: on a terminal, reading a raw disk refused by the last part" "1|1" \
+    "$(printf '%s\n' "$DEV_OUT" | /usr/bin/grep -c 'head refused' || true)|$(printf '%s\n' "$DEV_LINES" | /usr/bin/grep -cE "^Sandbox: head\([0-9]+\) deny\(1\) file-read-data /dev/rdisk0\\\\n$DEV_TAG/required:$DEV_LINE\$" || true)"
+check "tags: on a terminal, zsh is refused no stat of a raw disk or bpf" "0" \
+    "$(printf '%s\n' "$DEV_LINES" | /usr/bin/grep -cE ' deny\(1\) file-read-metadata /dev/(r?disk|bpf)' || true)"
+
+# On a terminal: the recorder is not the session's. It is launchd's child,
+# not one sudo sees; in a process group and a session of its own, so ^C and
+# ^Z at the terminal do not reach it; and it has no terminal. The session's
+# first process is sv2's pid, which sudo keeps.
+FIRST_DIR="$SCRATCH/first"
+/bin/mkdir -p "$FIRST_DIR"
+/usr/bin/script -q /dev/null "$SV2" --profile "$P" shell /bin/sh -c 'echo "sid=$SV_SESSION_ID pid=$$"; /bin/sleep 4' \
+    </dev/null >"$FIRST_DIR/out" 2>&1 &
+FIRST_SCRIPT=$!
+wait_file "$FIRST_DIR/out" 'sid=[0-9A-F-]+ pid=[0-9]+'
+FIRST_SID="$(/usr/bin/sed -n 's/.*sid=\([0-9A-F-]*\) .*/\1/p' "$FIRST_DIR/out")"
+FIRST_PID="$(/usr/bin/sed -n 's/.*sid=[0-9A-F-]* pid=\([0-9]*\).*/\1/p' "$FIRST_DIR/out")"
+FIRST_REC="$(set -e; recorders "$P" "$FIRST_SID")"
+FIRST_SUDO="$(/usr/bin/sed -n 's/^pid: //p' "$RECORDS/$FIRST_SID.session" 2>/dev/null)"
+# ps_of PID: its parent, its process group and its terminal.
+ps_of() { /bin/ps -o ppid=,pgid=,tty= -p "$1" 2>/dev/null | /usr/bin/awk '{print $1, $2, $3}'; }
+REC_PS="no recorder"
+[[ -z "$FIRST_REC" ]] || REC_PS="$(set -e; ps_of "$FIRST_REC")"
+SUDO_PS="no record"
+[[ -z "$FIRST_SUDO" ]] || SUDO_PS="$(set -e; ps_of "$FIRST_SUDO")"
+check "recorder: launchd's child, its own process group, no terminal" "1 $FIRST_REC ??" "$REC_PS"
+check "recorder: precondition, the session's sudo is on the terminal, in another process group" "yes" \
+    "$([[ "$SUDO_PS" =~ ^[0-9]+\ ([0-9]+)\ ttys[0-9]+$ && "${BASH_REMATCH[1]}" != "$FIRST_REC" ]] && echo yes || echo "$SUDO_PS")"
+wait "$FIRST_SCRIPT" 2>/dev/null || true
+# The session's first denials are kept: those of the launcher (env, bash
+# and zsh, exec'd in turn as the session's first process in the sandbox,
+# which then execs the command), made before the command ran.
+wait_recorded "$FIRST_SID"
+check "recorder: keeps the session's first denials, made before its command ran" "yes" \
+    "$(if /usr/bin/grep -qE "^Sandbox: (env|bash|zsh)\($FIRST_PID\) deny\(" <<<"$(set -e; saved_lines "$FIRST_SID" "sv2:$HOST_USER-$P-$FIRST_SID/")"; then echo yes; else /bin/cat "$LOGS/$FIRST_SID.log" 2>&1; fi)"
+[[ -z "$FIRST_SID" ]] || /bin/rm -f "$RECORDS/$FIRST_SID.session" "$LOGS/$FIRST_SID.log"
+/bin/rm -rf "$FIRST_DIR"
+
+# sv2 audit, as the host user and without sudo: the session's denials, each
+# once, grouped by what can be done about it, with the rule that refused
+# it; and what it read, saved. In a pipe it has no color.
+AUDIT_OUT="$("$SV2" audit --session "$TAG_SID" 2>&1 || true)"
+check "audit: names the session" "yes" \
+    "$([[ "$AUDIT_OUT" == "${TAG_SID:0:8} · $P · "*" (ended)"* ]] && echo yes || echo "$AUDIT_OUT")"
+check "audit: no color in a pipe" "0" "$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/grep -c $'\033' || true)"
+# section NAME: the lines of AUDIT_OUT from the title NAME to the next blank one.
+audit_section() { printf '%s\n' "$AUDIT_OUT" | /usr/bin/sed -n "/^$1 (/,/^\$/p"; }
+BUILTIN_PART="$(set -e; audit_section 'Refused on purpose by a built-in')"
+check "audit: the file read, once, by the built-in that refused it" "1|1" \
+    "$(printf '%s\n' "$BUILTIN_PART" | /usr/bin/grep -cE "^ +1  file-read-data +$TAG_FILE +cat\$" || true)|$(printf '%s\n' "$BUILTIN_PART" | /usr/bin/grep -cF "          └ basic-read:$BASIC_READ_LINE  (deny file-read*" || true)"
+UNLISTED_PART="$(set -e; audit_section 'Could be allowed by a rule in your policy')"
+check "audit: the mach-lookup and the socket, unlisted, by the process that met them" "1|1" \
+    "$(printf '%s\n' "$UNLISTED_PART" | /usr/bin/grep -cE '^ +1  mach-lookup +com\.apple\.sv2\.test\.nonesuch +[^ ]+$' || true)|$(printf '%s\n' "$UNLISTED_PART" | /usr/bin/grep -cE "^ +1  network-outbound +$TAG_SOCK +[^ ]+\$" || true)"
+# As JSON: the same denials, with their rules and processes.
+AUDIT_JSON="$("$SV2" audit --session "$TAG_SID" --json 2>&1 | /usr/bin/tr -d ' \n' || true)"
+check "audit --json: version 2, the file read with its rule and process" "1|1|1" \
+    "$(printf '%s\n' "$AUDIT_JSON" | /usr/bin/grep -cF "{\"sv2-denials\":2,\"session\":\"$TAG_SID\",\"host-user\":\"$HOST_USER\",\"profile\":\"$P\"," || true)|$(printf '%s\n' "$AUDIT_JSON" | /usr/bin/grep -cF "{\"operation\":\"file-read-data\",\"target\":\"$TAG_FILE\",\"source\":\"builtin:basic-read:$BASIC_READ_LINE\",\"count\":1,\"processes\":[\"cat\"]," || true)|$(printf '%s\n' "$AUDIT_JSON" | /usr/bin/grep -cF "\"allowable\":false,\"rule\":{\"kind\":\"builtin\",\"component\":\"sv2/component/basic-read\",\"line\":$BASIC_READ_LINE,\"text\":\"(denyfile-read*" || true)"
+check "audit: needs a prefix of the ID only" "$(printf '%s\n' "$AUDIT_OUT" | /usr/bin/head -1)" \
+    "$("$SV2" audit --session "${TAG_SID:0:8}" 2>&1 | /usr/bin/head -1)"
+# Tab completion of --session offers the user's recent sessions, newest
+# first (TASK-0127); watch is not offered --last.
+OUT="$("$SV2" host completions complete audit --session "" 2>&1 || true)"
+check "completion: audit --session offers the session just audited" "words|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/head -1)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cxF "$TAG_SID" || true)"
+OUT="$("$SV2" host completions complete audit watch "" 2>&1 || true)"
+check "completion: audit watch offers no --last" "0|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -c '^--last' || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cxF -- '--every-session' || true)"
+# A profile that does not exist (TASK-0127): sv2 audit -p says so, and so
+# does watch, at once, rather than wait for what cannot come.
+OUT="$("$SV2" audit -p svnosuch 2>&1)" && rc=0 || rc=$?
+check "audit -p: of a profile that does not exist, says so" "1|yes" \
+    "$rc|$([[ "$OUT" == *"no profile named 'svnosuch', and no record of one; sv2 profile list lists yours (phantom turnstile)"* ]] && echo yes || echo "$OUT")"
+"$SV2" audit watch -p svnosuch >"$SCRATCH/watch-nosuch.out" 2>&1 </dev/null &
+NOSUCH_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    /bin/kill -0 "$NOSUCH_PID" 2>/dev/null || break
+    /bin/sleep 0.5
+done
+if /bin/kill -0 "$NOSUCH_PID" 2>/dev/null; then
+    /bin/kill "$NOSUCH_PID" 2>/dev/null || true
+    wait "$NOSUCH_PID" 2>/dev/null || true
+    rc=still-watching
+else
+    wait "$NOSUCH_PID" && rc=0 || rc=$?
+fi
+check "audit watch -p: of a profile that does not exist, says so and stops" "1|1" \
+    "$rc|$(/usr/bin/grep -cF "no profile named 'svnosuch', so nothing of it to watch" "$SCRATCH/watch-nosuch.out" || true)"
+/bin/rm -f "$SCRATCH/watch-nosuch.out"
+# sv2 audit suggest: a rule for what no rule allowed, none for the deny of
+# the built-in; what it prints, put in a policy whole, passes sv2 policy
+# check; and it writes no policy.
+SUGGEST_ROOT="$SCRATCH/suggest-root"
+SUGGEST_OUT="$(SV_POLICY_ROOT="$SUGGEST_ROOT" "$SV2" audit suggest --session "$TAG_SID" 2>&1 || true)"
+check "audit suggest: a rule for the unlisted mach-lookup and socket" "1|1" \
+    "$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -cxF '(allow mach-lookup (global-name "com.apple.sv2.test.nonesuch"))' || true)|$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -cxF "(allow network-outbound (literal \"$TAG_SOCK\"))" || true)"
+check "audit suggest: no rule for the built-in's deny, what it would expose" "0|1|1" \
+    "$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -c '^(allow file-read' || true)|$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -cF ";; no rule: a deny of sv2/component/basic-read, on purpose; line $BASIC_READ_LINE: (deny file-read*" || true)|$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -cxF ";; allowing it would expose: reading $TAG_FILE" || true)"
+check "audit suggest: every line a comment or a rule" "0" \
+    "$(printf '%s\n' "$SUGGEST_OUT" | /usr/bin/grep -cvE '^(;;.*|\(allow .*\))?$' || true)"
+check "audit suggest: writes no policy" "no" "$([[ -e "$SUGGEST_ROOT" ]] && echo yes || echo no)"
+/bin/mkdir -p "$SUGGEST_ROOT/policies"
+{ echo '(include "sv2/default")'; printf '%s\n' "$SUGGEST_OUT"; } >"$SUGGEST_ROOT/policies/suggested.sb"
+OUT="$(SV_POLICY_ROOT="$SUGGEST_ROOT" "$SV2" policy check suggested 2>&1)" && rc=0 || rc=$?
+check "audit suggest: what it prints passes sv2 policy check" "0" "$rc"
+[[ $rc -eq 0 ]] || echo "     $OUT"
+/bin/rm -rf "$SUGGEST_ROOT"
+AUDIT_LOG="${RECORDS%/sessions}/logs/$TAG_SID.log"
+check "audit: what it read is saved, the host user's alone" "$HOST_UID 600|$HOST_UID 700" \
+    "$($STAT -f '%u %Lp' "$AUDIT_LOG" 2>&1)|$($STAT -f '%u %Lp' "${AUDIT_LOG%/*}" 2>&1)"
+# Run on a terminal, the sessions of that terminal come first, in bold.
+LIST_OUT="$(/usr/bin/script -q /dev/null /bin/sh -c '"$1" --profile "$2" shell /bin/sh -c "echo sid=\$SV_SESSION_ID"; "$1" --color=always audit' sh "$SV2" "$P" </dev/null 2>&1 || true)"
+LIST_SID="$(printf '%s\n' "$LIST_OUT" | /usr/bin/sed -n 's/.*sid=\([0-9A-F-]*\).*/\1/p')"
+check "audit: lists the session of this terminal first, in bold" "1" \
+    "$(printf '%s\n' "$LIST_OUT" | /usr/bin/tr -d '\r' | /usr/bin/awk '/SESSION +STARTED/ {getline; print; exit}' | /usr/bin/grep -c "^"$'\033'"\[1m${LIST_SID:0:8}"$'\033'"\[0m  today " || true)"
+check "audit: lists the other sessions too, with their denials" "1" \
+    "$(printf '%s\n' "$LIST_OUT" | /usr/bin/tr -d '\r' | /usr/bin/grep -cE "^${TAG_SID:0:8}  today [0-9]{2}:[0-9]{2} +$P +- +[1-9][0-9]*  --profile $P shell " || true)"
+LIST_JSON="$("$SV2" audit --json 2>&1 | /usr/bin/tr -d ' \n' || true)"
+check "audit --json: the session list, with each session's command" "1|1" \
+    "$(printf '%s\n' "$LIST_JSON" | /usr/bin/grep -c '^{"sv2-sessions":1,' || true)|$(printf '%s\n' "$LIST_JSON" | /usr/bin/grep -cF "{\"session\":\"$TAG_SID\",\"profile\":\"$P\"," || true)"
+# sv2's own sessions (here the clipboard stand-in that sv2 clipboard copy
+# runs, which refuses what it finds) are recorded as such, and the list of
+# the terminal they ran in leaves them out when they were refused nothing;
+# --all lists them, as sv2's own.
+printf 'x\033[2J\n' | sb pbcopy
+OWN_OUT="$(/usr/bin/script -q /dev/null /bin/sh -c '"$1" clipboard --profile "$2" copy >/dev/null 2>&1; "$1" audit --json' sh "$SV2" "$P" </dev/null 2>&1 | /usr/bin/tr -d ' \r\n' || true)"
+OWN_SID="$(/usr/bin/grep -l -x "kind: clipboard pbpaste" "$RECORDS"/*.session 2>/dev/null | /usr/bin/xargs /usr/bin/grep -l -x "profile: $P" 2>/dev/null | /usr/bin/xargs /bin/ls -t 2>/dev/null | /usr/bin/head -1 | /usr/bin/sed 's|.*/||; s|\.session$||')"
+OWN_ALL="$("$SV2" audit --all --json 2>&1 | /usr/bin/tr -d ' \n' || true)"
+check "audit: sv2's own session is recorded as such, left out of the list, and --all lists it as sv2's own" "yes|0|1" \
+    "$([[ -n "$OWN_SID" ]] && echo yes || echo "no clipboard record")|$(printf '%s\n' "$OWN_OUT" | /usr/bin/grep -cF "\"session\":\"$OWN_SID\"" || true)|$(printf '%s\n' "$OWN_ALL" | /usr/bin/grep -cE "\"session\":\"$OWN_SID\",[^}]*\"sv2-itself\":\"clipboardpbpaste\"" || true)"
+
+# sv2 audit --save and sv2 policy check --replay (TASK-0120), as the host
+# user and without sudo: the session's distinct denials, saved; then a
+# policy that allows the Mach service, replayed against them. The file and
+# the socket are still there, so the sandbox is asked about all three.
+SAVED="$SCRATCH/denials.json"
+OUT="$("$SV2" audit --session "${TAG_SID:0:8}" --save "$SAVED" 2>&1)" && rc=0 || rc=$?
+check "audit --save: writes the session's distinct denials, with their rules (version 2)" "0|1|1|1|1" \
+    "$rc|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -c '^{"sv2-denials":2,' || true)|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -cF "{\"operation\":\"file-read-data\",\"target\":\"$TAG_FILE\",\"source\":\"builtin:basic-read:$BASIC_READ_LINE\",\"count\":1," || true)|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -cF '{"operation":"mach-lookup","target":"com.apple.sv2.test.nonesuch","source":"unlisted","count":1,' || true)|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -cF "{\"operation\":\"network-outbound\",\"target\":\"$TAG_SOCK\",\"source\":\"unlisted\",\"count\":1," || true)"
+check "audit --save: the host user's alone" "$HOST_UID 600" "$($STAT -f '%u %Lp' "$SAVED" 2>&1)"
+REPLAY_ROOT="$SCRATCH/replay-root"
+/bin/mkdir -p "$REPLAY_ROOT/policies"
+/usr/bin/printf '(include "sv2/default")\n(allow mach-lookup (global-name "com.apple.sv2.test.nonesuch"))\n' \
+    > "$REPLAY_ROOT/policies/svreplay.sb"
+OUT="$(SV_POLICY_ROOT="$REPLAY_ROOT" "$SV2" --color=never policy check svreplay --replay "$SAVED" </dev/null 2>&1)" && rc=0 || rc=$?
+# Of what the session met, only the Mach service is allowed now.
+check "replay: the Mach service allowed now" "0|1|0" \
+    "$rc|$(printf '%s\n' "$OUT" | /usr/bin/grep -cE '^  allowed: +1 now$' || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -c 'com\.apple\.sv2\.test\.nonesuch' || true)"
+check "replay: the file and the socket still refused, with the rule that refused each" "1|1|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -A1 -xF "  file-read-data $TAG_FILE" | /usr/bin/grep -cxF "    when recorded: a deny of sv2/component/basic-read, line $BASIC_READ_LINE" || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -A1 -xF "  network-outbound $TAG_SOCK" | /usr/bin/grep -cxF "    when recorded: no rule allowed it" || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cx 'Still refused:' || true)"
+/usr/bin/printf '{"sv2-denials": 1, "denials": []}\n' > "$SCRATCH/bad.json"
+OUT="$(SV_POLICY_ROOT="$REPLAY_ROOT" "$SV2" policy check svreplay --replay "$SCRATCH/bad.json" </dev/null 2>&1)" && rc=0 || rc=$?
+check "replay: a malformed file is refused, saying why" "1|yes" \
+    "$rc|$([[ "$OUT" == *"$SCRATCH/bad.json is not a file of denials as sv2 audit --save writes them: the file has no \"session\" (crumpled almanac)"* ]] && echo yes || echo "$OUT")"
+# Replay of file-read-metadata and file-write-create (TASK-0122): a session
+# stats two files and creates three, all refused; then the host makes two
+# of the three, and a policy allows the metadata of one file and creating
+# one of them. Creating the third, which still does not exist, it cannot
+# tell.
+META_DIR="/Users/Shared/sv2-meta-$$-$RANDOM"
+/bin/mkdir -m 1777 "$META_DIR"
+echo x >"$META_DIR/ok"
+echo x >"$META_DIR/no"
+META_OUT="$("$SV2" --profile "$P" shell /bin/sh -c 'echo "$SV_SESSION_ID"; /usr/bin/stat "$1/ok" "$1/no"; /usr/bin/touch "$1/new1" "$1/new2" "$1/new3"' sh "$META_DIR" </dev/null 2>&1 || true)"
+META_SID="$(printf '%s\n' "$META_OUT" | /usr/bin/head -1)"
+# The log takes a moment: wait for the recorder, as the tag checks do.
+wait_recorded "$META_SID"
+# --save does not replace the file the first session saved (TASK-0127),
+# unless told to with --force, and then it says so.
+BEFORE_SAVE="$(/sbin/md5 -q "$SAVED")"
+OUT="$("$SV2" audit --session "$META_SID" --save "$SAVED" 2>&1)" && rc=0 || rc=$?
+check "audit --save: refuses to replace a file that is there, which stays as it was" "1|yes|yes" \
+    "$rc|$([[ "$OUT" == *"$SAVED is there already: sv2 audit --save replaces a file only with --force (possessive bookend)"* ]] && echo yes || echo "$OUT")|$([[ "$(/sbin/md5 -q "$SAVED")" == "$BEFORE_SAVE" ]] && echo yes || echo changed)"
+OUT="$("$SV2" audit --session "$META_SID" --save "$SAVED" --force 2>&1)" && rc=0 || rc=$?
+check "audit --save --force: replaces it, and says so" "0|1" \
+    "$rc|$(printf '%s\n' "$OUT" | /usr/bin/grep -cF ", replacing what was there" || true)"
+check "audit --save: saves the metadata and create denials" "0|2|3" \
+    "$rc|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -oF "{\"operation\":\"file-read-metadata\",\"target\":\"$META_DIR/" | /usr/bin/grep -c . || true)|$(/usr/bin/tr -d ' \n' <"$SAVED" | /usr/bin/grep -oF "{\"operation\":\"file-write-create\",\"target\":\"$META_DIR/new" | /usr/bin/grep -c . || true)"
+echo x >"$META_DIR/new1"
+echo x >"$META_DIR/new2"
+/usr/bin/printf '(include "sv2/default")\n(allow file-read* (literal "%s/ok"))\n(allow file-write* (literal "%s/new1"))\n' \
+    "$META_DIR" "$META_DIR" >"$REPLAY_ROOT/policies/svreplay.sb"
+OUT="$(SV_POLICY_ROOT="$REPLAY_ROOT" "$SV2" --color=never policy check svreplay --replay "$SAVED" </dev/null 2>&1)" && rc=0 || rc=$?
+check "replay: the metadata of one file and creating one allowed now" "0|1|0|0" \
+    "$rc|$(printf '%s\n' "$OUT" | /usr/bin/grep -cE '^  allowed: +2 now$' || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cxF "  file-read-metadata $META_DIR/ok" || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cxF "  file-write-create $META_DIR/new1" || true)"
+check "replay: the metadata of the other and creating the other still refused" "1|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/sed -n '/^Still refused:/,/^$/p' | /usr/bin/grep -cxF "  file-read-metadata $META_DIR/no" || true)|$(printf '%s\n' "$OUT" | /usr/bin/sed -n '/^Still refused:/,/^$/p' | /usr/bin/grep -cxF "  file-write-create $META_DIR/new2" || true)"
+check "replay: creating a file that does not exist, cannot tell, saying why" "1|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/sed -n '/^Cannot tell:/,$p' | /usr/bin/grep -cxF "  file-write-create $META_DIR/new3" || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cF 'the sandbox can be asked about creating a file only where one exists' || true)"
+/bin/rm -f "$META_DIR"/ok "$META_DIR"/no "$META_DIR"/new1 "$META_DIR"/new2 "$META_DIR"/new3 "$RECORDS/$META_SID.session" "${RECORDS%/sessions}/logs/$META_SID.log"
+/bin/rmdir "$META_DIR"
+/bin/rm -rf "$SAVED" "$SCRATCH/bad.json" "$REPLAY_ROOT"
+/bin/rm -f "$TAG_FILE" "$TAG_SOCK"
+/bin/rm -f "$TAG_RECORD" "$TERM_RECORD" "$RECORDS/$LIST_SID.session" "$AUDIT_LOG"
+[[ -z "$DEV_SID" ]] || /bin/rm -f "$RECORDS/$DEV_SID.session" "${RECORDS%/sessions}/logs/$DEV_SID.log"
+
+# --audit-recorder=off (TASK-0124): the session starts no recorder, so nothing is
+# saved for it until sv2 audit reads the log, and its record says so; a
+# profile keeps it with profile set --audit-recorder=off, and --audit-recorder=on undoes it.
+# Judged while the session runs (no __record-session process for its ID,
+# where the checks above found one for every session) and after it (no
+# file of its own in the store).
+OFF_DIR="$SCRATCH/audit-off"
+/bin/mkdir -p "$OFF_DIR"
+AUDIT_SETTINGS="${RECORDS%/audit/sessions}/settings/$P"
+# off_session NAME [SV2-OPTIONS...]: a session of 2 seconds, in the
+# background; its ID, once it runs, and whether a recorder of it ran
+# meanwhile, are in $OFF_DIR/NAME.sid and NAME.rec.
+off_session() {
+    local name="$1" sid="" rec="" deadline
+    shift
+    "$SV2" --profile "$P" "$@" shell /bin/sh -c 'echo "sid=$SV_SESSION_ID"; /bin/sleep 2' \
+        </dev/null >"$OFF_DIR/$name.out" 2>&1 &
+    local pid=$!
+    wait_file "$OFF_DIR/$name.out" '^sid=[0-9A-F-]+'
+    sid="$(/usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p' "$OFF_DIR/$name.out")"
+    deadline=$((SECONDS + 2))
+    while [[ -z "$rec" && "$SECONDS" -lt "$deadline" && -n "$sid" ]]; do
+        rec="$(set -e; recorders "$P" "$sid")"
+        /bin/sleep 0.2
+    done
+    wait "$pid" 2>/dev/null || true
+    printf '%s' "$sid" >"$OFF_DIR/$name.sid"
+    printf '%s' "${rec:-none}" >"$OFF_DIR/$name.rec"
+}
+# off_state NAME: whether a recorder ran, whether the store has a file of
+# the session (after the recorder's bound to stop, had there been one), and
+# the record's recorder line.
+off_state() {
+    local sid
+    sid="$(/bin/cat "$OFF_DIR/$1.sid")"
+    if [[ -z "$sid" ]]; then echo "no session: $(/bin/cat "$OFF_DIR/$1.out")"; return; fi
+    [[ "$(/bin/cat "$OFF_DIR/$1.rec")" == none ]] && printf 'no recorder|' || printf 'recorder|'
+    /bin/sleep 4
+    [[ -e "$LOGS/$sid.log" ]] && printf 'saved|' || printf 'nothing saved|'
+    /usr/bin/sed -n 's/^recorder: //p' "$RECORDS/$sid.session" 2>/dev/null
+    [[ -e "$RECORDS/$sid.session" ]] || printf 'no record'
+}
+off_session flag --audit-recorder=off
+OFF_SID="$(/bin/cat "$OFF_DIR/flag.sid")"
+check "audit-recorder=off: --audit-recorder=off starts no recorder and saves nothing; the record says so" \
+    "no recorder|nothing saved|off" "$(set -e; off_state flag)"
+OUT="$("$SV2" profile set "$P" --audit-recorder=off 2>&1)" && rc=0 || rc=$?
+check "audit-recorder=off: profile set --audit-recorder=off is kept, and said" "0|audit-recorder=off|--audit-recorder=off|yes" \
+    "$rc|$(/usr/bin/grep '^audit-recorder=' "$AUDIT_SETTINGS" 2>/dev/null || true)|$(set -e; said_field options "$("$SV2" profile show "$P")")|$([[ "$(set -e; said_field audit-recorder "$OUT")" == "on → off" ]] && echo yes || echo "$OUT")"
+off_session kept
+check "audit-recorder=off: a session of the profile that keeps it starts no recorder" \
+    "no recorder|nothing saved|off" "$(set -e; off_state kept)"
+OUT="$("$SV2" profile set "$P" --audit-recorder=on 2>&1)" && rc=0 || rc=$?
+check "audit-recorder=off: profile set --audit-recorder=on takes it out of the profile" "0||yes" \
+    "$rc|$(/usr/bin/grep '^audit-recorder=' "$AUDIT_SETTINGS" 2>/dev/null || true)|$([[ "$(set -e; said_field audit-recorder "$OUT")" == "off → on" ]] && echo yes || echo "$OUT")"
+off_session on
+check "audit-recorder=off: then a session has its recorder again, and a record without the line" \
+    "recorder|saved|" "$(set -e; off_state on)"
+OUT="$("$SV2" --profile "$P" --audit-recorder=on shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
+check "audit-recorder=off: sv2 run refuses --audit-recorder=on, naming profile set" "2|yes" \
+    "$rc|$([[ "$OUT" == *"sv2 run takes only --audit-recorder=off"*"sv2 profile set PROFILE --audit-recorder=on undoes"*"(truant metronome)"* ]] && echo yes || echo "$OUT")"
+# sv2 audit says, of the session without one, that it was not recorded and
+# shows only what macOS kept: in text, and in JSON.
+OUT="$("$SV2" audit --session "$OFF_SID" 2>&1 || true)"
+check "audit-recorder=off: sv2 audit says the session was not recorded" "1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -cxF '! not recorded (audit-recorder=off): this is only what macOS kept of the session' || true)"
+[[ "$OUT" == *"not recorded"* ]] || printf '%s\n' "$OUT" | /usr/bin/sed 's/^/     /'
+OUT="$("$SV2" audit --session "$(/bin/cat "$OFF_DIR/on.sid")" 2>&1 || true)"
+check "audit-recorder=off: of a recorded session it says nothing of the kind" "0" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -c 'not recorded' || true)"
+OUT="$("$SV2" audit --session "$OFF_SID" --json 2>&1 | /usr/bin/tr -d ' \n' || true)"
+check "audit-recorder=off: sv2 audit --json says it too" "1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -cE '"recorder":"off",("write-dirs":\[[^]]*\],)?"denials":\[' || true)"
+for n in flag kept on; do
+    sid="$(/bin/cat "$OFF_DIR/$n.sid" 2>/dev/null || true)"
+    [[ -z "$sid" ]] || /bin/rm -f "$RECORDS/$sid.session" "$LOGS/$sid.log"
+    /bin/rm -f "$OFF_DIR/$n.out" "$OFF_DIR/$n.sid" "$OFF_DIR/$n.rec"
+done
+/bin/rmdir "$OFF_DIR"
+
+# sv2 audit watch (TASK-0121), as the host user and on no terminal: it
+# shows the sessions started after it, each denial once a profile, known
+# noise left out. A session that was running before it, refused pgrep's
+# process list over and over, is not shown; sv2 shell ssh localhost shows the one denial that
+# matters, this Mac's port 22, with the rule that closes it, and nothing
+# else of that session (the log daemon, interface addresses, and the
+# diagnostic service a running log stream makes it reach for).
+WATCH_DIR="$SCRATCH/watch"
+/bin/mkdir -p "$WATCH_DIR"
+WATCH_STOP="/private/tmp/sv2-watch-stop-$$-$RANDOM"
+sb /bin/sh -c 'echo "sid=$SV_SESSION_ID"; i=0
+while [ ! -e "$1" ] && [ "$i" -lt 200 ]; do /usr/bin/pgrep -x sv2-nonesuch >/dev/null 2>&1; echo refused; /bin/sleep 0.3; i=$((i + 1)); done' \
+    sh "$WATCH_STOP" >"$WATCH_DIR/busy.out" 2>&1 </dev/null &
+BUSY_PID=$!
+wait_file "$WATCH_DIR/busy.out" '^refused'
+BUSY_SID="$(/usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p' "$WATCH_DIR/busy.out")"
+"$SV2" audit watch >"$WATCH_DIR/watch.out" 2>"$WATCH_DIR/watch.err" </dev/null &
+WATCH_PID=$!
+# The suite's own log stream of the profile's denials, beside watch: what
+# the log delivers of the ssh session, which sv2 audit is to count once.
+/usr/bin/log stream --style ndjson --predicate "sender == \"Sandbox\" AND eventMessage CONTAINS \"sv2:$HOST_USER-$P-\"" \
+    >"$WATCH_DIR/stream.ndjson" 2>/dev/null </dev/null &
+STREAM_PID=$!
+wait_file "$WATCH_DIR/watch.err" '^watching '
+# log stream takes a moment to follow the log after it starts.
+/bin/sleep 3
+SSH_OUT="$(set -e; sb /bin/sh -c 'echo "sid=$SV_SESSION_ID"; /usr/bin/ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null localhost true' 2>&1 </dev/null || true)"
+SSH_SID="$(printf '%s\n' "$SSH_OUT" | /usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p')"
+wait_file "$WATCH_DIR/watch.out" " ssh +closes this Mac's SSH ports$"
+# Time for anything else to arrive, while the other session goes on.
+/bin/sleep 5
+kill "$WATCH_PID" "$STREAM_PID" 2>/dev/null || true
+wait "$WATCH_PID" 2>/dev/null || true
+wait "$STREAM_PID" 2>/dev/null || true
+/usr/bin/touch "$WATCH_STOP"
+wait "$BUSY_PID" 2>/dev/null || true
+/bin/rm -f "$WATCH_STOP"
+check "audit watch: says which sessions it shows" "1|1" \
+    "$(/usr/bin/grep -cxF 'watching new sessions, each new denial once a profile, ^C to stop' "$WATCH_DIR/watch.err" || true)|$(/usr/bin/grep -cxF '(-p PROFILE or --every-session for others)' "$WATCH_DIR/watch.err" || true)"
+check "audit watch: stopped by SIGTERM, says what it showed" "1" \
+    "$(/usr/bin/grep -cxF "1 new denial from 1 session; sv2 audit --session ${SSH_SID:0:8} for the summary" "$WATCH_DIR/watch.err" || true)"
+check "audit watch: precondition, the other session was refused pgrep's process list while it watched" "1" \
+    "$("$SV2" audit --session "$BUSY_SID" 2>&1 | /usr/bin/grep -cE '^ +([2-9]|[1-9][0-9,]+)  mach-lookup +com\.apple\.sysmond( |$)' || true)"
+check "audit watch: of ssh localhost and a session already running, only this Mac's port 22" \
+    "1|1" \
+    "$(/usr/bin/grep -c . "$WATCH_DIR/watch.out" || true)|$(/usr/bin/grep -cE "^[0-9:]{8} ${SSH_SID:0:8} × network-outbound +[^ ]*:22 +ssh +closes this Mac's SSH ports\$" "$WATCH_DIR/watch.out" || true)"
+[[ "$(/usr/bin/grep -c . "$WATCH_DIR/watch.out" || true)" == 1 ]] || /usr/bin/sed 's/^/     /' "$WATCH_DIR/watch.out"
+# The session's recorder, watch, and sv2 audit (from log show, where macOS
+# keeps the denials) each read the session's events and saved them, some
+# milliseconds apart: sv2 audit counts each once, as many reports as the
+# log delivered.
+wait_recorded "$SSH_SID"
+reports_of() { # SID: what the ndjson on stdin has of it, each report counted
+    /usr/bin/python3 -I -c '
+import json, re, sys
+n = 0
+for line in sys.stdin:
+    try:
+        m = json.loads(line).get("eventMessage") or ""
+    except ValueError:
+        continue
+    if "-" + sys.argv[1] + "/" in m:
+        d = re.match(r"(\d+) duplicate reports? for ", m)
+        n += int(d.group(1)) if d else 1
+print(n)' "$1"
+}
+check "audit watch: what the recorder, watch and sv2 audit saved of the session, counted once" \
+    "$(set -e; reports_of "$SSH_SID" <"$WATCH_DIR/stream.ndjson")" \
+    "$("$SV2" audit --session "$SSH_SID" --json --all 2>/dev/null | /usr/bin/python3 -I -c 'import json, sys; print(json.load(sys.stdin)["reports"])' 2>&1 || true)"
+/bin/rm -rf "$WATCH_DIR"
+for sid in "$BUSY_SID" "$SSH_SID"; do
+    [[ -n "$sid" ]] || continue
+    /bin/rm -f "$RECORDS/$sid.session" "${RECORDS%/sessions}/logs/$sid.log"
+done
+
+# ^C of sv2 audit watch on a terminal (TASK-0126): the terminal's ^C
+# reaches log stream too, and what it writes as it stops is not taken for a
+# line sv2 cannot understand. watch says what it showed, over the ^C.
+CTRLC_OUT="$(NO_COLOR=1 /usr/bin/python3 -I -c '
+import os, pty, select, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], "audit", "watch", "-p", sys.argv[2]])
+out = b""
+sent = False
+deadline = time.time() + 40
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.2)
+    if r:
+        try:
+            b = os.read(fd, 4096)
+        except OSError:
+            break
+        if not b:
+            break
+        out += b
+    if not sent and b"watching " in out:
+        # log stream takes a moment to follow the log after it starts.
+        time.sleep(3)
+        os.write(fd, b"\x03")
+        sent = True
+os.waitpid(pid, 0)
+sys.stdout.write(out.decode("utf-8", "replace").replace("\r", ""))' "$SV2" "$P" 2>&1 || true)"
+check "audit watch: ^C says what it showed, and nothing of lines not understood" "1|0" \
+    "$(printf '%s\n' "$CTRLC_OUT" | /usr/bin/grep -cE '\^C: no new denials$' || true)|$(printf '%s\n' "$CTRLC_OUT" | /usr/bin/grep -c 'not understood' || true)"
+[[ "$CTRLC_OUT" == *"^C: no new denials"* ]] || printf '%s\n' "$CTRLC_OUT" | /usr/bin/sed 's/^/     /'
+
+# A recorder told to stop (TASK-0126): SIGTERM, as at logout or shutdown,
+# stops it and the log stream it follows, which runs in a process group of
+# its own; the session's log says recording stopped, and sv2 audit says so.
+STOP_DIR="$SCRATCH/stop"
+/bin/mkdir -p "$STOP_DIR"
+sb /bin/sh -c 'echo "sid=$SV_SESSION_ID"; /bin/sleep 12' >"$STOP_DIR/out" 2>&1 </dev/null &
+STOP_PID=$!
+wait_file "$STOP_DIR/out" '^sid='
+STOP_SID="$(/usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p' "$STOP_DIR/out")"
+# log_streams_of PID: the pid of each log stream PID started, one a line.
+log_streams_of() {
+    /bin/ps -axo pid=,ppid=,command= | /usr/bin/awk -v p="$1" '$2 == p && $3 == "/usr/bin/log" && $4 == "stream" {print $1}'
+}
+STOP_REC=""
+STOP_LOG=""
+deadline=$((SECONDS + 15))
+while [[ -z "$STOP_LOG" && "$SECONDS" -lt "$deadline" ]]; do
+    STOP_REC="$(set -e; recorders "$P" "$STOP_SID" | /usr/bin/head -1)"
+    [[ -z "$STOP_REC" ]] || STOP_LOG="$(set -e; log_streams_of "$STOP_REC" | /usr/bin/head -1)"
+    [[ -n "$STOP_LOG" ]] || /bin/sleep 0.2
+done
+# sv2 starts the session once its recorder is ready, following the log.
+[[ -z "$STOP_REC" ]] || kill -TERM "$STOP_REC" 2>/dev/null || true
+deadline=$((SECONDS + 10))
+while [[ -n "$STOP_REC" ]] && { kill -0 "$STOP_REC" 2>/dev/null || { [[ -n "$STOP_LOG" ]] && kill -0 "$STOP_LOG" 2>/dev/null; }; } \
+    && [[ "$SECONDS" -lt "$deadline" ]]; do
+    /bin/sleep 0.2
+done
+check "recorder: SIGTERM stops it and its log stream" "yes|yes|gone|gone" \
+    "$([[ -n "$STOP_REC" ]] && echo yes || echo "no recorder")|$([[ -n "$STOP_LOG" ]] && echo yes || echo "no log stream")|$(kill -0 "$STOP_REC" 2>/dev/null && echo running || echo gone)|$(kill -0 "$STOP_LOG" 2>/dev/null && echo running || echo gone)"
+check "recorder: told to stop, it saves that recording stopped" "1" \
+    "$(/usr/bin/grep -cE '^S [0-9]+ signal$' "$LOGS/$STOP_SID.log" 2>/dev/null || true)"
+OUT="$("$SV2" audit --session "$STOP_SID" 2>&1 || true)"
+check "recorder: sv2 audit says the recording stopped, and why" "1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -cE 'recording stopped at .* \(the recorder was told to stop\): later denials are missing' || true)"
+[[ "$OUT" == *"recording stopped"* ]] || printf '%s\n' "$OUT" | /usr/bin/sed 's/^/     /'
+wait "$STOP_PID" 2>/dev/null || true
+/bin/rm -f "$STOP_DIR/out"
+/bin/rmdir "$STOP_DIR"
+[[ -z "$STOP_SID" ]] || /bin/rm -f "$RECORDS/$STOP_SID.session" "$LOGS/$STOP_SID.log"
+
+# sv2 audit where it cannot read the log (TASK-0126): in a sandbox it says
+# to run it on the Mac; as a user not in the admin group (the sandbox
+# account, with SV_SESSION_ID taken away) it says that macOS lets only
+# administrators read the log. A copy of sv2 in the workspace, which the
+# account can run.
+/bin/cp "$SV2" "$WS/sv2-audit-copy"
+OUT="$(set -e; sb /bin/sh -c '"$SV_WORKSPACE/sv2-audit-copy" audit' 2>&1 || true)"
+check "audit: in a sandbox, says to run it on the Mac" "yes" \
+    "$([[ "$OUT" == *"run it on your Mac, in a terminal outside the sandbox (marooned stethoscope)"* ]] && echo yes || echo "$OUT")"
+OUT="$(set -e; sb /bin/sh -c 'unset SV_SESSION_ID; "$SV_WORKSPACE/sv2-audit-copy" audit watch' 2>&1 || true)"
+check "audit watch: of a user not in the admin group, says only administrators can read the log" "yes" \
+    "$([[ "$OUT" == *"which macOS lets only administrators read: run it as a user in the admin group, or ask an administrator to (velvet drawbridge)"* ]] && echo yes || echo "$OUT")"
+/bin/rm -f "$WS/sv2-audit-copy"
+
+# A session cannot log a denial under another tag: it cannot start a
+# sandbox of its own, with a tag of its choosing (a sandbox cannot start
+# another), and what it writes to the log itself is not the Sandbox's.
+# Judged from the suite's own log stream of the forged tag, which a
+# denial from the host shows is following the log before the session.
+FORGED="sv2:$HOST_USER-$P-00000000-0000-4000-8000-$(/usr/bin/printf '%012d' $$)"
+FORGE_PROFILE="(version 1)(allow default)(deny file-read-data (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/unlisted\")) (literal \"/etc/hosts\") (literal \"/private/etc/hosts\"))"
+# forge_control: from the host, the same sandbox-exec writes the line.
+forge_control() { /usr/bin/sandbox-exec -D "SV_TAG=${FORGED#sv2:}" -p "$FORGE_PROFILE" /bin/cat /etc/hosts >/dev/null 2>&1 || true; }
+forge_lines() { /usr/bin/grep -c '"eventMessage"' "$SCRATCH/forge.ndjson" 2>/dev/null || true; }
+/usr/bin/log stream --style ndjson --predicate "sender == \"Sandbox\" AND eventMessage CONTAINS \"$FORGED/\"" \
+    >"$SCRATCH/forge.ndjson" 2>/dev/null </dev/null &
+FORGE_STREAM=$!
+deadline=$((SECONDS + 15))
+until [[ "$(set -e; forge_lines)" -ge 1 || "$SECONDS" -ge "$deadline" ]]; do
+    forge_control
+    /bin/sleep 0.5
+done
+# A control made just before the stream showed the first is let arrive.
+/bin/sleep 1
+FORGE_BEFORE="$(set -e; forge_lines)"
+FORGE_OUT="$(set -e; sb /bin/sh -c '
+/usr/bin/sandbox-exec -D "SV_TAG=$1" -p "$2" /bin/cat /etc/hosts >/dev/null 2>&1 && echo started || echo refused
+/usr/bin/logger "Sandbox: cat(1) deny(1) file-read-data /etc/hosts
+$1/unlisted"' sh "${FORGED#sv2:}" "$FORGE_PROFILE" 2>&1 || true)"
+check "tags: a session cannot start a sandbox of its own" "refused" "$FORGE_OUT"
+# One more control, after the session's attempts: once it is there, they
+# would be too.
+forge_control
+deadline=$((SECONDS + 15))
+until [[ "$(set -e; forge_lines)" -gt "$FORGE_BEFORE" || "$SECONDS" -ge "$deadline" ]]; do /bin/sleep 0.2; done
+/bin/sleep 1
+kill "$FORGE_STREAM" 2>/dev/null || true
+wait "$FORGE_STREAM" 2>/dev/null || true
+check "tags: of the forged tag, only the host's control lines are the Sandbox's" "yes|1" \
+    "$([[ "$FORGE_BEFORE" -ge 1 ]] && echo yes || echo "the stream showed no control")|$(( $(set -e; forge_lines) - FORGE_BEFORE ))"
+/bin/rm -f "$SCRATCH/forge.ndjson"
 
 ###############################################################################
 # writes: a session writes the whole workspace by default; with
@@ -405,6 +1012,43 @@ check "writes: --write-scope=project, the directory it starts in and below, not 
     "sv2-proj-a sv2-proj-a/deep" "$(set -e; writes_in sv2-proj-a --write-scope=project -- "${PLACES[@]}")"
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --write-scope=project shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
 check "writes: --write-scope=project starts without a word" "0 " "$rc $OUT"
+# Replay with the session's own write scope (TASK-0126): a session in
+# sv2-proj-a with --write-scope=project is refused a file in sv2-proj-b;
+# sv2 audit --save keeps the directories it could write, so the replay asks
+# the sandbox with those, and creating the file there is still refused, not
+# allowed as the whole workspace would have it. A file without them cannot
+# tell, saying why.
+SCOPE_OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --write-scope=project shell /bin/sh -c \
+    'echo "$SV_SESSION_ID"; (echo x > "$SV_WORKSPACE/sv2-proj-b/sv2-scope") 2>/dev/null || echo refused' </dev/null 2>&1 || true)"
+SCOPE_SID="$(printf '%s\n' "$SCOPE_OUT" | /usr/bin/head -1)"
+check "replay scope: precondition, the session was refused the file outside its scope" "refused" \
+    "$(printf '%s\n' "$SCOPE_OUT" | /usr/bin/sed 1d)"
+wait_recorded "$SCOPE_SID"
+SCOPE_SAVED="$SCRATCH/scope.json"
+OUT="$("$SV2" audit --session "$SCOPE_SID" --save "$SCOPE_SAVED" 2>&1)" && rc=0 || rc=$?
+check "replay scope: audit --save keeps the directories the session could write" "0|1|1" \
+    "$rc|$(/usr/bin/tr -d ' \n' <"$SCOPE_SAVED" | /usr/bin/grep -cE '"write-dirs":\["[^"]*/sv2-proj-a"\]' || true)|$(/usr/bin/tr -d ' \n' <"$SCOPE_SAVED" | /usr/bin/grep -oF '{"operation":"file-write-create","target":"' | /usr/bin/grep -c . || true)"
+# The file exists now, so the sandbox can be asked about creating it.
+echo x >"$WS/sv2-proj-b/sv2-scope"
+SCOPE_ROOT="$SCRATCH/scope-root"
+/bin/mkdir -p "$SCOPE_ROOT/policies"
+/usr/bin/printf '(include "sv2/default")\n' >"$SCOPE_ROOT/policies/svscope.sb"
+OUT="$(SV_POLICY_ROOT="$SCOPE_ROOT" "$SV2" --color=never policy check svscope --replay "$SCOPE_SAVED" </dev/null 2>&1)" && rc=0 || rc=$?
+check "replay scope: creating the file outside the session's scope is still refused" "1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/sed -n '/^Still refused:/,/^$/p' | /usr/bin/grep -cE "^  file-write-create .*/sv2-proj-b/sv2-scope\$" || true)"
+[[ "$OUT" == *"Still refused:"* ]] || printf '%s\n' "$OUT" | /usr/bin/sed 's/^/     /'
+# As an older sv2 saved it, without the directories: cannot tell, saying why.
+/usr/bin/python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+d.pop("write-dirs", None)
+json.dump(d, open(sys.argv[1], "w"))' "$SCOPE_SAVED"
+OUT="$(SV_POLICY_ROOT="$SCOPE_ROOT" "$SV2" --color=never policy check svscope --replay "$SCOPE_SAVED" </dev/null 2>&1)" && rc=0 || rc=$?
+check "replay scope: a file that does not say the session's write scope cannot tell, saying why" "1|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/sed -n '/^Cannot tell:/,$p' | /usr/bin/grep -cE "^  file-write-create .*/sv2-proj-b/sv2-scope\$" || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cF 'the file does not say which directories of the workspace the session could write (saved by an older sv2): save it again' || true)"
+/bin/rm -f "$WS/sv2-proj-b/sv2-scope" "$SCOPE_SAVED" "$SCOPE_ROOT/policies/svscope.sb"
+/bin/rmdir "$SCOPE_ROOT/policies" "$SCOPE_ROOT"
+[[ -z "$SCOPE_SID" ]] || /bin/rm -f "$RECORDS/$SCOPE_SID.session" "$LOGS/$SCOPE_SID.log"
 # A scope missing or unknown, and the options it replaced, are refused.
 for bad in --write-scope --write-scope= --write-scope=repo --write-workspace --no-write-workspace; do
     /bin/rm -f "$WS/sv2-proj-a/sv2-ran"
@@ -566,9 +1210,9 @@ check "writes: an old write-workspace=yes is left out by the next change" "" "$(
 # sv2 sends.
 for dir in /tmp "/Users/sandvault/$HOST_USER" "$WS/../$P" "$WS/" sv2-proj-a; do
     refused "writes: the helper refuses a directory outside the workspace ($dir)" \
-        "${CALL[@]}" launch "$P" write "$dir" -- /usr/bin/true
+        "${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" write "$dir" -- /usr/bin/true
 done
-if "${CALL[@]}" launch "$P" write "$WS/sv2-proj-a" -- /usr/bin/true >/dev/null 2>&1; then
+if "${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" write "$WS/sv2-proj-a" -- /usr/bin/true >/dev/null 2>&1; then
     pass "writes: the helper takes a directory in the workspace"
 else
     fail "writes: the helper takes a directory in the workspace"
@@ -583,7 +1227,7 @@ LINKED="/Users/Shared/sv2-test-link-$$-$RANDOM"
 /bin/mkdir -m 777 "$LINKED"
 /bin/ln -s "$LINKED" "$WS/sv2-proj-link"
 for dir in "$WS/sv2-proj-link" "$WS"; do
-    OUT="$("${CALL[@]}" launch "$P" write "$dir" -- /bin/sh -c \
+    OUT="$("${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" write "$dir" -- /bin/sh -c \
         '/usr/bin/touch "$1/sv2-w" 2>/dev/null; echo ran' sh "$WS/sv2-proj-link" 2>&1)" || true
     check "writes: a link in the workspace to outside it adds nothing (write $dir)" "ran absent" \
         "$OUT $([[ -e "$LINKED/sv2-w" ]] && echo made || echo absent)"
@@ -705,7 +1349,7 @@ check "sandbox: cannot read the host home" "" "$(set -e; sb /bin/ls "$HOME" 2>/d
 sb /usr/bin/touch "/Users/Shared/$MARK" 2>/dev/null || true
 if [[ -e "/Users/Shared/$MARK" ]]; then
     fail "sandbox: cannot write outside the workspace" "/Users/Shared/$MARK was created"
-    /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- /bin/rm -f "/Users/Shared/$MARK" || true
+    /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- /bin/rm -f "/Users/Shared/$MARK" || true
 else
     pass "sandbox: cannot write outside the workspace"
 fi
@@ -801,7 +1445,7 @@ if /usr/bin/nc -z -G 2 127.0.0.1 22 >/dev/null 2>&1; then
     fi
     if [[ -e "/private/tmp/$MARK-ssh" ]]; then
         fail "ssh: a key the sandbox authorized does not log in to its account" "/private/tmp/$MARK-ssh was created"
-        /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- /bin/rm -f "/private/tmp/$MARK-ssh" || true
+        /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- /bin/rm -f "/private/tmp/$MARK-ssh" || true
     else
         pass "ssh: a key the sandbox authorized does not log in to its account"
     fi
@@ -849,7 +1493,7 @@ PLIST
 for route in $LAUNCHD_ROUTES; do
     if [[ -e "/private/tmp/$MARK-launchd-$route" ]]; then
         fail "launchd: the sandbox cannot run a job through launchctl ($route)" "/private/tmp/$MARK-launchd-$route was created"
-        /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- /bin/rm -f "/private/tmp/$MARK-launchd-$route" || true
+        /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- /bin/rm -f "/private/tmp/$MARK-launchd-$route" || true
     else
         pass "launchd: the sandbox cannot run a job through launchctl ($route)"
     fi
@@ -959,6 +1603,8 @@ check "repair: the sandbox can still use and chmod what it no longer owns" "new 
     "$(set -e; sb /bin/sh -c 'cat moved-dir/sub/from-sandbox && echo more >> moved-dir/sub/from-sandbox && chmod +x moved-dir/sub/from-sandbox && echo ok' 2>&1 \
         | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
 check "repair: a second run changes nothing" "0 repaired, 6 already right" "$(set -e; repaired "$WS")"
+check "repair: sv2 profile repair is the same command, with no warning" "0 repaired, 6 already right" \
+    "$(set -e; REPAIRED_BY="profile repair" repaired "$WS")"
 check "repair: the workspace directory itself is untouched" "$WS_BEFORE" "$(set -e; security_of "$WS" 2>&1)"
 /bin/rm -rf "$WS/moved" "$WS/moved-dir"
 
@@ -973,19 +1619,19 @@ if [[ -L "$WS/link-file" && -L "$WS/link-dir" && -L "$WS/real/link-up" ]]; then
 else
     fail "repair: precondition, the sandbox planted its links"
 fi
-"$SV2" profile repair "$WS" >/dev/null 2>&1 || true
-refused "repair: a link named directly is refused" "$SV2" profile repair "$WS/link-file"
-refused "repair: a path through a link is refused" "$SV2" profile repair "$WS/link-dir/x"
-refused "repair: a path through a nested link is refused" "$SV2" profile repair "$WS/real/link-up/victim"
+"$SV2" repair "$WS" >/dev/null 2>&1 || true
+refused "repair: a link named directly is refused" "$SV2" repair "$WS/link-file"
+refused "repair: a path through a link is refused" "$SV2" repair "$WS/link-dir/x"
+refused "repair: a path through a nested link is refused" "$SV2" repair "$WS/real/link-up/victim"
 check "repair: nothing the links point to was changed" "$VICTIMS_BEFORE" \
     "$(/bin/ls -lde "$SCRATCH" "$SCRATCH/victim" "$SCRATCH/victim-dir")"
 /bin/rm -rf "$WS/link-file" "$WS/link-dir" "$WS/real"
 
-refused "repair: a path outside any workspace is refused" "$SV2" profile repair /private/tmp
-refused "repair: the host home is refused" "$SV2" profile repair "$HOME"
-refused "repair: the directory above the workspace is refused" "$SV2" profile repair "/Users/sandvault/$HOST_USER"
-refused "repair: '..' is refused" "$SV2" profile repair "$WS/../$P"
-refused "repair: a profile that does not exist is refused" "$SV2" profile repair "/Users/sandvault/$HOST_USER/nosuchprofile"
+refused "repair: a path outside any workspace is refused" "$SV2" repair /private/tmp
+refused "repair: the host home is refused" "$SV2" repair "$HOME"
+refused "repair: the directory above the workspace is refused" "$SV2" repair "/Users/sandvault/$HOST_USER"
+refused "repair: '..' is refused" "$SV2" repair "$WS/../$P"
+refused "repair: a profile that does not exist is refused" "$SV2" repair "/Users/sandvault/$HOST_USER/nosuchprofile"
 
 # What the sandbox account owns and the host has no way into: a file moved in
 # from the sandbox home, a tree whose ACLs are gone, and a directory closed
@@ -1016,7 +1662,7 @@ check "repair: the host can remove what was handed back" "host-file" "$(/bin/ls 
 # there, and an overview on the terminal. Each log is removed once read.
 # What even its owner cannot change is reported, and the exit status says so.
 sb /bin/sh -c 'umask 077; echo mine > locked; chmod -N locked; chflags uchg locked'
-rc=0; OUT="$("$SV2" profile repair "$WS" 2>&1)" || rc=$?
+rc=0; OUT="$("$SV2" repair "$WS" 2>&1)" || rc=$?
 LOG="$(set -e; log_of "$OUT")"
 LOGGED="$(/bin/cat "$LOG" 2>&1 || true)"
 if [[ "$rc" -ne 0 && "$(set -e; flat "$OUT")" == *"; 1 could not be repaired"* \
@@ -1162,14 +1808,14 @@ fi
 ###############################################################################
 section "the helper refuses what it must"
 # sandbox-exec would read a leading -p as "use this profile instead".
-OUT="$("${CALL[@]}" launch "$P" -- -p '(version 1)(allow default)' /usr/bin/touch "/Users/Shared/$MARK" 2>&1 || true)"
+OUT="$("${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" -- -p '(version 1)(allow default)' /usr/bin/touch "/Users/Shared/$MARK" 2>&1 || true)"
 if [[ ! -e "/Users/Shared/$MARK" && "$OUT" == *"absolute path"* ]]; then
     pass "helper: command cannot be a sandbox-exec option"
 else
     fail "helper: command cannot be a sandbox-exec option" "$OUT"
-    /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" -- /bin/rm -f "/Users/Shared/$MARK" || true
+    /usr/bin/sudo -n -- "$HELPER" call "$VERSION" launch "$P" session "$(/usr/bin/uuidgen)" -- /bin/rm -f "/Users/Shared/$MARK" || true
 fi
-refused "helper: unknown profile" "${CALL[@]}" launch nosuchprofile -- /usr/bin/true
+refused "helper: unknown profile" "${CALL[@]}" launch nosuchprofile session "$(/usr/bin/uuidgen)" -- /usr/bin/true
 refused "helper: invalid profile name" "${CALL[@]}" profile-add "../x"
 refused "helper: invalid profile name (dash)" "${CALL[@]}" profile-add "a-b"
 rc=0; /usr/bin/sudo -n -- "$HELPER" call "${VERSION/sshd=/sshd=9}" profile-list >/dev/null 2>&1 || rc=$?
@@ -1223,6 +1869,19 @@ check "policy: profile set" "0" "$rc"
 check "policy: profile list shows it" "svtest" \
     "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p {print $3}')"
 check "policy: with the rule, the session is refused" "refused" "$(set -e; write_there)"
+# sv2 audit names the rule where the user wrote it.
+wait_audit() { # WANT: sv2 audit -p P until its output has WANT, bounded
+    local deadline=$((SECONDS + 30)) out
+    while :; do
+        out="$("$SV2" audit -p "$P" --last 5m 2>&1 || true)"
+        [[ "$out" == *"$1"* || "$SECONDS" -ge "$deadline" ]] && break
+        /bin/sleep 1
+    done
+    printf '%s\n' "$out"
+}
+OUT="$(set -e; wait_audit 'written in svtest')"
+check "audit: a deny of the user's policy, on purpose, where it is written" "yes" \
+    "$([[ "$OUT" == *$'\nRefused on purpose by your policy (1)\n'* && "$OUT" == *"  (deny file-write* (subpath \"\$WORKSPACE/sv2-policy-test\"))  (written in svtest at line 2)"* ]] && echo yes || echo "$OUT")"
 check "policy: the rest of default is still there" "wrote" \
     "$(set -e; sb /bin/sh -c 'echo x > "$SV_WORKSPACE/sv2-policy-other" && echo wrote || echo refused')"
 check "policy: the kept copy is root's and read-only" "0 444" "$($STAT -f '%u %Lp' "${SB%.sb}.policy")"
@@ -1235,11 +1894,22 @@ check "policy: saving the file does not apply it" "refused" "$(set -e; write_the
 OUT="$("$SV2" doctor 2>&1 || true)"
 check "policy: doctor says the file differs, and how to apply it" "yes" \
     "$([[ "$OUT" == *"policy svtest has changed"*"sv2 profile set $P --policy svtest"* ]] && echo yes || echo "$OUT")"
+check "doctor: the self-test of sv2 audit finds a tagged denial in the log" "yes" \
+    "$([[ "$OUT" == *"a tagged denial reaches the system log, and sv2 audit reads it"* ]] && echo yes || echo "$OUT")"
+# The file no longer says what was set: the rule is quoted as it was set,
+# not as a line of the file.
+OUT="$("$SV2" audit -p "$P" --last 5m 2>&1 || true)"
+check "audit: an edited file is not quoted by line" "yes" \
+    "$([[ "$OUT" == *"  (deny file-write* (subpath \"\$WORKSPACE/sv2-policy-test\"))  (rule 2 of svtest as it was set)"* && "$OUT" != *"written in svtest"* ]] && echo yes || echo "$OUT")"
 OUT="$(set -e; sb /usr/bin/true 2>&1 || true)"
 check "policy: run says it too" "yes" \
     "$([[ "$(set -e; flat "$OUT")" == *"policy svtest has changed"* ]] && echo yes || echo "$OUT")"
 "$SV2" profile set "$P" --policy svtest </dev/null >/dev/null 2>&1
 check "policy: set again, the edit applies" "wrote" "$(set -e; write_there)"
+# The policy has changed since the session that was refused.
+OUT="$("$SV2" audit -p "$P" --last 5m 2>&1 || true)"
+check "audit: says the policy changed since, and quotes no line" "yes" \
+    "$([[ "$OUT" == *$'\n! the policy has changed since this session: rules are named, not quoted by line\n'* && "$OUT" == *$'\n          └ policy\n'* ]] && echo yes || echo "$OUT")"
 # What the helper is sent is checked there too, whatever sv2 did.
 OUT="$(/usr/bin/printf '(allow default)\n' | "${CALL[@]}" profile-set "$P" bad 2>&1 || true)"
 check "helper: refuses a policy with (allow default)" "yes" \
@@ -1873,7 +2543,7 @@ check "ios: a session has no simulator of its own" "unset" \
     "$(set -e; sb /bin/sh -c 'echo "${SV_IOS_SIMULATOR_UDID-unset}"')"
 # The helper's word of --ios is gone with it.
 for WORD in ios other; do
-    if "${CALL[@]}" launch "$P" "$WORD" -- /usr/bin/true >/dev/null 2>&1; then
+    if "${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" "$WORD" -- /usr/bin/true >/dev/null 2>&1; then
         fail "helper: no word may stand before -- ($WORD)"
     else
         pass "helper: no word may stand before -- ($WORD)"
@@ -1990,6 +2660,20 @@ else
     fail "fork storm: running before the removal" "only $STORM_SIZE processes"
 fi
 
+# What sv2 audit kept of the profile's sessions goes with it (TASK-0126),
+# and nothing of another profile's: a record and log of another profile,
+# planted beside them, stay.
+OTHER_SID="00000000-0000-4000-8000-$(/usr/bin/printf '%012d' $$)"
+OTHER_RECORD="$RECORDS/$OTHER_SID.session"
+OTHER_LOG="$LOGS/$OTHER_SID.log"
+/usr/bin/printf 'sv2-session-record: 1\nsession: %s\nhost-user: %s\nprofile: %s-other\n' \
+    "$OTHER_SID" "$HOST_USER" "$P" >"$OTHER_RECORD"
+/usr/bin/printf 'sv2-audit-log: 1\nE 1\n' >"$OTHER_LOG"
+# profile_records: the records of $P's sessions, one a line.
+profile_records() { /usr/bin/grep -lxF "profile: $P" "$RECORDS"/*.session 2>/dev/null || true; }
+REMOVED_IDS="$(set -e; profile_records | /usr/bin/sed 's|.*/||; s|\.session$||')"
+check "remove: precondition, the profile's sessions have records and logs" "yes|yes" \
+    "$([[ -n "$REMOVED_IDS" ]] && echo yes || echo none)|$(for id in $REMOVED_IDS; do [[ -f "$LOGS/$id.log" ]] && { echo yes; break; }; done)"
 removal "$SV2" profile remove "$P" || true
 check "remove: succeeds against a fork storm" "0" "$RC"
 if [[ "$RC" -ne 0 ]]; then
@@ -1999,6 +2683,13 @@ if [[ "$RC" -ne 0 ]]; then
     while [[ "$(/bin/date +%s)" -lt $((STORM_START + 62)) ]]; do /bin/sleep 1; done
     removal "$SV2" profile remove "$P"
 fi
+check "remove: the profile's session records and their logs are deleted, and its recorders stopped" "||" \
+    "$(set -e; profile_records)|$(for id in $REMOVED_IDS; do [[ ! -e "$RECORDS/$id.session" && ! -e "$LOGS/$id.log" ]] || echo "$id"; done)|$(set -e; recorders "$P")"
+check "remove: says what it removed of sv2 audit's" "yes" \
+    "$([[ "$(set -e; said_field audit "$OUT")" =~ ^removed\ [1-9][0-9]*\ session\ records?\ and\ [0-9]+\ saved\ logs?$ ]] && echo yes || echo "$OUT")"
+check "remove: another profile's record and log stay" "yes|yes" \
+    "$([[ -f "$OTHER_RECORD" ]] && echo yes || echo gone)|$([[ -f "$OTHER_LOG" ]] && echo yes || echo gone)"
+/bin/rm -f "$OTHER_RECORD" "$OTHER_LOG"
 if /usr/bin/pgrep -u "$SB_UID" >/dev/null; then fail "remove: kills the account's processes"; else pass "remove: kills the account's processes"; fi
 if account_exists; then fail "remove: account deleted"; else pass "remove: account deleted"; fi
 if [[ -e "/Users/$ACCOUNT" ]]; then fail "remove: home deleted"; else pass "remove: home deleted"; fi
@@ -2060,7 +2751,7 @@ else
     pass "remove: and the host user can delete what was immutable"
 fi
 check "remove: no longer listed" "" "$("$SV2" profile list | /usr/bin/awk -v p="$P" '$1 == p')"
-refused "remove: no session after removal" "${CALL[@]}" launch "$P" -- /usr/bin/true
+refused "remove: no session after removal" "${CALL[@]}" launch "$P" session "$(/usr/bin/uuidgen)" -- /usr/bin/true
 if [[ -e "$HOME/.local/state/sandvault2/deploy-keys/$P" ]]; then
     fail "remove: the host's copies of the profile's deploy keys are forgotten"
 else
@@ -2068,7 +2759,7 @@ else
 fi
 
 # Adding the name again reuses the kept workspace, under a new UID.
-"$SV2" profile add "$P" >/dev/null
+quiet "$SV2" profile add "$P"
 NEW_UID="$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{print $2}')"
 if [[ "$NEW_UID" =~ ^[0-9]+$ && "$NEW_UID" -gt "$SB_UID" ]]; then
     pass "re-add: UID is not reused"

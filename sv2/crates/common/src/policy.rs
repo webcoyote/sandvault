@@ -15,7 +15,8 @@
 
 use crate::shadow::{self, Place, Segment, Why};
 use crate::{
-    local_port_rule, ssh_ports, Error, Obelus, PROFILE_PARAM_WRITE, SANDBOX_PROFILE_VERSION,
+    deny_message, local_port_rule, ssh_ports, Error, Obelus, PROFILE_PARAM_WRITE,
+    SANDBOX_PROFILE_VERSION,
 };
 
 /// Text larger than this is refused before it is parsed, as a policy file of
@@ -45,12 +46,14 @@ pub const DEFAULT_IOS_POLICY: &str = "sv2/default-ios";
 /// The component with ps, pgrep and pkill, which `sv2/default` leaves out.
 pub const PROCESS_LIST_COMPONENT: &str = "sv2/component/process-list";
 
-/// The operations the fixed last part of every profile denies. A rule wins
-/// over one of a wider operation whatever their order (measured on macOS
-/// 26.7.3: after `(allow file-read-data ...)`, a later `(deny file-read*
-/// ...)` does not stop the read), so a policy may not allow an operation
-/// narrower than one of these: it would undo the deny. Decided with Pat on
-/// 2026-11-30 (TASK-0005).
+/// The operations the fixed last part of every profile denies, or one
+/// they are under: its deny on raw disks and bpf names `file-read-data` and
+/// `file-read-xattr`, under `file-read*`, and nothing is narrower than
+/// those. A rule wins over one of a wider operation whatever their order
+/// (measured on macOS 26.7.3: after `(allow file-read-data ...)`, a later
+/// `(deny file-read* ...)` does not stop the read), so a policy may not
+/// allow an operation narrower than one of these: it would undo the deny.
+/// Decided with Pat on 2026-11-30 (TASK-0005).
 pub const LAST_DENY_OPERATIONS: &[&str] = &[
     "file-read*",
     "file-write*",
@@ -246,6 +249,12 @@ pub const BUILTINS: &[Builtin] = &[
 const FIRST: &str = include_str!("first.sb");
 /// Written after them: the denies no policy may undo.
 const LAST: &str = include_str!("last.sb");
+
+/// The text of the fixed last part, as written (before its denies are
+/// tagged): what a `required:LINE` tag counts the lines of.
+pub fn last_part() -> &'static str {
+    LAST
+}
 
 /// The built-in a reference names.
 pub fn builtin(reference: &str) -> Option<&'static Builtin> {
@@ -868,11 +877,17 @@ impl Filter {
 }
 
 impl Rule {
-    fn sbpl(&self, vars: Option<&Vars>) -> String {
+    /// `source`: for a deny, the SOURCE of its tag (`deny_message`); None
+    /// in the policy's own text, which has no tags.
+    fn sbpl(&self, vars: Option<&Vars>, source: Option<&str>) -> String {
         let mut s = format!("({}", if self.allow { "allow" } else { "deny" });
         for op in &self.operations {
             s.push(' ');
             s.push_str(op);
+        }
+        if let (false, Some(source)) = (self.allow, source) {
+            s.push(' ');
+            s.push_str(&deny_message(source));
         }
         for f in &self.filters {
             s.push(' ');
@@ -891,7 +906,7 @@ pub fn to_text(items: &[Item]) -> String {
     for item in items {
         match item {
             Item::Include { name, .. } => out.push_str(&format!("(include \"{name}\")")),
-            Item::Rule(r) => out.push_str(&r.sbpl(None)),
+            Item::Rule(r) => out.push_str(&r.sbpl(None, None)),
         }
         out.push('\n');
     }
@@ -1203,6 +1218,74 @@ fn fill_placeholders(text: &str, subs: &[(&str, String)]) -> Result<String, Erro
     Ok(out)
 }
 
+/// The SOURCE of the tag of a deny with no filter on `default`: whatever no
+/// rule allowed.
+pub const SOURCE_UNLISTED: &str = "unlisted";
+
+/// The SOURCE of the tag of a deny of a built-in: `builtin:NAME:LINE`.
+fn source_builtin(name: &str, line: u32) -> String {
+    format!("builtin:{name}:{line}")
+}
+
+/// The SOURCE of the tag of a fixed deny, of the first or the last part:
+/// `required:LINE`.
+fn source_required(line: u32) -> String {
+    format!("required:{line}")
+}
+
+/// Give every deny of the helper's own text (the fixed parts, a component)
+/// its tag: `(deny default)` is `unlisted`, any other deny `source(LINE)`,
+/// LINE being the line of the text that the deny starts on. A deny must
+/// start its line, so that none is missed: one elsewhere is an error.
+fn tag_denies(text: &str, source: &dyn Fn(u32) -> String) -> Result<String, Error> {
+    let mut out = String::with_capacity(text.len() + 256);
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        let number = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        let code = line.split(';').next().unwrap_or("");
+        let trimmed = code.trim_start();
+        let Some(after) = trimmed.strip_prefix("(deny") else {
+            if code.contains("(deny") {
+                return Err(Error::new(
+                    format!("line {number} of a built-in has a deny that does not start its line, which would not be tagged"),
+                    Obelus("tangled kazoo"),
+                ));
+            }
+            out.push_str(line);
+            continue;
+        };
+        if !after.starts_with([' ', '\n', '\r']) || after[1..].contains("(deny") {
+            return Err(Error::new(
+                format!("line {number} of a built-in has a deny that sv2 cannot tag"),
+                Obelus("rumpled harmonium"),
+            ));
+        }
+        // The operations end where the first filter starts, or the rule
+        // ends, or the line does.
+        let start = code.len() - trimmed.len() + "(deny".len();
+        let ops_len = line[start..]
+            .find(['(', ')', ';', '\n', '\r'])
+            .unwrap_or(line.len() - start);
+        let ops = line[start..start + ops_len].trim();
+        if ops.is_empty() {
+            return Err(Error::new(
+                format!("line {number} of a built-in has a deny whose operations are not on its first line"),
+                Obelus("gangly ocarina"),
+            ));
+        }
+        let message = deny_message(&if ops == "default" {
+            SOURCE_UNLISTED.to_string()
+        } else {
+            source(number)
+        });
+        let at = start + line[start..start + ops_len].trim_end().len();
+        out.push_str(&line[..at]);
+        out.push(' ');
+        out.push_str(&message);
+        out.push_str(&line[at..]);
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // The policy the helper keeps
 // ---------------------------------------------------------------------------
@@ -1374,7 +1457,7 @@ pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Pa
     let mut out = vec![Part {
         source: Source::First,
         item: None,
-        text: fill_placeholders(FIRST, &subs)?,
+        text: tag_denies(&fill_placeholders(FIRST, &subs)?, &source_required)?,
         line: 1,
     }];
     let mut stack = Vec::new();
@@ -1389,9 +1472,12 @@ pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Pa
     }
     let rules: Vec<String> = ssh_ports(found_ssh_ports.iter().copied())
         .into_iter()
-        .map(local_port_rule)
+        .map(ssh_port_rule)
         .collect();
-    let last = fill_placeholders(&LAST.replace(RULES, &rules.join("\n")), &subs)?;
+    let last = fill_placeholders(
+        &tag_denies(LAST, &source_required)?.replace(RULES, &rules.join("\n")),
+        &subs,
+    )?;
     out.push(Part {
         source: Source::Last,
         item: None,
@@ -1399,6 +1485,16 @@ pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Pa
         line: 0,
     });
     Ok(out)
+}
+
+/// The rule of the last part that closes `port` of this Mac, tagged with
+/// the line of the placeholder it is written in place of.
+pub fn ssh_port_rule(port: u16) -> String {
+    let line = LAST
+        .lines()
+        .position(|l| l.contains("__SSH_PORT_RULES__"))
+        .map_or(0, |i| u32::try_from(i + 1).unwrap_or(u32::MAX));
+    local_port_rule(port, &source_required(line))
 }
 
 /// `top` is which of the policy's items these are rendered for; None for
@@ -1414,12 +1510,18 @@ fn render_items(
     for (index, item) in items.iter().enumerate() {
         let item_index = Some(top.unwrap_or(index));
         match item {
-            Item::Rule(r) => out.push(Part {
-                source: stack.last().map_or(Source::Own, |b| Source::Builtin(b)),
-                item: item_index,
-                text: format!("{}\n", r.sbpl(Some(vars))),
-                line: r.line,
-            }),
+            Item::Rule(r) => {
+                let tag = match stack.last().and_then(|b| builtin(b)) {
+                    Some(b) => source_builtin(b.name, r.line),
+                    None => format!("policy:{}", r.line),
+                };
+                out.push(Part {
+                    source: stack.last().map_or(Source::Own, |b| Source::Builtin(b)),
+                    item: item_index,
+                    text: format!("{}\n", r.sbpl(Some(vars), Some(&tag))),
+                    line: r.line,
+                });
+            }
             Item::Include { name, .. } => {
                 if !name.starts_with(BUILTIN_PREFIX) {
                     return Err(Error::new(format!("the policy includes \"{name}\", one of the user's, which sv2 replaces with its rules before it sends a policy"), Obelus("perplexed trombone")));
@@ -1452,7 +1554,10 @@ fn render_items(
                     render_items(&inner, item_index, vars, subs, stack, out)?;
                     stack.pop();
                 } else {
-                    part.text.push_str(&fill_placeholders(b.text, subs)?);
+                    let text = fill_placeholders(b.text, subs)?;
+                    let name = b.name;
+                    part.text
+                        .push_str(&tag_denies(&text, &|line| source_builtin(name, line))?);
                     out.push(part);
                 }
             }

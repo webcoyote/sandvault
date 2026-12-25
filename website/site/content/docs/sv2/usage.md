@@ -38,15 +38,17 @@ Some commands moved under `host`, `github` and `profile`. The old names still wo
 | `sv2 install`, `uninstall` | `sv2 host install`, `host uninstall` |
 | `sv2 user allow\|deny USER` | `sv2 host user allow\|deny USER` |
 | `sv2 completions SHELL` | `sv2 host completions SHELL` |
-| `sv2 migrate`, `repair PATH` | `sv2 profile migrate`, `profile repair PATH` |
+| `sv2 migrate` | `sv2 profile migrate` |
 | `sv2 deploy-key OWNER/REPO` | `sv2 github key OWNER/REPO` |
 | `sv2 gh-token ...` | `sv2 github token ...` |
+
+`sv2 repair PATH` moved to `sv2 profile repair PATH` too, and is back at the top level, with no warning. `sv2 profile repair PATH` still works, also without one.
 
 A completion script installed before the move keeps working. Print it again with `sv2 host completions SHELL` so it keeps working once the old names are gone.
 
 ### Tab completion
 
-TAB completes commands, agents, browsers, profiles and policies in zsh, bash and fish. The completion script asks `sv2` at each TAB, so it keeps up with new profiles, policies and upgrades.
+TAB completes commands, agents, browsers, profiles and policies in zsh, bash and fish, and after `sv2 audit --session` your most recent sessions' IDs. The completion script asks `sv2` at each TAB, so it keeps up with new profiles, policies and upgrades.
 
 Homebrew installs the scripts with `sv2`, where its shells look for them. Open a new shell after `brew install sandvault` or `brew upgrade sandvault`:
 
@@ -97,11 +99,12 @@ sv2 --write-scope=project --write-dir ../lib claude   # and ../lib
 | `--write-dir PATH`, `--write-dir=PATH` | With `--write-scope=project`, let the session write `PATH` and below too. `PATH` must be in the workspace; a relative one is from your current directory. Repeatable. |
 | `--write-repo PATH`, `--write-repo=PATH` | With `--write-scope=project`, let the session write the git repository `PATH` is in too: the top of its worktree and its git directory. `PATH` must be in the workspace and in a repository. Repeatable. |
 | `-D`, `--pbcopy=decline` | Make `pbcopy` in the session fail, so programs that fall back to OSC 52 copy to your clipboard. See [Clipboard](@/docs/sv2/clipboard.md#programs-that-fall-back-to-osc-52). |
+| `--audit-recorder=off` | Start no recorder of the session's denials, so `sv2 audit` sees only what macOS keeps in its log. It saves the recorder's start (about 30 ms), its `log stream` process, and the test denial it makes. See [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused). |
 | `--color=auto`, `--color=always`, `--color=never` | Color is used on a terminal only (`auto`). Put this before the command to change that. `NO_COLOR=1` (no color) and `CLICOLOR_FORCE=1` (color in a pipe too) in the environment do the same. |
 
 Put options **before** the agent's name. Everything after the name goes to the agent unchanged.
 
-A profile can keep `--native`, `-D`, `--write-scope`, `--write-dir` and `--write-repo`, so every session of it has them without your typing them. See [Options a profile keeps](#options-a-profile-keeps).
+A profile can keep `--native`, `-D`, `--audit-recorder=off`, `--write-scope`, `--write-dir` and `--write-repo`, so every session of it has them without your typing them. See [Options a profile keeps](#options-a-profile-keeps).
 
 `-p` can also go before a command that takes a profile: `sv2 -p work github token` is `sv2 github token -p work`. Give the profile once, before the command or after it. The other options are for running an agent, and a command that doesn't take an option refuses it.
 
@@ -216,7 +219,7 @@ sv2 --write-scope=project --write-repo ../../tools claude # and the repository t
 
 Project scope keeps an agent from changing other projects by mistake. It isn't a wall between projects against an agent that's trying: every session of a profile is the same account with the same home, so one session can change the startup files in the home that the next session runs, or reach a program another session left running. A session can also write a `.git` file naming another project of the workspace as its git directory, so that the next session started there writes that project too. Keep projects that must not reach each other in [separate profiles](#profiles).
 
-> **Note:** Files you move into a workspace from somewhere else may not get the permissions that files created there get. `sv2 profile repair PATH` fixes them. See [Troubleshooting](@/docs/sv2/troubleshooting.md#you-or-the-sandbox-can-t-open-files-in-the-workspace).
+> **Note:** Files you move into a workspace from somewhere else may not get the permissions that files created there get. `sv2 repair PATH` fixes them. See [Troubleshooting](@/docs/sv2/troubleshooting.md#you-or-the-sandbox-can-t-open-files-in-the-workspace).
 
 ### Writing outside the workspace
 
@@ -258,6 +261,7 @@ sv2 profile set work --no-write-dir lib         # take one out
 sv2 profile set work --write-scope=workspace    # the whole workspace again (the default)
 sv2 profile set work --native -D                # the agent's own install; pbcopy fails
 sv2 profile set work --no-native --pbcopy=default   # off again
+sv2 profile set work --audit-recorder=off                # no recorder; --audit-recorder=on undoes it
 ```
 
 | Kept with | Taken out with | What every session gets |
@@ -267,6 +271,7 @@ sv2 profile set work --no-native --pbcopy=default   # off again
 | `--write-repo PATH` | `--no-write-repo PATH` | `--write-repo`, with project scope. Repeatable. |
 | `--native` | `--no-native` | `--native`, for an agent with an install of its own. `shell`, and an agent with none, run as they would without it; the option on the command line refuses them instead. |
 | `-D`, `--pbcopy=decline` | `--pbcopy=default` | `--pbcopy=decline`. |
+| `--audit-recorder=off` | `--audit-recorder=on` | `--audit-recorder=off`: no recorder. On, the default, isn't kept. `sv2 run --audit-recorder=on` is refused: a session's command line can't undo what its profile keeps. |
 
 - Give a path as you would to `sv2 run`: relative to your current directory, or in full. `sv2` keeps it from the **top of the workspace**, so it names the same directory wherever a session starts: `--write-dir ../lib`, run in `/Users/sandvault/$USER/work/app`, is kept as `lib`. `sv2 profile show` shows the kept form. A path outside the workspace is refused.
 - `--no-write-dir PATH` finds the path the same way, so give it from where you are, or in full.

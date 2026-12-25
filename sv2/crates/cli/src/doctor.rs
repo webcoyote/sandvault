@@ -19,7 +19,9 @@
 //!   also a command, and whether macOS will let its program start;
 //! - every browser definition: whether it can be read;
 //! - what deleted accounts and sandvault 1's left in `/private/var/tmp`,
-//!   which is in the way of a sandbox's services (`vartmp.rs`).
+//!   which is in the way of a sandbox's services (`vartmp.rs`);
+//! - that `sv2 audit` can read the system log: a denial made under
+//!   `sandbox-exec`, with a tag, is found there and parsed.
 //!
 //! The profiles of other users are theirs to look at: the helper lists only
 //! the caller's.
@@ -579,6 +581,26 @@ fn examine(sources: &Sources, report: &mut Report) {
             |uid| crate::accounts::by_uid(uid).map(|a| a.name.to_string_lossy().into_owned());
         check_var_tmp(&crate::vartmp::leftovers(&owners, &name_of), report);
     }
+    report.section("audit");
+    if !crate::audit::can_read_log() {
+        // Not a problem: sessions run as before, unrecorded.
+        report.note("you are not an administrator, and macOS lets only administrators read the system log: sessions are not recorded, and sv2 audit cannot run for you");
+    } else {
+        match crate::audit::self_test() {
+            Ok(kept) => {
+                report.ok("a tagged denial reaches the system log, and sv2 audit reads it");
+                if kept {
+                    report.ok("macOS keeps the denials in its log, so sv2 audit also finds those no session recorded");
+                } else {
+                    report.note("macOS does not keep the denials in its log on this Mac: sv2 audit knows what each session recorded as it ran, and no more");
+                }
+            }
+            Err(e) => report.problem(format!(
+                "sv2 audit's self-test failed, so it may show nothing: {}",
+                e.shown()
+            )),
+        }
+    }
     check_agents(sources, brew, report);
     check_browsers(&Sources::locate(agent::DefKind::Browser), report);
 }
@@ -744,7 +766,7 @@ mod tests {
         let closes = |ports: &[u16]| -> String {
             ports
                 .iter()
-                .map(|p| sv2_common::local_port_rule(*p) + "\n")
+                .map(|p| sv2_common::policy::ssh_port_rule(*p) + "\n")
                 .collect()
         };
         let lines = |ports: &[u16],

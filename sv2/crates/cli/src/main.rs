@@ -3,12 +3,13 @@
 //! Runs as the host user and never as root. Everything privileged goes
 //! through `sv2-helper` under sudo. `sv2` itself does not open, read, or
 //! write anything inside a workspace or a sandbox home, with two
-//! exceptions: `sv2 profile repair` (see `repair.rs`), and the renames of
+//! exceptions: `sv2 repair` (see `repair.rs`), and the renames of
 //! `sv2 profile migrate` (see `migrate.rs`).
 
 mod accounts;
 mod agent;
 mod args;
+mod audit;
 mod browser;
 mod clipboard;
 mod color;
@@ -21,6 +22,7 @@ mod home;
 mod identity;
 mod migrate;
 mod policies;
+mod probe;
 mod repair;
 mod report;
 mod said;
@@ -38,7 +40,7 @@ use sv2_common::policy::{DEFAULT_IOS_POLICY, IOS_SIMULATOR_COMPONENT};
 use sv2_common::Error;
 use sv2_common::{
     install_version, Obelus, ALLOWED_GROUP, DEFAULT_PROFILE, EXIT_VERSION_MISMATCH, HELPER_PATH,
-    LAUNCH_WRITE, MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES, VERSION,
+    LAUNCH_SESSION, LAUNCH_WRITE, MODE_ADMIN, MODE_CALL, UNINSTALL_ALL_PROFILES, VERSION,
 };
 
 use args::Cmd;
@@ -218,6 +220,21 @@ fn call_command(verb: &str) -> Command {
     cmd.args(["-n", "--", HELPER_PATH, MODE_CALL])
         .arg(install_version())
         .arg(verb);
+    cmd
+}
+
+/// The helper's `launch` for a new session of `profile`, for `kind`
+/// (shell::Kind::label): its ID is made, and its record written, now
+/// (audit::begin). The words after it are the caller's.
+fn launch_command(profile: &str, kind: &str) -> Command {
+    launch_session(profile, &audit::begin(profile, kind))
+}
+
+/// The helper's `launch` for session `session` of `profile`, whose record
+/// is written.
+fn launch_session(profile: &str, session: &str) -> Command {
+    let mut cmd = call_command("launch");
+    cmd.arg(profile).args([LAUNCH_SESSION, session]);
     cmd
 }
 
@@ -700,6 +717,10 @@ fn profile_remove(name: &str) -> ExitCode {
             credentials::forget_profile(name);
             home::forget_profile(name);
             settings::forget_profile(name);
+            // What sv2 audit kept of the profile's sessions: yours alone.
+            if let Some(v) = forgotten_value(&audit::forget_profile(name)) {
+                block.push("audit", v);
+            }
             if let Some(p) = &after.permissions {
                 block.push("permissions", p.clone());
             }
@@ -712,6 +733,62 @@ fn profile_remove(name: &str) -> ExitCode {
         }
         Err(code) => code,
     }
+}
+
+/// What `sv2 profile remove` says it removed of what sv2 audit kept, or
+/// None when there was nothing.
+fn forgotten_value(f: &audit::Forgotten) -> Option<said::Value> {
+    if f.records == 0 && f.logs == 0 && f.kept == 0 {
+        return None;
+    }
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut v = said::Value::new().plain(format!(
+        "removed {} and {}",
+        plural(f.records, "session record", "session records"),
+        plural(f.logs, "saved log", "saved logs")
+    ));
+    if f.kept > 0 {
+        v = v.plain(format!(
+            "; kept {} that sv2 did not write",
+            plural(f.kept, "entry", "entries")
+        ));
+    }
+    Some(v)
+}
+
+/// After `sv2 host uninstall`: what sv2 audit kept of your sessions (their
+/// records and saved logs, with the paths and command lines they hold),
+/// and its folder, removed. Your own alone: another user's are theirs to
+/// remove.
+fn forget_audit() {
+    let f = audit::forget_user();
+    let folder = format!("~/{}", audit::AUDIT_DIR);
+    if f.records + f.logs > 0 || f.folder {
+        println!(
+            "sv2: removed your {} session record{} and {} saved log{} of sv2 audit{}",
+            f.records,
+            if f.records == 1 { "" } else { "s" },
+            f.logs,
+            if f.logs == 1 { "" } else { "s" },
+            if f.folder {
+                format!(", and {folder}")
+            } else {
+                String::new()
+            }
+        );
+    }
+    if f.kept > 0 {
+        println!(
+            "sv2: kept {} entr{} in {folder} that sv2 did not write",
+            f.kept,
+            if f.kept == 1 { "y" } else { "ies" }
+        );
+    }
+    println!(
+        "sv2: other users of this Mac remove their own with: rm -r ~/{}",
+        audit::AUDIT_DIR
+    );
 }
 
 /// `--simulators=N` and the other settings of `profile add` and `profile
@@ -770,19 +847,44 @@ fn profile_settings(
     Ok(fields)
 }
 
-/// A command for one session in `p`: the launcher, asked to run `args` as a
-/// command, starting in the workspace.
-fn session_command(p: &ProfileLine, args: &[OsString]) -> Command {
-    launcher_command(p, &shell::Kind::Shell, args)
+/// The kinds of sv2's own sessions that run a command as a shell session
+/// does (audit::OWN_KINDS): what their records say they were for.
+pub(crate) const DEPLOY_KEY_SESSION: &str = "deploy-key";
+pub(crate) const GITHUB_TOKEN_SESSION: &str = "github-token";
+pub(crate) const MIGRATE_FIX_SESSION: &str = "migrate-fix";
+pub(crate) const HAND_BACK_SESSION: &str = "hand-back";
+#[cfg(test)]
+pub(crate) const OWN_SESSION_KINDS: [&str; 4] = [
+    DEPLOY_KEY_SESSION,
+    GITHUB_TOKEN_SESSION,
+    MIGRATE_FIX_SESSION,
+    HAND_BACK_SESSION,
+];
+
+/// A command for one of sv2's own sessions in `p`, recorded as `own` (one
+/// of the kinds above): the launcher, asked to run `args` as a command,
+/// starting in the workspace.
+fn own_session_command(p: &ProfileLine, own: &str, args: &[OsString]) -> Command {
+    launcher_command_as(p, &shell::Kind::Shell, own, args)
 }
 
-/// A command for one session in `p`: the launcher, asked for `kind`.
+/// A command for one session in `p`: the launcher, asked for `kind`. The
+/// session's record is written now (audit::begin).
 fn launcher_command(p: &ProfileLine, kind: &shell::Kind, args: &[OsString]) -> Command {
+    launcher_command_as(p, kind, &kind.label(), args)
+}
+
+/// `launcher_command`, the session recorded as `label`.
+fn launcher_command_as(
+    p: &ProfileLine,
+    kind: &shell::Kind,
+    label: &str,
+    args: &[OsString],
+) -> Command {
     let home = std::env::var_os("HOME");
     let env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
-    let mut cmd = call_command("launch");
-    cmd.arg(&p.name)
-        .arg("--")
+    let mut cmd = launch_command(&p.name, label);
+    cmd.arg("--")
         .args(shell::argv(&env, OsStr::new(&p.workspace), kind, args));
     cmd
 }
@@ -1105,6 +1207,7 @@ struct RunOptions {
     browser: Option<String>,
     ios: bool,
     pbcopy_decline: bool,
+    audit_off: bool,
     writes: args::Writes,
 }
 
@@ -1120,6 +1223,7 @@ fn run(
         browser,
         ios,
         pbcopy_decline,
+        audit_off,
         writes,
     } = options;
     if ios {
@@ -1135,6 +1239,17 @@ fn run(
         settings::Settings::default()
     });
     let pbcopy_decline = pbcopy_decline || set.has(&settings::PBCOPY_DECLINE);
+    // --audit-recorder=off: the session gets no recorder, and its record says so.
+    // macOS lets only administrators read the system log, so a session of
+    // anyone else gets none either, quietly: its record says why.
+    let no_recorder = if audit_off || set.has(&settings::AUDIT_OFF) {
+        Some(audit::NoRecorder::Off)
+    } else if !audit::can_read_log() {
+        Some(audit::NoRecorder::NotAdmin)
+    } else {
+        None
+    };
+    let recorder = no_recorder.is_none();
     // Read the definition first: a name that cannot be run should not
     // create a profile on the way to saying so.
     let def = if agent == SHELL {
@@ -1268,20 +1383,29 @@ fn run(
     // configuration; the launcher decides, and takes it out of the
     // environment.
     env.extend(identity::seed_env(agent::brew_prefix()).map(OsString::from));
-    let launch = |kind: &shell::Kind, args: &[OsString]| {
+    // The session's ID with the command: the session that sv2 execs into
+    // gets a recorder of its denials (audit::recorder), started just before.
+    let launch = |kind: &shell::Kind, args: &[OsString]| -> (Command, String) {
         // The browser, iosef and the directories it may write are for the
         // session itself, not for the one before it that unpacks the
         // user's configuration into the home and the workspace: that one
         // writes the whole workspace, as sv2's own sessions do.
-        let (browser, ios, write_dirs) = match kind {
-            shell::Kind::Unpack(_) => (&[][..], false, &[][..]),
-            _ => (&browser_env[..], ios, &start.writes[..]),
+        let (browser, ios, write_dirs, own) = match kind {
+            shell::Kind::Unpack(_) => (&[][..], false, &[][..], true),
+            _ => (&browser_env[..], ios, &start.writes[..], false),
         };
         let env: Vec<OsString> = env.iter().chain(browser).cloned().collect();
-        let mut cmd = call_command("launch");
+        // sv2's own sessions never get a recorder (audit::recorder), so
+        // only the user's says it had none.
+        let session = audit::begin_with(
+            profile,
+            &kind.label(),
+            no_recorder.filter(|_| !own),
+            write_dirs,
+        );
+        let mut cmd = launch_session(profile, &session);
         // The words tell the helper which directories of the workspace the
         // session may write.
-        cmd.arg(profile);
         for d in write_dirs {
             cmd.args([LAUNCH_WRITE, d]);
         }
@@ -1292,15 +1416,23 @@ fn run(
             kind,
             args,
         ));
-        cmd
+        (cmd, session)
+    };
+    // The session: its recorder started, unless --audit-recorder=off, then sv2
+    // becomes sudo.
+    let exec = |(mut cmd, session): (Command, String)| {
+        if recorder {
+            audit::recorder::start(profile, &session);
+        }
+        cmd.exec()
     };
     // Before the session, in sessions of their own: the user's files, for
     // the sandbox home and for the workspace.
     home::sync(profile, &p.account, &|target| {
-        launch(&shell::Kind::Unpack(target), &[])
+        launch(&shell::Kind::Unpack(target), &[]).0
     });
     let Some(def) = def else {
-        let err = launch(&shell::Kind::Shell, agent_args).exec();
+        let err = exec(launch(&shell::Kind::Shell, agent_args));
         return fail(&Error::new(
             format!("cannot run {SUDO}: {err}"),
             Obelus("plucky snorkel"),
@@ -1339,7 +1471,7 @@ fn run(
         wrapper: def.wrapper.as_ref().map_or("", |(_, text)| text.as_str()),
         paths: &paths,
     };
-    let err = launch(&kind, &args).exec();
+    let err = exec(launch(&kind, &args));
     fail(&Error::new(
         format!("cannot run {SUDO}: {err}"),
         Obelus("sluggish gumdrop"),
@@ -1366,6 +1498,10 @@ fn main() -> ExitCode {
         ));
     }
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // A session's recorder, which sv2 starts before it execs.
+    if argv.first().is_some_and(|a| a == audit::recorder::ARG) {
+        return audit::recorder::main(&argv[1..]);
+    }
     // Color is settled first, so that every message, a usage error too,
     // follows --color.
     let argv = match args::take_color(&argv) {
@@ -1420,7 +1556,11 @@ fn main() -> ExitCode {
             } else {
                 &[]
             };
-            admin("uninstall", extra)
+            let code = admin("uninstall", extra);
+            if code == ExitCode::SUCCESS {
+                forget_audit();
+            }
+            code
         }
         Cmd::UserAllow(user) => admin("user-allow", &[&user]),
         Cmd::UserDeny(user) => admin("user-deny", &[&user]),
@@ -1522,6 +1662,7 @@ fn main() -> ExitCode {
         Cmd::PolicyList(what) => policies::list(what),
         Cmd::PolicyShow { name, expanded } => policies::show(&name, expanded),
         Cmd::PolicyCheck(name) => policies::check(&name),
+        Cmd::PolicyReplay { name, file } => policies::check_replay(&name, &file),
         Cmd::PolicyEdit(name) => policies::edit(&name),
         Cmd::PolicyNew { name, from } => policies::new(&name, from.as_deref()),
         Cmd::PolicyNewAgain(name) => policies::new_again(&name),
@@ -1536,6 +1677,7 @@ fn main() -> ExitCode {
             browser,
             ios,
             pbcopy_decline,
+            audit_off,
             writes,
             agent,
             args,
@@ -1547,6 +1689,7 @@ fn main() -> ExitCode {
                 browser,
                 ios,
                 pbcopy_decline,
+                audit_off,
                 writes,
             },
             &agent,
@@ -1599,6 +1742,7 @@ fn main() -> ExitCode {
             }
         }
         Cmd::Doctor => doctor::run(&sources),
+        Cmd::Audit(request) => audit::run(&request),
         Cmd::DeployKey {
             profile,
             repo,
@@ -1612,7 +1756,8 @@ fn main() -> ExitCode {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            let session = session_command(&p, &credentials::deploy_key_args(&repo));
+            let session =
+                own_session_command(&p, DEPLOY_KEY_SESSION, &credentials::deploy_key_args(&repo));
             credentials::deploy_key(&p, session, &repo, write)
         }
         Cmd::Clipboard { profile, verb } => {
@@ -1685,7 +1830,11 @@ fn main() -> ExitCode {
                 open_browser,
                 classic,
             };
-            credentials::gh_token(&p, &|args| session_command(&p, args), &opts)
+            credentials::gh_token(
+                &p,
+                &|args| own_session_command(&p, GITHUB_TOKEN_SESSION, args),
+                &opts,
+            )
         }
     }
 }

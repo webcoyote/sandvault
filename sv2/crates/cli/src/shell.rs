@@ -116,6 +116,18 @@ pub enum Kind<'a> {
 }
 
 impl Kind<'_> {
+    /// What the session is for, in a word or two, for its session record:
+    /// `shell`, `agent claude`, `unpack home`, `prune`, `clipboard pbcopy`.
+    pub fn label(&self) -> String {
+        match self {
+            Kind::Shell => "shell".to_string(),
+            Kind::Agent { name, .. } => format!("agent {name}"),
+            Kind::Unpack(target) => format!("unpack {}", target.word()),
+            Kind::Prune => "prune".to_string(),
+            Kind::Clipboard(name) => format!("clipboard {name}"),
+        }
+    }
+
     /// The launcher's arguments between DIR and ARGS.
     fn words(&self) -> Vec<OsString> {
         let counted = |paths: &[String]| {

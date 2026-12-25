@@ -38,14 +38,14 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The helper itself: bump on any change to its code that an installed
 /// machine must get (a fix, a new check, a new verb or argument). Nothing
 /// can detect a forgotten bump here.
-pub const HELPER_VERSION: u32 = 24;
+pub const HELPER_VERSION: u32 = 25;
 /// `/etc/sudoers.d/sandvault2`.
 pub const SUDOERS_VERSION: u32 = 2;
 /// The sshd drop-in that refuses sandbox accounts.
 pub const SSHD_DROPIN_VERSION: u32 = 1;
 /// The rendered `sandbox-exec` profile: the built-in policies, the fixed
 /// parts around a policy (sv2_common::policy), and how it is filled in.
-pub const SANDBOX_PROFILE_VERSION: u32 = 32;
+pub const SANDBOX_PROFILE_VERSION: u32 = 34;
 
 /// The key of the comment line each file carries: `<key>: <number>`.
 pub const SUDOERS_STAMP: &str = "sv2-sudoers-version";
@@ -182,6 +182,69 @@ pub const PROFILE_PARAM_WRITE: &str = "SV_WRITE_";
 /// How many directories a session may be given to write in.
 pub const MAX_WRITE_DIRS: usize = 16;
 
+// ---------------------------------------------------------------------------
+// The tag of a session's denials
+// ---------------------------------------------------------------------------
+//
+// Every deny of a rendered profile carries a message, which the sandbox
+// writes into the system log beside the denial (decision-0002):
+// `sv2:HOSTUSER-PROFILE-SESSIONID/SOURCE`. The part before the slash comes
+// from a parameter that `sandbox-exec` is given at launch, so one profile
+// file serves every session of a profile; SOURCE is written into the rule.
+// A profile with the message does not load without the parameter
+// (measured: "string-append: argument 2 must be: string", exit 65).
+
+/// The word before the session's ID in `launch NAME session ID ... --`.
+/// `sv2` makes the ID; the helper refuses one that is not `valid_session_id`.
+pub const LAUNCH_SESSION: &str = "session";
+
+/// The parameter of the sandbox profile that the tag is built from:
+/// `HOSTUSER-PROFILE-SESSIONID` (`session_tag`).
+pub const PROFILE_PARAM_TAG: &str = "SV_TAG";
+
+/// What every tag starts with, in the log.
+pub const TAG_PREFIX: &str = "sv2:";
+
+/// The session ID a profile is loaded with when it is only tested (the
+/// helper's check of a new profile, `sv2 policy check`, the probes): the
+/// nil UUID, which no session has.
+pub const LOAD_TEST_SESSION_ID: &str = "00000000-0000-0000-0000-000000000000";
+
+/// A session ID as `sv2` makes it: a UUID in upper case, 8-4-4-4-12 hex
+/// digits. Its length is fixed, so `HOSTUSER-PROFILE-SESSIONID` reads back
+/// unambiguously (a profile has no dash).
+pub fn valid_session_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_digit() || (b'A'..=b'F').contains(c),
+        })
+}
+
+/// The value of `PROFILE_PARAM_TAG` for a session.
+pub fn session_tag(host_user: &str, profile: &str, session_id: &str) -> String {
+    format!("{host_user}-{profile}-{session_id}")
+}
+
+/// `-D SV_TAG=...` for sandbox-exec.
+pub fn tag_params(host_user: &str, profile: &str, session_id: &str) -> [String; 2] {
+    [
+        "-D".to_string(),
+        format!(
+            "{PROFILE_PARAM_TAG}={}",
+            session_tag(host_user, profile, session_id)
+        ),
+    ]
+}
+
+/// The modifier a deny is given, `source` being the rule's SOURCE:
+/// `unlisted`, `builtin:COMPONENT:LINE`, `policy:LINE`, `required:LINE`.
+/// It goes after the rule's operations and before its filters.
+pub fn deny_message(source: &str) -> String {
+    format!("(with message (string-append \"{TAG_PREFIX}\" (param \"{PROFILE_PARAM_TAG}\") \"/{source}\"))")
+}
+
 /// Whether `dir` may be given to a session to write in, in `workspace`:
 /// the workspace itself or a directory below it, as an absolute path with
 /// no `.`, `..`, empty or trailing component, so that the path the sandbox
@@ -246,7 +309,7 @@ pub fn workspace_path(user: &str, profile: &str) -> String {
 /// sandbox home, or the ACL was removed) is closed to the host user, who can
 /// neither take it over nor repair it. Only its owner can change that, so
 /// the owner does: on each file and directory it owns it adds an entry that
-/// lets the host user open it, take ownership and write its ACL. `sv2 profile repair`
+/// lets the host user open it, take ownership and write its ACL. `sv2 repair`
 /// does the rest as the host user. Links are not followed and not changed.
 ///
 /// A directory the account has closed to itself is opened (`u+rx`) before
@@ -275,7 +338,7 @@ pub fn hand_back_argv(
 /// What the hand-back does with the flags the sandbox account set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileFlags {
-    /// The account stays and can clear them itself: `sv2 profile repair` reports
+    /// The account stays and can clear them itself: `sv2 repair` reports
     /// such an entry instead.
     Keep,
     /// The account is about to be deleted, and nobody but root could clear
@@ -421,22 +484,42 @@ pub fn ssh_ports(found: impl IntoIterator<Item = u16>) -> Vec<u16> {
     ports
 }
 
-const LOCAL_PORT_RULE: (&str, &str) = ("(deny network-outbound (remote tcp \"localhost:", "\"))");
+const LOCAL_PORT_RULE: (&str, &str, &str) = (
+    "(deny network-outbound ",
+    "(remote tcp \"localhost:",
+    "\"))",
+);
 
-/// The profile rule that closes one port of this Mac to a session.
-pub fn local_port_rule(port: u16) -> String {
-    format!("{}{port}{}", LOCAL_PORT_RULE.0, LOCAL_PORT_RULE.1)
+/// The profile rule that closes one port of this Mac to a session, its
+/// denials tagged `source` (`deny_message`).
+pub fn local_port_rule(port: u16, source: &str) -> String {
+    let (deny, remote, end) = LOCAL_PORT_RULE;
+    format!("{deny}{} {remote}{port}{end}", deny_message(source))
 }
 
-/// The ports of this Mac a rendered profile closes: its rules, read back.
-/// Only a rule that is a whole line counts, so not one inside a comment.
+/// The ports of this Mac a rendered profile closes: its rules, read back,
+/// with their tag or without. Only a rule that is a whole line counts, so
+/// not one inside a comment.
 pub fn local_ports_closed(profile_text: &str) -> Vec<u16> {
+    let (deny, remote, end) = LOCAL_PORT_RULE;
+    let message = deny_message("");
+    let (message_start, message_end) = message.split_at(message.len() - 3);
     profile_text
         .lines()
         .filter_map(|line| {
-            line.trim()
-                .strip_prefix(LOCAL_PORT_RULE.0)?
-                .strip_suffix(LOCAL_PORT_RULE.1)
+            let rest = line.trim().strip_prefix(deny)?;
+            let rest = match rest.strip_prefix(message_start) {
+                Some(tagged) => {
+                    let (source, after) = tagged.split_once(message_end)?;
+                    if source.contains('"') {
+                        return None;
+                    }
+                    after.strip_prefix(' ')?
+                }
+                None => rest,
+            };
+            rest.strip_prefix(remote)?
+                .strip_suffix(end)
                 .and_then(port_number)
         })
         .collect()
@@ -530,14 +613,29 @@ mod ssh_port_tests {
     #[test]
     fn reads_back_the_ports_a_profile_closes() {
         let text = format!(
-            "(version 1)\n(allow network*)\n;; {}\n{}\n  {}\n(deny network-outbound (remote tcp \"*:25\"))\n",
-            local_port_rule(9),
-            local_port_rule(22),
-            local_port_rule(2222)
+            "(version 1)\n(allow network*)\n;; {}\n{}\n  {}\n(deny network-outbound (remote tcp \"*:25\"))\n(deny network-outbound (remote tcp \"localhost:2200\"))\n",
+            local_port_rule(9, "required:3"),
+            local_port_rule(22, "required:3"),
+            local_port_rule(2222, "required:3")
         );
-        assert_eq!(local_ports_closed(&text), [22, 2222]);
+        assert_eq!(local_ports_closed(&text), [22, 2222, 2200]);
+        assert_eq!(
+            local_port_rule(22, "required:7"),
+            "(deny network-outbound (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/required:7\")) (remote tcp \"localhost:22\"))"
+        );
+        // Something else where the message goes.
+        for odd in [
+            "(deny network-outbound (with message \"x\") (remote tcp \"localhost:22\"))",
+            "(deny network-outbound (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/a\" \"b\")) (remote tcp \"localhost:22\"))",
+            "(deny network-outbound (with message (string-append \"sv2:\" (param \"SV_TAG\") \"/a\"))(remote tcp \"localhost:22\"))",
+        ] {
+            assert_eq!(local_ports_closed(odd), Vec::<u16>::new(), "{odd}");
+        }
         assert_eq!(local_ports_left_open(&text, &[22]), Vec::<u16>::new());
-        assert_eq!(local_ports_left_open(&text, &[22, 2200, 9]), [2200, 9]);
+        assert_eq!(
+            local_ports_left_open(&text, &[22, 2200, 9, 2201]),
+            [9, 2201]
+        );
         // A profile from before the rule closes nothing.
         assert_eq!(local_ports_left_open("(allow network*)\n", &[22]), [22]);
     }
@@ -853,9 +951,36 @@ mod tests {
     }
 
     #[test]
+    fn session_ids_are_upper_case_uuids() {
+        for ok in [LOAD_TEST_SESSION_ID, "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"] {
+            assert!(valid_session_id(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4",
+            "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4DD",
+            "0A1B2C3D4E5F-4A6B-8C7D-9E0F1A2B3C4D-",
+            "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4G",
+            "0A1B2C3D-4E5F-4A6B-8C7D 9E0F1A2B3C4D",
+            "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3\"4D",
+            "-D",
+        ] {
+            assert!(!valid_session_id(bad), "{bad}");
+        }
+        assert_eq!(
+            tag_params("pat.s", "work", LOAD_TEST_SESSION_ID),
+            [
+                "-D",
+                "SV_TAG=pat.s-work-00000000-0000-0000-0000-000000000000"
+            ]
+        );
+    }
+
+    #[test]
     fn install_version_is_one_plain_word() {
         let v = install_version();
-        assert_eq!(v, "helper=24,sudoers=2,sshd=1,profile=32");
+        assert_eq!(v, "helper=25,sudoers=2,sshd=1,profile=34");
         assert!(v
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'=' || b == b','));

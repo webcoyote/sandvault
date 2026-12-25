@@ -297,6 +297,12 @@ fn other_options(p: &mut Page) {
         Note::None,
         COL,
     );
+    p.row(
+        "    --audit-recorder=off",
+        "record no denials; sv2 audit sees what macOS keeps",
+        Note::None,
+        COL,
+    );
 }
 
 /// Where the description of an option starts.
@@ -322,6 +328,13 @@ fn short(p: &mut Page, agents: &[String]) {
     p.row(
         "clipboard",
         "move between sandbox and host clipboards",
+        Note::None,
+        col,
+    );
+    p.row("audit", "what the sandbox refused", Note::None, col);
+    p.row(
+        "repair",
+        "fix access to files in a workspace",
         Note::None,
         col,
     );
@@ -372,7 +385,7 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         col,
     );
     p.row(
-        "profile repair PATH",
+        "repair PATH",
         "fix access to files in a workspace",
         Note::None,
         col,
@@ -386,6 +399,24 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
     p.row(
         "clipboard copy|paste",
         "between sandbox and host clipboards",
+        Note::None,
+        col,
+    );
+    p.row(
+        "audit [-p=PROFILE | --session=ID]",
+        "what the sandbox denied each session",
+        Note::None,
+        col,
+    );
+    p.row(
+        "audit watch [-p=PROFILE]",
+        "each new denial, as it happens",
+        Note::None,
+        col,
+    );
+    p.row(
+        "audit suggest [--session=ID]",
+        "policy rules that would allow them",
         Note::None,
         col,
     );
@@ -508,6 +539,14 @@ fn examples(p: &mut Page) {
         "sv2 clipboard copy",
         "sandbox clipboard to host clipboard",
     );
+    p.heading("WHEN SOMETHING FAILS");
+    ex(p, "sv2 audit", "a command failed: what was denied");
+    ex(
+        p,
+        "sv2 audit suggest --session=ID",
+        "rules that would allow it",
+    );
+    ex(p, "sv2 doctor", "find problems and how to fix them");
     p.heading("MORE SANDBOXES");
     ex(p, "sv2 profile add work", "a second, separate sandbox");
     ex(
@@ -526,7 +565,7 @@ fn examples(p: &mut Page) {
 pub fn brief(command: &str) -> &'static [&'static str] {
     match command {
         "run" => &["sv2 [run] [OPTIONS] AGENT [ARGS...]"],
-        "profile" => &["sv2 profile [list]|show|add|set|remove|migrate|repair ..."],
+        "profile" => &["sv2 profile [list]|show|add|set|remove|migrate ..."],
         "policy" => &["sv2 policy [list]|show|new|edit|check|rename|remove ..."],
         "clipboard" => &["sv2 clipboard [-p=PROFILE] copy|paste [--force]"],
         "github" => &["sv2 github key|token ..."],
@@ -544,12 +583,18 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "host uninstall" => &["sv2 host uninstall [--all-profiles]"],
         "host user" => &["sv2 host user allow|deny USER"],
         "doctor" => &["sv2 doctor"],
+        "audit" => &[
+            "sv2 audit [--session=ID | [-p=PROFILE] [--last=DURATION]] [--all] [--json]",
+            "sv2 audit watch [-p=PROFILE | --session=ID | --every-session] [--all] [--json]",
+            "sv2 audit suggest [--session=ID | [-p=PROFILE] [--last=DURATION]]",
+            "sv2 audit --session=ID --save=FILE [--force] [--all]",
+        ],
         "profile list" => &["sv2 profile [list]"],
         "profile show" => &["sv2 profile show NAME"],
         "profile add" => &["sv2 profile add NAME [--policy=POLICY] [SETTING]..."],
         "profile set" => &["sv2 profile set NAME [--policy=POLICY] [SETTING]..."],
         "profile remove" => &["sv2 profile remove NAME"],
-        "profile repair" => &["sv2 profile repair PATH"],
+        "repair" => &["sv2 repair PATH"],
         "profile migrate" => &["sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]"],
         "policy list" => &["sv2 policy [list [all|policies|components]]"],
         "policy show" => &["sv2 policy show NAME [--expanded]"],
@@ -558,7 +603,7 @@ pub fn brief(command: &str) -> &'static [&'static str] {
             "sv2 policy new NAME --again",
         ],
         "policy edit" => &["sv2 policy edit NAME"],
-        "policy check" => &["sv2 policy check NAME"],
+        "policy check" => &["sv2 policy check NAME [--replay=FILE]"],
         "policy rename" => &["sv2 policy rename OLD NEW"],
         "policy remove" => &["sv2 policy remove NAME"],
         "agent list" => &["sv2 agent [list]"],
@@ -616,7 +661,6 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.usage("sv2 profile set NAME [--policy=POLICY] [SETTING]...");
             p.usage("sv2 profile remove NAME");
             p.usage("sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]");
-            p.usage("sv2 profile repair PATH");
             p.nl();
             p.line("list is the default.");
             p.heading("SETTINGS");
@@ -691,7 +735,7 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                     format!("{}, {}", t.on_short, t.on)
                 };
                 p.row(&on, t.about_on, Note::None, col);
-                p.row(t.off, "turn it off", Note::None, col);
+                p.row(t.off, t.about_off, Note::None, col);
             }
             p.heading("EXAMPLE");
             p.row(
@@ -728,10 +772,19 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                 "open it in $EDITOR, then check it",
             );
             r(p, "sv2 policy check NAME", "");
+            r(
+                p,
+                "sv2 policy check NAME --replay=FILE",
+                "which saved denials it allows",
+            );
             r(p, "sv2 policy rename OLD NEW", "");
             r(p, "sv2 policy remove NAME", "");
             p.nl();
             p.line("list is the default.");
+            p.nl();
+            p.line("check --replay=FILE loads the policy as the profile in FILE would have it,");
+            p.line("and asks the sandbox about each denial sv2 audit --save wrote to FILE:");
+            p.line("allowed now, still refused, or one it cannot tell. It needs no session.");
             p.heading("EXAMPLE");
             p.row(
                 "sv2 policy new web",
@@ -1012,6 +1065,135 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.row("sv2 host user allow USER", "", Note::Sudo, 0);
             p.row("sv2 host user deny USER", "", Note::Sudo, 0);
         }
+        "audit" => {
+            p.command_title("audit", "what the sandbox refused each session");
+            p.heading("USAGE");
+            let col = 40;
+            p.row(
+                "sv2 audit",
+                "recent sessions, their denials",
+                Note::None,
+                col,
+            );
+            p.row(
+                "sv2 audit --session=ID",
+                "what one session was refused",
+                Note::None,
+                col,
+            );
+            p.row(
+                "sv2 audit -p=PROFILE [--last=DURATION]",
+                "a profile's, lately",
+                Note::None,
+                col,
+            );
+            p.row(
+                "sv2 audit watch [-p=PROFILE]",
+                "each new one as it happens",
+                Note::None,
+                col,
+            );
+            p.row(
+                "sv2 audit suggest [--session=ID]",
+                "rules a policy could have for them",
+                Note::None,
+                col,
+            );
+            p.heading("OPTIONS");
+            p.row(
+                "    --session=ID",
+                "a session, or the start of its ID",
+                Note::None,
+                COL,
+            );
+            p.row(
+                "    --last=DURATION",
+                "30m, 2h, 7d, up to 30d",
+                Note::Dim("(default: 1h)"),
+                COL,
+            );
+            p.row(
+                "    --all",
+                "show known noise too; list every session",
+                Note::None,
+                COL,
+            );
+            p.row(
+                "    --json",
+                "print JSON (watch: one object a line)",
+                Note::None,
+                COL,
+            );
+            p.row(
+                "    --every-session",
+                "watch every session of yours",
+                Note::None,
+                COL,
+            );
+            p.row(
+                "    --save=FILE",
+                "write a session's denials to FILE",
+                Note::None,
+                COL,
+            );
+            p.row(
+                "    --force",
+                "with --save: replace FILE if it exists",
+                Note::None,
+                COL,
+            );
+            p.nl();
+            p.line("Run it on your Mac, not in a sandbox, after a command fails: it needs no");
+            p.line("setup and no password. Each session records its denials as it runs,");
+            p.line("with the tag sv2 gives each; sv2 audit reads those, and the system log");
+            p.line("where macOS keeps denials: all there is of a session run with");
+            p.line("--audit-recorder=off, which records nothing. Sessions of this terminal are");
+            p.line("listed first, in bold; sessions without a denial are counted, not");
+            p.line("listed. The sessions sv2 runs for itself, such as copying your files");
+            p.line("into the sandbox, are listed only when refused something, as \"sv2");
+            p.line("itself\". It changes no policy.");
+            p.nl();
+            p.line("A session's denials are grouped by what you can do: allowed by a rule in");
+            p.line("your policy (green), refused on purpose by a built-in or by your policy");
+            p.line("(yellow), or refused by a rule no policy can undo (red). Each is shown");
+            p.line("once, with how often, the processes that met it, and the rule that");
+            p.line("refused it; denials of one rule and process that came together share a");
+            p.line("line. --json prints the same as the file --save writes, each denial on");
+            p.line("its own.");
+            p.nl();
+            p.line("macOS drops old log entries: a denial is gone once it does, unless");
+            p.line("sv2 audit read it before, which saves what it reads for 30 days in");
+            p.line("~/.local/state/sandvault2/audit/logs. The log cannot be searched by the");
+            p.line("denied process; sv2 audit searches it by the tag.");
+            p.nl();
+            p.line("macOS lets only administrators read the system log: for anyone else,");
+            p.line("sessions are not recorded and sv2 audit says it needs an administrator.");
+            p.line("Its records hold each session's command line, and its logs the paths");
+            p.line("each was denied; sv2 profile remove deletes a profile's, and sv2 host");
+            p.line("uninstall all of yours. Color: sv2 --color=always audit, before audit.");
+            p.nl();
+            p.line("sv2 audit watch shows each new denial once a profile, as it happens, of");
+            p.line("the sessions of this terminal and of those started after it; -p=PROFILE,");
+            p.line("--session=ID or --every-session chooses others. Denials of one process,");
+            p.line("operation and rule that arrive within about a second are one line: the");
+            p.line("first target and how many more. A rule's text is quoted the first time.");
+            p.line("Its mark: + a rule can allow it, ~ refused on purpose, × no policy can.");
+            p.line("^C stops it and says how many it showed. With --json it prints a line");
+            p.line("saying what it watches, then one JSON object a line for each denial.");
+            p.nl();
+            p.line("sv2 audit suggest takes the sessions as sv2 audit does, and prints rules");
+            p.line("to copy into a policy of your own, each with what else it lets through.");
+            p.line("It writes no rule for a denial of a built-in or of your policy, which is");
+            p.line("on purpose, for one no policy can undo, for an operation a policy cannot");
+            p.line("allow for one target, or for a target such as ~/.ssh or a keychain. It");
+            p.line("prints only: no policy changes until you edit and set one.");
+            p.nl();
+            p.line("sv2 audit --session=ID --save=FILE writes that session's distinct denials");
+            p.line("to FILE, as JSON (version 2 of the format; replay reads 1 and 2). It");
+            p.line("does not replace a file that is there unless you give --force. After");
+            p.line("you edit a policy, sv2 policy check NAME --replay=FILE says which of them");
+            p.line("it allows now, without starting a session.");
+        }
         "doctor" => {
             p.command_title("doctor", "find problems and how to fix them");
             p.heading("USAGE");
@@ -1020,14 +1202,15 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("Changes nothing and needs no password. Each line is ok, note or PROBLEM,");
             p.line("and a problem says what to run.");
         }
-        "profile repair" => {
-            p.command_title("profile repair", "fix access to files in a workspace");
+        "repair" => {
+            p.command_title("repair", "fix access to files in a workspace");
             p.heading("USAGE");
-            p.usage("sv2 profile repair PATH");
+            p.usage("sv2 repair PATH");
             p.nl();
             p.line("Files moved into a workspace from elsewhere lack the permissions that");
             p.line("files created there get. repair puts them right, and logs what it had");
-            p.line("to skip in ~/.local/state/sandvault2/logs.");
+            p.line("to skip in ~/.local/state/sandvault2/logs. sv2 profile repair PATH is");
+            p.line("another way to write it.");
         }
         "profile migrate" => {
             p.command_title("profile migrate", "move a sandvault 1 workspace into sv2");
@@ -1293,6 +1476,7 @@ mod tests {
             "  shell  agy  claude  codex  gemini  herdr  muse  opencode  pi\n",
             "  -p, --profile=PROFILE     which sandbox (default: default)\n",
             "  clipboard   move between sandbox and host clipboards\n",
+            "  repair      fix access to files in a workspace\n",
             "  doctor      find problems and how to fix them\n",
             "More:  sv2 help all · sv2 help examples · sv2 help COMMAND\n",
         ] {
@@ -1300,6 +1484,26 @@ mod tests {
         }
         // The rarer options are a page away.
         assert!(!text.contains("--native") && !text.contains("--pbcopy"));
+    }
+
+    #[test]
+    fn repair_is_named_at_the_top_level() {
+        let all = page(Topic::All, &agents(), &browsers(), false);
+        assert!(
+            all.lines()
+                .any(|l| l.starts_with("  repair PATH ") && l.ends_with("in a workspace")),
+            "{all}"
+        );
+        let repair = page(Topic::Command("repair"), &agents(), &browsers(), false);
+        assert!(repair.contains("  sv2 repair PATH\n"), "{repair}");
+        assert_eq!(brief("repair"), ["sv2 repair PATH"]);
+        // `profile repair` still works, but no page lists it as a verb.
+        for t in [Topic::Short, Topic::All, Topic::Command("profile")] {
+            let text = page(t, &agents(), &browsers(), false);
+            assert!(!text.contains("profile repair"), "{t:?}: {text}");
+            assert!(!text.contains("|repair"), "{t:?}: {text}");
+        }
+        assert!(!brief("profile")[0].contains("repair"));
     }
 
     #[test]
@@ -1339,6 +1543,32 @@ mod tests {
             examples.contains("sv2 profile set work --browser=chrome"),
             "{examples}"
         );
+    }
+
+    #[test]
+    fn audit_is_with_the_commands_in_help_all_and_has_an_example() {
+        let all = page(Topic::All, &agents(), &browsers(), false);
+        let commands = all
+            .split("\nCOMMANDS")
+            .nth(1)
+            .and_then(|s| s.split("\nGITHUB").next())
+            .unwrap_or_default();
+        for row in [
+            "audit [-p=PROFILE | --session=ID]",
+            "audit watch [-p=PROFILE]",
+            "audit suggest [--session=ID]",
+        ] {
+            assert!(commands.contains(row), "{row} not in COMMANDS of:\n{all}");
+        }
+        let setup = all.split("\nSETUP").nth(1).unwrap_or_default();
+        assert!(!setup.contains("audit"), "{all}");
+        let examples = page(Topic::Examples, &agents(), &browsers(), false);
+        assert!(
+            examples.contains("sv2 audit ") && examples.contains("a command failed"),
+            "{examples}"
+        );
+        let audit = page(Topic::Command("audit"), &agents(), &browsers(), false);
+        assert!(audit.contains("--force"), "{audit}");
     }
 
     #[test]

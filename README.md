@@ -46,6 +46,7 @@ New `sv2` capabilities:
 - **Add new AI agents** An agent is a small definition file, so you can add your own agents without changing any code (`sv2 agent new`).
 - **Sandboxed browsers** `sv2` supports four sandboxed browser configurations, and you can add your own with no code changes (`sv2 browser new`).
 - **Configuration doctor** Find sandbox problems and how to fix them (`sv2 doctor`).
+- **See what a sandbox refused** After a command fails, list each session's denials and the rule behind each (`sv2 audit`).
 - **Supports non-administrative users** You can grant the ability to create sandboxes to users who don't have `sudo`.
 - **Migration to/from `sv`** Migrate your existing `sv` sandbox to `sv2` (`sv2 profile migrate`). Moving back to `sv` is also supported.
 
@@ -146,7 +147,8 @@ sv2 profile set default --write-scope=workspace    # the whole workspace again (
 
 `--write-scope` on the command line wins over the profile's for one session.
 
-It can keep `--native` and `-D` (`--pbcopy=decline`) the same way. See
+It can keep `--native`, `-D` (`--pbcopy=decline`) and `--audit-recorder=off` (no
+recorder of the session's denials for `sv2 audit`) the same way. See
 [Options a profile keeps](https://sandvault.codeofhonor.com/docs/sv2/usage/#options-a-profile-keeps).
 
 Worktrees kept inside the git directory (as `.git/trees_/NAME`) are in
@@ -201,6 +203,7 @@ sv2 policy new REF [--from POLICY]      # write a policy, or component/NAME, of 
 sv2 policy new NAME --again             # make it again from today's sv2/default
 sv2 policy edit REF                     # edit it; a copy that does not check is not saved
 sv2 policy check REF                    # parse it, load it under sandbox-exec, find rules that do nothing
+sv2 policy check REF --replay FILE      # which denials saved by sv2 audit --save it allows now
 sv2 policy rename OLD NEW               # yours only, and not while in use
 sv2 policy remove REF                   # yours only, not while in use; written in full
 ```
@@ -531,10 +534,36 @@ and its arguments, and runs it (`sv2/agents/herdr/run.sh` is one).
 sv2 doctor
 ```
 
+### See what the sandbox refused
+
+Run on your Mac, not in a sandbox, after a command fails:
+
+```bash
+sv2 audit                     # recent sessions with denials, this terminal's first
+sv2 audit --session ID        # one session's denials, grouped by what you can do
+sv2 audit watch               # each new denial of this terminal's and new sessions
+sv2 audit suggest             # rules a policy could have for them
+sv2 audit --session ID --save FILE   # its denials, to replay against an edited policy (--force: over FILE)
+sv2 audit --session ID --json # the same as JSON (also: sv2 audit --json, watch --json)
+sv2 --color=always audit      # color in a pipe (--color goes before the command)
+```
+
+`sv2 audit` reads the system log, which macOS lets only administrators
+read: for a user who is not one, sessions are not recorded and `sv2 audit`
+says it needs an administrator.
+
+What it keeps is in `~/.local/state/sandvault2/audit`, readable by you
+alone, for 30 days: a record of each session (its profile, terminal and
+full command line) and the denials each session met (the paths and
+services refused, and the processes that met them). `sv2 profile remove
+NAME` deletes those of that profile's sessions, and `sv2 host uninstall`
+deletes the folder; each removes only yours. Another user of the Mac
+removes their own with `rm -r ~/.local/state/sandvault2/audit`.
+
 ### Repair file permissions
 
 ```bash
-sv2 profile repair PATH
+sv2 repair PATH
 ```
 
 ## Uninstall
@@ -543,12 +572,14 @@ sv2 profile repair PATH
 # Remove sandbox profiles one by one:
 sv2 profile list            # get a list of the sandbox profiles by name
 sv2 profile remove NAME     # remove "NAME" profile but keep its files
+                            # (deletes your sv2 audit records and logs of it)
 
 # Or remove them all at once
 sv2 host uninstall --all-profiles
 
 # Remove sandvault application
-sv2 host uninstall          # Uninstall sandvault applications
+sv2 host uninstall          # Uninstall sandvault applications, and delete
+                            # your ~/.local/state/sandvault2/audit
 brew uninstall sandvault    # Remove applications from your computer
 ```
 
@@ -570,7 +601,7 @@ SandVault has limited access to your computer:
 
 - writable:  /tmp, /var/folders, /dev       -- temporary directories and devices
 - no access: /Volumes/*                     -- mounted/remote/network drives (the main disk stays readable)
-- no access: /dev/disk*, /dev/bpf*          -- raw disks and packet capture
+- no read/write: /dev/disk*, /dev/bpf*      -- raw disks and packet capture (stat still works)
 - no access: /Library/Keychains            -- system keychains, except System.keychain
 ```
 
@@ -617,7 +648,7 @@ xcodebuild \
 
 ![macOS security keychain login dialog](https://webcoyote.github.io/images/shared/sandvault/security-keychain.jpg)
 
-If you see a security popup above, it may be because files in the shared sandvault directory don't have the correct ACLs, which occurs when another user's files are copied into the sandvault shared directory. This can be corrected by running the repair command (`sv2 profile repair PATH`).
+If you see a security popup above, it may be because files in the shared sandvault directory don't have the correct ACLs, which occurs when another user's files are copied into the sandvault shared directory. This can be corrected by running the repair command (`sv2 repair PATH`).
 
 
 ## Running GUI Applications
