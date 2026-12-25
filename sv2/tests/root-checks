@@ -54,7 +54,10 @@ pass() { PASSED=$((PASSED + 1)); echo -e "${GREEN}ok${NC}   $1"; }
 fail() { FAILED=$((FAILED + 1)); echo -e "${RED}FAIL${NC} $1"; [[ -z "${2:-}" ]] || echo "     $2"; }
 check() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "expected [$2] got [$3]"; fi; }
 note() { echo -e "${ORANGE}     $1${NC}"; }
-section() { echo; echo "== $1"; /usr/bin/sudo -v; }
+# sudo_ready: sudo can run; asks for the password only when sudo needs one
+# (sudo -v asks even when a NOPASSWD rule would let sudo run).
+sudo_ready() { /usr/bin/sudo -n /usr/bin/true 2>/dev/null || /usr/bin/sudo -v; }
+section() { echo; echo "== $1"; sudo_ready; }
 uid_of() { /usr/bin/dscl . -read "/Users/$1" UniqueID 2>/dev/null | /usr/bin/awk '{print $2}'; }
 # attr USER ATTR: the value, also when dscl puts it on the next line.
 attr() { /usr/bin/dscl . -read "/Users/$1" "$2" 2>/dev/null | /usr/bin/sed -e 's/^[^:]*:[^:]*: *//' -e 's/^[^:]*: *//' -e 's/^ *//' | /usr/bin/tr -d '\n'; }
@@ -63,6 +66,8 @@ group_exists() { /usr/bin/dscl . -read "/Groups/$1" RecordName >/dev/null 2>&1; 
 next_id() { /usr/bin/sudo /usr/bin/awk '$1 == "next-id" {print $2}' "$REGISTRY"; }
 # run CMD...: run CMD, keep its output in OUT and its status in RC.
 run() { OUT="$("$@" 2>&1)" && RC=0 || RC=$?; }
+# quiet CMD...: what CMD says, on either stream, only if it fails.
+quiet() { local out rc=0; out="$("$@" 2>&1)" || rc=$?; [[ "$rc" == 0 ]] || printf '%s\n' "$out" >&2; return "$rc"; }
 
 # What does the work is in a function, called from the last line: bash reads
 # a script as it runs it, so a script that is saved while it runs would go on
@@ -71,7 +76,7 @@ run() { OUT="$("$@" 2>&1)" && RC=0 || RC=$?; }
 main() {
     echo "This deletes every sandbox profile on this Mac. Profiles now:"
     "$SV2" profile list 2>/dev/null || true
-    /usr/bin/sudo -v
+    sudo_ready
 
     ###############################################################################
     section "this build, installed"
