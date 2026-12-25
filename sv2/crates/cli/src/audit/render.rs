@@ -15,6 +15,8 @@ use crate::report::{Look, Text};
 
 use super::json::{local_time, log_time, Value};
 use super::parse::{clean, Source};
+use super::store::Stop;
+use super::NoRecorder;
 
 /// The version of the file `--save` writes, and of `--session --json`.
 pub const DENIALS_VERSION: u64 = 2;
@@ -39,6 +41,9 @@ pub const DEFAULT_WIDTH: usize = 100;
 pub enum Kind {
     /// No rule allowed it: a rule in the user's policy can.
     Unlisted,
+    /// No rule allowed it, and its target is on sv2's danger list
+    /// (suggest::danger): a rule could allow it, and should not.
+    Dangerous,
     /// A deny of a built-in, on purpose.
     Builtin,
     /// A deny of the user's own policy.
@@ -59,7 +64,8 @@ impl Kind {
 
     fn word(self) -> &'static str {
         match self {
-            Kind::Unlisted => "unlisted",
+            // The kind of the rule that refused it, as the tag names it.
+            Kind::Unlisted | Kind::Dangerous => "unlisted",
             Kind::Builtin => "builtin",
             Kind::Policy => "policy",
             Kind::Required => "required",
@@ -70,7 +76,7 @@ impl Kind {
     fn look(self) -> Look {
         match self {
             Kind::Unlisted => Look::GoodBold,
-            Kind::Builtin | Kind::Policy => Look::WarnBold,
+            Kind::Dangerous | Kind::Builtin | Kind::Policy => Look::WarnBold,
             Kind::Required => Look::BadBold,
         }
     }
@@ -79,6 +85,7 @@ impl Kind {
     fn mark(self) -> &'static str {
         match self {
             Kind::Unlisted => "+",
+            Kind::Dangerous => "!",
             Kind::Builtin | Kind::Policy => "~",
             Kind::Required => "×",
         }
@@ -87,6 +94,7 @@ impl Kind {
     fn title(self) -> &'static str {
         match self {
             Kind::Unlisted => "Could be allowed by a rule in your policy",
+            Kind::Dangerous => "Best left denied: on sv2's danger list",
             Kind::Builtin => "Refused on purpose by a built-in",
             Kind::Policy => "Refused on purpose by your policy",
             Kind::Required => "Can't be undone by any policy, by design",
@@ -215,14 +223,22 @@ pub struct Session {
     pub own: Option<String>,
     /// It started before sv2 tagged denials: they cannot be found.
     pub untagged: bool,
-    /// It had no recorder (`--audit-recorder=off`): what is shown is what macOS
-    /// kept in its log.
-    pub recorder_off: bool,
+    /// It had no recorder, and why (`--audit-recorder=off`, or no
+    /// administrator): what is shown is what macOS kept in its log.
+    pub no_recorder: Option<NoRecorder>,
+    /// Its recording stopped at this time, before the session's end, and
+    /// why: denials after it are missing.
+    pub stopped: Option<(i64, Stop)>,
+    /// Lines of its saved log that sv2 does not understand.
+    pub unreadable: usize,
     pub reports: u64,
     pub hidden_noise: usize,
     pub not_understood: usize,
     /// Distinct denials past the most that are kept.
     pub over: usize,
+    /// The directories of the workspace it could write, from its record:
+    /// for `sv2 policy check --replay`. None when the record has none.
+    pub writes: Option<Vec<String>>,
     /// In the order they were first seen.
     pub denials: Vec<Denial>,
 }
@@ -254,6 +270,9 @@ impl Session {
                     ("allowable", Value::Bool(d.rule.kind == Kind::Unlisted)),
                     ("rule", d.rule.json()),
                 ];
+                if let (Kind::Dangerous, Some(why)) = (d.rule.kind, &d.rule.note) {
+                    f.push(("danger", Value::text(why.as_str())));
+                }
                 if let Some(r) = &d.remedy {
                     f.push(("remedy", Value::text(r.as_str())));
                 }
@@ -287,20 +306,58 @@ impl Session {
         if let Some(k) = &self.own {
             top.push(("sv2-itself", Value::text(k.as_str())));
         }
-        if self.recorder_off {
-            top.push((RECORDER_KEY, Value::text(RECORDER_OFF)));
+        if let Some(n) = self.no_recorder {
+            top.push((RECORDER_KEY, Value::text(n.word())));
+        }
+        if let Some((at, why)) = self.stopped {
+            top.push((STOPPED_KEY, stopped_json(at, why)));
+        }
+        if self.unreadable > 0 {
+            top.push(("unreadable-lines", Value::Number(self.unreadable as u64)));
+        }
+        if let Some(w) = &self.writes {
+            top.push(("write-dirs", Value::texts(w)));
         }
         top.push(("denials", Value::List(denials)));
         Value::Object(top)
     }
 }
 
-/// The key `--json` has, and its one value, for a session that had no
-/// recorder (`--audit-recorder=off`); and what the text says of it.
+/// The key `--json` has for a session that had no recorder, whose value
+/// says why (`NoRecorder::word`); and what the text says of it.
 pub const RECORDER_KEY: &str = "recorder";
-pub const RECORDER_OFF: &str = "off";
-pub const NOT_RECORDED: &str =
-    "not recorded (audit-recorder=off): this is only what macOS kept of the session";
+
+/// What is said of a session that had no recorder.
+pub fn not_recorded(why: NoRecorder) -> &'static str {
+    match why {
+        NoRecorder::Off => {
+            "not recorded (audit-recorder=off): this is only what macOS kept of the session"
+        }
+        NoRecorder::NotAdmin => {
+            "not recorded (you were not an administrator then): this is only what macOS kept of the session"
+        }
+    }
+}
+
+/// The key `--json` has for a session whose recording stopped early.
+pub const STOPPED_KEY: &str = "recording-stopped";
+
+/// `{"at": TIME, "why": WORD}`.
+fn stopped_json(at: i64, why: Stop) -> Value {
+    Value::Object(vec![
+        ("at", local_time(at, None).map_or(Value::Null, Value::Text)),
+        ("why", Value::text(why.word())),
+    ])
+}
+
+/// What is said of a session whose recording stopped at `at`, and why.
+pub fn stopped_text(at: i64, why: Stop, now: i64) -> String {
+    format!(
+        "recording stopped at {} ({}): later denials are missing",
+        when(at, now),
+        why.text()
+    )
+}
 
 /// What the command column, or line, says of one of sv2's own sessions.
 pub fn own_text(kind: &str) -> String {
@@ -583,8 +640,11 @@ pub fn session_text(s: &Session, now: i64, width: usize) -> Vec<Text> {
         ));
         return out;
     }
-    if s.recorder_off {
-        out.push(Text::new().add(Look::Warn, format!("! {NOT_RECORDED}")));
+    if let Some(n) = s.no_recorder {
+        out.push(Text::new().add(Look::Warn, format!("! {}", not_recorded(n))));
+    }
+    if let Some((at, why)) = s.stopped {
+        out.push(Text::new().add(Look::Warn, format!("! {}", stopped_text(at, why, now))));
     }
     let warning = match s.changed {
         None => None,
@@ -644,6 +704,13 @@ pub fn session_text(s: &Session, now: i64, width: usize) -> Vec<Text> {
             if s.not_understood == 1 { "" } else { "s" }
         ));
     }
+    if s.unreadable > 0 {
+        foot.push(format!(
+            "{} line{} of its saved log not understood (written by a newer sv2?)",
+            s.unreadable,
+            if s.unreadable == 1 { "" } else { "s" }
+        ));
+    }
     if s.over > 0 {
         foot.push(format!("{} more distinct denials not shown", s.over));
     }
@@ -682,6 +749,10 @@ fn row_text(r: &Row<'_>, width: usize) -> Vec<Text> {
             "the rule that {}",
             rule.note.as_deref().unwrap_or("closes this Mac's SSH ports")
         ))));
+    } else if rule.kind == Kind::Dangerous {
+        if let Some(n) = &rule.note {
+            out.push(under(Text::new().dim(clean(n))));
+        }
     } else if rule.kind != Kind::Unlisted {
         let mut said = rule.short.clone();
         if let Some(t) = &rule.text {
@@ -770,6 +841,8 @@ pub struct Listed {
     /// found (a session from before the tags).
     pub denials: Option<usize>,
     pub reports: u64,
+    /// Its recording stopped at this time, before the session's end.
+    pub stopped: Option<(i64, Stop)>,
 }
 
 /// What `sv2 audit` lists, and what it does not.
@@ -783,6 +856,10 @@ pub struct List {
     pub without: usize,
     pub not_understood: usize,
     pub cut: bool,
+    /// Session records that could not be read (written by a newer sv2?).
+    pub unreadable_records: usize,
+    /// Lines of the listed sessions' saved logs that could not be read.
+    pub unreadable_lines: usize,
 }
 
 /// `today 07:51`, or the date.
@@ -829,10 +906,11 @@ pub fn list_text(l: &List, now: i64, width: usize) -> Vec<Text> {
             pad(&s.profile, pw),
             pad(&tty, 8)
         ));
-        let n = format!(
-            "{:>7}",
-            s.denials.map_or("-".to_string(), |n| thousands(n as u64))
-        );
+        let mut n = s.denials.map_or("-".to_string(), |n| thousands(n as u64));
+        if s.stopped.is_some() {
+            n.push('!');
+        }
+        let n = format!("{n:>7}");
         line = if s.this_terminal {
             line.bold(n)
         } else {
@@ -881,6 +959,36 @@ pub fn list_text(l: &List, now: i64, width: usize) -> Vec<Text> {
                 .dim("… the log had more lines than sv2 reads: the counts are of the first"),
         );
     }
+    let stopped = l.sessions.iter().filter(|s| s.stopped.is_some()).count();
+    if stopped > 0 {
+        out.push(Text::new().plain(&indent).add(
+            Look::Warn,
+            format!(
+                "! the recording of {stopped} session{} stopped early (marked !): sv2 audit --session ID says when",
+                if stopped == 1 { "" } else { "s" }
+            ),
+        ));
+    }
+    if l.unreadable_records > 0 {
+        out.push(Text::new().plain(&indent).add(
+            Look::Warn,
+            format!(
+                "! {} session record{} not understood (written by a newer sv2?)",
+                l.unreadable_records,
+                if l.unreadable_records == 1 { "" } else { "s" }
+            ),
+        ));
+    }
+    if l.unreadable_lines > 0 {
+        out.push(Text::new().plain(&indent).add(
+            Look::Warn,
+            format!(
+                "! {} line{} of saved logs not understood (written by a newer sv2?)",
+                l.unreadable_lines,
+                if l.unreadable_lines == 1 { "" } else { "s" }
+            ),
+        ));
+    }
     out.push(
         Text::new()
             .plain(&indent)
@@ -894,7 +1002,7 @@ pub fn list_json(l: &List) -> Value {
         .sessions
         .iter()
         .map(|s| {
-            Value::Object(vec![
+            let mut f = vec![
                 ("session", Value::text(s.session.as_str())),
                 ("profile", Value::text(s.profile.as_str())),
                 (
@@ -919,15 +1027,26 @@ pub fn list_json(l: &List) -> Value {
                     s.denials.map_or(Value::Null, |n| Value::Number(n as u64)),
                 ),
                 ("reports", Value::Number(s.reports)),
-            ])
+            ];
+            if let Some((at, why)) = s.stopped {
+                f.push((STOPPED_KEY, stopped_json(at, why)));
+            }
+            Value::Object(f)
         })
         .collect();
-    Value::Object(vec![
+    let mut top = vec![
         ("sv2-sessions", Value::Number(SESSIONS_VERSION)),
         ("host-user", Value::text(l.host_user.as_str())),
         ("sessions", Value::List(sessions)),
         ("more", Value::Number(l.more as u64)),
-    ])
+    ];
+    if l.unreadable_records > 0 {
+        top.push((
+            "unreadable-records",
+            Value::Number(l.unreadable_records as u64),
+        ));
+    }
+    Value::Object(top)
 }
 
 // ---------------------------------------------------------------------------

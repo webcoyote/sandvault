@@ -120,7 +120,10 @@ fn session() -> Session {
         )),
         own: None,
         untagged: false,
-        recorder_off: false,
+        no_recorder: None,
+        stopped: None,
+        unreadable: 0,
+        writes: None,
         reports: 11,
         hidden_noise: 4,
         not_understood: 0,
@@ -399,6 +402,7 @@ fn listed(session: &str, profile: &str, this: bool, denials: Option<usize>) -> L
         own: None,
         denials,
         reports: 11,
+        stopped: None,
     }
 }
 
@@ -438,6 +442,8 @@ fn list() -> List {
         without: 1003,
         not_understood: 0,
         cut: false,
+        unreadable_records: 0,
+        unreadable_lines: 0,
     }
 }
 
@@ -555,7 +561,7 @@ fn sv2s_own_sessions_are_labelled_as_its_own() {
 #[test]
 fn a_session_without_a_recorder_says_it_shows_what_macos_kept() {
     let s = Session {
-        recorder_off: true,
+        no_recorder: Some(NoRecorder::Off),
         ..session()
     };
     let text = plain(&session_text(&s, NOW, 100));
@@ -989,5 +995,136 @@ fn numbers_and_cuts() {
     assert_eq!(
         when(STARTED, NOW + 86400 * 3),
         super::super::show::local(STARTED)
+    );
+}
+
+/// A target on the danger list, which no rule allowed, is in a group of
+/// its own, not among those a rule could allow, nor in their count.
+#[test]
+fn a_dangerous_target_is_not_one_a_rule_could_allow() {
+    let mut s = session();
+    let mut ssh_key = denial(
+        "file-read-data",
+        "/Users/pat/.ssh/id_ed25519",
+        "unlisted",
+        3,
+        "cat",
+        800,
+    );
+    ssh_key.rule = Rule {
+        kind: Kind::Dangerous,
+        note: Some("SSH keys and configuration".to_string()),
+        ..Rule::unlisted()
+    };
+    s.denials.push(ssh_key);
+    let text = plain(&session_text(&s, NOW, 100));
+    assert!(
+        text.contains("\nCould be allowed by a rule in your policy (1)   sv2 audit suggest\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nBest left denied: on sv2's danger list (1)\n"),
+        "{text}"
+    );
+    let danger = text.split("Best left denied").nth(1).unwrap();
+    assert!(danger.contains(".ssh/id_ed25519"), "{text}");
+    assert!(danger.contains("└ SSH keys and configuration"), "{text}");
+    let allowable = text
+        .split("Could be allowed by a rule in your policy")
+        .nth(1)
+        .unwrap()
+        .split("\n\n")
+        .next()
+        .unwrap();
+    assert!(!allowable.contains(".ssh"), "{text}");
+    // In JSON: not allowable, with why, and the rule's kind as the tag has it.
+    let doc = s.json().compact();
+    assert!(
+        doc.contains("\"allowable\":false,\"rule\":{\"kind\":\"unlisted\",\"note\":\"SSH keys and configuration\"},\"danger\":\"SSH keys and configuration\""),
+        "{doc}"
+    );
+    let w = Watched {
+        time: "2026-12-24 07:51:59.000000+0000".to_string(),
+        session: SID.to_string(),
+        profile: "default".to_string(),
+        operation: "file-read-data".to_string(),
+        targets: vec!["/Users/pat/.ssh/id_ed25519".to_string()],
+        process: "cat".to_string(),
+        source: Source::Unlisted,
+        rule: s.denials.last().unwrap().rule.clone(),
+        remedies: Vec::new(),
+        noise: false,
+        own: None,
+    };
+    let line = plain(&watch_text(&w, true, 100));
+    assert!(line.contains(" ! file-read-data "), "{line}");
+    assert!(!watch_json(&w).compact().contains("\"allowable\":true"));
+}
+
+/// A session whose recording stopped early says when and why, in text
+/// and JSON; the list marks it and is never silent about it.
+#[test]
+fn a_recording_that_stopped_is_said() {
+    let s = Session {
+        stopped: Some((STARTED + 30, Stop::Full)),
+        unreadable: 2,
+        ..session()
+    };
+    let text = plain(&session_text(&s, NOW, 100));
+    assert!(
+        text.contains("! recording stopped at 07:52:28 (its saved log reached its size limit (32 MiB)): later denials are missing")
+            || text.contains("! recording stopped at "),
+        "{text}"
+    );
+    assert!(
+        text.contains("2 lines of its saved log not understood (written by a newer sv2?)"),
+        "{text}"
+    );
+    let doc = s.json().compact();
+    assert!(doc.contains(",\"recording-stopped\":{\"at\":\""), "{doc}");
+    assert!(
+        doc.contains("\",\"why\":\"full\"},\"unreadable-lines\":2,"),
+        "{doc}"
+    );
+    // Read back by replay's reader.
+    assert!(super::super::denials::Denials::parse(&s.json().pretty()).is_ok());
+    let mut l = list();
+    l.sessions[2].stopped = Some((STARTED, Stop::Lost));
+    l.sessions[2].denials = Some(0);
+    l.unreadable_records = 1;
+    let text = plain(&list_text(&l, NOW, 100));
+    assert!(text.contains("      0!  "), "{text}");
+    assert!(text.contains("! the recording of 1 session stopped early (marked !): sv2 audit --session ID says when"), "{text}");
+    assert!(
+        text.contains("! 1 session record not understood (written by a newer sv2?)"),
+        "{text}"
+    );
+    let doc = list_json(&l).compact();
+    assert!(doc.contains("\"recording-stopped\":{\"at\":"), "{doc}");
+    assert!(doc.ends_with(",\"unreadable-records\":1}"), "{doc}");
+}
+
+#[test]
+fn a_session_of_someone_not_an_administrator_says_why_it_was_not_recorded() {
+    let s = Session {
+        no_recorder: Some(NoRecorder::NotAdmin),
+        writes: Some(vec!["/Users/sandvault/admin/default/a".to_string()]),
+        ..session()
+    };
+    let text = plain(&session_text(&s, NOW, 100));
+    assert!(
+        text.contains("! not recorded (you were not an administrator then)"),
+        "{text}"
+    );
+    let doc = s.json().compact();
+    assert!(doc.contains(",\"recorder\":\"not-admin\","), "{doc}");
+    assert!(
+        doc.contains(",\"write-dirs\":[\"/Users/sandvault/admin/default/a\"],\"denials\":["),
+        "{doc}"
+    );
+    let back = super::super::denials::Denials::parse(&s.json().pretty()).unwrap();
+    assert_eq!(
+        back.write_dirs,
+        Some(vec!["/Users/sandvault/admin/default/a".to_string()])
     );
 }

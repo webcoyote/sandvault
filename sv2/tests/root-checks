@@ -113,6 +113,19 @@ main() {
     [[ "$RC" -eq 0 ]] || echo "     $OUT"
     check "uninstall: every sandbox account is gone" "" \
         "$(/usr/bin/dscl . -list /Users | /usr/bin/grep '^sv2-' | /usr/bin/tr '\n' ' ')"
+    # What sv2 audit kept of the sessions (the one above, at least): the
+    # invoking user's records, saved logs and folder (TASK-0126).
+    AUDIT_DIR="$HOME/.local/state/sandvault2/audit"
+    if [[ -e "$AUDIT_DIR" ]]; then
+        fail "uninstall: sv2 audit's records, logs and folder are removed" "$(/usr/bin/find "$AUDIT_DIR" 2>&1 | /usr/bin/head -5)"
+    else
+        pass "uninstall: sv2 audit's records, logs and folder are removed"
+    fi
+    if [[ "$OUT" == *"rm -r ~/.local/state/sandvault2/audit"* ]]; then
+        pass "uninstall: says how other users remove their own"
+    else
+        fail "uninstall: says how other users remove their own" "$OUT"
+    fi
     for file in "$HELPER" "$SUDOERS" "$SSHD_DROPIN"; do
         if [[ -e "$file" ]]; then fail "uninstall: $file is removed"; else pass "uninstall: $file is removed"; fi
     done

@@ -97,7 +97,7 @@ sv2 --write-scope=project --write-dir ../lib claude   # and ../lib
 | `--write-dir PATH`, `--write-dir=PATH` | With `--write-scope=project`, let the session write `PATH` and below too. `PATH` must be in the workspace; a relative one is from your current directory. Repeatable. |
 | `--write-repo PATH`, `--write-repo=PATH` | With `--write-scope=project`, let the session write the git repository `PATH` is in too: the top of its worktree and its git directory. `PATH` must be in the workspace and in a repository. Repeatable. |
 | `-D`, `--pbcopy=decline` | Make `pbcopy` in the session fail, so programs that fall back to OSC 52 copy to your clipboard. See [Clipboard](@/docs/sv2/clipboard.md#programs-that-fall-back-to-osc-52). |
-| `--audit-recorder=off` | Start no recorder of the session's refusals, so `sv2 audit` sees only what macOS keeps in its log. It saves the recorder's start (about 30 ms), its `log stream` process, and the test refusal it makes. See [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused). |
+| `--audit-recorder=off` | Start no recorder of the session's denials, so `sv2 audit` sees only what macOS keeps in its log. It saves the recorder's start (about 30 ms), its `log stream` process, and the test denial it makes. See [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused). |
 | `--color=auto`, `--color=always`, `--color=never` | Color is used on a terminal only (`auto`). Put this before the command to change that. `NO_COLOR=1` (no color) and `CLICOLOR_FORCE=1` (color in a pipe too) in the environment do the same. |
 
 Put options **before** the agent's name. Everything after the name goes to the agent unchanged.

@@ -257,8 +257,8 @@ pub const AUDIT_OFF: Toggle = Toggle {
     on_short: "",
     off: "--audit-recorder=on",
     line: "audit-recorder=off",
-    about_on: "record no refusals; sv2 audit sees what macOS keeps",
-    about_off: "record their refusals as they run, for sv2 audit",
+    about_on: "record no denials; sv2 audit sees what macOS keeps",
+    about_off: "record their denials as they run, for sv2 audit",
 };
 
 impl Setting {

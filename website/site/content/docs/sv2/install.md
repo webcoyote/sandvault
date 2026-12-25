@@ -67,5 +67,6 @@ Run `sv2 host uninstall` **before** `brew uninstall`: the helper, the sudoers fi
 - `sv2 host uninstall --all-profiles` also removes every profile of every user.
 - Workspaces that still have files in them are kept in `/Users/sandvault`, and `uninstall` lists them. Empty ones are removed.
 - The hidden `sandvault` account stays as long as any workspace does. Empty the workspaces and run `sv2 host uninstall` again to remove both.
+- What `sv2 audit` kept of your sessions, in `~/.local/state/sandvault2/audit` (each session's record with its full command line, and the paths and services each was denied), is deleted by `sv2 host uninstall`, and that of one profile by `sv2 profile remove NAME`; their recorders are stopped first. Each removes only yours: another user of the Mac removes their own with `rm -r ~/.local/state/sandvault2/audit`. See [What is kept, and removing it](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused).
 
 > **Note:** When `sv2` removes a profile, macOS may ask whether your terminal may administer your computer. See [Troubleshooting](@/docs/sv2/troubleshooting.md#macos-asks-whether-your-terminal-may-administer-your-computer).

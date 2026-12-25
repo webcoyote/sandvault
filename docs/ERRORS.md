@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-729 obelus.
+732 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -342,7 +342,7 @@ obelus stays the one of the place that found the problem.
 | lanky earwig | error | expected exactly one argument: «what» | `helper/src/main.rs` `one_arg` |
 | lanky lamppost | error | the helper did not list the profile it just created | `cli/src/migrate.rs` `migrate` |
 | lanky wombat | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `show` |
-| leaky inkpot | error | cannot write «…»: «e» | `cli/src/audit/store.rs` `append` |
+| leaky inkpot | error | cannot write «…»: «e» | `cli/src/audit/store.rs` `write` |
 | lenient turnstile | error | a read the test profile denies was not refused | `cli/src/audit/recorder.rs` `probe` |
 | lingering marmot | error | processes of the sandvault 1 account «account» are still running after sv2 tried to stop them; stop them yourself, then run sv2 profile migrate again: «by_hand». | `cli/src/migrate.rs` `stop_v1` |
 | listless cormorant | error | registry: missing next-id | `helper/src/registry.rs` `parse` |
@@ -365,6 +365,7 @@ obelus stays the one of the place that found the problem.
 | lumbering lobster | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_host` |
 | lumbering turnip | error | «…» has an entry whose name is not UTF-8 | `cli/src/home.rs` `walk` |
 | lumbering unicycle | error | the installed helper or its files are out of date; an admin must run: sv2 host install | `cli/src/main.rs` `explain_call_failure` |
+| marooned stethoscope | error | sv2 audit reads your Mac's system log, which a sandbox cannot: run it on your Mac, in a terminal outside the sandbox | `cli/src/audit/show.rs` `can_audit` |
 | meandering albatross | error | the directory vanished | `cli/src/policies.rs` `new` |
 | meandering chinchilla | error | cannot run an editor: «e» | `cli/src/policies.rs` `run_editor` |
 | meandering lamppost | error | profile '«profile»' is «…»; finish with: sv2 profile «…» «profile» | `cli/src/migrate.rs` `migrate` |
@@ -627,6 +628,7 @@ obelus stays the one of the place that found the problem.
 | stoic radish | error | «…»: «e» | `cli/src/policies.rs` `write_new` |
 | stranded ferryman | error | This directory ('«…»') is not in the workspace of profile '«profile»'. Because «who» --write-scope=project sv2 must start there cd «…» then run sv2 again, or add --write-scope=workspace to write the whole workspace | `cli/src/shell.rs` `start` |
 | stranded tapir | error | uv, with which a session installs iosef, is installed with Homebrew, which is not installed (https://brew.sh); so iosef cannot be installed in the sandbox home, and a session without it cannot tap or read the simulator's screen | `cli/src/main.rs` `uv_ready` |
+| stray compass | error | the session's directories to write are not all in the workspace of profile '«profile»' («…») | `cli/src/policies/replay.rs` `judge` |
 | stubborn burrow | error | stopped before moving anything: «these» not belong to you or sandvault 1's sandbox | `cli/src/migrate.rs` `migrate` |
 | stubborn satchel | error | the sandbox could not unpack it into its «…» («status»). | `cli/src/home.rs` `copy` |
 | sulky tuningfork | error | cannot run sandbox-exec: «e» | `cli/src/audit/recorder.rs` `probe` |
@@ -690,6 +692,7 @@ obelus stays the one of the place that found the problem.
 | vanished doorbell | error | no session starts with «id»; sv2 audit lists the recent ones | `cli/src/audit/show.rs` `resolve_session` |
 | vanishing parsnip | error | Homebrew ran, but «name» is still not at «…». | `cli/src/main.rs` `ensure_installed` |
 | vanishing porthole | error | «…»: «e» | `cli/src/shell.rs` `repo_dirs` |
+| velvet drawbridge | error | sv2 audit reads the system log, which macOS lets only administrators read: run it as a user in the admin group, or ask an administrator to | `cli/src/audit/show.rs` `can_audit` |
 | verbose crankshaft | error | cannot run sudo: «e» | `cli/src/clipboard.rs` `paste` |
 | verbose mongoose | error | who am I? | `cli/src/policies.rs` `vars_for` |
 | verbose muffin | error | unexpected line from sv2-helper: «line» | `cli/src/main.rs` `parse_profile_list` |

@@ -299,7 +299,7 @@ fn other_options(p: &mut Page) {
     );
     p.row(
         "    --audit-recorder=off",
-        "record no refusals; sv2 audit sees what macOS keeps",
+        "record no denials; sv2 audit sees what macOS keeps",
         Note::None,
         COL,
     );
@@ -1134,6 +1134,12 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("sv2 audit read it before, which saves what it reads for 30 days in");
             p.line("~/.local/state/sandvault2/audit/logs. The log cannot be searched by the");
             p.line("denied process; sv2 audit searches it by the tag.");
+            p.nl();
+            p.line("macOS lets only administrators read the system log: for anyone else,");
+            p.line("sessions are not recorded and sv2 audit says it needs an administrator.");
+            p.line("Its records hold each session's command line, and its logs the paths");
+            p.line("each was denied; sv2 profile remove deletes a profile's, and sv2 host");
+            p.line("uninstall all of yours. Color: sv2 --color=always audit, before audit.");
             p.nl();
             p.line("sv2 audit watch shows each new denial once a profile, as it happens, of");
             p.line("the sessions of this terminal and of those started after it; -p=PROFILE,");

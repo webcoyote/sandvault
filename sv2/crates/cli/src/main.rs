@@ -717,6 +717,10 @@ fn profile_remove(name: &str) -> ExitCode {
             credentials::forget_profile(name);
             home::forget_profile(name);
             settings::forget_profile(name);
+            // What sv2 audit kept of the profile's sessions: yours alone.
+            if let Some(v) = forgotten_value(&audit::forget_profile(name)) {
+                block.push("audit", v);
+            }
             if let Some(p) = &after.permissions {
                 block.push("permissions", p.clone());
             }
@@ -729,6 +733,62 @@ fn profile_remove(name: &str) -> ExitCode {
         }
         Err(code) => code,
     }
+}
+
+/// What `sv2 profile remove` says it removed of what sv2 audit kept, or
+/// None when there was nothing.
+fn forgotten_value(f: &audit::Forgotten) -> Option<said::Value> {
+    if f.records == 0 && f.logs == 0 && f.kept == 0 {
+        return None;
+    }
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut v = said::Value::new().plain(format!(
+        "removed {} and {}",
+        plural(f.records, "session record", "session records"),
+        plural(f.logs, "saved log", "saved logs")
+    ));
+    if f.kept > 0 {
+        v = v.plain(format!(
+            "; kept {} that sv2 did not write",
+            plural(f.kept, "entry", "entries")
+        ));
+    }
+    Some(v)
+}
+
+/// After `sv2 host uninstall`: what sv2 audit kept of your sessions (their
+/// records and saved logs, with the paths and command lines they hold),
+/// and its folder, removed. Your own alone: another user's are theirs to
+/// remove.
+fn forget_audit() {
+    let f = audit::forget_user();
+    let folder = format!("~/{}", audit::AUDIT_DIR);
+    if f.records + f.logs > 0 || f.folder {
+        println!(
+            "sv2: removed your {} session record{} and {} saved log{} of sv2 audit{}",
+            f.records,
+            if f.records == 1 { "" } else { "s" },
+            f.logs,
+            if f.logs == 1 { "" } else { "s" },
+            if f.folder {
+                format!(", and {folder}")
+            } else {
+                String::new()
+            }
+        );
+    }
+    if f.kept > 0 {
+        println!(
+            "sv2: kept {} entr{} in {folder} that sv2 did not write",
+            f.kept,
+            if f.kept == 1 { "y" } else { "ies" }
+        );
+    }
+    println!(
+        "sv2: other users of this Mac remove their own with: rm -r ~/{}",
+        audit::AUDIT_DIR
+    );
 }
 
 /// `--simulators=N` and the other settings of `profile add` and `profile
@@ -1180,7 +1240,16 @@ fn run(
     });
     let pbcopy_decline = pbcopy_decline || set.has(&settings::PBCOPY_DECLINE);
     // --audit-recorder=off: the session gets no recorder, and its record says so.
-    let recorder = !(audit_off || set.has(&settings::AUDIT_OFF));
+    // macOS lets only administrators read the system log, so a session of
+    // anyone else gets none either, quietly: its record says why.
+    let no_recorder = if audit_off || set.has(&settings::AUDIT_OFF) {
+        Some(audit::NoRecorder::Off)
+    } else if !audit::can_read_log() {
+        Some(audit::NoRecorder::NotAdmin)
+    } else {
+        None
+    };
+    let recorder = no_recorder.is_none();
     // Read the definition first: a name that cannot be run should not
     // create a profile on the way to saying so.
     let def = if agent == SHELL {
@@ -1328,7 +1397,12 @@ fn run(
         let env: Vec<OsString> = env.iter().chain(browser).cloned().collect();
         // sv2's own sessions never get a recorder (audit::recorder), so
         // only the user's says it had none.
-        let session = audit::begin_with(profile, &kind.label(), !recorder && !own);
+        let session = audit::begin_with(
+            profile,
+            &kind.label(),
+            no_recorder.filter(|_| !own),
+            write_dirs,
+        );
         let mut cmd = launch_session(profile, &session);
         // The words tell the helper which directories of the workspace the
         // session may write.
@@ -1482,7 +1556,11 @@ fn main() -> ExitCode {
             } else {
                 &[]
             };
-            admin("uninstall", extra)
+            let code = admin("uninstall", extra);
+            if code == ExitCode::SUCCESS {
+                forget_audit();
+            }
+            code
         }
         Cmd::UserAllow(user) => admin("user-allow", &[&user]),
         Cmd::UserDeny(user) => admin("user-deny", &[&user]),

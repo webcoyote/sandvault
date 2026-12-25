@@ -582,19 +582,24 @@ fn examine(sources: &Sources, report: &mut Report) {
         check_var_tmp(&crate::vartmp::leftovers(&owners, &name_of), report);
     }
     report.section("audit");
-    match crate::audit::self_test() {
-        Ok(kept) => {
-            report.ok("a tagged denial reaches the system log, and sv2 audit reads it");
-            if kept {
-                report.ok("macOS keeps the denials in its log, so sv2 audit also finds those no session recorded");
-            } else {
-                report.note("macOS does not keep the denials in its log on this Mac: sv2 audit knows what each session recorded as it ran, and no more");
+    if !crate::audit::can_read_log() {
+        // Not a problem: sessions run as before, unrecorded.
+        report.note("you are not an administrator, and macOS lets only administrators read the system log: sessions are not recorded, and sv2 audit cannot run for you");
+    } else {
+        match crate::audit::self_test() {
+            Ok(kept) => {
+                report.ok("a tagged denial reaches the system log, and sv2 audit reads it");
+                if kept {
+                    report.ok("macOS keeps the denials in its log, so sv2 audit also finds those no session recorded");
+                } else {
+                    report.note("macOS does not keep the denials in its log on this Mac: sv2 audit knows what each session recorded as it ran, and no more");
+                }
             }
+            Err(e) => report.problem(format!(
+                "sv2 audit's self-test failed, so it may show nothing: {}",
+                e.shown()
+            )),
         }
-        Err(e) => report.problem(format!(
-            "sv2 audit's self-test failed, so it may show nothing: {}",
-            e.shown()
-        )),
     }
     check_agents(sources, brew, report);
     check_browsers(&Sources::locate(agent::DefKind::Browser), report);

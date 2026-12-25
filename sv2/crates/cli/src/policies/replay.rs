@@ -45,6 +45,10 @@ pub(super) enum Why {
     NotCreated,
     /// No target was recorded.
     NoTarget,
+    /// A write in the workspace, of a session whose file does not say
+    /// which of it the session could write (`--write-scope`, `--write-dir`
+    /// and `--write-repo` narrow it).
+    WriteScope,
 }
 
 impl Why {
@@ -64,6 +68,10 @@ impl Why {
                     .to_string()
             }
             Why::NoTarget => "no target was recorded".to_string(),
+            Why::WriteScope => {
+                "the file does not say which directories of the workspace the session could write (saved by an older sv2): save it again"
+                    .to_string()
+            }
         }
     }
 }
@@ -125,17 +133,32 @@ pub(super) fn question(
     Ok(filter)
 }
 
-/// The verdict on each denial, in order.
+/// Whether `target` is `dir` or below it.
+fn under(target: &str, dir: &str) -> bool {
+    target
+        .strip_prefix(dir)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The verdict on each denial, in order. `unknown_scope`: the workspace,
+/// when which of it the session could write is not known, so that a write
+/// in it cannot be told.
 pub(super) fn verdicts(
     probe: &Probe,
     denials: &[Denial],
     reachable: &dyn Fn(&str, Filter) -> bool,
+    unknown_scope: Option<&str>,
 ) -> Result<Vec<Verdict>, Error> {
     denials
         .iter()
         .map(|d| {
             if matches!(d.source, Source::Required(_)) {
                 return Ok(Verdict::Never);
+            }
+            if unknown_scope
+                .is_some_and(|ws| d.operation.starts_with("file-write") && under(&d.target, ws))
+            {
+                return Ok(Verdict::Unknown(Why::WriteScope));
             }
             match question(d, reachable) {
                 Err(why) => Ok(Verdict::Unknown(why)),
@@ -150,15 +173,35 @@ pub(super) fn verdicts(
 }
 
 /// Render `items` for `profile` of this user, start the probe under it,
-/// and judge each denial. `r` names it in an error.
+/// and judge each denial. `r` names it in an error. `writes`: the
+/// directories of the workspace the session could write, as the helper
+/// gave them (`SV_WRITE_N`); None when not known, and then a write in the
+/// workspace cannot be told.
 pub(super) fn judge(
     r: &Ref,
     items: &[Item],
     user: &str,
     profile: &str,
     vars: &Vars,
+    writes: Option<&[String]>,
     denials: &[Denial],
 ) -> Result<Vec<Verdict>, Error> {
+    if let Some(dirs) = writes {
+        let bad = dirs.is_empty()
+            || dirs.len() > sv2_common::MAX_WRITE_DIRS
+            || dirs
+                .iter()
+                .any(|d| !sv2_common::valid_write_dir(d, &vars.workspace));
+        if bad {
+            return Err(Error::new(
+                format!(
+                    "the session's directories to write are not all in the workspace of profile '{profile}' ({})",
+                    vars.workspace
+                ),
+                Obelus("stray compass"),
+            ));
+        }
+    }
     let kept = Kept {
         name: render_name(r),
         items: checked_items(r, items),
@@ -174,21 +217,22 @@ pub(super) fn judge(
             )
         })?;
         // As the helper gives them: the tag, of a load test, and the
-        // workspace to write in, as sv2's own sessions have it.
+        // directories to write in, the session's own (else the workspace,
+        // whose writes are then not told).
         let mut params = tag_params(user, profile, LOAD_TEST_SESSION_ID).to_vec();
-        params.push("-D".to_string());
-        params.push(format!(
-            "{}0={}",
-            sv2_common::PROFILE_PARAM_WRITE,
-            vars.workspace
-        ));
+        let whole = [vars.workspace.clone()];
+        for (i, d) in writes.unwrap_or(&whole).iter().enumerate() {
+            params.push("-D".to_string());
+            params.push(format!("{}{i}={d}", sv2_common::PROFILE_PARAM_WRITE));
+        }
         let what = if r.is_component() {
             format!("{DEFAULT_POLICY} with {r} in it")
         } else {
             r.to_string()
         };
         let probe = Probe::start(&path, &params, &what)?;
-        let v = verdicts(&probe, denials, &reachable)?;
+        let unknown = writes.is_none().then_some(vars.workspace.as_str());
+        let v = verdicts(&probe, denials, &reachable, unknown)?;
         probe.finish()?;
         Ok(v)
     })();
@@ -347,6 +391,7 @@ pub fn check_replay(reference: &str, file: &Path) -> ExitCode {
             &user,
             &saved.profile,
             &vars,
+            saved.write_dirs.as_deref(),
             &saved.denials,
         )?;
         Ok(report(reference, file, &saved, &v))
@@ -443,6 +488,7 @@ mod tests {
             "pat",
             "work",
             &vars,
+            None,
             &denials,
         )
         .unwrap();
@@ -473,6 +519,7 @@ mod tests {
             "pat",
             "work",
             &vars,
+            None,
             &denials[..4],
         )
         .unwrap();
@@ -482,6 +529,7 @@ mod tests {
             host_user: "pat".into(),
             profile: "work".into(),
             policy: Some("mine".into()),
+            write_dirs: None,
             denials: denials[..2].to_vec(),
         };
         let (block, lines) = report(
@@ -503,6 +551,71 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session that could write one directory of the workspace (as
+    /// --write-dir gives it) was refused a write in another: replayed with
+    /// its own directories, that write is still refused and the other
+    /// allowed; from a file that does not say, both cannot be told, never
+    /// allowed.
+    #[test]
+    fn replays_writes_with_the_sessions_own_scope() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let ws = home
+            .join("Library/Caches")
+            .join(format!("sv2-replay-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(ws.join("a")).unwrap();
+        std::fs::create_dir_all(ws.join("b")).unwrap();
+        let ws = ws.canonicalize().unwrap();
+        let (a, b) = (ws.join("a/f"), ws.join("b/f"));
+        std::fs::write(&a, "x").unwrap();
+        std::fs::write(&b, "x").unwrap();
+        let path = |p: &Path| p.display().to_string();
+        let vars = Vars {
+            workspace_root: path(ws.parent().unwrap()),
+            workspace_user_dir: path(ws.parent().unwrap()),
+            workspace: path(&ws),
+            home: "/Users/sv2-pat-work".into(),
+            uid: None,
+        };
+        let items = policy::parse("(include \"sv2/default\")\n").unwrap();
+        let denials = vec![
+            denial("file-write-data", &path(&a), Source::Unlisted),
+            denial("file-write-data", &path(&b), Source::Unlisted),
+        ];
+        let run = |writes: Option<&[String]>| {
+            judge(
+                &Ref::parse("mine").unwrap(),
+                &items,
+                "pat",
+                "work",
+                &vars,
+                writes,
+                &denials,
+            )
+        };
+        let only_a = [path(&ws.join("a"))];
+        assert_eq!(
+            run(Some(&only_a)).unwrap(),
+            [Verdict::Allowed, Verdict::Refused]
+        );
+        // The whole workspace, as a session without a narrower scope.
+        let whole = [path(&ws)];
+        assert_eq!(
+            run(Some(&whole)).unwrap(),
+            [Verdict::Allowed, Verdict::Allowed]
+        );
+        assert_eq!(
+            run(None).unwrap(),
+            [
+                Verdict::Unknown(Why::WriteScope),
+                Verdict::Unknown(Why::WriteScope)
+            ]
+        );
+        // A directory outside the workspace is refused, not passed on.
+        assert!(run(Some(&["/tmp".to_string()])).is_err());
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     #[test]

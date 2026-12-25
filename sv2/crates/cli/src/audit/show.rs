@@ -28,10 +28,10 @@ use sv2_common::{
     SANDBOX_PROFILE_VERSION, TAG_PREFIX,
 };
 
-use super::parse::{clean, denial, log_line, Denial, Event, LogLine, Source, MAX_LOG_LINE};
+use super::parse::{clean, denial, log_line, tagged, Denial, Event, LogLine, Source, MAX_LOG_LINE};
 use super::recorder;
 use super::render::{self, Changed, Kind};
-use super::store::{self, Saved, KEEP_SECONDS};
+use super::store::{self, Saved, Stop, KEEP_SECONDS};
 use super::suggest;
 use super::{records, this_terminal, unix_now, Record};
 use crate::report::{Stream, Text};
@@ -56,6 +56,9 @@ pub const FIRST_TAGGED_VERSION: u32 = 33;
 const LISTED: usize = 20;
 /// How many lines of the log are read at most, at a time.
 const MAX_EVENTS: usize = 500_000;
+/// How many bytes of messages are read at most, at a time: what the
+/// events kept in memory hold.
+const MAX_EVENT_BYTES: usize = 128 * 1024 * 1024;
 /// How many distinct denials a session is shown at most.
 const MAX_DISTINCT: usize = 10_000;
 /// How many process names a denial lists.
@@ -199,7 +202,7 @@ impl Known {
 struct Read_ {
     events: Vec<Event>,
     not_understood: usize,
-    /// Stopped at `MAX_EVENTS`.
+    /// Stopped at `MAX_EVENTS` or `MAX_EVENT_BYTES`.
     cut: bool,
 }
 
@@ -278,17 +281,21 @@ fn log_show(start: i64, needles: &[String]) -> Result<Read_, Error> {
         })
     });
     let mut out = Read_::default();
+    let mut bytes = 0usize;
     if let Some(stdout) = child.stdout.take() {
         let mut r = std::io::BufReader::new(stdout);
         let mut buf = Vec::new();
         while let Some(ok) = next_line(&mut r, &mut buf).map_err(|e| failed(e.to_string()))? {
             let line = String::from_utf8_lossy(&buf);
             match (ok, log_line(&line, false)) {
-                (true, LogLine::Event(e)) => out.events.push(e),
+                (true, LogLine::Event(e)) => {
+                    bytes += e.message.len() + e.timestamp.len();
+                    out.events.push(e);
+                }
                 (true, LogLine::Other) => {}
                 _ => out.not_understood += 1,
             }
-            if out.events.len() >= MAX_EVENTS {
+            if out.events.len() >= MAX_EVENTS || bytes >= MAX_EVENT_BYTES {
                 out.cut = true;
                 let _ = child.kill();
                 break;
@@ -493,12 +500,20 @@ fn rule_info(
     policy: Option<&str>,
     changed: bool,
     now: &Installed,
+    operation: &str,
     target: &str,
 ) -> render::Rule {
     let mut r = render::Rule::unlisted();
     r.kind = Kind::of(source);
     match source {
-        Source::Unlisted => {}
+        // A rule could allow it, but its target is one sv2 says to leave
+        // denied: not with those a rule could allow.
+        Source::Unlisted => {
+            if let Some(why) = suggest::danger(operation, target) {
+                r.kind = Kind::Dangerous;
+                r.note = Some(why.to_string());
+            }
+        }
         Source::Required(line) => {
             r.part = Some("last");
             r.line = Some(*line);
@@ -663,6 +678,25 @@ impl View {
 // The command
 // ---------------------------------------------------------------------------
 
+/// Whether sv2 audit can read the system log here: on the host, not in a
+/// sandbox (which has `SV_SESSION_ID`), as an administrator, the only
+/// users macOS lets read it. One clear error when not.
+fn can_audit() -> Result<(), Error> {
+    if std::env::var_os("SV_SESSION_ID").is_some() {
+        return Err(Error::new(
+            "sv2 audit reads your Mac's system log, which a sandbox cannot: run it on your Mac, in a terminal outside the sandbox",
+            Obelus("marooned stethoscope"),
+        ));
+    }
+    if !super::can_read_log() {
+        return Err(Error::new(
+            "sv2 audit reads the system log, which macOS lets only administrators read: run it as a user in the admin group, or ask an administrator to",
+            Obelus("velvet drawbridge"),
+        ));
+    }
+    Ok(())
+}
+
 struct Ctx {
     user: String,
     home: PathBuf,
@@ -672,12 +706,18 @@ struct Ctx {
     known: Known,
     installed: HashMap<String, Installed>,
     warned: bool,
+    /// The recorders running now, by pid and session: read once, when
+    /// needed.
+    recorders: Option<Vec<(i32, String)>>,
+    /// Session records that could not be read.
+    unreadable_records: usize,
     /// `sv2 audit suggest` has said how to use what it prints.
     told_how: bool,
 }
 
 impl Ctx {
     fn open() -> Result<Ctx, Error> {
+        can_audit()?;
         let (_, user) = crate::repair::current_user()?;
         let home = crate::passwd_home().ok_or_else(|| {
             Error::new(
@@ -688,7 +728,7 @@ impl Ctx {
         let now = unix_now();
         store::prune(&home, now);
         let logs = store::dir(&home)?;
-        let (records, _) = records(&home, &user);
+        let (records, unreadable_records) = records(&home, &user);
         Ok(Ctx {
             user,
             home,
@@ -698,6 +738,8 @@ impl Ctx {
             known: known(),
             installed: HashMap::new(),
             warned: false,
+            recorders: None,
+            unreadable_records,
             told_how: false,
         })
     }
@@ -761,6 +803,35 @@ impl Ctx {
         }
     }
 
+    /// Mark the saved log of `r`, a session that should have had a
+    /// recorder, as stopped when its recorder is gone without having said
+    /// it finished: no end in the file, no stop, and no recorder running.
+    /// At the time the file was last written, or the session started.
+    fn check_finished(&mut self, r: &Record, saved: &mut Saved, running: bool) {
+        let expected =
+            r.no_recorder.is_none() && r.own().is_none() && !untagged(r) && r.writes.is_some();
+        // A recorder that is still starting is given a moment.
+        let settled = !running || r.started + 10 < self.now;
+        if !expected || !settled || saved.ended.is_some() || saved.stopped.is_some() {
+            return;
+        }
+        let recorders = self.recorders.get_or_insert_with(recorder::running);
+        if recorders.iter().any(|(_, s)| *s == r.session) {
+            return;
+        }
+        // It may have finished since the file was read.
+        let again = self.load(&r.session);
+        if again.ended.is_some() || again.stopped.is_some() {
+            *saved = again;
+            return;
+        }
+        let at = store::written(&self.logs, &r.session).unwrap_or(r.started);
+        if let Err(e) = store::mark_stopped(&self.logs, &r.session, saved, at, Stop::Unfinished) {
+            self.warn(&e);
+            saved.stopped = Some((at, Stop::Unfinished));
+        }
+    }
+
     fn warn(&mut self, e: &Error) {
         if !self.warned {
             self.warned = true;
@@ -791,8 +862,9 @@ fn gather(ctx: &mut Ctx, sessions: &[Record]) -> Result<Gathered, Error> {
     let mut unfinished = Vec::new();
     let mut ended = HashMap::new();
     for r in sessions {
-        let saved = ctx.load(&r.session);
+        let mut saved = ctx.load(&r.session);
         let running = r.running();
+        ctx.check_finished(r, &mut saved, running);
         g.running.insert(r.session.clone(), running);
         if !running && saved.ended.is_none() {
             ended.insert(r.session.clone(), started_reading);
@@ -825,20 +897,16 @@ fn gather(ctx: &mut Ctx, sessions: &[Record]) -> Result<Gathered, Error> {
         let read = log_show(from, &[needle])?;
         g.not_understood += read.not_understood;
         g.cut = read.cut;
-        let tags: Vec<(String, String)> = sessions
-            .iter()
-            .map(|r| (r.session.clone(), ctx.tag_of(&r.profile, &r.session)))
-            .collect();
         for e in read.events {
-            let mine: Vec<&String> = tags
-                .iter()
-                .filter(|(_, t)| e.message.contains(t.as_str()))
-                .map(|(s, _)| s)
-                .collect();
-            if !mine.is_empty() {
-                for s in mine {
-                    new.entry(s.clone()).or_default().push(e.clone());
-                }
+            // A session's by its tag, the message's last line, exactly.
+            let mine = tagged(&e.message).filter(|t| {
+                t.host_user == ctx.user
+                    && sessions
+                        .iter()
+                        .any(|r| r.session == t.session && r.profile == t.profile)
+            });
+            if let Some(t) = mine {
+                new.entry(t.session).or_default().push(e);
                 continue;
             }
             match denial(&e.message).filter(|d| d.tag.host_user == ctx.user) {
@@ -1062,8 +1130,13 @@ fn list(ctx: &mut Ctx, all: bool, json: bool) -> Result<(), Error> {
         without: 0,
         not_understood: g.not_understood,
         cut: g.cut,
+        unreadable_records: ctx.unreadable_records,
+        unreadable_lines: 0,
     };
     for r in head {
+        let saved = g.saved.get(&r.session);
+        let stopped = saved.and_then(|s| s.stopped);
+        l.unreadable_lines += saved.map_or(0, |s| s.not_understood);
         let (denials, reports) = if untagged(r) {
             (None, 0)
         } else {
@@ -1078,8 +1151,9 @@ fn list(ctx: &mut Ctx, all: bool, json: bool) -> Result<(), Error> {
             continue;
         }
         // A session without a denial is counted, not listed; but one of
-        // this terminal is what the user just ran.
-        if !all && denials == Some(0) && !this {
+        // this terminal is what the user just ran, and one whose recording
+        // stopped early may have had denials that were not recorded.
+        if !all && denials == Some(0) && !this && stopped.is_none() {
             l.more += 1;
             l.without += 1;
             continue;
@@ -1095,6 +1169,7 @@ fn list(ctx: &mut Ctx, all: bool, json: bool) -> Result<(), Error> {
             own: r.own().map(str::to_string),
             denials,
             reports,
+            stopped,
         });
     }
     let max = if all { usize::MAX } else { LISTED };
@@ -1112,6 +1187,7 @@ fn list(ctx: &mut Ctx, all: bool, json: bool) -> Result<(), Error> {
             own: None,
             denials: Some(n),
             reports: total,
+            stopped: g.saved.get(id).and_then(|s| s.stopped),
         });
     }
     l.more += g.unrecorded.len().saturating_sub(max);
@@ -1125,10 +1201,26 @@ fn list(ctx: &mut Ctx, all: bool, json: bool) -> Result<(), Error> {
     Ok(())
 }
 
+/// `sv2: 1 line of the log was not understood, and not shown`.
+fn not_understood_text(n: usize) -> String {
+    format!(
+        "sv2: {n} line{} of the log {} not understood, and not shown",
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "was" } else { "were" }
+    )
+}
+
 fn say_not_understood(n: usize) {
     if n > 0 {
+        say!("{}", not_understood_text(n));
+    }
+}
+
+/// What is said of session records that could not be read.
+fn say_unreadable_records(n: usize) {
+    if n > 0 {
         say!(
-            "sv2: {n} line{} of the log not understood, and not shown",
+            "sv2: {n} session record{} not understood (written by a newer sv2?)",
             if n == 1 { " was" } else { "s were" }
         );
     }
@@ -1188,6 +1280,25 @@ fn untagged_error(id: &str) -> Error {
     )
 }
 
+/// What a session's saved log says of it besides its events.
+#[derive(Clone, Copy, Debug, Default)]
+struct Marks {
+    ended: Option<i64>,
+    stopped: Option<(i64, Stop)>,
+    /// Lines of the file not understood.
+    unreadable: usize,
+}
+
+impl Marks {
+    fn of(s: &Saved) -> Marks {
+        Marks {
+            ended: s.ended,
+            stopped: s.stopped,
+            unreadable: s.not_understood,
+        }
+    }
+}
+
 /// What is known of session `id` and its distinct denials, as `sv2 audit
 /// --session` shows them and `--json` and `--save` write them: known
 /// noise left out unless `all`.
@@ -1198,7 +1309,7 @@ fn session_view(
     profile: &str,
     record: Option<&Record>,
     running: Option<bool>,
-    ended: Option<i64>,
+    marks: Marks,
     events: &[Event],
     all: bool,
 ) -> render::Session {
@@ -1226,7 +1337,14 @@ fn session_view(
             more_processes: g.more_processes,
             first_seen: g.first.clone(),
             last_seen: g.last.clone(),
-            rule: rule_info(&g.source, policy.as_deref(), changed, &now, &g.target),
+            rule: rule_info(
+                &g.source,
+                policy.as_deref(),
+                changed,
+                &now,
+                &g.operation,
+                &g.target,
+            ),
             remedy: ctx.known.remedy(&g.operation, &g.target, profile),
             noise: g.noise.then(|| {
                 ctx.known
@@ -1245,12 +1363,15 @@ fn session_view(
         changed: why,
         started: record.map(|r| r.started),
         running,
-        ended: ended.filter(|_| running != Some(true)),
+        ended: marks.ended.filter(|_| running != Some(true)),
         terminal: record.and_then(tty_name),
         command: record.map(|r| render::command_words(&r.command)),
         own: record.and_then(Record::own).map(str::to_string),
         untagged: record.is_some_and(untagged),
-        recorder_off: record.is_some_and(|r| r.recorder_off),
+        no_recorder: record.and_then(|r| r.no_recorder),
+        stopped: marks.stopped,
+        unreadable: marks.unreadable,
+        writes: record.and_then(|r| r.writes.clone()),
         reports: total,
         hidden_noise: hidden,
         not_understood: v.not_understood,
@@ -1277,6 +1398,7 @@ fn suggest_session(
     profile: &str,
     record: Option<&Record>,
     running: Option<bool>,
+    stopped: Option<(i64, Stop)>,
     events: &[Event],
 ) {
     let c = ";; ";
@@ -1317,8 +1439,11 @@ fn suggest_session(
         say!("{c}  This session started before sv2 tagged denials, so sv2 audit cannot find them; start the session again, and sv2 audit will show what it is refused.");
         return;
     }
-    if record.is_some_and(|r| r.recorder_off) {
-        say!("{c}  {}.", render::NOT_RECORDED);
+    if let Some(n) = record.and_then(|r| r.no_recorder) {
+        say!("{c}  {}.", render::not_recorded(n));
+    }
+    if let Some((at, why)) = stopped {
+        say!("{c}  {}.", render::stopped_text(at, why, unix_now()));
     }
     let user = ctx.user.clone();
     let now = ctx.installed(profile);
@@ -1435,11 +1560,11 @@ fn unrecorded(ctx: &mut Ctx, id: &str) -> Result<(Option<String>, Saved, usize),
     let mut saved = ctx.load(id);
     let needles = [format!("{TAG_PREFIX}{}-", ctx.user), format!("-{id}/")];
     let read = log_show(ctx.now - 86400, &needles)?;
-    let tag_end = format!("-{id}/");
+    let user = ctx.user.clone();
     let new: Vec<Event> = read
         .events
         .into_iter()
-        .filter(|e| e.message.contains(&tag_end))
+        .filter(|e| tagged(&e.message).is_some_and(|t| t.session == id && t.host_user == user))
         .collect();
     ctx.save(id, &mut saved, &new, None, None);
     let profile = saved
@@ -1461,12 +1586,13 @@ fn session(ctx: &mut Ctx, id: &str, all: bool, mode: Mode) -> Result<(), Error> 
         let events = saved.map_or(&[][..], |s| &s.events[..]);
         let running = g.running.get(&id).copied();
         if mode == Mode::Suggest {
-            suggest_session(ctx, &id, &r.profile, Some(&r), running, events);
+            let stopped = saved.and_then(|s| s.stopped);
+            suggest_session(ctx, &id, &r.profile, Some(&r), running, stopped, events);
             say_not_understood(g.not_understood);
             return Ok(());
         }
-        let ended = saved.and_then(|s| s.ended);
-        let mut s = session_view(ctx, &id, &r.profile, Some(&r), running, ended, events, all);
+        let marks = saved.map(Marks::of).unwrap_or_default();
+        let mut s = session_view(ctx, &id, &r.profile, Some(&r), running, marks, events, all);
         s.not_understood += g.not_understood;
         show(&s, mode);
         return Ok(());
@@ -1475,11 +1601,12 @@ fn session(ctx: &mut Ctx, id: &str, all: bool, mode: Mode) -> Result<(), Error> 
     let (profile, saved, not_understood) = unrecorded(ctx, &id)?;
     match profile {
         Some(p) if mode == Mode::Suggest => {
-            suggest_session(ctx, &id, &p, None, None, &saved.events);
+            suggest_session(ctx, &id, &p, None, None, saved.stopped, &saved.events);
             say_not_understood(not_understood);
         }
         Some(p) => {
-            let mut s = session_view(ctx, &id, &p, None, None, None, &saved.events, all);
+            let marks = Marks::of(&saved);
+            let mut s = session_view(ctx, &id, &p, None, None, marks, &saved.events, all);
             s.not_understood += not_understood;
             show(&s, mode);
         }
@@ -1535,7 +1662,7 @@ fn recent(
         .filter(|r| r.started >= from - KEEP_SECONDS)
         .cloned()
         .collect();
-    let mut sessions: Vec<(String, String, Vec<Event>, Option<i64>)> = Vec::new();
+    let mut sessions: Vec<(String, String, Vec<Event>, Marks)> = Vec::new();
     let mut ids: Vec<String> = by_session.keys().cloned().collect();
     ids.extend(in_time.iter().map(|r| r.session.clone()));
     ids.sort();
@@ -1550,14 +1677,14 @@ fn recent(
         });
         let mut saved = ctx.load(&id);
         ctx.save(&id, &mut saved, &new, None, None);
-        let ended = saved.ended;
+        let marks = Marks::of(&saved);
         let events: Vec<Event> = saved
             .events
             .into_iter()
             .filter(|e| timestamp_seconds(&e.timestamp).is_some_and(|t| t >= from))
             .collect();
         if !events.is_empty() {
-            sessions.push((id, p, events, ended));
+            sessions.push((id, p, events, marks));
         }
     }
     let started = |id: &str| ctx.record(id).map_or(i64::MAX, |r| r.started);
@@ -1573,17 +1700,17 @@ fn recent(
         );
     }
     let mut docs = Vec::new();
-    for (i, (id, p, events, ended)) in sessions.iter().enumerate() {
+    for (i, (id, p, events, marks)) in sessions.iter().enumerate() {
         if i > 0 && mode != Mode::Json {
             say!();
         }
         let record = ctx.record(id).cloned();
         let running = record.as_ref().map(Record::running);
         if mode == Mode::Suggest {
-            suggest_session(ctx, id, p, record.as_ref(), running, events);
+            suggest_session(ctx, id, p, record.as_ref(), running, marks.stopped, events);
             continue;
         }
-        let s = session_view(ctx, id, p, record.as_ref(), running, *ended, events, all);
+        let s = session_view(ctx, id, p, record.as_ref(), running, *marks, events, all);
         if mode == Mode::Json {
             docs.push(s.json());
         } else {
@@ -1620,8 +1747,9 @@ fn recent(
         say!("sv2: {old} session{} of the time started before sv2 tagged denials, whose denials it cannot find; start them again", if old == 1 { "" } else { "s" });
     }
     say_not_understood(not_understood);
+    say_unreadable_records(ctx.unreadable_records);
     if read.cut {
-        say!("sv2: the log had more than {MAX_EVENTS} lines; this is the first of them");
+        say!("sv2: the log had more lines than sv2 reads at once; this is the first of them");
     }
     Ok(())
 }
@@ -1718,6 +1846,13 @@ fn watch_key(d: &Denial) -> WatchKey {
         d.tag.source.clone(),
     )
 }
+
+/// How many events watch keeps the identity of, of all sessions, before it
+/// forgets them (a hash each, `store::Saved`) and reads them again.
+const MAX_WATCH_KNOWN: usize = 1_000_000;
+/// How many bytes of the denials it has shown watch keeps, to show each
+/// once; past it, it shows no new one.
+const MAX_WATCH_SEEN_BYTES: usize = 16 * 1024 * 1024;
 
 /// How long after the first denial of a burst `sv2 audit watch` waits for
 /// more of it before it prints the burst's one line.
@@ -1834,10 +1969,11 @@ extern "C" fn on_stop(signal: libc::c_int) {
     STOPPED.store(signal, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// ^C and SIGTERM stop watch, which then says what it showed.
+/// ^C, SIGTERM and SIGHUP stop watch, which then says what it showed
+/// (and stops its log stream).
 fn catch_stop() {
     let handler: extern "C" fn(libc::c_int) = on_stop;
-    for signal in [libc::SIGINT, libc::SIGTERM] {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: the handler only stores to an atomic, which is safe in a
         // signal handler.
         unsafe { libc::signal(signal, handler as libc::sighandler_t) };
@@ -1924,6 +2060,7 @@ fn watch(
     });
     let mut first = true;
     let mut seen: HashSet<WatchKey> = HashSet::new();
+    let mut seen_bytes = 0usize;
     let mut saved: HashMap<String, Saved> = HashMap::new();
     // By session: whether it is shown, whether the rules changed since it
     // started, its policy, and what it was for when it is one of sv2's own.
@@ -1964,7 +2101,7 @@ fn watch(
             (true, LogLine::Other) => None,
             _ => {
                 not_understood += 1;
-                eprintln!("sv2: {not_understood} line(s) of the log not understood, and not shown");
+                eprintln!("{}", not_understood_text(not_understood));
                 None
             }
         };
@@ -1978,18 +2115,25 @@ fn watch(
         }
         let Some(d) = d else {
             not_understood += 1;
-            eprintln!("sv2: {not_understood} line(s) of the log not understood, and not shown");
+            eprintln!("{}", not_understood_text(not_understood));
             continue;
         };
         let id = d.tag.session.clone();
         // Saved, whether it is shown or not, as sv2 audit saves what it
         // reads of every session.
+        // Of each, what tells its events apart, not the events: and that
+        // only up to a bound, past which it is read again when needed.
         if !saved.contains_key(&id) {
-            let s = ctx.load(&id);
+            if saved.values().map(Saved::known).sum::<usize>() > MAX_WATCH_KNOWN {
+                saved.clear();
+            }
+            let mut s = ctx.load(&id);
+            s.events = Vec::new();
             saved.insert(id.clone(), s);
         }
         if let Some(mut s) = saved.remove(&id) {
             ctx.save(&id, &mut s, std::slice::from_ref(&e), None, None);
+            s.events.clear();
             saved.insert(id.clone(), s);
         }
         let (show, changed, policy, own) = match shown.get(&id) {
@@ -2014,9 +2158,14 @@ fn watch(
         }
         let noise = ctx.known.noise(&d.operation, &d.target);
         let key = watch_key(&d);
-        if (noise && !all) || seen.contains(&key) || seen.len() >= MAX_DISTINCT {
+        if (noise && !all)
+            || seen.contains(&key)
+            || seen.len() >= MAX_DISTINCT
+            || seen_bytes >= MAX_WATCH_SEEN_BYTES
+        {
             continue;
         }
+        seen_bytes += key.0.len() + key.1.len() + key.2.len();
         seen.insert(key);
         let installed = ctx.installed(&d.tag.profile);
         let rule = rule_info(
@@ -2024,6 +2173,7 @@ fn watch(
             policy.as_deref(),
             changed,
             &installed,
+            &d.operation,
             &d.target,
         );
         ctx.keep_installed(&d.tag.profile, installed);
@@ -2092,17 +2242,18 @@ fn watch(
 fn save(ctx: &mut Ctx, id: &str, file: &std::path::Path, all: bool) -> Result<(), Error> {
     let id = resolve_session(ctx, id)?;
     let record = ctx.record(&id).cloned();
-    let (profile, events, running, ended) = match &record {
+    let (profile, events, running, marks) = match &record {
         Some(r) if untagged(r) => return Err(untagged_error(&id)),
         Some(r) => {
             let mut g = gather(ctx, std::slice::from_ref(r))?;
             say_not_understood(g.not_understood);
             let saved = g.saved.remove(&id).unwrap_or_default();
+            let marks = Marks::of(&saved);
             (
                 r.profile.clone(),
                 saved.events,
                 g.running.get(&id).copied(),
-                saved.ended,
+                marks,
             )
         }
         // No record: only what sv2 audit saved of it.
@@ -2119,7 +2270,8 @@ fn save(ctx: &mut Ctx, id: &str, file: &std::path::Path, all: bool) -> Result<()
                         Obelus("empty dovecote"),
                     )
                 })?;
-            (profile, saved.events, None, saved.ended)
+            let marks = Marks::of(&saved);
+            (profile, saved.events, None, marks)
         }
     };
     let s = session_view(
@@ -2128,7 +2280,7 @@ fn save(ctx: &mut Ctx, id: &str, file: &std::path::Path, all: bool) -> Result<()
         &profile,
         record.as_ref(),
         running,
-        ended,
+        marks,
         &events,
         all,
     );
@@ -2205,7 +2357,7 @@ pub fn self_test() -> Result<bool, Error> {
     let (_, user) = crate::repair::current_user()?;
     let start = unix_now() - 5;
     let tag = recorder::probe_tag(&user, "doctor");
-    let mut follow = recorder::Follow::start(&[&tag])?;
+    let mut follow = recorder::Follow::start(&[&tag], false)?;
     let (events, pids) = follow
         .ready(&user, "doctor", SELF_TEST_WITHIN, &mut |_| {})
         .map_err(recorder::NotReady::error)?;
@@ -2267,8 +2419,21 @@ mod tests {
             pid: 1,
             policy: Some(("sv2/default".to_string(), 7)),
             profile_version: Some(SANDBOX_PROFILE_VERSION),
-            recorder_off: false,
+            writes: None,
+            no_recorder: None,
         }
+    }
+
+    #[test]
+    fn not_understood_is_said_in_one_or_many() {
+        assert_eq!(
+            not_understood_text(1),
+            "sv2: 1 line of the log was not understood, and not shown"
+        );
+        assert_eq!(
+            not_understood_text(3),
+            "sv2: 3 lines of the log were not understood, and not shown"
+        );
     }
 
     #[test]
@@ -2526,7 +2691,14 @@ mod tests {
             .ends_with("(the rule that closes this Mac's SSH ports)"));
         // What sv2 audit --session, watch and --json say of them.
         let info = |source: &Source, changed: bool, target: &str| {
-            rule_info(source, Some("mine"), changed, &now, target)
+            rule_info(
+                source,
+                Some("mine"),
+                changed,
+                &now,
+                "network-outbound",
+                target,
+            )
         };
         let r = info(&Source::Required(ssh), false, "remote:*:22");
         assert!(r.ssh);
@@ -2706,7 +2878,14 @@ mod tests {
             targets: vec![target.to_string()],
             process: process.to_string(),
             source: Source::Required(line),
-            rule: rule_info(&Source::Required(line), None, false, &now, target),
+            rule: rule_info(
+                &Source::Required(line),
+                None,
+                false,
+                &now,
+                "file-read-data",
+                target,
+            ),
             remedies: Vec::new(),
             noise: false,
             own: None,

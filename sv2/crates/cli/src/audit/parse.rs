@@ -305,6 +305,10 @@ pub fn log_line(line: &str, first: bool) -> LogLine {
     if first && line.starts_with("Filtering the log data using ") {
         return LogLine::Other;
     }
+    // `log stream` stopped by ^C prints an empty line before its last.
+    if line.is_empty() {
+        return LogLine::Other;
+    }
     if line.len() > MAX_LOG_LINE {
         return LogLine::NotUnderstood;
     }
@@ -439,6 +443,20 @@ pub fn tag(s: &str) -> Option<Tag> {
             source,
         }
     })
+}
+
+/// The tag of a message: its last line, read as a tag. A message is
+/// attributed to a session only by this, never by a tag found anywhere in
+/// its text.
+pub fn tagged(message: &str) -> Option<Tag> {
+    tag(message.rsplit_once('\n')?.1)
+}
+
+/// Whether `message`'s tag is that of `session` of `profile` of
+/// `host_user`, exactly.
+pub fn tagged_for(message: &str, host_user: &str, profile: &str, session: &str) -> bool {
+    tagged(message)
+        .is_some_and(|t| t.host_user == host_user && t.profile == profile && t.session == session)
 }
 
 /// What one message says was refused.
@@ -590,8 +608,11 @@ mod tests {
             log_line("Filtering the log data using \"x\"", false),
             LogLine::NotUnderstood
         );
+        // The empty line `log stream` prints when ^C stops it.
+        assert_eq!(log_line("", false), LogLine::Other);
+        assert_eq!(log_line("\n", false), LogLine::Other);
         for bad in [
-            "",
+            " ",
             "{",
             "not json",
             "{\"timestamp\":\"2026-12-24 03:30:25.562205+0000\"}",
@@ -674,6 +695,30 @@ mod tests {
         ] {
             assert_eq!(tag(&bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_message_is_a_sessions_only_by_its_last_line() {
+        let mine =
+            format!("Sandbox: cat(1) deny(1) file-read-data /x\nsv2:pat-work-{SID}/unlisted");
+        assert!(tagged_for(&mine, "pat", "work", SID));
+        assert!(!tagged_for(&mine, "pat", "home", SID));
+        assert!(!tagged_for(&mine, "pa", "work", SID));
+        // The tag in the path, and another as the last line: not this one.
+        let other = "1A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D";
+        let planted = format!(
+            "Sandbox: cat(1) deny(1) file-read-data /sv2:pat-work-{SID}/x\nsv2:pat-work-{other}/unlisted"
+        );
+        assert!(!tagged_for(&planted, "pat", "work", SID));
+        assert!(tagged_for(&planted, "pat", "work", other));
+        // A tag with more after it, or none at all.
+        assert!(!tagged_for(&format!("{mine} "), "pat", "work", SID));
+        assert!(!tagged_for(
+            &format!("sv2:pat-work-{SID}/unlisted"),
+            "pat",
+            "work",
+            SID
+        ));
     }
 
     fn message(first: &str) -> String {

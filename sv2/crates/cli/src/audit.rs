@@ -25,6 +25,7 @@ mod store;
 mod suggest;
 
 pub use show::{duration, run, self_test, Request, DEFAULT_LAST};
+pub use store::{Forgotten, AUDIT as AUDIT_DIR};
 
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -43,9 +44,77 @@ pub const SESSIONS: &str = ".local/state/sandvault2/audit/sessions";
 pub const RECORD_KEY: &str = "sv2-session-record";
 pub const RECORD_VERSION: u32 = 1;
 /// The last line of the record of a session without a recorder: it may
-/// be there or not, and has one value.
+/// be there or not, and says why there is none (`NoRecorder`).
 const RECORDER_KEY: &str = "recorder";
-const RECORDER_OFF: &str = "off";
+/// A line for each directory the session may write (`Record::writes`).
+const WRITE_KEY: &str = "write";
+
+/// Why a session of the user's has no recorder of its denials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoRecorder {
+    /// `--audit-recorder=off`.
+    Off,
+    /// The host user is no administrator, and macOS lets only
+    /// administrators read the system log.
+    NotAdmin,
+}
+
+impl NoRecorder {
+    /// As the record and `--json` have it.
+    pub fn word(self) -> &'static str {
+        match self {
+            NoRecorder::Off => "off",
+            NoRecorder::NotAdmin => "not-admin",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<NoRecorder> {
+        [NoRecorder::Off, NoRecorder::NotAdmin]
+            .into_iter()
+            .find(|n| n.word() == s)
+    }
+}
+
+/// The group whose members macOS lets read the system log (`log stream`
+/// says "Must be admin" to anyone else): admin.
+pub const ADMIN_GID: u32 = 80;
+
+/// Whether `groups` has the admin group.
+fn admin_in(groups: &[u32]) -> bool {
+    groups.contains(&ADMIN_GID)
+}
+
+/// The groups of the account `name`, whose own group is `gid`, as the
+/// directory has them (getgrouplist(3)).
+fn groups_of(name: &std::ffi::OsStr, gid: u32) -> Option<Vec<u32>> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(name.as_bytes()).ok()?;
+    let base = libc::c_int::try_from(gid).ok()?;
+    let mut room: libc::c_int = 64;
+    loop {
+        let mut buf = vec![0 as libc::c_int; usize::try_from(room).ok()?];
+        let mut got = room;
+        // SAFETY: name is a C string; buf has room for `got` groups, and
+        // getgrouplist writes at most that many and says how many it wrote.
+        let r = unsafe { libc::getgrouplist(name.as_ptr(), base, buf.as_mut_ptr(), &mut got) };
+        if r == 0 {
+            buf.truncate(usize::try_from(got).ok()?);
+            return buf.into_iter().map(|g| u32::try_from(g).ok()).collect();
+        }
+        if room >= 4096 {
+            return None;
+        }
+        room *= 4;
+    }
+}
+
+/// Whether the host user may read the system log: is an administrator.
+/// Asked of the directory, not of this process, whose groups may be fewer.
+pub fn can_read_log() -> bool {
+    crate::accounts::by_uid(crate::accounts::uid())
+        .and_then(|me| groups_of(&me.name, me.gid))
+        .is_some_and(|g| admin_in(&g))
+}
 
 /// A random (version 4) UUID, in the form `uuidgen` prints: a session's
 /// ID, as sv gave its sessions, so a script can tell it runs in one of
@@ -115,11 +184,17 @@ pub struct Record {
     pub policy: Option<(String, u64)>,
     /// The version of the profile's sandbox file.
     pub profile_version: Option<u32>,
-    /// The session started no recorder of its denials (`--audit-recorder=off`):
-    /// `sv2 audit` has of it only what macOS kept. A line of its own,
-    /// `recorder: off`, written only then: a record of sv2 before it has
-    /// none, and neither has a session that had its recorder.
-    pub recorder_off: bool,
+    /// The directories of the workspace the session may write
+    /// (`SV_WRITE_N`), the whole workspace being one; None in a record of
+    /// an sv2 that did not keep them. A line `write: DIR` for each, escaped
+    /// as the store escapes a message.
+    pub writes: Option<Vec<String>>,
+    /// The session started no recorder of its denials, and why
+    /// (`--audit-recorder=off`, or no administrator): `sv2 audit` has of it
+    /// only what macOS kept. A line of its own, `recorder: off` or
+    /// `recorder: not-admin`, written only then: a record of sv2 before it
+    /// has none, and neither has a session that had its recorder.
+    pub no_recorder: Option<NoRecorder>,
 }
 
 impl Record {
@@ -141,7 +216,8 @@ impl Record {
             profile_version: profile_text
                 .as_deref()
                 .and_then(|t| stamped_version(t, SANDBOX_PROFILE_STAMP)),
-            recorder_off: false,
+            writes: None,
+            no_recorder: None,
         }
     }
 
@@ -183,8 +259,11 @@ impl Record {
             .iter()
             .map(|(k, v)| format!("{k}: {}\n", one_line(v)))
             .collect();
-        if self.recorder_off {
-            text.push_str(&format!("{RECORDER_KEY}: {RECORDER_OFF}\n"));
+        for d in self.writes.iter().flatten() {
+            text.push_str(&format!("{WRITE_KEY}: {}\n", store::escape(d)));
+        }
+        if let Some(n) = self.no_recorder {
+            text.push_str(&format!("{RECORDER_KEY}: {}\n", n.word()));
         }
         text
     }
@@ -231,14 +310,22 @@ impl Record {
             Some(v) => Some(v.parse().ok()?),
             None => None,
         };
-        let recorder_off = match lines.next() {
-            None => false,
-            Some(line) => {
-                if line.strip_prefix(RECORDER_KEY)?.strip_prefix(": ")? != RECORDER_OFF {
-                    return None;
-                }
-                true
+        let mut next = lines.next();
+        let mut writes: Vec<String> = Vec::new();
+        while let Some(d) = next.and_then(|l| l.strip_prefix(WRITE_KEY)?.strip_prefix(": ")) {
+            let d = store::unescape(d)?;
+            if !d.starts_with('/') || d.contains('\0') || writes.len() >= sv2_common::MAX_WRITE_DIRS
+            {
+                return None;
             }
+            writes.push(d);
+            next = lines.next();
+        }
+        let no_recorder = match next {
+            None => None,
+            Some(line) => Some(NoRecorder::parse(
+                line.strip_prefix(RECORDER_KEY)?.strip_prefix(": ")?,
+            )?),
         };
         if lines.next().is_some()
             || !valid_session_id(&session)
@@ -259,7 +346,8 @@ impl Record {
             pid,
             policy,
             profile_version,
-            recorder_off,
+            writes: (!writes.is_empty()).then_some(writes),
+            no_recorder,
         })
     }
 
@@ -475,6 +563,29 @@ pub fn write(home: &Path, record: &Record) -> Result<PathBuf, Error> {
     Ok(path)
 }
 
+/// Remove what is kept of the invoking user's sessions of `profile`: their
+/// records and saved logs (`sv2 profile remove`). Their recorders are
+/// stopped first. Another user's are never touched: each removes their own.
+pub fn forget_profile(profile: &str) -> Forgotten {
+    if !sv2_common::valid_profile(profile) {
+        return Forgotten::default();
+    }
+    let which = |p: &str| p == profile;
+    recorder::stop_recorders(&which);
+    crate::passwd_home().map_or_else(Forgotten::default, |home| {
+        store::forget(&home, &which, false)
+    })
+}
+
+/// Remove everything kept of the invoking user's sessions, and the folder
+/// it is in (`sv2 host uninstall`), after stopping their recorders.
+pub fn forget_user() -> Forgotten {
+    recorder::stop_recorders(&|_| true);
+    crate::passwd_home().map_or_else(Forgotten::default, |home| {
+        store::forget(&home, &|_| true, true)
+    })
+}
+
 /// Said once a run: one session's record is no more missing than the next.
 static WARNED: AtomicBool = AtomicBool::new(false);
 
@@ -482,12 +593,19 @@ static WARNED: AtomicBool = AtomicBool::new(false);
 /// written. A record that cannot be written is warned about, once, and the
 /// session goes on: it only makes `sv2 audit` say less.
 pub fn begin(profile: &str, kind: &str) -> String {
-    begin_with(profile, kind, false)
+    begin_with(profile, kind, None, &[])
 }
 
-/// `begin`, for a session of the user's that may have no recorder
-/// (`--audit-recorder=off`): `recorder_off` is written in its record.
-pub fn begin_with(profile: &str, kind: &str, recorder_off: bool) -> String {
+/// `begin`, for a session that may have no recorder (`no_recorder`, which
+/// its record says) and that may write only `writes` of the workspace (all
+/// of it when there are none), which its record keeps for `sv2 policy
+/// check --replay`.
+pub fn begin_with(
+    profile: &str,
+    kind: &str,
+    no_recorder: Option<NoRecorder>,
+    writes: &[String],
+) -> String {
     let id = new_session_id();
     let written = (|| {
         let (_, host_user) = crate::repair::current_user()?;
@@ -497,8 +615,14 @@ pub fn begin_with(profile: &str, kind: &str, recorder_off: bool) -> String {
                 Obelus("homesick lantern"),
             )
         })?;
+        let writes = if writes.is_empty() {
+            vec![sv2_common::workspace_path(&host_user, profile)]
+        } else {
+            writes.to_vec()
+        };
         let record = Record {
-            recorder_off,
+            no_recorder,
+            writes: Some(writes),
             ..Record::now(&id, &host_user, profile, kind)
         };
         write(&home, &record)
@@ -546,7 +670,8 @@ mod tests {
             pid: 4242,
             policy: Some(("sv2/default".to_string(), 0x0123_4567_89ab_cdef)),
             profile_version: Some(33),
-            recorder_off: false,
+            writes: None,
+            no_recorder: None,
         }
     }
 
@@ -630,7 +755,7 @@ mod tests {
         };
         assert!(!with.text().contains("\nrecorder:"));
         let off = Record {
-            recorder_off: true,
+            no_recorder: Some(NoRecorder::Off),
             ..with.clone()
         };
         let text = off.text();
@@ -640,6 +765,7 @@ mod tests {
         // Only that line, once, last, with that value.
         for bad in [
             text.replace("recorder: off", "recorder: on"),
+            text.replace("recorder: off", "recorder: not-admins"),
             text.replace("recorder: off", "recorder: -"),
             text.replace("recorder: off", "recorder:off"),
             text.replace("recorder: off", "recorder: off "),
@@ -650,6 +776,47 @@ mod tests {
         ] {
             assert_eq!(Record::parse(&bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_record_keeps_the_write_dirs_and_why_it_had_no_recorder() {
+        let r = Record {
+            writes: Some(vec![
+                "/Users/sandvault/pat/work/a".to_string(),
+                "/Users/sandvault/pat/work/b\nc\\d".to_string(),
+            ]),
+            no_recorder: Some(NoRecorder::NotAdmin),
+            command: "sv2 run claude".to_string(),
+            ..record()
+        };
+        let text = r.text();
+        assert!(
+            text.ends_with("write: /Users/sandvault/pat/work/a\nwrite: /Users/sandvault/pat/work/b\\nc\\\\d\nrecorder: not-admin\n"),
+            "{text}"
+        );
+        assert_eq!(Record::parse(&text), Some(r.clone()));
+        // An older record, without them: none known.
+        let old = Record::parse(&record().text()).unwrap();
+        assert_eq!((old.writes, old.no_recorder), (None, None));
+        for bad in [
+            text.replace("write: /Users/sandvault/pat/work/a", "write: relative"),
+            text.replace("write: /Users/sandvault/pat/work/a", "write: /a\\q"),
+            text.replace("recorder: not-admin\n", "recorder: not-admin\nwrite: /x\n"),
+            format!("{text}write: /x\n"),
+        ] {
+            assert_eq!(Record::parse(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_administrator_is_one_in_the_admin_group() {
+        assert!(admin_in(&[20, 12, 80, 33]));
+        assert!(!admin_in(&[20, 12, 61, 79, 81]));
+        // The directory's groups of this user have its own.
+        let me = crate::accounts::by_uid(crate::accounts::uid()).unwrap();
+        let groups = groups_of(&me.name, me.gid).unwrap();
+        assert!(groups.contains(&me.gid), "{groups:?}");
+        assert_eq!(can_read_log(), admin_in(&groups));
     }
 
     #[test]

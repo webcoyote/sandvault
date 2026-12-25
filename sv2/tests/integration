@@ -708,7 +708,7 @@ check "audit-recorder=off: of a recorded session it says nothing of the kind" "0
     "$(printf '%s\n' "$OUT" | /usr/bin/grep -c 'not recorded' || true)"
 OUT="$("$SV2" audit --session "$OFF_SID" --json 2>&1 | /usr/bin/tr -d ' \n' || true)"
 check "audit-recorder=off: sv2 audit --json says it too" "1" \
-    "$(printf '%s\n' "$OUT" | /usr/bin/grep -cF '"recorder":"off","denials":[' || true)"
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -cE '"recorder":"off",("write-dirs":\[[^]]*\],)?"denials":\[' || true)"
 for n in flag kept on; do
     sid="$(/bin/cat "$OFF_DIR/$n.sid" 2>/dev/null || true)"
     [[ -z "$sid" ]] || /bin/rm -f "$RECORDS/$sid.session" "$LOGS/$sid.log"
@@ -790,6 +790,93 @@ for sid in "$BUSY_SID" "$SSH_SID"; do
     [[ -n "$sid" ]] || continue
     /bin/rm -f "$RECORDS/$sid.session" "${RECORDS%/sessions}/logs/$sid.log"
 done
+
+# ^C of sv2 audit watch on a terminal (TASK-0126): the terminal's ^C
+# reaches log stream too, and what it writes as it stops is not taken for a
+# line sv2 cannot understand. watch says what it showed, over the ^C.
+CTRLC_OUT="$(NO_COLOR=1 /usr/bin/python3 -I -c '
+import os, pty, select, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], "audit", "watch", "-p", sys.argv[2]])
+out = b""
+sent = False
+deadline = time.time() + 40
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.2)
+    if r:
+        try:
+            b = os.read(fd, 4096)
+        except OSError:
+            break
+        if not b:
+            break
+        out += b
+    if not sent and b"watching " in out:
+        # log stream takes a moment to follow the log after it starts.
+        time.sleep(3)
+        os.write(fd, b"\x03")
+        sent = True
+os.waitpid(pid, 0)
+sys.stdout.write(out.decode("utf-8", "replace").replace("\r", ""))' "$SV2" "$P" 2>&1 || true)"
+check "audit watch: ^C says what it showed, and nothing of lines not understood" "1|0" \
+    "$(printf '%s\n' "$CTRLC_OUT" | /usr/bin/grep -cE '\^C: no new denials$' || true)|$(printf '%s\n' "$CTRLC_OUT" | /usr/bin/grep -c 'not understood' || true)"
+[[ "$CTRLC_OUT" == *"^C: no new denials"* ]] || printf '%s\n' "$CTRLC_OUT" | /usr/bin/sed 's/^/     /'
+
+# A recorder told to stop (TASK-0126): SIGTERM, as at logout or shutdown,
+# stops it and the log stream it follows, which runs in a process group of
+# its own; the session's log says recording stopped, and sv2 audit says so.
+STOP_DIR="$SCRATCH/stop"
+/bin/mkdir -p "$STOP_DIR"
+sb /bin/sh -c 'echo "sid=$SV_SESSION_ID"; /bin/sleep 12' >"$STOP_DIR/out" 2>&1 </dev/null &
+STOP_PID=$!
+wait_file "$STOP_DIR/out" '^sid='
+STOP_SID="$(/usr/bin/sed -n 's/^sid=\([0-9A-F-]*\).*/\1/p' "$STOP_DIR/out")"
+# log_streams_of PID: the pid of each log stream PID started, one a line.
+log_streams_of() {
+    /bin/ps -axo pid=,ppid=,command= | /usr/bin/awk -v p="$1" '$2 == p && $3 == "/usr/bin/log" && $4 == "stream" {print $1}'
+}
+STOP_REC=""
+STOP_LOG=""
+deadline=$((SECONDS + 15))
+while [[ -z "$STOP_LOG" && "$SECONDS" -lt "$deadline" ]]; do
+    STOP_REC="$(set -e; recorders "$P" "$STOP_SID" | /usr/bin/head -1)"
+    [[ -z "$STOP_REC" ]] || STOP_LOG="$(set -e; log_streams_of "$STOP_REC" | /usr/bin/head -1)"
+    [[ -n "$STOP_LOG" ]] || /bin/sleep 0.2
+done
+# sv2 starts the session once its recorder is ready, following the log.
+[[ -z "$STOP_REC" ]] || kill -TERM "$STOP_REC" 2>/dev/null || true
+deadline=$((SECONDS + 10))
+while [[ -n "$STOP_REC" ]] && { kill -0 "$STOP_REC" 2>/dev/null || { [[ -n "$STOP_LOG" ]] && kill -0 "$STOP_LOG" 2>/dev/null; }; } \
+    && [[ "$SECONDS" -lt "$deadline" ]]; do
+    /bin/sleep 0.2
+done
+check "recorder: SIGTERM stops it and its log stream" "yes|yes|gone|gone" \
+    "$([[ -n "$STOP_REC" ]] && echo yes || echo "no recorder")|$([[ -n "$STOP_LOG" ]] && echo yes || echo "no log stream")|$(kill -0 "$STOP_REC" 2>/dev/null && echo running || echo gone)|$(kill -0 "$STOP_LOG" 2>/dev/null && echo running || echo gone)"
+check "recorder: told to stop, it saves that recording stopped" "1" \
+    "$(/usr/bin/grep -cE '^S [0-9]+ signal$' "$LOGS/$STOP_SID.log" 2>/dev/null || true)"
+OUT="$("$SV2" audit --session "$STOP_SID" 2>&1 || true)"
+check "recorder: sv2 audit says the recording stopped, and why" "1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/grep -cE 'recording stopped at .* \(the recorder was told to stop\): later denials are missing' || true)"
+[[ "$OUT" == *"recording stopped"* ]] || printf '%s\n' "$OUT" | /usr/bin/sed 's/^/     /'
+wait "$STOP_PID" 2>/dev/null || true
+/bin/rm -f "$STOP_DIR/out"
+/bin/rmdir "$STOP_DIR"
+[[ -z "$STOP_SID" ]] || /bin/rm -f "$RECORDS/$STOP_SID.session" "$LOGS/$STOP_SID.log"
+
+# sv2 audit where it cannot read the log (TASK-0126): in a sandbox it says
+# to run it on the Mac; as a user not in the admin group (the sandbox
+# account, with SV_SESSION_ID taken away) it says that macOS lets only
+# administrators read the log. A copy of sv2 in the workspace, which the
+# account can run.
+/bin/cp "$SV2" "$WS/sv2-audit-copy"
+OUT="$(set -e; sb /bin/sh -c '"$SV_WORKSPACE/sv2-audit-copy" audit' 2>&1 || true)"
+check "audit: in a sandbox, says to run it on the Mac" "yes" \
+    "$([[ "$OUT" == *"run it on your Mac, in a terminal outside the sandbox (marooned stethoscope)"* ]] && echo yes || echo "$OUT")"
+OUT="$(set -e; sb /bin/sh -c 'unset SV_SESSION_ID; "$SV_WORKSPACE/sv2-audit-copy" audit watch' 2>&1 || true)"
+check "audit watch: of a user not in the admin group, says only administrators can read the log" "yes" \
+    "$([[ "$OUT" == *"which macOS lets only administrators read: run it as a user in the admin group, or ask an administrator to (velvet drawbridge)"* ]] && echo yes || echo "$OUT")"
+/bin/rm -f "$WS/sv2-audit-copy"
 
 # A session cannot log a denial under another tag: it cannot start a
 # sandbox of its own, with a tag of its choosing (a sandbox cannot start
@@ -888,6 +975,43 @@ check "writes: --write-scope=project, the directory it starts in and below, not 
     "sv2-proj-a sv2-proj-a/deep" "$(set -e; writes_in sv2-proj-a --write-scope=project -- "${PLACES[@]}")"
 OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --write-scope=project shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
 check "writes: --write-scope=project starts without a word" "0 " "$rc $OUT"
+# Replay with the session's own write scope (TASK-0126): a session in
+# sv2-proj-a with --write-scope=project is refused a file in sv2-proj-b;
+# sv2 audit --save keeps the directories it could write, so the replay asks
+# the sandbox with those, and creating the file there is still refused, not
+# allowed as the whole workspace would have it. A file without them cannot
+# tell, saying why.
+SCOPE_OUT="$(set -e; cd "$WS/sv2-proj-a" && "$SV2" --profile "$P" --write-scope=project shell /bin/sh -c \
+    'echo "$SV_SESSION_ID"; (echo x > "$SV_WORKSPACE/sv2-proj-b/sv2-scope") 2>/dev/null || echo refused' </dev/null 2>&1 || true)"
+SCOPE_SID="$(printf '%s\n' "$SCOPE_OUT" | /usr/bin/head -1)"
+check "replay scope: precondition, the session was refused the file outside its scope" "refused" \
+    "$(printf '%s\n' "$SCOPE_OUT" | /usr/bin/sed 1d)"
+wait_recorded "$SCOPE_SID"
+SCOPE_SAVED="$SCRATCH/scope.json"
+OUT="$("$SV2" audit --session "$SCOPE_SID" --save "$SCOPE_SAVED" 2>&1)" && rc=0 || rc=$?
+check "replay scope: audit --save keeps the directories the session could write" "0|1|1" \
+    "$rc|$(/usr/bin/tr -d ' \n' <"$SCOPE_SAVED" | /usr/bin/grep -cE '"write-dirs":\["[^"]*/sv2-proj-a"\]' || true)|$(/usr/bin/tr -d ' \n' <"$SCOPE_SAVED" | /usr/bin/grep -oF '{"operation":"file-write-create","target":"' | /usr/bin/grep -c . || true)"
+# The file exists now, so the sandbox can be asked about creating it.
+echo x >"$WS/sv2-proj-b/sv2-scope"
+SCOPE_ROOT="$SCRATCH/scope-root"
+/bin/mkdir -p "$SCOPE_ROOT/policies"
+/usr/bin/printf '(include "sv2/default")\n' >"$SCOPE_ROOT/policies/svscope.sb"
+OUT="$(SV_POLICY_ROOT="$SCOPE_ROOT" "$SV2" --color=never policy check svscope --replay "$SCOPE_SAVED" </dev/null 2>&1)" && rc=0 || rc=$?
+check "replay scope: creating the file outside the session's scope is still refused" "1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/sed -n '/^Still refused:/,/^$/p' | /usr/bin/grep -cE "^  file-write-create .*/sv2-proj-b/sv2-scope\$" || true)"
+[[ "$OUT" == *"Still refused:"* ]] || printf '%s\n' "$OUT" | /usr/bin/sed 's/^/     /'
+# As an older sv2 saved it, without the directories: cannot tell, saying why.
+/usr/bin/python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+d.pop("write-dirs", None)
+json.dump(d, open(sys.argv[1], "w"))' "$SCOPE_SAVED"
+OUT="$(SV_POLICY_ROOT="$SCOPE_ROOT" "$SV2" --color=never policy check svscope --replay "$SCOPE_SAVED" </dev/null 2>&1)" && rc=0 || rc=$?
+check "replay scope: a file that does not say the session's write scope cannot tell, saying why" "1|1" \
+    "$(printf '%s\n' "$OUT" | /usr/bin/sed -n '/^Cannot tell:/,$p' | /usr/bin/grep -cE "^  file-write-create .*/sv2-proj-b/sv2-scope\$" || true)|$(printf '%s\n' "$OUT" | /usr/bin/grep -cF 'the file does not say which directories of the workspace the session could write (saved by an older sv2): save it again' || true)"
+/bin/rm -f "$WS/sv2-proj-b/sv2-scope" "$SCOPE_SAVED" "$SCOPE_ROOT/policies/svscope.sb"
+/bin/rmdir "$SCOPE_ROOT/policies" "$SCOPE_ROOT"
+[[ -z "$SCOPE_SID" ]] || /bin/rm -f "$RECORDS/$SCOPE_SID.session" "$LOGS/$SCOPE_SID.log"
 # A scope missing or unknown, and the options it replaced, are refused.
 for bad in --write-scope --write-scope= --write-scope=repo --write-workspace --no-write-workspace; do
     /bin/rm -f "$WS/sv2-proj-a/sv2-ran"
@@ -2497,6 +2621,20 @@ else
     fail "fork storm: running before the removal" "only $STORM_SIZE processes"
 fi
 
+# What sv2 audit kept of the profile's sessions goes with it (TASK-0126),
+# and nothing of another profile's: a record and log of another profile,
+# planted beside them, stay.
+OTHER_SID="00000000-0000-4000-8000-$(/usr/bin/printf '%012d' $$)"
+OTHER_RECORD="$RECORDS/$OTHER_SID.session"
+OTHER_LOG="$LOGS/$OTHER_SID.log"
+/usr/bin/printf 'sv2-session-record: 1\nsession: %s\nhost-user: %s\nprofile: %s-other\n' \
+    "$OTHER_SID" "$HOST_USER" "$P" >"$OTHER_RECORD"
+/usr/bin/printf 'sv2-audit-log: 1\nE 1\n' >"$OTHER_LOG"
+# profile_records: the records of $P's sessions, one a line.
+profile_records() { /usr/bin/grep -lxF "profile: $P" "$RECORDS"/*.session 2>/dev/null || true; }
+REMOVED_IDS="$(set -e; profile_records | /usr/bin/sed 's|.*/||; s|\.session$||')"
+check "remove: precondition, the profile's sessions have records and logs" "yes|yes" \
+    "$([[ -n "$REMOVED_IDS" ]] && echo yes || echo none)|$(for id in $REMOVED_IDS; do [[ -f "$LOGS/$id.log" ]] && { echo yes; break; }; done)"
 removal "$SV2" profile remove "$P" || true
 check "remove: succeeds against a fork storm" "0" "$RC"
 if [[ "$RC" -ne 0 ]]; then
@@ -2506,6 +2644,13 @@ if [[ "$RC" -ne 0 ]]; then
     while [[ "$(/bin/date +%s)" -lt $((STORM_START + 62)) ]]; do /bin/sleep 1; done
     removal "$SV2" profile remove "$P"
 fi
+check "remove: the profile's session records and their logs are deleted, and its recorders stopped" "||" \
+    "$(set -e; profile_records)|$(for id in $REMOVED_IDS; do [[ ! -e "$RECORDS/$id.session" && ! -e "$LOGS/$id.log" ]] || echo "$id"; done)|$(set -e; recorders "$P")"
+check "remove: says what it removed of sv2 audit's" "yes" \
+    "$([[ "$(set -e; said_field audit "$OUT")" =~ ^removed\ [1-9][0-9]*\ session\ records?\ and\ [0-9]+\ saved\ logs?$ ]] && echo yes || echo "$OUT")"
+check "remove: another profile's record and log stay" "yes|yes" \
+    "$([[ -f "$OTHER_RECORD" ]] && echo yes || echo gone)|$([[ -f "$OTHER_LOG" ]] && echo yes || echo gone)"
+/bin/rm -f "$OTHER_RECORD" "$OTHER_LOG"
 if /usr/bin/pgrep -u "$SB_UID" >/dev/null; then fail "remove: kills the account's processes"; else pass "remove: kills the account's processes"; fi
 if account_exists; then fail "remove: account deleted"; else pass "remove: account deleted"; fi
 if [[ -e "/Users/$ACCOUNT" ]]; then fail "remove: home deleted"; else pass "remove: home deleted"; fi

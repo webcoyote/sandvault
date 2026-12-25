@@ -12,7 +12,14 @@
 //!                           the same, with the log's mach time
 //! R UNIX                    the log was read up to this time
 //! E UNIX                    the session was seen ended at this time
+//! S UNIX WHY                recording stopped at this time, and why
+//!                           (`Stop`): what came after is not here
 //! ```
+//!
+//! A file never grows past `MAX_FILE`, which is also as much as is read of
+//! it. Messages stop at `MAX_FILE - RESERVED`, where an `S UNIX full` line
+//! says so; the room left is for that line and the short `R`, `E` and `S`
+//! lines after it.
 //!
 //! The messages are the log's, so they are parsed again, as strictly, each
 //! time they are shown; a line of the file that is not one of these is
@@ -24,13 +31,14 @@
 //! with a mach time is the same as another with that mach time and text.
 
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use sv2_common::{valid_session_id, Error, Obelus};
 
-use super::parse::{mach_time, valid_timestamp, Event, EventId, MAX_MESSAGE};
+use super::parse::{mach_time, valid_timestamp, Event, MAX_MESSAGE};
 
 /// Where the files go, below the home directory.
 pub const LOGS: &str = ".local/state/sandvault2/audit/logs";
@@ -40,22 +48,92 @@ pub const KEEP_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 const HEADER: &str = "sv2-audit-log: 1";
 
-/// A file stops growing at this size, and is not read past it.
-const MAX_FILE: u64 = 32 * 1024 * 1024;
+/// A file never grows past this size, and is not read past it.
+pub const MAX_FILE: u64 = 32 * 1024 * 1024;
+/// The room kept below `MAX_FILE` for the lines that say what became of
+/// the recording (`S`, `E`, `R`) once messages no longer fit.
+const RESERVED: u64 = 64 * 1024;
+/// Messages are saved up to this size of the file.
+const EVENTS_LIMIT: u64 = MAX_FILE - RESERVED;
+
+/// Why recording stopped before its session's end (an `S` line).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// The file reached its size limit.
+    Full,
+    /// `log stream` ended while the session ran.
+    Lost,
+    /// The recorder was told to stop (SIGTERM, SIGHUP or SIGINT).
+    Signal,
+    /// The recorder could not save what it read.
+    Unsaved,
+    /// The recorder ended without saying it was done: written by
+    /// `sv2 audit`, which found no recorder left and no end in the file.
+    Unfinished,
+}
+
+impl Stop {
+    const ALL: [Stop; 5] = [
+        Stop::Full,
+        Stop::Lost,
+        Stop::Signal,
+        Stop::Unsaved,
+        Stop::Unfinished,
+    ];
+
+    /// As the file and `--json` have it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Stop::Full => "full",
+            Stop::Lost => "lost",
+            Stop::Signal => "signal",
+            Stop::Unsaved => "unsaved",
+            Stop::Unfinished => "unfinished",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Stop> {
+        Stop::ALL.into_iter().find(|w| w.word() == s)
+    }
+
+    /// Why, as `sv2 audit` says it.
+    pub fn text(self) -> &'static str {
+        match self {
+            Stop::Full => "its saved log reached its size limit (32 MiB)",
+            Stop::Lost => "log stream stopped while the session ran",
+            Stop::Signal => "the recorder was told to stop",
+            Stop::Unsaved => "the recorder could not save what it read",
+            Stop::Unfinished => "the recorder ended without finishing",
+        }
+    }
+}
 
 /// What is saved of one session.
 #[derive(Debug, Default)]
 pub struct Saved {
     pub events: Vec<Event>,
-    seen: HashSet<EventId>,
+    /// A hash of the identity of each event saved (`Event::id`): what is
+    /// kept of each in memory, so that a long session costs little.
+    seen: HashSet<u64>,
     /// The log was read for it up to this time.
     pub read_until: Option<i64>,
     /// It was first seen ended at this time.
     pub ended: Option<i64>,
     /// Lines of the file that are not what this module writes.
     pub not_understood: usize,
-    /// The file is as large as it may be: nothing more is saved.
+    /// The file has no more room for messages: nothing more is saved.
     pub full: bool,
+    /// Recording stopped at this time, before the session's end, and why.
+    pub stopped: Option<(i64, Stop)>,
+    /// The file says it is full.
+    full_said: bool,
+}
+
+/// The hash `Saved::seen` keeps of an event.
+fn key(e: &Event) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    e.id().hash(&mut h);
+    h.finish()
 }
 
 impl Saved {
@@ -66,15 +144,30 @@ impl Saved {
     }
 
     fn add(&mut self, e: Event) -> bool {
-        if !self.seen.insert(e.id()) {
+        if !self.seen.insert(key(&e)) {
             return false;
         }
         self.events.push(e);
         true
     }
+
+    /// How many events it knows the identity of.
+    pub fn known(&self) -> usize {
+        self.seen.len()
+    }
+
+    fn stop(&mut self, at: i64, why: Stop) {
+        if self.stopped.is_none() {
+            self.stopped = Some((at, why));
+        }
+        if why == Stop::Full {
+            self.full = true;
+            self.full_said = true;
+        }
+    }
 }
 
-fn escape(s: &str) -> String {
+pub(super) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -91,7 +184,7 @@ fn escape(s: &str) -> String {
     out
 }
 
-fn unescape(s: &str) -> Option<String> {
+pub(super) fn unescape(s: &str) -> Option<String> {
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars();
     while let Some(c) = it.next() {
@@ -148,6 +241,11 @@ fn read_event(rest: &str, with_mach: bool) -> Option<Event> {
     })
 }
 
+fn read_stop(rest: &str) -> Option<(i64, Stop)> {
+    let (t, why) = rest.split_once(' ')?;
+    Some((read_time(t)?, Stop::parse(why)?))
+}
+
 fn read_time(rest: &str) -> Option<i64> {
     (!rest.is_empty() && rest.len() <= 12 && rest.bytes().all(|b| b.is_ascii_digit()))
         .then(|| rest.parse().ok())?
@@ -178,6 +276,7 @@ pub fn parse(text: &str) -> Saved {
             Some(("E ", rest)) => read_time(rest).map(|t| {
                 saved.ended = Some(saved.ended.map_or(t, |e| e.min(t)));
             }),
+            Some(("S ", rest)) => read_stop(rest).map(|(t, why)| saved.stop(t, why)),
             _ => None,
         };
         if ok.is_none() {
@@ -239,13 +338,15 @@ pub fn load(dir: &Path, session: &str) -> Result<Saved, Error> {
         )
     })?;
     let mut saved = parse(&String::from_utf8_lossy(&bytes));
-    saved.full = u64::try_from(bytes.len()).unwrap_or(u64::MAX) >= MAX_FILE;
+    saved.full |= u64::try_from(bytes.len()).unwrap_or(u64::MAX) >= EVENTS_LIMIT;
     Ok(saved)
 }
 
 /// Add to the file of `session` the events of `new` it does not have yet,
 /// then the time the log was read up to and the time the session was seen
-/// ended, each when given; and to `saved`, what the file now has.
+/// ended, each when given; and to `saved`, what the file now has. Past the
+/// file's room for messages, the events are left out and an `S ... full`
+/// line says so, once.
 pub fn append(
     dir: &Path,
     session: &str,
@@ -254,22 +355,39 @@ pub fn append(
     read_until: Option<i64>,
     ended: Option<i64>,
 ) -> Result<(), Error> {
+    write(dir, session, saved, new, read_until, ended, None)
+}
+
+/// Add to the file of `session` that recording stopped at `at`, and why,
+/// unless it says so already. Only this line: it is written when what
+/// went wrong may be that the file cannot be written.
+pub fn mark_stopped(
+    dir: &Path,
+    session: &str,
+    saved: &mut Saved,
+    at: i64,
+    why: Stop,
+) -> Result<(), Error> {
+    write(dir, session, saved, &[], None, None, Some((at, why)))
+}
+
+fn write(
+    dir: &Path,
+    session: &str,
+    saved: &mut Saved,
+    new: &[Event],
+    read_until: Option<i64>,
+    ended: Option<i64>,
+    stop: Option<(i64, Stop)>,
+) -> Result<(), Error> {
     let path = file(dir, session)?;
-    let mut text = String::new();
-    for e in new {
-        if saved.add(e.clone()) && !saved.full {
-            text.push_str(&event_line(e));
-        }
-    }
-    if let Some(t) = read_until {
-        saved.read_until = Some(saved.read_until.map_or(t, |r| r.max(t)));
-        text.push_str(&format!("R {t}\n"));
-    }
-    if let (Some(t), None) = (ended, saved.ended) {
-        saved.ended = Some(t);
-        text.push_str(&format!("E {t}\n"));
-    }
-    if text.is_empty() || saved.full {
+    let fresh: Vec<&Event> = new
+        .iter()
+        .filter(|e| !saved.seen.contains(&key(e)))
+        .collect();
+    let wants_stop = stop.filter(|_| saved.stopped.is_none());
+    let wants_end = ended.filter(|_| saved.ended.is_none());
+    if fresh.is_empty() && read_until.is_none() && wants_end.is_none() && wants_stop.is_none() {
         return Ok(());
     }
     let written = (|| -> std::io::Result<()> {
@@ -283,12 +401,55 @@ pub fn append(
         if !meta.is_file() {
             return Err(std::io::Error::other("not a plain file"));
         }
-        if meta.len() >= MAX_FILE {
-            saved.full = true;
-            return Ok(());
+        let len = meta.len();
+        let mut text = String::new();
+        if len == 0 {
+            text.push_str(&format!("{HEADER}\n"));
         }
-        if meta.len() == 0 {
-            text.insert_str(0, &format!("{HEADER}\n"));
+        let size = |text: &str| len + u64::try_from(text.len()).unwrap_or(u64::MAX);
+        if len >= EVENTS_LIMIT {
+            saved.full = true;
+        }
+        for e in fresh {
+            if saved.full {
+                break;
+            }
+            let line = event_line(e);
+            if size(&text) + u64::try_from(line.len()).unwrap_or(u64::MAX) > EVENTS_LIMIT {
+                saved.full = true;
+                break;
+            }
+            text.push_str(&line);
+            saved.add(e.clone());
+        }
+        // The short lines, in the room kept for them.
+        let mut short = Vec::new();
+        if saved.full && !saved.full_said {
+            let at = super::unix_now();
+            short.push(format!("S {at} {}\n", Stop::Full.word()));
+            saved.stop(at, Stop::Full);
+        }
+        if let Some((at, why)) = wants_stop {
+            if saved.stopped.is_none() {
+                short.push(format!("S {at} {}\n", why.word()));
+                saved.stop(at, why);
+            }
+        }
+        if let Some(t) = read_until {
+            saved.read_until = Some(saved.read_until.map_or(t, |r| r.max(t)));
+            short.push(format!("R {t}\n"));
+        }
+        if let Some(t) = wants_end {
+            saved.ended = Some(t);
+            short.push(format!("E {t}\n"));
+        }
+        for l in short {
+            if size(&text) + u64::try_from(l.len()).unwrap_or(u64::MAX) <= MAX_FILE {
+                text.push_str(&l);
+            }
+        }
+        if text.is_empty() {
+            return Ok(());
         }
         f.write_all(text.as_bytes())
     })();
@@ -367,6 +528,186 @@ pub fn prune(home: &Path, now: i64) -> (usize, usize) {
         }
     }
     (records, saved)
+}
+
+/// When the file of `session` was last written: when recording stopped,
+/// for a recorder that did not say so.
+pub fn written(dir: &Path, session: &str) -> Option<i64> {
+    let m = file(dir, session).ok()?.symlink_metadata().ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    let t = m
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    i64::try_from(t.as_secs()).ok()
+}
+
+/// The folder of the records and saved logs, below the home directory.
+pub const AUDIT: &str = ".local/state/sandvault2/audit";
+/// A file in it, written when `prune` last ran from a recorder.
+const PRUNED: &str = ".pruned";
+/// How often a recorder prunes: at most once a day.
+const PRUNE_EVERY: i64 = 24 * 60 * 60;
+
+/// `prune`, at most once in `PRUNE_EVERY`: for each session's recorder, so
+/// that what is old goes though no one runs sv2 audit. Whether it ran.
+pub fn prune_now_and_then(home: &Path, now: i64) -> bool {
+    let stamp = home.join(AUDIT).join(PRUNED);
+    let last = stamp.symlink_metadata().ok().and_then(|m| {
+        let t = m
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        m.is_file().then(|| i64::try_from(t.as_secs()).ok())?
+    });
+    if last.is_some_and(|t| t + PRUNE_EVERY > now && t <= now) {
+        return false;
+    }
+    // Written first, so that two recorders that start together do not
+    // both prune; never through a link.
+    let marked = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&stamp)
+        .and_then(|mut f| f.write_all(format!("{now}\n").as_bytes()));
+    if marked.is_err() {
+        return false;
+    }
+    prune(home, now);
+    true
+}
+
+/// What `forget` removed and kept.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Forgotten {
+    pub records: usize,
+    pub logs: usize,
+    /// Entries left because they are not plain files of the names sv2
+    /// writes (a link, a directory, a file of the user's).
+    pub kept: usize,
+    /// The audit folder itself was removed.
+    pub folder: bool,
+}
+
+/// A directory below `home`, when it is one and no link: what removal
+/// may read. None when it is not there, or is something else.
+fn real_dir(path: &Path) -> Option<&Path> {
+    path.symlink_metadata()
+        .ok()
+        .filter(|m| m.is_dir())
+        .map(|_| path)
+}
+
+/// Remove the session records and saved logs under `home` of the sessions
+/// of the profiles `which` takes (a record's profile, or for a saved log
+/// without a record, that of its first tagged message);
+/// with `all`, every one, and then the audit folder when nothing else is
+/// in it. Only plain files of the names sv2 writes are removed, never
+/// through a link: anything else is counted as kept. The invoking user's
+/// alone: `home` is theirs.
+pub fn forget(home: &Path, which: &dyn Fn(&str) -> bool, all: bool) -> Forgotten {
+    let mut f = Forgotten::default();
+    let audit = home.join(AUDIT);
+    // Every directory on the way is a real one, not a link a removal would
+    // follow somewhere else.
+    let mut at = home.to_path_buf();
+    for part in Path::new(AUDIT).components() {
+        at.push(part);
+        if real_dir(&at).is_none() {
+            return f;
+        }
+    }
+    let plain = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_file());
+    let mut gone: HashSet<String> = HashSet::new();
+    let sessions = audit.join("sessions");
+    if let Some(dir) = real_dir(&sessions) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = e.file_name();
+            let Some(name) = name.to_str() else {
+                f.kept += usize::from(all);
+                continue;
+            };
+            let record = name
+                .strip_suffix(".session")
+                .filter(|id| valid_session_id(id));
+            let temp = name
+                .strip_prefix('.')
+                .and_then(|n| n.strip_suffix(".session.tmp"))
+                .filter(|id| valid_session_id(id));
+            let path = e.path();
+            let mine = match (record, temp) {
+                (Some(_), _) => all || super::read_record(&path).is_some_and(|r| which(&r.profile)),
+                (None, Some(_)) => all,
+                (None, None) => {
+                    f.kept += usize::from(all);
+                    false
+                }
+            };
+            if !mine {
+                continue;
+            }
+            if plain(&path) && std::fs::remove_file(&path).is_ok() {
+                if let Some(id) = record {
+                    f.records += 1;
+                    gone.insert(id.to_string());
+                }
+            } else {
+                f.kept += 1;
+            }
+        }
+    }
+    let logs = audit.join("logs");
+    if let Some(dir) = real_dir(&logs) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = e.file_name();
+            let id = name
+                .to_str()
+                .and_then(|n| n.strip_suffix(".log"))
+                .filter(|id| valid_session_id(id));
+            let Some(id) = id else {
+                f.kept += usize::from(all);
+                continue;
+            };
+            let path = e.path();
+            let mine = all
+                || gone.contains(id)
+                || (!sessions.join(format!("{id}.session")).exists() && {
+                    let profile = load(&logs, id).ok().and_then(|s| {
+                        s.events
+                            .iter()
+                            .find_map(|e| super::parse::tagged(&e.message))
+                            .map(|t| t.profile)
+                    });
+                    profile.is_some_and(|p| which(&p))
+                });
+            if !mine {
+                continue;
+            }
+            if plain(&path) && std::fs::remove_file(&path).is_ok() {
+                f.logs += 1;
+            } else {
+                f.kept += 1;
+            }
+        }
+    }
+    if all {
+        let stamp = audit.join(PRUNED);
+        if plain(&stamp) {
+            let _ = std::fs::remove_file(&stamp);
+        }
+        // Empty directories only: what is left in one is someone's.
+        let _ = std::fs::remove_dir(&sessions);
+        let _ = std::fs::remove_dir(&logs);
+        f.folder = std::fs::remove_dir(&audit).is_ok();
+    }
+    f
 }
 
 #[cfg(test)]
@@ -537,6 +878,182 @@ mod tests {
         // Thirty days on, the rest goes too, by when it was written.
         assert_eq!(prune(&home, now + KEEP_SECONDS + 1000), (1, 2));
         assert!(logs.join("notes.txt").exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A file at its limit: the messages that do not fit are left out, a
+    /// line says when recording stopped and why, the end of the session is
+    /// still written, and the file is never larger than what is read.
+    #[test]
+    fn a_full_file_says_so_and_stays_within_what_is_read() {
+        let home = temp("full");
+        let dir = dir(&home).unwrap();
+        let path = dir.join(format!("{SID}.log"));
+        // Nearly full: lines of the file that are not messages.
+        let filler = "R 1\n".repeat(usize::try_from(EVENTS_LIMIT / 4).unwrap() - 40);
+        std::fs::write(&path, format!("{HEADER}\n{filler}")).unwrap();
+        let mut saved = load(&dir, SID).unwrap();
+        assert!(!saved.full && saved.stopped.is_none());
+        let events: Vec<Event> = (0..5)
+            .map(|n| event(n, "a message of some length"))
+            .collect();
+        append(&dir, SID, &mut saved, &events, None, None).unwrap();
+        assert!(saved.full);
+        let (at, why) = saved.stopped.unwrap();
+        assert_eq!(why, Stop::Full);
+        assert!((at - super::super::unix_now()).abs() < 5);
+        // Later: no more messages, but the end, once, and no second marker.
+        append(&dir, SID, &mut saved, &[event(9, "more")], None, Some(77)).unwrap();
+        append(&dir, SID, &mut saved, &[event(10, "more")], None, None).unwrap();
+        let back = load(&dir, SID).unwrap();
+        assert_eq!(back.events.len(), 2, "what fitted");
+        assert_eq!(back.stopped.map(|s| s.1), Some(Stop::Full));
+        assert_eq!(back.ended, Some(77));
+        assert!(back.full);
+        assert_eq!(back.not_understood, 0);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches(" full\n").count(), 1);
+        // At the very limit, nothing more: the file is never cut by load.
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert!(len <= MAX_FILE);
+        let pad = "R 1\n".repeat(usize::try_from((MAX_FILE - len) / 4).unwrap());
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(pad.as_bytes())
+            .unwrap();
+        let mut saved = load(&dir, SID).unwrap();
+        append(&dir, SID, &mut saved, &[], Some(123_456), None).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() <= MAX_FILE);
+        assert_eq!(load(&dir, SID).unwrap().not_understood, 0);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_stop_is_said_once_and_read_back() {
+        let home = temp("stop");
+        let dir = dir(&home).unwrap();
+        let mut saved = load(&dir, SID).unwrap();
+        mark_stopped(&dir, SID, &mut saved, 1000, Stop::Lost).unwrap();
+        mark_stopped(&dir, SID, &mut saved, 2000, Stop::Signal).unwrap();
+        let back = load(&dir, SID).unwrap();
+        assert_eq!(back.stopped, Some((1000, Stop::Lost)));
+        assert!(!back.full);
+        for why in Stop::ALL {
+            assert_eq!(Stop::parse(why.word()), Some(why));
+            let s = parse(&format!("{HEADER}\nS 5 {}\n", why.word()));
+            assert_eq!((s.stopped, s.not_understood), (Some((5, why)), 0));
+        }
+        // What it does not know: not understood, and not a stop.
+        for bad in ["S 5 tired", "S x full", "S 5", "S 5 full extra"] {
+            let s = parse(&format!("{HEADER}\n{bad}\n"));
+            assert_eq!((s.stopped, s.not_understood), (None, 1), "{bad}");
+        }
+        assert!(written(&dir, SID).is_some());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// What tells events apart is a hash of each, not the events.
+    #[test]
+    fn what_is_saved_is_known_by_a_hash() {
+        let mut s = Saved::default();
+        assert!(s.add(event(1, "x")));
+        assert!(!s.add(event(1, "x")));
+        assert!(s.add(event(2, "x")));
+        assert_eq!(s.known(), 2);
+    }
+
+    #[test]
+    fn prunes_now_and_then() {
+        let home = temp("now-and-then");
+        dir(&home).unwrap();
+        let now = super::super::unix_now();
+        assert!(prune_now_and_then(&home, now));
+        assert!(!prune_now_and_then(&home, now + 10));
+        assert!(prune_now_and_then(&home, now + PRUNE_EVERY + 10));
+        // Not through a link planted for the stamp.
+        let target = home.join("target");
+        std::fs::remove_file(home.join(AUDIT).join(PRUNED)).unwrap();
+        std::os::unix::fs::symlink(&target, home.join(AUDIT).join(PRUNED)).unwrap();
+        assert!(!prune_now_and_then(&home, now));
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Removal: one profile's records and logs, or all of them and the
+    /// folder; only plain files of sv2's names, never through a link.
+    #[test]
+    fn forgets_a_profile_or_everything_and_nothing_else() {
+        let home = temp("forget");
+        let logs = dir(&home).unwrap();
+        let sessions = home.join(super::super::SESSIONS);
+        std::fs::create_dir_all(&sessions).unwrap();
+        let (work, other, unrecorded) = (
+            "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D",
+            "1A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D",
+            "2A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D",
+        );
+        let record = |id: &str, profile: &str| {
+            std::fs::write(
+                sessions.join(format!("{id}.session")),
+                format!("sv2-session-record: 1\nsession: {id}\nhost-user: pat\nprofile: {profile}\nkind: shell\ncommand: sv2\nstarted: -\nstarted-unix: 1\ntty: -\ntty-session-leader: -\npid: 1\npolicy: -\npolicy-fingerprint: -\nprofile-version: -\n"),
+            )
+            .unwrap();
+        };
+        record(work, "work");
+        record(other, "home");
+        for id in [work, other] {
+            std::fs::write(logs.join(format!("{id}.log")), format!("{HEADER}\n")).unwrap();
+        }
+        // A saved log with no record, of profile work by its tag.
+        std::fs::write(
+            logs.join(format!("{unrecorded}.log")),
+            format!("{HEADER}\nL 2026-12-24 03:30:01.000000+0000\tSandbox: cat(1) deny(1) file-read-data /x\\nsv2:pat-work-{unrecorded}/unlisted\n"),
+        )
+        .unwrap();
+        // Planted: a link with a log's name, and a file of the user's.
+        let outside = home.join("outside");
+        std::fs::write(&outside, "keep").unwrap();
+        let link = "3A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D";
+        std::os::unix::fs::symlink(&outside, logs.join(format!("{link}.log"))).unwrap();
+        std::fs::write(logs.join("notes.txt"), "mine").unwrap();
+
+        let f = forget(&home, &|p| p == "work", false);
+        assert_eq!((f.records, f.logs, f.folder), (1, 2, false), "{f:?}");
+        assert!(!sessions.join(format!("{work}.session")).exists());
+        assert!(!logs.join(format!("{work}.log")).exists());
+        assert!(!logs.join(format!("{unrecorded}.log")).exists());
+        assert!(sessions.join(format!("{other}.session")).exists());
+        assert!(logs.join(format!("{other}.log")).exists());
+
+        let f = forget(&home, &|_| true, true);
+        assert_eq!((f.records, f.logs), (1, 1), "{f:?}");
+        // The link and the user's file are kept, and so the folder.
+        assert_eq!(f.kept, 2, "{f:?}");
+        assert!(!f.folder);
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+        assert!(logs.join("notes.txt").exists());
+        std::fs::remove_file(logs.join("notes.txt")).unwrap();
+        std::fs::remove_file(logs.join(format!("{link}.log"))).unwrap();
+        let f = forget(&home, &|_| true, true);
+        assert!(f.folder, "{f:?}");
+        assert!(!home.join(AUDIT).exists());
+        assert!(home.join(".local/state/sandvault2").exists());
+        // The audit folder a link: nothing is read through it.
+        let elsewhere = home.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("sessions")).unwrap();
+        std::fs::write(
+            elsewhere.join("sessions").join(format!("{work}.session")),
+            "x",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&elsewhere, home.join(AUDIT)).unwrap();
+        assert_eq!(forget(&home, &|_| true, true), Forgotten::default());
+        assert!(elsewhere
+            .join("sessions")
+            .join(format!("{work}.session"))
+            .exists());
         let _ = std::fs::remove_dir_all(&home);
     }
 

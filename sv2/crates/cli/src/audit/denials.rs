@@ -31,8 +31,15 @@
 //! `remedy`, and `noise` for known noise kept with --all; at the top, when
 //! the session was one of sv2's own (unpacking files into the sandbox
 //! home, say), `sv2-itself`, what it was for; and when the session had no
-//! recorder (`--audit-recorder=off`), `recorder`, which is `"off"`. Replay uses only
-//! version 1's keys, so both versions are read the same; the keys of
+//! recorder, `recorder`, which is `"off"` (`--audit-recorder=off`) or
+//! `"not-admin"`; when its recording stopped before its end,
+//! `recording-stopped`, an object of `at` (a time) and `why` (`full`,
+//! `lost`, `signal`, `unsaved` or `unfinished`); when lines of its saved log
+//! could not be read, `unreadable-lines`; when its record kept them,
+//! `write-dirs`, the directories of the workspace it could write (the
+//! whole workspace being one); and for a denial whose target is on sv2's
+//! danger list, `danger`, why. Replay uses version 1's keys and
+//! `write-dirs`, so both versions are read the same; the keys of
 //! version 2 must still be exactly these, each of the type it has, and a
 //! version this sv2 does not know is refused.
 //!
@@ -78,9 +85,15 @@ const TOP_KEYS_2: [&str; 9] = [
     "hidden-noise",
     "not-understood",
 ];
-const TOP_OPTIONAL_2: [&str; 2] = ["sv2-itself", "recorder"];
+const TOP_OPTIONAL_2: [&str; 5] = [
+    "sv2-itself",
+    "recorder",
+    "recording-stopped",
+    "unreadable-lines",
+    "write-dirs",
+];
 const DENIAL_KEYS_2: [&str; 5] = ["processes", "first-seen", "last-seen", "allowable", "rule"];
-const DENIAL_OPTIONAL_2: [&str; 2] = ["remedy", "noise"];
+const DENIAL_OPTIONAL_2: [&str; 3] = ["remedy", "noise", "danger"];
 const RULE_KEYS: [&str; 6] = ["kind", "part", "component", "line", "text", "note"];
 
 /// The largest file read.
@@ -111,6 +124,9 @@ pub struct Denials {
     pub host_user: String,
     pub profile: String,
     pub policy: Option<String>,
+    /// The directories of the workspace the session could write
+    /// (`write-dirs`), when the file says.
+    pub write_dirs: Option<Vec<String>>,
     pub denials: Vec<Denial>,
 }
 
@@ -200,11 +216,37 @@ impl Denials {
         for (i, item) in items.iter().enumerate() {
             denials.push(denial(item, i + 1, version)?);
         }
+        let write_dirs = match fields.iter().find(|(k, _)| k == "write-dirs") {
+            None => None,
+            Some((_, Json::List(dirs)))
+                if (1..=sv2_common::MAX_WRITE_DIRS).contains(&dirs.len()) =>
+            {
+                let dirs: Option<Vec<String>> = dirs
+                    .iter()
+                    .map(|d| match d {
+                        Json::Text(t) if t.starts_with('/') && valid_target(t) => Some(t.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                Some(
+                    dirs.ok_or_else(|| {
+                        malformed("\"write-dirs\" is not a list of absolute paths")
+                    })?,
+                )
+            }
+            Some(_) => {
+                return Err(malformed(format!(
+                    "\"write-dirs\" is not a list of 1 to {} paths",
+                    sv2_common::MAX_WRITE_DIRS
+                )))
+            }
+        };
         Ok(Denials {
             session,
             host_user,
             profile,
             policy,
+            write_dirs,
             denials,
         })
     }
@@ -293,9 +335,22 @@ impl<'a> Fields<'a> {
         self.check("sv2-itself", short_text, "text")?;
         self.check(
             "recorder",
-            |v| matches!(v, Json::Text(t) if t == "off"),
-            "\"off\"",
+            |v| matches!(v, Json::Text(t) if super::NoRecorder::parse(t).is_some()),
+            "\"off\" or \"not-admin\"",
         )?;
+        self.check(
+            "recording-stopped",
+            |v| match v {
+                Json::Object(f) => {
+                    f.len() == 2
+                        && matches!(v.get("at"), Some(t) if short_text(t) || *t == Json::Null)
+                        && matches!(v.get("why"), Some(Json::Text(w)) if super::store::Stop::parse(w).is_some())
+                }
+                _ => false,
+            },
+            "an object of \"at\" and \"why\"",
+        )?;
+        self.check("unreadable-lines", whole, "a whole number")?;
         self.check(
             "command",
             |v| *v == Json::Null || texts(v),
@@ -385,6 +440,7 @@ fn denial(item: &Json, n: usize, version: u32) -> Result<Denial, Error> {
         f.check("allowable", is_bool, "true or false")?;
         f.check("remedy", short_text, "text")?;
         f.check("noise", |v| *v == Json::Bool(true), "true")?;
+        f.check("danger", short_text, "text")?;
         let Json::Object(rule) = f.get("rule") else {
             return Err(malformed(format!("\"rule\" of {what} is not an object")));
         };
@@ -506,6 +562,7 @@ mod tests {
             host_user: "pat".to_string(),
             profile: "work".to_string(),
             policy: Some("mine".to_string()),
+            write_dirs: None,
             denials: vec![
                 Denial {
                     operation: "file-read-data".to_string(),
@@ -540,6 +597,7 @@ mod tests {
         assert_eq!(Denials::parse(&text).unwrap(), d);
         let empty = Denials {
             policy: None,
+            write_dirs: None,
             denials: Vec::new(),
             ..sample()
         };

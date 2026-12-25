@@ -41,8 +41,10 @@
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -51,9 +53,9 @@ use sv2_common::{
     TAG_PREFIX,
 };
 
-use super::parse::{clean, log_line, Event, LogLine};
+use super::parse::{clean, denial, log_line, tagged_for, Event, LogLine};
 use super::show::{next_line, LOG};
-use super::store::{self, Saved};
+use super::store::{self, Saved, Stop};
 
 /// The first argument of `sv2` that makes it a recorder: `sv2 ARG SESSION
 /// PROFILE PID`. Not a command anyone types, and not in the help.
@@ -75,6 +77,9 @@ pub const DRAIN: Duration = Duration::from_secs(3);
 const BATCH: Duration = Duration::from_millis(250);
 /// ... or when this many are waiting.
 const BATCH_EVENTS: usize = 500;
+/// How many lines of `log stream` may wait to be read, each at most
+/// `MAX_LOG_LINE`: what bounds what a slow save holds in memory.
+const QUEUED_LINES: usize = 256;
 
 /// The file the probe is refused: one every Mac has, readable by all.
 pub const PROBE_FILE: &str = "/private/etc/hosts";
@@ -196,28 +201,32 @@ impl NotReady {
 pub struct Follow {
     child: Child,
     read: mpsc::Receiver<Msg>,
-    send: mpsc::Sender<Msg>,
+    send: mpsc::SyncSender<Msg>,
     stderr: Option<std::thread::JoinHandle<String>>,
     first: bool,
 }
 
 impl Follow {
-    /// `log stream` for the Sandbox's messages with one of `tags`.
-    pub fn start(tags: &[&str]) -> Result<Follow, Error> {
+    /// `log stream` for the Sandbox's messages with one of `tags`; in a
+    /// process group of its own with `own_group`, which the recorder kills
+    /// when it is told to stop (`on_stop`).
+    pub fn start(tags: &[&str], own_group: bool) -> Result<Follow, Error> {
         let failed = |e: String| {
             Error::new(
                 format!("cannot follow the system log with {LOG} stream: {e}"),
                 Obelus("fidgety periscope"),
             )
         };
-        let mut child = Command::new(LOG)
-            .args(["stream", "--style", "ndjson", "--predicate"])
+        let mut cmd = Command::new(LOG);
+        cmd.args(["stream", "--style", "ndjson", "--predicate"])
             .arg(predicate(tags)?)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| failed(e.to_string()))?;
+            .stderr(Stdio::piped());
+        if own_group {
+            cmd.process_group(0);
+        }
+        let mut child = cmd.spawn().map_err(|e| failed(e.to_string()))?;
         let stderr = child.stderr.take().map(|mut e| {
             std::thread::spawn(move || {
                 let mut s = Vec::new();
@@ -230,7 +239,7 @@ impl Follow {
             let _ = child.wait();
             return Err(failed("no output".to_string()));
         };
-        let (send, read) = mpsc::channel();
+        let (send, read) = mpsc::sync_channel(QUEUED_LINES);
         let lines = send.clone();
         std::thread::spawn(move || {
             let mut r = std::io::BufReader::new(stdout);
@@ -302,7 +311,6 @@ impl Follow {
         other: &mut dyn FnMut(Event),
     ) -> Result<(Vec<Event>, Vec<u32>), NotReady> {
         let deadline = Instant::now() + within;
-        let tag = probe_tag(host_user, profile);
         let late = |what: &str| {
             NotReady::Late(Error::new(
                 format!(
@@ -322,10 +330,10 @@ impl Follow {
             }
             let until = next_probe.map_or(deadline, |p| p.min(deadline));
             match self.next(Some(until)) {
-                Next::Event(e) if e.message.contains(&tag) => {
-                    let mine = pids
-                        .iter()
-                        .any(|p| e.message.contains(&format!("({p}) deny(")));
+                Next::Event(e)
+                    if tagged_for(&e.message, host_user, profile, LOAD_TEST_SESSION_ID) =>
+                {
+                    let mine = denial(&e.message).is_some_and(|d| pids.contains(&d.pid));
                     probes.push(e);
                     if mine {
                         return Ok((probes, pids));
@@ -359,6 +367,11 @@ impl Follow {
     pub fn stop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+
+    /// Its pid.
+    fn pid(&self) -> libc::pid_t {
+        libc::pid_t::try_from(self.child.id()).unwrap_or(0)
     }
 }
 
@@ -638,6 +651,32 @@ fn quiet_stdout() {
     }
 }
 
+/// The signal that told the recorder to stop, or 0.
+static STOP_SIGNAL: AtomicI32 = AtomicI32::new(0);
+/// The process group of the recorder's `log stream`, once it runs.
+static LOG_GROUP: AtomicI32 = AtomicI32::new(0);
+
+/// SIGTERM, SIGHUP or SIGINT: stop `log stream`, whose group it is, so
+/// that it does not outlive the recorder; the recorder then sees it end,
+/// says why in the session's file, and exits.
+extern "C" fn on_stop(signal: libc::c_int) {
+    STOP_SIGNAL.store(signal, Ordering::SeqCst);
+    let group = LOG_GROUP.load(Ordering::SeqCst);
+    if group > 1 {
+        // SAFETY: kill is async-signal-safe, and the group is log stream's.
+        unsafe { libc::kill(-group, libc::SIGTERM) };
+    }
+}
+
+fn catch_stop() {
+    let handler: extern "C" fn(libc::c_int) = on_stop;
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // SAFETY: the handler stores to atomics and calls kill, both safe
+        // in a signal handler.
+        unsafe { libc::signal(signal, handler as libc::sighandler_t) };
+    }
+}
+
 /// The recorder itself, in the child.
 fn record(a: &Asked) -> ExitCode {
     // In a session of its own: no terminal, and not in its process group.
@@ -647,6 +686,7 @@ fn record(a: &Asked) -> ExitCode {
     // SAFETY: umask cannot fail.
     unsafe { libc::umask(0o077) };
     close_inherited();
+    catch_stop();
     let failed = |why: String| {
         tell(&format!("fail {why}"));
         ExitCode::FAILURE
@@ -671,13 +711,19 @@ fn record(a: &Asked) -> ExitCode {
         session_tag(&host_user, &a.profile, &a.session)
     );
     let probes = probe_tag(&host_user, &a.profile);
-    let mut follow = match Follow::start(&[&tag, &probes]) {
+    let mut follow = match Follow::start(&[&tag, &probes], true) {
         Ok(f) => f,
         Err(e) => return failed(e.message().to_string()),
     };
+    LOG_GROUP.store(follow.pid(), Ordering::SeqCst);
+    // Told to stop before log stream ran: stop it now.
+    if STOP_SIGNAL.load(Ordering::SeqCst) != 0 {
+        follow.stop();
+    }
+    let mine = |e: &Event| tagged_for(&e.message, &host_user, &a.profile, &a.session);
     let mut pending: Vec<Event> = Vec::new();
     let mut keep = |e: Event| {
-        if e.message.contains(&tag) {
+        if mine(&e) {
             pending.push(e);
         }
     };
@@ -693,9 +739,14 @@ fn record(a: &Asked) -> ExitCode {
         wait_exit(&kq);
         let _ = send.send(Msg::Ended(super::unix_now()));
     });
+    // What is older than is kept goes, now and then, though no one runs
+    // sv2 audit; after the session started, so that it waits for none of it.
+    store::prune_now_and_then(&home, super::unix_now());
     let mut saved = store::load(&dir, &a.session).unwrap_or_default();
     let mut ended: Option<(i64, Instant)> = None;
     let mut since = Instant::now();
+    // Why it stopped before the session's end, when it did.
+    let mut stop: Option<Stop> = None;
     loop {
         let until = match (ended, pending.is_empty()) {
             (Some((_, at)), true) => Some(at + DRAIN),
@@ -703,9 +754,9 @@ fn record(a: &Asked) -> ExitCode {
             (None, true) => None,
             (None, false) => Some(since + BATCH),
         };
-        let mut stop = false;
+        let mut done = false;
         match follow.next(until) {
-            Next::Event(e) if e.message.contains(&tag) => {
+            Next::Event(e) if mine(&e) => {
                 if pending.is_empty() {
                     since = Instant::now();
                 }
@@ -717,55 +768,144 @@ fn record(a: &Asked) -> ExitCode {
                     ended = Some((t, Instant::now()));
                 }
             }
-            Next::End(_) => stop = true,
+            Next::End(_) => {
+                done = true;
+                if STOP_SIGNAL.load(Ordering::SeqCst) != 0 {
+                    stop = Some(Stop::Signal);
+                } else if ended.is_none() {
+                    stop = Some(Stop::Lost);
+                }
+            }
         }
-        if !pending.is_empty() && (since.elapsed() >= BATCH || pending.len() >= BATCH_EVENTS) {
-            save(&dir, &a.session, &mut saved, &mut pending, None);
+        let due = since.elapsed() >= BATCH || pending.len() >= BATCH_EVENTS;
+        if !pending.is_empty() && due && !save(&dir, &a.session, &mut saved, &mut pending, None) {
+            stop = Some(Stop::Unsaved);
+            done = true;
         }
-        if stop || ended.is_some_and(|(_, at)| at.elapsed() >= DRAIN) {
+        if done || ended.is_some_and(|(_, at)| at.elapsed() >= DRAIN) {
             break;
         }
     }
     follow.stop();
-    // What was read before it stopped.
-    while let Ok(m) = follow.read.try_recv() {
-        if let Msg::Line(true, buf) = m {
-            if let LogLine::Event(e) = log_line(&String::from_utf8_lossy(&buf), false) {
-                if e.message.contains(&tag) {
-                    pending.push(e);
+    if stop != Some(Stop::Unsaved) {
+        // What was read before it stopped.
+        while let Ok(m) = follow.read.try_recv() {
+            if let Msg::Line(true, buf) = m {
+                if let LogLine::Event(e) = log_line(&String::from_utf8_lossy(&buf), false) {
+                    if mine(&e) {
+                        pending.push(e);
+                    }
                 }
             }
         }
+        if !save(
+            &dir,
+            &a.session,
+            &mut saved,
+            &mut pending,
+            ended.map(|(t, _)| t),
+        ) {
+            stop = Some(Stop::Unsaved);
+        }
     }
-    save(
-        &dir,
-        &a.session,
-        &mut saved,
-        &mut pending,
-        ended.map(|(t, _)| t),
-    );
+    // A session must not look recorded whole when it was not: said in its
+    // file when the file can still be written.
+    if let Some(why) = stop {
+        let _ = store::mark_stopped(&dir, &a.session, &mut saved, super::unix_now(), why);
+    }
     ExitCode::SUCCESS
 }
 
-/// Append `pending` to the session's file, and `ended` when given. Nothing
-/// is said of a failure: no one would read it. What is saved is not kept
-/// in memory but its identity, so that a long session costs little.
+/// Append `pending` to the session's file, and `ended` when given; whether
+/// it could. Nothing is said of a failure here (no one would read it): the
+/// caller stops, and marks the file when it can. What is saved is not
+/// kept in memory but a hash of its identity, so that a long session costs
+/// little.
 fn save(
     dir: &Path,
     session: &str,
     saved: &mut Saved,
     pending: &mut Vec<Event>,
     ended: Option<i64>,
-) {
+) -> bool {
     if saved.full {
         pending.clear();
     }
     if pending.is_empty() && ended.is_none() {
-        return;
+        return true;
     }
-    let _ = store::append(dir, session, saved, pending, None, ended);
+    let ok = store::append(dir, session, saved, pending, None, ended).is_ok();
     pending.clear();
     saved.events.clear();
+    ok
+}
+
+// ---------------------------------------------------------------------------
+// The recorders running, and stopping them
+// ---------------------------------------------------------------------------
+
+/// The recorders in `ps` output (`PID COMMAND` a line): by the last words
+/// of each command, `ARG SESSION PROFILE PID`, checked as a recorder
+/// checks them. Each one's pid, session and profile.
+fn recorders_in(ps: &str) -> Vec<(i32, String, String)> {
+    ps.lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let pid: i32 = words.next()?.parse().ok()?;
+            let rest: Vec<&str> = words.collect();
+            let [.., arg, session, profile, sv2] = rest.as_slice() else {
+                return None;
+            };
+            let args: Vec<OsString> = [session, profile, sv2].iter().map(OsString::from).collect();
+            let a = asked(&args)?;
+            (*arg == ARG && pid > 1).then_some((pid, a.session, a.profile))
+        })
+        .collect()
+}
+
+/// This user's recorders running now: pid, session and profile.
+fn running_all() -> Vec<(i32, String, String)> {
+    let out = Command::new("/bin/ps")
+        .args(["-ww", "-x", "-U"])
+        .arg(crate::accounts::uid().to_string())
+        .args(["-o", "pid=", "-o", "command="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match out {
+        Ok(o) if o.status.success() => recorders_in(&String::from_utf8_lossy(&o.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+/// This user's recorders running now: pid and session.
+pub fn running() -> Vec<(i32, String)> {
+    running_all()
+        .into_iter()
+        .map(|(pid, s, _)| (pid, s))
+        .collect()
+}
+
+/// Stop this user's recorders of the profiles `which` takes, and wait (a
+/// few seconds at most) until they have: each stops its `log stream` and
+/// says in its file that it was stopped. How many there were.
+pub fn stop_recorders(which: &dyn Fn(&str) -> bool) -> usize {
+    let pids: Vec<i32> = running_all()
+        .into_iter()
+        .filter(|(_, _, p)| which(p))
+        .map(|(pid, _, _)| pid)
+        .collect();
+    for pid in &pids {
+        // SAFETY: kill takes plain integers; the process is this user's.
+        unsafe { libc::kill(*pid, libc::SIGTERM) };
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: kill with signal 0 only asks whether the process is there.
+    let alive = |pid: &i32| unsafe { libc::kill(*pid, 0) } == 0;
+    while pids.iter().any(alive) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    pids.len()
 }
 
 #[cfg(test)]
@@ -803,6 +943,29 @@ mod tests {
         ] {
             assert!(asked(&os(bad)).is_none(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn recorders_are_found_by_the_end_of_their_command() {
+        let sid = "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D";
+        let ps = format!(
+            "  812 /opt/homebrew/bin/sv2 __record-session {sid} work 4242\n\
+             913 /Users/pat/my tools/sv2 __record-session {sid} home 77\n\
+             1000 /usr/bin/log stream --style ndjson\n\
+             1001 /bin/sh -c echo __record-session {sid} work\n\
+             1002 sv2 __record-session {} work 4242\n\
+             1003 sv2 __record-session {sid} Work 4242\n\
+             1004 sv2 __record-sessions {sid} work 4242\n\
+             x sv2 __record-session {sid} work 4242\n",
+            sid.to_lowercase()
+        );
+        assert_eq!(
+            recorders_in(&ps),
+            vec![
+                (812, sid.to_string(), "work".to_string()),
+                (913, sid.to_string(), "home".to_string()),
+            ]
+        );
     }
 
     #[test]

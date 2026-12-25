@@ -49,7 +49,7 @@ sv2 profile list         # each profile, with its policy
 
 ### Fix what a session was refused
 
-See [From a refusal to a rule that fixes it](#from-a-refusal-to-a-rule-that-fixes-it): save the session's refusals, edit the policy, and replay them against it before you start another session.
+See [From a denial to a rule that fixes it](#from-a-denial-to-a-rule-that-fixes-it): save the session's denials, edit the policy, and replay them against it before you start another session.
 
 ## The default policy
 
@@ -183,7 +183,7 @@ A rule of yours that overrides one of sv2's is reported as a note, and nothing i
 
 After modifying a policy with `sv2 policy edit`, run the `sv2 profile set` command to use it with a sandbox profile. `sv2 run` and `sv2 doctor` tell you when a profile's policy file has changed since it was set.
 
-## Refusals in the system log
+## Denials in the system log
 
 Each time a sandbox refuses something, macOS writes a line to the system log. sv2 ends that line with a tag that says whose session was refused and which rule refused it:
 
@@ -194,31 +194,31 @@ sv2:pat-work-0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D/builtin:basic-read:20
 
 The tag is `sv2:USER-PROFILE-SESSION/SOURCE`: your user name on the Mac, the profile, the session's `SV_SESSION_ID`, and where the rule that refused is:
 
-| SOURCE | The refusal came from |
+| SOURCE | The denial came from |
 |---|---|
 | `unlisted` | No rule allowed it. A rule in a policy can. |
 | `builtin:COMPONENT:LINE` | A deny in one of sv2's components, at that line of it (`sv2 policy show sv2/component/COMPONENT`). |
 | `policy:LINE` | A deny in the profile's policy. LINE counts the rules and includes of the policy as it was set, one a line, with the includes of your own policies put in their place. |
 | `required:LINE` | A deny no policy can undo, such as this Mac's SSH ports or `/Library/Keychains`. |
 
-Every deny of a profile's sandbox file carries the tag; a session that started before the `sv2 host install` that added tags logs refusals without one. The tag is always the last line of the message: a file name can hold a line break, so a line before it that looks like a tag can be part of a path. A session cannot write a Sandbox line with another session's tag; a sandbox cannot start another.
+Every deny of a profile's sandbox file carries the tag; a session that started before the `sv2 host install` that added tags logs denials without one. The tag is always the last line of the message: a file name can hold a line break, so a line before it that looks like a tag can be part of a path. A session cannot write a Sandbox line with another session's tag; a sandbox cannot start another.
 
-To see a session's refusals, run `sv2 audit` on the Mac, not in a sandbox: it groups them by session and names the rule that refused each (see [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused)). The raw lines are there too:
+To see a session's denials, run `sv2 audit` on the Mac, not in a sandbox: it groups them by session and names the rule that refused each (see [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused)). The raw lines are there too:
 
 ```bash
 log show --last 1h --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "sv2:"'
 log stream --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "sv2:"'   # as they happen
 ```
 
-Some Macs show refusals in `log stream` but don't keep them, so `log show` finds none there. That is why each session records its own: a recorder follows `log stream` for the session's tag while it runs and saves what it reads for `sv2 audit` (see [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused)).
+Some Macs show denials in `log stream` but don't keep them, so `log show` finds none there. That is why each session records its own: a recorder follows `log stream` for the session's tag while it runs and saves what it reads for `sv2 audit` (see [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused)).
 
-**Who can read it.** The system log is readable by every administrator of this Mac, so they can see your user name, your profile names, the session IDs, and what each session was refused, paths included, as they could already see the refusals themselves.
+**Who can read it.** The system log is readable by every administrator of this Mac, so they can see your user name, your profile names, the session IDs, and what each session was refused, paths included, as they could already see the denials themselves.
 
 **The session record.** Before each session starts, sv2 writes down what it knows of it in `~/.local/state/sandvault2/audit/sessions/SESSION.session`, readable by you alone: the session ID, the profile, what the session was for and the command you gave sv2, when it started, the terminal it was started in and that terminal's session leader, sv2's process ID, the policy and its fingerprint, the version of the profile's sandbox file, and, for a session run with `--audit-recorder=off`, that it had no recorder. With it, a tag's session ID tells which of your sessions it was, and the fingerprint tells whether the policy has changed since, which would make a tag's line number out of date. Records older than 30 days are removed when `sv2 audit` runs.
 
 ## Rules from what a session was refused
 
-`sv2 audit suggest` prints, from a session's refusals, rules you could copy into a policy of your own. Run it on your Mac, not in a sandbox; it takes the sessions as `sv2 audit` does:
+`sv2 audit suggest` prints, from a session's denials, rules you could copy into a policy of your own. Run it on your Mac, not in a sandbox; it takes the sessions as `sv2 audit` does:
 
 ```bash
 sv2 audit suggest --session 0A1B2C3D   # one session
@@ -226,7 +226,7 @@ sv2 audit suggest -p work --last 2h    # every session of profile work in the la
 sv2 audit suggest                      # every session of the last hour
 ```
 
-Every line it prints is a comment or a rule, so it reads as a policy. Each distinct refusal gets what was seen (the operation, what it was refused, how often, by which processes) and then one of these, by tier:
+Every line it prints is a comment or a rule, so it reads as a policy. Each distinct denial gets what was seen (the operation, what it was refused, how often, by which processes) and then one of these, by tier:
 
 | Tier | What it prints |
 |---|---|
@@ -238,15 +238,15 @@ Every line it prints is a comment or a rule, so it reads as a policy. Each disti
 
 The dangerous targets are a short list reviewed in sv2: `.ssh` and `.gnupg` folders of any account, keychains of any account (`Library/Keychains`), writes under `/opt/homebrew` and `/usr/local`, `LaunchAgents` and `LaunchDaemons`, usbmuxd (`/var/run/usbmuxd`, `com.apple.usbmuxd`), and the Mach services of the keychains, Launch Services, the window server and the privacy grants (`tccd`).
 
-How often a refusal was seen never changes its tier. A count shows that something happens, not that allowing it is safe: an agent someone else steers can ask for `~/.ssh` forty times.
+How often a denial was seen never changes its tier. A count shows that something happens, not that allowing it is safe: an agent someone else steers can ask for `~/.ssh` forty times.
 
-A path or name a session chose can hold characters a policy's strings cannot: a `"`, a `\`, a control character, a `$`. Such a refusal gets no rule and a line saying why; in comments, control characters and those that hide or turn text around are written as escapes.
+A path or name a session chose can hold characters a policy's strings cannot: a `"`, a `\`, a control character, a `$`. Such a denial gets no rule and a line saying why; in comments, control characters and those that hide or turn text around are written as escapes.
 
 `sv2 audit suggest` prints and nothing else: it writes no policy and nothing under `~/.config/sandvault2/`. Copy the rules you agree with into a policy of your own (`sv2 policy new NAME --from sv2/default`, or `sv2 policy edit NAME`), then `sv2 policy check NAME` and `sv2 profile set PROFILE --policy NAME`. Run the command again: a program often asks for the next thing only once the first is allowed.
 
-## From a refusal to a rule that fixes it
+## From a denial to a rule that fixes it
 
-Each refusal of a session can be a test of the rule you write for it. On your Mac, not in a sandbox:
+Each denial of a session can be a test of the rule you write for it. On your Mac, not in a sandbox:
 
 ```bash
 sv2 audit --session 0A1B2C3D                                 # 1. what the session was refused
@@ -257,7 +257,7 @@ sv2 policy check NAME --replay ~/refused.json                # 4. which it allow
 sv2 profile set PROFILE --policy NAME                        # 5. use it, and run the command again
 ```
 
-`--save FILE` writes the session's distinct refusals, as `sv2 audit --session` shows them, as JSON: what `sv2 audit --session ID --json` prints. Known noise is left out; `--all` keeps it, each entry of it with `"noise": true`. The file is yours alone (mode 0600); save it in a folder of yours, not in a workspace, where a sandbox could change it.
+`--save FILE` writes the session's distinct denials, as `sv2 audit --session` shows them, as JSON: what `sv2 audit --session ID --json` prints. Known noise is left out; `--all` keeps it, each entry of it with `"noise": true`. The file is yours alone (mode 0600); save it in a folder of yours, not in a workspace, where a sandbox could change it.
 
 The file is version 2 of the format (`"sv2-denials": 2`):
 
@@ -294,9 +294,9 @@ The file is version 2 of the format (`"sv2-denials": 2`):
 }
 ```
 
-For each refusal, `operation`, `target`, `source` (the rule, as the tag names it: `unlisted`, `builtin:NAME:LINE`, `policy:LINE` or `required:LINE`) and `count` are version 1's keys, which sv2 wrote before. Version 2 adds the processes that met it, when it was first and last seen, whether a rule in your policy could allow it (`allowable`), the rule (`kind`, and `part` or `component`, `line`, `text` when the rules are as they were in the session, and `note`), and `remedy` when sv2 knows one. At the top it adds whether the policy has changed since the session, when it started and ended, its terminal, the command, how many reports there were, how many known-noise refusals were left out, and how many lines of the log were not understood; and, for one of the sessions sv2 runs for itself, `sv2-itself`, what it was for (such as `unpack home`); and, for a session run with `--audit-recorder=off`, `"recorder": "off"`. `started` is when the session started and `ended` when `sv2 audit` first saw it ended.
+For each denial, `operation`, `target`, `source` (the rule, as the tag names it: `unlisted`, `builtin:NAME:LINE`, `policy:LINE` or `required:LINE`) and `count` are version 1's keys, which sv2 wrote before. Version 2 adds the processes that met it, when it was first and last seen, whether a rule in your policy could allow it (`allowable`), the rule (`kind`, and `part` or `component`, `line`, `text` when the rules are as they were in the session, and `note`), and `remedy` when sv2 knows one. At the top it adds whether the policy has changed since the session, when it started and ended, its terminal, the command, how many reports there were, how many known-noise denials were left out, and how many lines of the log were not understood; and, for one of the sessions sv2 runs for itself, `sv2-itself`, what it was for (such as `unpack home`); and, for a session run with `--audit-recorder=off`, `"recorder": "off"` (`"not-admin"` for one of a user who was not an administrator); `recording-stopped` (`at` and `why`) when its recording stopped before it ended; `unreadable-lines` when lines of its saved log could not be read; and `write-dirs`, the directories of the workspace the session could write (the whole workspace being one), from its record. A denial whose target is on sv2's danger list has `"allowable": false` and `danger`, why. `started` is when the session started and `ended` when `sv2 audit` first saw it ended.
 
-`sv2 policy check NAME --replay FILE` reads version 1 and version 2 files alike: it uses only version 1's keys. It reads the file strictly, as it is a session's paths and names: exactly the keys of its version, each once and of its type, within size limits, and it refuses a version it does not know. It checks the policy as `sv2 policy check NAME` does, then loads it as the profile in FILE would have it, under `sandbox-exec` as you, and asks the sandbox about each refusal without doing it. It needs no session and no password. It prints how many are allowed now and how many still refused, lists each one still refused with the rule that refused it when it was recorded, counts those refused by one of sv2's fixed denies, which no policy can undo, and lists those it cannot tell.
+`sv2 policy check NAME --replay FILE` reads version 1 and version 2 files alike: it uses version 1's keys, and `write-dirs` when the file has it. A session started with `--write-scope=project`, `--write-dir` or `--write-repo` could write only some directories of the workspace, so replay gives the sandbox those (as `SV_WRITE_N`), and a write refused only because it was outside them is still refused. A file without `write-dirs` (saved by an older sv2, or of a session whose record has none) does not say, so replay lists a write in the workspace as one it cannot tell, never as allowed. It reads the file strictly, as it is a session's paths and names: exactly the keys of its version, each once and of its type, within size limits, and it refuses a version it does not know. It checks the policy as `sv2 policy check NAME` does, then loads it as the profile in FILE would have it, under `sandbox-exec` as you, and asks the sandbox about each denial without doing it. It needs no session and no password. It prints how many are allowed now and how many still refused, lists each one still refused with the rule that refused it when it was recorded, counts those refused by one of sv2's fixed denies, which no policy can undo, and lists those it cannot tell.
 
 What replay cannot tell you:
 
@@ -307,15 +307,15 @@ What replay cannot tell you:
   | --- | --- |
   | `mach-lookup` | any service |
   | `file-read-data`, `file-write-data` | a path that exists |
-  | `file-read-metadata` | a path that exists; a symbolic link is asked about itself, as the refusal names it |
+  | `file-read-metadata` | a path that exists; a symbolic link is asked about itself, as the denial names it |
   | `file-write-create` | a path that exists now (made since the session, for example) |
   | `network-outbound` | a unix socket that exists |
 
   Any other operation, such as `file-write-unlink` or `process-exec`, and a connection to an address, is listed as one it cannot tell.
-- **Paths it cannot reach.** The sandbox says "refused" for a path that does not exist, or that you cannot reach (a folder you cannot open, such as one in the sandbox's home), whatever the policy says. Such a refusal is listed as one it cannot tell, never as still refused. So is a file the session would have created and that still does not exist: asked about its folder instead, the sandbox can answer wrongly, since a rule can name the file alone.
+- **Paths it cannot reach.** The sandbox says "refused" for a path that does not exist, or that you cannot reach (a folder you cannot open, such as one in the sandbox's home), whatever the policy says. Such a denial is listed as one it cannot tell, never as still refused. So is a file the session would have created and that still does not exist: asked about its folder instead, the sandbox can answer wrongly, since a rule can name the file alone.
 - **The rule that still refuses.** The sandbox says whether, not which rule; the rule shown is the one that refused it when it was recorded, by its line then.
 
-The saved file holds paths and names a session chose, so `--replay` reads it strictly: a file that is not exactly what `--save` writes, larger than 4 MiB or with more than 10,000 refusals, is refused whole, with what is wrong with it. Nothing in it is run or opened; its paths are only given to the sandbox and looked up, to see whether they exist.
+The saved file holds paths and names a session chose, so `--replay` reads it strictly: a file that is not exactly what `--save` writes, larger than 4 MiB or with more than 10,000 denials, is refused whole, with what is wrong with it. Nothing in it is run or opened; its paths are only given to the sandbox and looked up, to see whether they exist.
 
 ## Not there yet
 

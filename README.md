@@ -46,7 +46,7 @@ New `sv2` capabilities:
 - **Add new AI agents** An agent is a small definition file, so you can add your own agents without changing any code (`sv2 agent new`).
 - **Sandboxed browsers** `sv2` supports four sandboxed browser configurations, and you can add your own with no code changes (`sv2 browser new`).
 - **Configuration doctor** Find sandbox problems and how to fix them (`sv2 doctor`).
-- **See what a sandbox refused** After a command fails, list each session's refusals and the rule behind each (`sv2 audit`).
+- **See what a sandbox refused** After a command fails, list each session's denials and the rule behind each (`sv2 audit`).
 - **Supports non-administrative users** You can grant the ability to create sandboxes to users who don't have `sudo`.
 - **Migration to/from `sv`** Migrate your existing `sv` sandbox to `sv2` (`sv2 profile migrate`). Moving back to `sv` is also supported.
 
@@ -148,7 +148,7 @@ sv2 profile set default --write-scope=workspace    # the whole workspace again (
 `--write-scope` on the command line wins over the profile's for one session.
 
 It can keep `--native`, `-D` (`--pbcopy=decline`) and `--audit-recorder=off` (no
-recorder of the session's refusals for `sv2 audit`) the same way. See
+recorder of the session's denials for `sv2 audit`) the same way. See
 [Options a profile keeps](https://sandvault.codeofhonor.com/docs/sv2/usage/#options-a-profile-keeps).
 
 Worktrees kept inside the git directory (as `.git/trees_/NAME`) are in
@@ -539,13 +539,26 @@ sv2 doctor
 Run on your Mac, not in a sandbox, after a command fails:
 
 ```bash
-sv2 audit                     # recent sessions with refusals, this terminal's first
-sv2 audit --session ID        # one session's refusals, grouped by what you can do
-sv2 audit watch               # each new refusal of this terminal's and new sessions
+sv2 audit                     # recent sessions with denials, this terminal's first
+sv2 audit --session ID        # one session's denials, grouped by what you can do
+sv2 audit watch               # each new denial of this terminal's and new sessions
 sv2 audit suggest             # rules a policy could have for them
-sv2 audit --session ID --save FILE   # its refusals, to replay against an edited policy
+sv2 audit --session ID --save FILE   # its denials, to replay against an edited policy
 sv2 audit --session ID --json # the same as JSON (also: sv2 audit --json, watch --json)
+sv2 --color=always audit      # color in a pipe (--color goes before the command)
 ```
+
+`sv2 audit` reads the system log, which macOS lets only administrators
+read: for a user who is not one, sessions are not recorded and `sv2 audit`
+says it needs an administrator.
+
+What it keeps is in `~/.local/state/sandvault2/audit`, readable by you
+alone, for 30 days: a record of each session (its profile, terminal and
+full command line) and the denials each session met (the paths and
+services refused, and the processes that met them). `sv2 profile remove
+NAME` deletes those of that profile's sessions, and `sv2 host uninstall`
+deletes the folder; each removes only yours. Another user of the Mac
+removes their own with `rm -r ~/.local/state/sandvault2/audit`.
 
 ### Repair file permissions
 
@@ -559,12 +572,14 @@ sv2 profile repair PATH
 # Remove sandbox profiles one by one:
 sv2 profile list            # get a list of the sandbox profiles by name
 sv2 profile remove NAME     # remove "NAME" profile but keep its files
+                            # (deletes your sv2 audit records and logs of it)
 
 # Or remove them all at once
 sv2 host uninstall --all-profiles
 
 # Remove sandvault application
-sv2 host uninstall          # Uninstall sandvault applications
+sv2 host uninstall          # Uninstall sandvault applications, and delete
+                            # your ~/.local/state/sandvault2/audit
 brew uninstall sandvault    # Remove applications from your computer
 ```
 
