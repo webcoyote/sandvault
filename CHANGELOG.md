@@ -12,9 +12,9 @@ changes:
 From 2.0.0, a release has sv2's version. Releases 1.44.0 to 1.55.0 have
 sv's version, and those before 1.44.0 are sv only.
 
-## [Unreleased]
+## [2.1.0] - 2026-12-25
 
-### sv2
+### sv2 2.1.0
 
 #### Added
 - **`sv2 audit`** shows what the sandbox refused, session by session ([#478](https://github.com/webcoyote/sandvault/issues/478)). Run it on your Mac, not in a sandbox, after a command fails: it needs no setup before the failure and no password, and it changes no policy. It lists your recent sessions, newest first, with the start time, profile, terminal, how many distinct denials each had and the command; the sessions of the terminal you run it in come first, in bold, and sessions with no denials are counted, not listed (`--all` lists every one). In a narrow terminal it leaves out the terminal, then the command, then the start time. The short sessions sv2 runs for itself, such as copying your files into the sandbox, are listed only when they were refused something, as `sv2 itself: unpack home`. See [Troubleshooting](https://sandvault.codeofhonor.com/docs/sv2/troubleshooting/#a-command-fails-in-a-sandbox-see-what-was-refused)
@@ -40,8 +40,12 @@ sv's version, and those before 1.44.0 are sv only.
 
 #### Changed
 - `sv2 repair PATH` is a top-level command again, with no warning; `sv2 profile repair PATH` still works, also without one. Help, tab completion and messages name `sv2 repair`
-- A session may look at the raw disk and packet-filter devices in `/dev` (zsh does as it starts on a terminal, to find the terminal's name), but still not read or write them. Every session on a terminal was refused this about 90 times
+- A session may look at the raw disk and packet-filter devices in `/dev` (zsh does as it starts on a terminal, to find the terminal's name), but still not read or write them.
 - Run `sv2 host install` after upgrading: the helper and the sandbox profiles changed. A session started before it runs under the old profile, whose denials have no tag, so `sv2 audit` cannot find them and says so: start it again
+
+### Thanks to 1 contributor!
+
+- [@webcoyote](https://github.com/webcoyote)
 
 ## [2.0.0] - 2026-12-23
 
