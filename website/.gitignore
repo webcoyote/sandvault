@@ -1,7 +1,6 @@
 # environment variables
-.env
-.env.*
-!.env.example
+.env*
+!.envrc
 
 # macOS-specific files
 .DS_Store

@@ -1,11 +1,67 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-trap 'echo >&2 "${BASH_SOURCE[0]}: line $LINENO: $BASH_COMMAND: exitcode $?"' ERR
+trap 'echo >&2 "❌ [${BASH_SOURCE[0]}:$LINENO]: $BASH_COMMAND: exit $?"' ERR
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR/.."
 
-echo >&2 "Installing build tools ..."
-TOOLS=(direnv fswatch git git-lfs htmltest jq python shellcheck zola)
-for tool in "${TOOLS[@]}"; do
-    command -v "$tool" &>/dev/null || brew install "$tool"
-done
+# Create or update a settings file that `git clean -fxd` can't delete and every
+# worktree shares: <git common dir>/secrets_/<dir in repo>/.env (in a worktree
+# .git is a file, hence the common dir). ./.env becomes a relative link to it,
+# so the repo can be moved; a plain ./.env made by hand is moved there, never
+# overwritten. Settings that EXAMPLE has and the file lacks are appended.
+# Run from the directory that holds .env. Needs git and perl.
+# Usage: setup_env_file EXAMPLE   (sets ENV_FILE)
+setup_env_file() {
+    local example="$1" root dir link line
+    root="$(pwd -P)"
+    dir="$(git rev-parse --path-format=absolute --git-common-dir)/secrets_/$(git rev-parse --show-prefix)"
+    mkdir -p "$dir"
+    dir="$(cd "$dir" && pwd -P)"
+    ENV_FILE="$dir/.env"
+
+    if [[ -f .env && ! -L .env ]]; then
+        if [[ ! -e "$ENV_FILE" ]]; then
+            mv .env "$ENV_FILE"
+            echo "Moved .env to $ENV_FILE (safe from git clean)."
+        elif cmp -s .env "$ENV_FILE"; then
+            rm .env   # same content is already stored
+        else
+            echo >&2 "Both .env and $ENV_FILE exist and differ."
+            echo >&2 "Merge them into $ENV_FILE, delete .env, and run again."
+            return 1
+        fi
+    fi
+    [[ -f "$ENV_FILE" ]] || cp "$example" "$ENV_FILE"
+    chmod 600 "$ENV_FILE"
+    # (Re)link: fixes missing, broken, or absolute links.
+    link="$(perl -MFile::Spec -e 'print File::Spec->abs2rel(@ARGV)' "$ENV_FILE" "$root")"
+    ln -sfn "$link" .env
+
+    while IFS= read -r line; do
+        grep -q "^${line%%=*}=" "$ENV_FILE" || echo "$line" >> "$ENV_FILE"
+    done < <(grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$example" || true)
+}
+
+# Warn about settings in FILE that have no value (NAME=, NAME="" or NAME=''),
+# except names matching the extended regex IGNORE. Prints names, never values.
+# Usage: report_empty_settings FILE [IGNORE]   e.g. '^(DEBUG|OPTIONAL_KEY)$'
+report_empty_settings() {
+    local names
+    names="$(sed -nE "s/^([A-Za-z_][A-Za-z0-9_]*)=(\"\"|'')?\$/\\1/p" "$1" | grep -vE "${2:-^\$}" || true)"
+    if [[ -n "$names" ]]; then
+        echo "⚠️  Fill in $1: ${names//$'\n'/ }"
+    fi
+}
+
+main() {
+    local tool
+    cd "$SCRIPT_DIR/.."
+
+    for tool in direnv fswatch git git-lfs htmltest jq python shellcheck zola; do
+        command -v "$tool" &>/dev/null || brew install "$tool"
+    done
+
+    setup_env_file example.env
+    report_empty_settings .env
+}
+
+{ main "$@"; exit $?; }
