@@ -26,8 +26,8 @@
 # /private/var/tmp/orca-port-scan-<uid>, ignoring TMPDIR: it wants a parent
 # directory owned by root with the sticky bit. The default policy does not
 # allow it, and the scanner then fails with EPERM. The usage docs tell the
-# user to include sv2/component/orca in the profile's policy, which names
-# that one directory, the helper filling in the sandbox account's UID when
+# user to include agent/orca (sandbox.sb) in the profile's policy, which
+# names that one directory, the helper filling in the sandbox account's UID when
 # it renders the profile. A prefix rule for every orca-port-scan-
 # directory would let the sandbox create the host user's before the host's
 # Orca app does, and plant links in it.
@@ -62,3 +62,7 @@ binary = ["~/.local/bin/orca"]
 [run]
 # Starts the server when given no arguments; see the script.
 wrapper = "run.sh"
+
+[sandbox]
+# The lock files of the port scanner; see above, and the file.
+rules = "sandbox.sb"

@@ -19,6 +19,9 @@
 //! start = "start.sh"        # runs in the sandbox, and execs the browser
 //! ready = "server running\" address=127.0.0.1:{port}"   # in its log
 //! told = "It is Lightpanda."    # for the agent, after what every browser gets
+//!
+//! [sandbox]                 # optional
+//! rules = "sandbox.sb"      # what a policy gets with (include "browser/NAME")
 //! ```
 //!
 //! They are found like agent definitions (`agent::Sources` of kind
@@ -67,6 +70,7 @@ struct File {
     #[serde(default)]
     install: InstallFile,
     run: RunFile,
+    sandbox: Option<agent::SandboxFile>,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -137,6 +141,9 @@ pub struct Browser {
     /// for the port.
     pub ready: String,
     pub told: Option<String>,
+    /// The sandbox rules it brings, in the format of a policy. A profile
+    /// has them only when its policy says (include "browser/NAME").
+    pub sandbox: Option<String>,
 }
 
 /// Read the browser definition of `name` from `sources` (of kind Browser).
@@ -236,6 +243,10 @@ impl Browser {
             Some(g) => Some(script("install.guest.script", &g.script)?),
         };
         let start = script("start", &file.run.start)?;
+        let sandbox = match &file.sandbox {
+            None => None,
+            Some(s) => Some(s.read(read_script)?),
+        };
         let ready = file.run.ready;
         if ready.matches(PORT).count() != 1 || ready.len() > 200 || !agent::plain_text(&ready, 200)
         {
@@ -263,6 +274,7 @@ impl Browser {
             start,
             ready,
             told: file.run.told,
+            sandbox,
         })
     }
 

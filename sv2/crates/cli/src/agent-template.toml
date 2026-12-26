@@ -83,3 +83,12 @@ binary = ["{brew}/bin/{name}"]
 # is given the program's path and the arguments (the flag already placed)
 # as "$@", and normally ends with: exec "$@"
 #wrapper = "run.sh"
+
+# What the program needs that the sandbox refuses it (sv2 audit shows what
+# that is): a file of rules beside this one, in the format of a policy
+# (https://sandvault.codeofhonor.com/docs/sv2/policies/#rules). $UID in a
+# path is the UID of the sandbox's account. No profile gets the rules by
+# itself: include them in its policy, with (include "agent/{name}"). Check
+# them with: sv2 policy check agent/{name}
+#[sandbox]
+#rules = "sandbox.sb"

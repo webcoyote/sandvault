@@ -679,21 +679,40 @@ fn a_component_is_checked_after_the_default_policy() {
     assert_eq!(policy::to_text(&items), "(include \"sv2/default-ps\")\n");
 }
 
-/// `policy show --expanded` of a policy with sv2/component/orca: the
-/// account's UID in the path when the profile has an account, the stand-in
-/// before it has one.
+/// Copy the definition of the agent that ships as `name` into the scratch
+/// root.
+fn put_shipped_agent(s: &Scratch, name: &str) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../agents")
+        .join(name);
+    let to = s.0.join("agents").join(name);
+    std::fs::create_dir_all(&to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        std::fs::write(to.join(e.file_name()), std::fs::read(e.path()).unwrap()).unwrap();
+    }
+}
+
+/// `policy show --expanded` of a policy with agent/orca: the account's UID
+/// in the path when the profile has an account, the stand-in before it has
+/// one. The helper is sent the rule, and no name of an agent.
 #[test]
 fn expanded_orca_has_the_uid_or_its_stand_in() {
     let s = Scratch::new("orca");
+    put_shipped_agent(&s, "orca");
     s.put(
         "orca",
-        "(include \"sv2/default\")\n(include \"sv2/component/orca\")\n",
+        "(include \"sv2/default\")\n(include \"agent/orca\")\n",
     );
     let store = s.store();
     let placed = placed_of(&store, &r("orca")).unwrap();
-    let items: Vec<Item> = placed.iter().map(|p| p.item.clone()).collect();
+    let items = items(&placed);
     assert!(policy::uses_uid(&items));
+    assert_eq!(
+        policy::to_text(&items),
+        "(include \"sv2/default\")\n(allow file-write* (subpath \"/private/var/tmp/orca-port-scan-$UID\"))\n"
+    );
     let shown = expanded_text(&r("orca"), &placed, &vars()).unwrap();
+    assert!(shown.contains(";; from agent/orca\n"));
     assert!(shown.contains("(subpath \"/private/var/tmp/orca-port-scan-612\")"));
     let mut none = vars();
     none.uid = None;
@@ -702,5 +721,111 @@ fn expanded_orca_has_the_uid_or_its_stand_in() {
         "(subpath \"/private/var/tmp/orca-port-scan-{}\")",
         policy::UID_STAND_IN
     )));
-    assert!(!shown.contains("__UID__"));
+    check_items(
+        &r("agent/orca"),
+        &items_of(&store, &r("agent/orca")).unwrap(),
+    )
+    .unwrap();
+}
+
+/// An agent and a browser that sv2 has never heard of bring rules of their
+/// own, with nothing but files of the user's.
+#[test]
+fn a_definition_of_the_users_brings_its_rules() {
+    let s = Scratch::new("definitions");
+    let put = |kind: &str, name: &str, file: &str, text: &str| {
+        let dir = s.0.join(kind).join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(file), text).unwrap();
+    };
+    let about = "schema = 1\ndescription = \"x\"\nsummary = \"x\"\n";
+    let agent = format!("{about}[install.guest]\nbinary = [\"~/bin/x\"]\n");
+    let sandbox = "[sandbox]\nrules = \"sandbox.sb\"\n";
+    put(
+        "agents",
+        "newbot",
+        "agent.toml",
+        &format!("{agent}{sandbox}"),
+    );
+    put(
+        "agents",
+        "newbot",
+        "sandbox.sb",
+        ";; newbot: its locks\n(allow file-write* (literal \"/private/var/tmp/newbot-$UID\"))\n",
+    );
+    put("agents", "plain", "agent.toml", &agent);
+    put(
+        "browsers",
+        "newweb",
+        "browser.toml",
+        &format!("{about}[run]\nstart = \"start.sh\"\nready = \"on {{port}}\"\n{sandbox}"),
+    );
+    put("browsers", "newweb", "start.sh", "exit 1\n");
+    put("browsers", "newweb", "sandbox.sb", ";; newweb: its rendezvous\n(allow mach-lookup mach-register (global-name-prefix \"com.example.newweb.\"))\n");
+    s.put(
+        "mine",
+        "(include \"sv2/default\")\n(include \"agent/newbot\")\n(include \"browser/newweb\")\n",
+    );
+    let store = s.store();
+    let sent = policy::to_text(&items_of(&store, &r("mine")).unwrap());
+    assert!(
+        sent.contains("newbot-$UID") && sent.contains("com.example.newweb."),
+        "{sent}"
+    );
+    assert!(
+        !sent.contains("agent/") && !sent.contains("browser/"),
+        "{sent}"
+    );
+    check_items(&r("mine"), &items_of(&store, &r("mine")).unwrap()).unwrap();
+    let listed = list_text(&store, Listed::Components);
+    assert!(
+        listed.contains("agent/newbot") && listed.contains("its locks"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("browser/newweb") && !listed.contains("agent/plain"),
+        "{listed}"
+    );
+    // One that brings none, or that is not there, is an error that says so.
+    for (inc, words) in [
+        ("agent/plain", "brings no sandbox rules"),
+        ("agent/nobody", "unknown agent 'nobody'"),
+    ] {
+        s.put("bad", &format!("(include \"{inc}\")\n"));
+        let e = items_of(&store, &r("bad")).unwrap_err();
+        assert!(e.message().contains(words), "{}", e.message());
+    }
+    // A mistake in the rules is the definition's.
+    put("agents", "newbot", "sandbox.sb", "(allow default)\n");
+    assert!(store
+        .agents
+        .load("newbot")
+        .unwrap_err()
+        .message()
+        .contains("sandbox.sb: line 1"));
+}
+
+/// The rules of a definition are not a file of `policies/` or `components/`.
+#[test]
+fn a_definitions_rules_cannot_be_edited_renamed_or_removed() {
+    for reference in ["agent/orca", "browser/chrome"] {
+        assert!(refuse_builtin(&r(reference), "edited").is_err());
+    }
+}
+
+/// A policy with a component whose rules moved is told what to include.
+#[test]
+fn a_policy_with_a_component_that_moved_says_what_to_include() {
+    let kept = |text: &str| Kept {
+        name: "mine".into(),
+        items: policy::parse(text).unwrap(),
+    };
+    let lines = moved_lines(
+        "work",
+        &kept("(include \"sv2/default\")\n(include \"sv2/component/orca\")\n"),
+    );
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0]
+        .contains("Include agent/orca in its place, then run: sv2 profile set work --policy mine"));
+    assert!(moved_lines("work", &kept("(include \"sv2/default\")\n")).is_empty());
 }

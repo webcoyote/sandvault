@@ -838,6 +838,23 @@ fn every_builtin_allow_names_its_probe() {
     let names = probe_names();
     assert!(names.len() > 40, "found only {} probes", names.len());
     let mut texts: Vec<(&str, &str)> = BUILTINS.iter().map(|b| (b.name, b.text)).collect();
+    // The rules of the definitions that ship with sv2 are held to it too.
+    let mut definitions = Vec::new();
+    for dir in ["agents", "browsers"] {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(dir);
+        for entry in std::fs::read_dir(root).unwrap().flatten() {
+            if let Ok(text) = std::fs::read_to_string(entry.path().join("sandbox.sb")) {
+                definitions.push((
+                    format!("{dir}/{}", entry.file_name().to_string_lossy()),
+                    text,
+                ));
+            }
+        }
+    }
+    assert!(!definitions.is_empty());
+    texts.extend(definitions.iter().map(|(n, t)| (n.as_str(), t.as_str())));
     texts.push(("first", FIRST));
     texts.push(("last", LAST));
     let mut allows = 0;
@@ -951,30 +968,92 @@ fn every_builtin_renders() {
     }
 }
 
-/// sv2/component/orca names the profile's account's own directory and no
-/// other: its UID when there is one, the stand-in when there is none.
+/// `$UID` in a path is the profile's account's UID, or the stand-in when
+/// there is no account, and it survives being sent and kept.
 #[test]
-fn orca_names_the_accounts_own_directory() {
-    let items = parse("(include \"sv2/default\")\n(include \"sv2/component/orca\")").unwrap();
+fn a_path_may_have_the_accounts_uid() {
+    let text =
+        "(allow file-write* (subpath \"/private/var/tmp/tool-$UID\") (prefix \"$HOME/$UID.\"))\n";
+    let items = parse(text).unwrap();
+    assert_eq!(to_text(&items), text);
     assert!(uses_uid(&items));
-    assert!(!uses_uid(&parse("(include \"sv2/default\")").unwrap()));
-    let text = render(&kept("mine", items.clone()), &vars(), &[]).unwrap();
-    assert!(text.contains("(subpath \"/private/var/tmp/orca-port-scan-612\")"));
-    assert!(!text.contains("__"));
-    assert_eq!(
-        text.matches("(subpath \"/private/var/tmp/orca-port-scan-")
-            .count(),
-        1
-    );
+    assert!(!uses_uid(
+        &parse("(include \"sv2/default\")\n(allow file-read* (literal \"$HOME/x\"))").unwrap()
+    ));
+    let rendered = render(&kept("mine", items.clone()), &vars(), &[]).unwrap();
+    assert!(rendered.contains(
+        "(allow file-write* (subpath \"/private/var/tmp/tool-612\") (prefix \"/Users/sv2-pat-work/612.\"))"
+    ));
     let mut v = vars();
     v.uid = None;
-    let text = render(&kept("mine", items), &v, &[]).unwrap();
-    assert!(text.contains(&format!(
-        "(subpath \"/private/var/tmp/orca-port-scan-{UID_STAND_IN}\")"
+    let rendered = render(&kept("mine", items), &v, &[]).unwrap();
+    assert!(rendered.contains(&format!(
+        "(subpath \"/private/var/tmp/tool-{UID_STAND_IN}\")"
     )));
-    // Not in sv2/default.
-    let text = render(&Kept::default_policy(), &vars(), &[]).unwrap();
-    assert!(!text.contains("/private/var/tmp/orca-port-scan"));
+    for bad in [
+        "/tmp/$UIDS",
+        "/tmp/$UID_x",
+        "/tmp/$UID$",
+        "/tmp/$USER",
+        "$UID",
+        "$UID/x",
+    ] {
+        assert!(
+            parse(&format!("(allow file-read* (literal \"{bad}\"))")).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+/// The rules of a definition are a component that no profile can have
+/// alone, that `sv2` replaces with its rules, and that the helper refuses.
+#[test]
+fn a_definitions_rules_are_a_component_the_helper_never_sees() {
+    for (text, origin) in [
+        ("agent/mine", Origin::Agent),
+        ("browser/mine", Origin::Browser),
+    ] {
+        let r = Ref::parse(text).unwrap();
+        assert_eq!(
+            (r.origin, r.kind, r.name.as_str()),
+            (origin, Kind::Component, "mine")
+        );
+        assert_eq!(r.to_string(), text);
+        assert!(r.is_definition() && !r.is_builtin());
+        assert!(check_settable(text).is_err());
+        let include = format!("(include \"{text}\")\n");
+        assert!(render(&kept("mine", parse(&include).unwrap()), &vars(), &[]).is_err());
+        let placed = expand_placed("mine", &|s| {
+            Ok(Some(if s == "mine" {
+                include.clone()
+            } else {
+                "(allow signal)\n".into()
+            }))
+        })
+        .unwrap();
+        assert_eq!(placed.len(), 1);
+        assert_eq!(placed[0].policy, text);
+    }
+    for bad in [
+        "agent/",
+        "agent/a/b",
+        "browser/Mine",
+        "agent/../x",
+        "sv2/agent/x",
+    ] {
+        assert!(Ref::parse(bad).is_none(), "{bad}");
+    }
+}
+
+/// A component whose rules moved has none left, and names a reference.
+#[test]
+fn a_component_that_moved_is_empty_and_says_where() {
+    let moved: Vec<&Builtin> = BUILTINS.iter().filter(|b| b.moved_to().is_some()).collect();
+    assert_eq!(moved.len(), 1);
+    for b in moved {
+        assert!(parse(b.text).unwrap().is_empty(), "{}", b.name);
+        assert!(Ref::parse(b.moved_to().unwrap()).is_some(), "{}", b.name);
+    }
 }
 
 /// The workspace component has one write rule for each directory a

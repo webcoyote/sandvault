@@ -198,6 +198,7 @@ says whose it is and what it is:
 |---|---|---|
 | sv2's | `sv2/NAME` | `sv2/component/NAME` |
 | Yours | `NAME` | `component/NAME` |
+| A definition's | | `agent/NAME`, `browser/NAME` |
 
 Yours are files: `~/.config/sandvault2/policies/NAME.sb` and
 `~/.config/sandvault2/components/NAME.sb`. A name of yours never means one
@@ -531,6 +532,11 @@ lines and the homepage's address for `sv2 agent describe`, are required. `sv2` r
 A program that needs more than the keys say can have a `wrapper`: a shell
 script beside `agent.toml` that runs in the sandbox, is given the program
 and its arguments, and runs it (`sv2/agents/herdr/run.sh` is one).
+
+A program that needs something the sandbox refuses it can bring the rules
+for it: `[sandbox]` with `rules = "sandbox.sb"`, a file in the format of a
+policy, for an agent or a browser. A profile gets them only when its policy
+says `(include "agent/NAME")` or `(include "browser/NAME")`.
 
 
 ## Migrating from `sv` to `sv2` (and back)

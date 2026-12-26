@@ -53,3 +53,12 @@ start = "start.sh"
 ready = "listening on 127.0.0.1:{port}"
 # A line for the agent, after what it is told about every browser.
 #told = "It is {name}."
+
+# What the browser needs that the sandbox refuses it (sv2 audit shows what
+# that is): a file of rules beside this one, in the format of a policy
+# (https://sandvault.codeofhonor.com/docs/sv2/policies/#rules). $UID in a
+# path is the UID of the sandbox's account. No profile gets the rules by
+# itself: include them in its policy, with (include "browser/{name}"). Check
+# them with: sv2 policy check browser/{name}
+#[sandbox]
+#rules = "sandbox.sb"

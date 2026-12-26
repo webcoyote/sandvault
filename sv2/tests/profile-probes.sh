@@ -86,7 +86,7 @@ allowed "stat raw disks and bpf" /usr/bin/stat /dev/disk0 /dev/rdisk0 /dev/bpf0
 # Orca's port scanner keeps its lock files in /private/var/tmp/orca-port-scan-UID,
 # as Orca makes them (src/main/ports/darwin-port-scan-lock.ts): the
 # directory 0700, then a file opened with O_EXLOCK. Only under a policy with
-# sv2/component/orca (SV_PROBE_ORCA is 1), and only this account's
+# agent/orca (SV_PROBE_ORCA is 1), and only this account's
 # directory. What it made it removes; a directory it found (Orca's own,
 # when this account runs Orca) it leaves.
 ORCA_LOCK='import fcntl, os
@@ -144,7 +144,7 @@ if [[ "${SV_PROBE_ORCA:-0}" == "1" ]]; then
     [[ "$ORCA_UID" == 501 ]] || ORCA_OTHERS+=(501)
     allowed "another account's Orca port scan directory is refused (orca)" /usr/bin/python3 -I -c "$ORCA_REFUSED" "${ORCA_OTHERS[@]}"
 else
-    allowed "Orca's port scan directory is refused without the orca component" /usr/bin/python3 -I -c "$ORCA_REFUSED" "$ORCA_UID"
+    allowed "Orca's port scan directory is refused without the rules of agent/orca" /usr/bin/python3 -I -c "$ORCA_REFUSED" "$ORCA_UID"
 fi
 
 # --- processes and identity

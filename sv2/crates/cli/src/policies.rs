@@ -9,6 +9,7 @@
 //! |---|---|---|
 //! | built in | `sv2/NAME` | `sv2/component/NAME` |
 //! | yours | `NAME` | `component/NAME` |
+//! | a definition's | | `agent/NAME`, `browser/NAME` |
 //!
 //! The user's are files in `~/.config/sandvault2/policies/NAME.sb` and
 //! `~/.config/sandvault2/components/NAME.sb`. A name of the user's has no
@@ -27,7 +28,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use sv2_common::policy::{
-    self, builtin, expand_placed, Item, Kept, Kind, Placed, Ref, Vars, BUILTINS,
+    self, builtin, expand_placed, Item, Kept, Kind, Origin, Placed, Ref, Vars, BUILTINS,
     DEFAULT_IOS_POLICY, DEFAULT_POLICY, IOS_SIMULATOR_COMPONENT, IOS_STUB_COMPONENT,
     MAX_POLICY_BYTES, REF_FORMS,
 };
@@ -37,7 +38,7 @@ use sv2_common::{
     Obelus, DEFAULT_PROFILE, LOAD_TEST_SESSION_ID, WORKSPACE_ROOT,
 };
 
-use crate::agent::{refuse_if_sandbox_writable_as, Guarded};
+use crate::agent::{self, refuse_if_sandbox_writable_as, DefKind, Guarded, Sources};
 use crate::said::{Block, Field, Value};
 use crate::wizard;
 use crate::{fail, list_profiles, ProfileLine};
@@ -69,6 +70,7 @@ fn dir_name(kind: Kind) -> &'static str {
 
 /// Where a reference of the user's is, as the user would write it.
 fn shown(r: &Ref) -> String {
+    debug_assert!(!r.is_definition());
     format!("~/.config/sandvault2/{}/{}.sb", dir_name(r.kind), r.name)
 }
 
@@ -79,6 +81,10 @@ struct Store {
     root: Option<PathBuf>,
     policies: Option<PathBuf>,
     components: Option<PathBuf>,
+    /// The definitions, some of which bring rules of their own. Each is
+    /// examined as it is read, as when it is run.
+    agents: Sources,
+    browsers: Sources,
 }
 
 impl Store {
@@ -104,10 +110,13 @@ impl Store {
             policies: trusted(Kind::Policy)?,
             components: trusted(Kind::Component)?,
             root,
+            agents: Sources::locate(DefKind::Agent),
+            browsers: Sources::locate(DefKind::Browser),
         })
     }
 
-    /// A store of two directories as they are, for tests.
+    /// A store of two directories as they are, and of the definitions in
+    /// `agents` and `browsers` beside them, for tests.
     #[cfg(test)]
     fn at(root: &Path) -> Store {
         let dir = |kind| Some(root.join(dir_name(kind))).filter(|d| d.is_dir());
@@ -115,7 +124,52 @@ impl Store {
             policies: dir(Kind::Policy),
             components: dir(Kind::Component),
             root: Some(root.to_path_buf()),
+            agents: Sources {
+                user: Some(root.join("agents")),
+                builtin: None,
+                kind: DefKind::Agent,
+            },
+            browsers: Sources {
+                user: Some(root.join("browsers")),
+                builtin: None,
+                kind: DefKind::Browser,
+            },
         }
+    }
+
+    /// The rules the definition of `r` brings, and where it was found; None
+    /// when it brings none.
+    fn definition_rules(&self, r: &Ref) -> Result<Option<(String, agent::Origin)>, Error> {
+        let (origin, rules) = if r.origin == Origin::Browser {
+            let b = crate::browser::load(&self.browsers, &r.name)?;
+            (b.origin, b.sandbox)
+        } else {
+            let d = self.agents.load(&r.name)?;
+            (d.origin, d.sandbox)
+        };
+        Ok(rules.map(|text| (text, origin)))
+    }
+
+    /// Every definition that brings rules: its reference, where it was
+    /// found and the rules. One that cannot be read is left out: `sv2
+    /// doctor` has the reason.
+    fn definitions(&self) -> Vec<(Ref, agent::Origin, String)> {
+        [
+            (Origin::Agent, &self.agents),
+            (Origin::Browser, &self.browsers),
+        ]
+        .into_iter()
+        .flat_map(|(origin, sources)| sources.names().into_iter().map(move |name| (origin, name)))
+        .filter_map(|(origin, name)| {
+            let r = Ref {
+                origin,
+                kind: Kind::Component,
+                name,
+            };
+            let (text, from) = self.definition_rules(&r).ok()??;
+            Some((r, from, text))
+        })
+        .collect()
     }
 
     fn dir(&self, kind: Kind) -> Option<&PathBuf> {
@@ -168,8 +222,18 @@ impl Store {
     }
 
     /// The text of a reference of the user's; None when there is none. A
-    /// file over the size a policy may be is refused unread.
+    /// file over the size a policy may be is refused unread. For a
+    /// definition's, the rules it brings; none is an error of its own.
     fn read(&self, r: &Ref) -> Result<Option<String>, Error> {
+        if r.is_definition() {
+            return match self.definition_rules(r)? {
+                Some((text, _)) => Ok(Some(text)),
+                None => Err(Error::new(
+                    format!("the definition of {r} brings no sandbox rules ([sandbox]), so there is nothing to include"),
+                    Obelus("snazzy teapot"),
+                )),
+            };
+        }
         let Some(path) = self.path(r) else {
             return Ok(None);
         };
@@ -631,6 +695,7 @@ pub fn drift(p: &ProfileLine) -> Vec<String> {
         }
     };
     let mut lines: Vec<String> = stub_line(&p.name, &kept).into_iter().collect();
+    lines.extend(moved_lines(&p.name, &kept));
     lines.extend(file_drift(p, &kept));
     lines
 }
@@ -644,6 +709,20 @@ fn stub_line(profile: &str, kept: &Kept) -> Option<String> {
         "policy {0} of profile '{profile}' includes {IOS_STUB_COMPONENT}, which no longer gives the iOS simulator. For the simulator in every session of the profile, include {IOS_SIMULATOR_COMPONENT} in its place, then run: sv2 profile set {profile} --policy {0} (or set {DEFAULT_IOS_POLICY}); without it, take the include out",
         kept.name
     ))
+}
+
+/// A policy that includes a component whose rules are now elsewhere, and
+/// which allows nothing itself (`Builtin::moved_to`): what to include.
+fn moved_lines(profile: &str, kept: &Kept) -> Vec<String> {
+    BUILTINS
+        .iter()
+        .filter(|b| kept.includes(b.reference))
+        .filter_map(|b| Some((b.reference, b.moved_to()?)))
+        .map(|(old, new)| format!(
+            "policy {0} of profile '{profile}' includes {old}, which no longer allows anything: its rules are now {new}. Include {new} in its place, then run: sv2 profile set {profile} --policy {0}",
+            kept.name
+        ))
+        .collect()
 }
 
 /// When the file of a profile's policy no longer says what was applied to
@@ -812,6 +891,9 @@ pub fn names(which: crate::completions::Which) -> Vec<String> {
             Which::All | Which::Yours => store.all_refs(),
         };
         names.extend(refs.iter().map(ToString::to_string));
+        if which == Which::All {
+            names.extend(store.definitions().iter().map(|(r, _, _)| r.to_string()));
+        }
     }
     names
 }
@@ -843,6 +925,12 @@ fn table(store: &Store, kind: Kind, heading: &str) -> Vec<[String; 3]> {
     for r in store.refs(kind) {
         let text = store.read(&r).ok().flatten().unwrap_or_default();
         rows.push([r.to_string(), "yours".to_string(), summary(&r.name, &text)]);
+    }
+    if kind == Kind::Component {
+        for (r, from, text) in store.definitions() {
+            let about = summary(&r.name, &text);
+            rows.push([r.to_string(), from.label().to_string(), about]);
+        }
     }
     rows
 }
@@ -1130,8 +1218,12 @@ pub fn check(reference: &str) -> ExitCode {
     }
 }
 
-/// Refuse a built-in where only the user's own will do.
+/// Refuse a built-in where only the user's own will do, and the rules of a
+/// definition, which are a file of the definition.
 fn refuse_builtin(r: &Ref, verb: &str) -> Result<(), Error> {
+    if r.is_definition() {
+        return Err(Error::new(format!("{r} is the [sandbox] rules of a definition and cannot be {verb} here; change the file in the definition's directory instead"), Obelus("peckish heron")));
+    }
     if !r.is_builtin() {
         return Ok(());
     }
@@ -1352,6 +1444,9 @@ pub fn rename(old: &str, new: &str) -> ExitCode {
     let result = (|| -> Result<(), Error> {
         let (from, to) = (parse_ref(old)?, parse_ref(new)?);
         refuse_builtin(&from, "renamed")?;
+        if to.is_definition() {
+            refuse_builtin(&to, "written")?;
+        }
         if to.is_builtin() {
             return Err(Error::new(
                 format!("{to} is a name sv2 keeps for its own"),
@@ -1436,8 +1531,10 @@ const POLICY_TEMPLATE: &str = r#";; NAME: a policy of your own
 ;;   (allow OPERATION... FILTER...)
 ;;   (deny OPERATION... FILTER...)
 ;; sv2's are sv2/NAME and sv2/component/NAME; yours are NAME and
-;; component/NAME. See them all with: sv2 policy list
+;; component/NAME; agent/NAME and browser/NAME are the rules a definition
+;; brings. See them all with: sv2 policy list
 ;; A path is absolute, or starts with $HOME or $WORKSPACE (the sandbox's).
+;; $UID in a path is the UID of the sandbox's account.
 ;;
 ;; Check it with: sv2 policy check NAME
 ;; Give it to a profile with: sv2 profile set PROFILE --policy NAME
@@ -1491,6 +1588,9 @@ fn new_text(r: &Ref, from: Option<&Ref>) -> String {
 pub fn new(reference: &str, from: Option<&str>) -> ExitCode {
     let result = (|| -> Result<PathBuf, Error> {
         let r = parse_ref(reference)?;
+        if r.is_definition() {
+            refuse_builtin(&r, "written")?;
+        }
         if r.is_builtin() {
             return Err(Error::new(
                 format!(

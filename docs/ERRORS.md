@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-737 obelus.
+740 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -434,6 +434,7 @@ obelus stays the one of the place that found the problem.
 | peckish basilisk | usage error | unknown option '«a»' | `cli/src/args.rs` `read_options` |
 | peckish crankshaft | error | line «line»: a ) that closes nothing | `common/src/shadow.rs` `read` |
 | peckish flagon | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
+| peckish heron | error | «r» is the [sandbox] rules of a definition and cannot be «verb» here; change the file in the definition's directory instead | `cli/src/policies.rs` `refuse_builtin` |
 | pensive bagpipe | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | pensive blunderbuss | error | cancelled; nothing was written | `cli/src/wizard.rs` `ask` |
 | pensive chinchilla | error | no account has UID «uid» | `helper/src/main.rs` `caller_from_sudo` |
@@ -498,7 +499,7 @@ obelus stays the one of the place that found the problem.
 | quizzical marmot | error | cannot replace «…» with the edited copy: «e». | `cli/src/policies.rs` `edit_inner` |
 | quizzical tambourine | usage error | which shell? Name one of «…» | `cli/src/args.rs` `parse_completions` |
 | quizzical turnip | error | Homebrew could not install «what» («status») | `cli/src/main.rs` `brew_install` |
-| quizzical wheelbarrow | error | "«path»": a path may start with $HOME or $WORKSPACE, and have no other $ | `common/src/policy.rs` `check_path` |
+| quizzical wheelbarrow | error | "«path»": a path may start with $HOME or $WORKSPACE, have $UID in it, and have no other $ | `common/src/policy.rs` `check_path` |
 | rambunctious basilisk | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | rambunctious dormouse | error | registry: missing header '«HEADER»' | `helper/src/registry.rs` `parse` |
 | rambunctious teacup | error | mkdir «name»: «err» | `helper/src/sys.rs` `mkdir_at` |
@@ -588,6 +589,7 @@ obelus stays the one of the place that found the problem.
 | smug platypus | error | «SSHD» -G failed («…») / «SSHD» -G failed («…»): «said» | `helper/src/ops.rs` `check_sshd_reads_dropin` |
 | smug walrus | error | cannot find my own executable: «e» | `helper/src/ops.rs` `install_helper_binary` |
 | smug wheelbarrow | error | cannot read an ACL: «…» | `cli/src/repair.rs` `text` |
+| snazzy teapot | error | the definition of «r» brings no sandbox rules ([sandbox]), so there is nothing to include | `cli/src/policies.rs` `read` |
 | sneezy cassowary | error | includes "«inc»", which sv2 does not have | `common/src/policy.rs` `expand_one` |
 | sneezy kumquat | error | line «start»: a ( that is not closed | `common/src/shadow.rs` `read` |
 | sneezy pocketwatch | error | there is a «to» already | `cli/src/policies.rs` `rename` |
@@ -640,6 +642,7 @@ obelus stays the one of the place that found the problem.
 | sullen colander | error | «SSHD_DROPIN_DIR» is not a root-only directory. | `helper/src/ops.rs` `install_sshd_dropin` |
 | sullen dormouse | error | no workspace for profile '«profile»'; create it with: sv2 profile add «profile» | `cli/src/repair.rs` `open_workspace` |
 | sullen griffin | error | unexpected ACL entry: «line» | `cli/src/repair.rs` `inherited_acl_text` |
+| tactful walrus | error | rules '«name»' must be the name of a .sb file in the definition's directory | `cli/src/agent.rs` `read` |
 | tangled clothesline | error | cannot write «…»: «e» | `cli/src/settings.rs` `save_in` |
 | tangled kazoo | error | line «number» of a built-in has a deny that does not start its line, which would not be tagged | `common/src/policy.rs` `tag_denies` |
 | tangled spelunker | error | /usr/bin/find could not look through the source («status»). | `cli/src/migrate.rs` `foreign_directories` |
