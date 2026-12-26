@@ -19,10 +19,13 @@ sv's version, and those before 1.44.0 are sv only.
 #### Added
 - The policy `sv2/no-internet` and the component `sv2/component/localhost`. Under `sv2/no-internet` a sandbox connects only to this Mac's own addresses (development servers, `sv-browser`, a model served on this Mac) and looks up no host names; the rest is as in `sv2/default`. Agents that call their provider's API on the internet can't reach it under this policy. A server on this Mac that fetches for the sandbox, such as a proxy, still reaches the internet. To use it, run `sv2 profile set NAME --policy sv2/no-internet`. See [No internet](https://sandvault.codeofhonor.com/docs/sv2/no-internet/)
 - `sv2 freehand` runs [Freehand](https://github.com/microsoft/FreeHand), Microsoft's minimal agent harness (alpha), in the sandbox. Homebrew has no package of it, so its own installer puts it in the sandbox's home on first run, with or without `--native`
+- An agent's or a browser's definition can bring the sandbox rules it needs: `[sandbox] rules = "sandbox.sb"`, a file in the format of a policy. A profile gets them only when its policy says `(include "agent/NAME")` or `(include "browser/NAME")`. `sv2 policy list`, `policy show` and `policy check` know them, and `sv2 agent describe` says when there are any. See [Custom agents](https://sandvault.codeofhonor.com/docs/sv2/custom-agents/#sandbox-rules)
+- A path in a policy can have `$UID` in it, the user ID of the sandbox's account
 
 #### Changed
 - `sv2/default`, `sv2/default-ps` and `sv2/default-ios` include `sv2/component/localhost` after `sv2/component/network`. It allows nothing the network doesn't already, so what these policies allow is unchanged
 - `sv2 policy new` asks about the network in two questions: Internet (other hosts and DNS), then, only when that is no, This Mac (servers on localhost, `sv-browser`, local models). Internet yes gives the network as before; no and yes gives the same includes as `sv2/no-internet`; no and no leaves out IP networking, as "no" to the network did before. A policy made before asks nothing new: `sv2 policy new NAME --again` reads the missing This Mac answer as no when the network was no, so it is not widened, and as yes when the network was yes. See [Writing a policy with questions](https://sandvault.codeofhonor.com/docs/sv2/policies/#writing-a-policy-with-questions)
+- Orca's sandbox rule is in its definition, as `agent/orca`. `sv2/component/orca` still loads and no longer allows anything: in a policy that includes it, include `agent/orca` in its place, then run `sv2 profile set NAME --policy POLICY`. sv2 says so when a session starts, and in `sv2 doctor`
 - Run `sv2 host install` after upgrading: the sandbox profiles changed
 
 ## [2.1.0] - 2026-12-25

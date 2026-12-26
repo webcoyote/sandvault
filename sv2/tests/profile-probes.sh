@@ -86,7 +86,7 @@ allowed "stat raw disks and bpf" /usr/bin/stat /dev/disk0 /dev/rdisk0 /dev/bpf0
 # Orca's port scanner keeps its lock files in /private/var/tmp/orca-port-scan-UID,
 # as Orca makes them (src/main/ports/darwin-port-scan-lock.ts): the
 # directory 0700, then a file opened with O_EXLOCK. Only under a policy with
-# sv2/component/orca (SV_PROBE_ORCA is 1), and only this account's
+# agent/orca (SV_PROBE_ORCA is 1), and only this account's
 # directory. What it made it removes; a directory it found (Orca's own,
 # when this account runs Orca) it leaves.
 ORCA_LOCK='import fcntl, os
@@ -144,7 +144,7 @@ if [[ "${SV_PROBE_ORCA:-0}" == "1" ]]; then
     [[ "$ORCA_UID" == 501 ]] || ORCA_OTHERS+=(501)
     allowed "another account's Orca port scan directory is refused (orca)" /usr/bin/python3 -I -c "$ORCA_REFUSED" "${ORCA_OTHERS[@]}"
 else
-    allowed "Orca's port scan directory is refused without the orca component" /usr/bin/python3 -I -c "$ORCA_REFUSED" "$ORCA_UID"
+    allowed "Orca's port scan directory is refused without the rules of agent/orca" /usr/bin/python3 -I -c "$ORCA_REFUSED" "$ORCA_UID"
 fi
 
 # --- processes and identity
@@ -177,8 +177,10 @@ allowed "date, hostname, uname" /bin/sh -c 'date >/dev/null && uname -a >/dev/nu
 allowed "zsh login shell" /bin/zsh -lc 'print -r -- ok'
 allowed "open a pty" /usr/bin/python3 -c 'import pty, os; m, s = pty.openpty(); os.write(s, b"x"); os.ttyname(s)'
 # ON_PTY CODE: runs CODE in a child whose controlling terminal is a new
-# pty, as a session's is; what the child prints arrives on the pty.
-ON_PTY='import os, pty, sys
+# pty, as a session's is; what the child prints arrives on the pty. The child
+# waits until that is read (tcdrain): macOS drops what is still unread a
+# moment after the last close, and on a busy Mac the parent can be that late.
+ON_PTY='import os, pty, sys, termios
 pid, fd = pty.fork()
 if pid == 0:
     try:
@@ -186,6 +188,7 @@ if pid == 0:
         os.write(1, b"\nsv2-probe-done\n")
     except BaseException as e:
         os.write(1, ("\n" + repr(e) + "\n").encode())
+    termios.tcdrain(1)
     os._exit(0)
 out = b""
 while True:

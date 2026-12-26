@@ -470,11 +470,14 @@ mod tests {
         let with_ios = kept("sv2/default-ios", "(include \"sv2/default-ios\")\n");
         assert!(with_ios.includes(IOS_SIMULATOR_COMPONENT));
         assert!(!Kept::default_policy().includes(IOS_SIMULATOR_COMPONENT));
+        // As sv2 sends a policy with (include "agent/orca"): its rules.
         let with_orca = kept(
             "orca",
-            "(include \"sv2/default\")\n(include \"sv2/component/orca\")\n",
+            &format!(
+                "(include \"sv2/default\")\n{}",
+                include_str!("../../../agents/orca/sandbox.sb")
+            ),
         );
-        assert!(!Kept::default_policy().includes("sv2/component/orca"));
         let no_internet = kept(NO_INTERNET_POLICY, "(include \"sv2/no-internet\")\n");
         assert!(no_internet.includes(LOCALHOST_COMPONENT));
         assert!(!no_internet.includes(NETWORK_COMPONENT));

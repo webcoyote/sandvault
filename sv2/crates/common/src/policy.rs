@@ -9,7 +9,7 @@
 //!
 //! Every policy and component is named by a reference that says what it is
 //! and whose (`Ref`): `sv2/default`, `sv2/component/network`, `reference`,
-//! `component/tools`. The built-in components are the helper's own text and
+//! `component/tools`, `agent/orca`. The built-in components are the helper's own text and
 //! are not held to the format: they keep a pattern for raw disks and
 //! `/bin/ps` outside the sandbox.
 
@@ -86,6 +86,9 @@ const ADDRESS_KINDS: &[&str] = &[
 
 /// The names a path may start with, and what the helper fills in for them.
 pub const PATH_VARIABLES: &[&str] = &["$HOME", "$WORKSPACE"];
+/// The name of the profile's account's UID, which may be anywhere in a path:
+/// for a program that names a directory after its user's.
+pub const UID_VARIABLE: &str = "$UID";
 
 // ---------------------------------------------------------------------------
 // Names
@@ -103,6 +106,16 @@ pub fn valid_policy_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
+/// The name of an agent or a browser, as their definitions have it: like a
+/// policy's, but up to 64 characters.
+pub fn valid_definition_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=64).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
 /// A policy, which a profile can have, or a component, which a policy
 /// includes and which is not a policy alone: `core` without a component
 /// that reads files starts no program.
@@ -112,11 +125,27 @@ pub enum Kind {
     Component,
 }
 
-/// Whose: the ones that ship with sv2, or the user's own files.
+/// Whose: the ones that ship with sv2, the user's own files, or the rules
+/// that an agent's or a browser's definition brings (always a component).
+/// `sv2` replaces an include of any but the first with its rules before it
+/// sends a policy, so the helper knows no agent or browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Builtin,
     User,
+    Agent,
+    Browser,
+}
+
+impl Origin {
+    /// What starts a reference to the rules of a definition.
+    fn definition_prefix(self) -> Option<&'static str> {
+        match self {
+            Origin::Agent => Some("agent/"),
+            Origin::Browser => Some("browser/"),
+            Origin::Builtin | Origin::User => None,
+        }
+    }
 }
 
 /// What an include and `--policy` name: kind and origin are part of it.
@@ -125,6 +154,7 @@ pub enum Origin {
 /// |---|---|---|
 /// | built in | `sv2/NAME` | `sv2/component/NAME` |
 /// | the user's | `NAME` | `component/NAME` |
+/// | a definition's | | `agent/NAME`, `browser/NAME` |
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ref {
     pub origin: Origin,
@@ -136,8 +166,17 @@ const BUILTIN_PREFIX: &str = "sv2/";
 const COMPONENT_PREFIX: &str = "component/";
 
 impl Ref {
-    /// None for anything that is not one of the four forms.
+    /// None for anything that is not one of the forms.
     pub fn parse(s: &str) -> Option<Ref> {
+        for origin in [Origin::Agent, Origin::Browser] {
+            if let Some(name) = origin.definition_prefix().and_then(|p| s.strip_prefix(p)) {
+                return valid_definition_name(name).then(|| Ref {
+                    origin,
+                    kind: Kind::Component,
+                    name: name.to_string(),
+                });
+            }
+        }
         let (origin, rest) = match s.strip_prefix(BUILTIN_PREFIX) {
             Some(rest) => (Origin::Builtin, rest),
             None => (Origin::User, s),
@@ -163,10 +202,18 @@ impl Ref {
     pub fn is_builtin(&self) -> bool {
         self.origin == Origin::Builtin
     }
+
+    /// The rules of an agent's or a browser's definition.
+    pub fn is_definition(&self) -> bool {
+        self.origin.definition_prefix().is_some()
+    }
 }
 
 impl std::fmt::Display for Ref {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(prefix) = self.origin.definition_prefix() {
+            return write!(f, "{prefix}{}", self.name);
+        }
         if self.is_builtin() {
             f.write_str(BUILTIN_PREFIX)?;
         }
@@ -179,7 +226,7 @@ impl std::fmt::Display for Ref {
 
 /// What a reference must look like, for messages.
 pub const REF_FORMS: &str =
-    "NAME or component/NAME for yours, sv2/NAME or sv2/component/NAME for sv2's (NAME not sv2 or component)";
+    "NAME or component/NAME for yours, sv2/NAME or sv2/component/NAME for sv2's (NAME not sv2 or component), agent/NAME or browser/NAME for the rules of a definition";
 
 fn invalid_ref(s: &str) -> String {
     format!(
@@ -207,6 +254,14 @@ pub struct Builtin {
 impl Builtin {
     pub fn is_component(&self) -> bool {
         self.kind == Kind::Component
+    }
+
+    /// What a component that no longer has rules says to include in its
+    /// place, on a line of its own: `;; sv2-moved-to: REF`.
+    pub fn moved_to(&self) -> Option<&'static str> {
+        self.text
+            .lines()
+            .find_map(|l| l.strip_prefix(";; sv2-moved-to: "))
     }
 }
 
@@ -308,7 +363,7 @@ pub struct Rule {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Filter {
     /// `literal`, `subpath` or `prefix`, and the path as written: it may
-    /// start with a name from `PATH_VARIABLES`.
+    /// start with a name from `PATH_VARIABLES`, and have `UID_VARIABLE`.
     Path { kind: &'static str, path: String },
     /// `global-name` or `global-name-prefix`.
     Name { kind: &'static str, name: String },
@@ -795,7 +850,8 @@ fn check_operation(op: &str, allow: bool, line: u32) -> Result<(), PolicyError> 
     Ok(())
 }
 
-/// Absolute, or starting with `$HOME` or `$WORKSPACE`; no other `$`, and no
+/// Absolute, or starting with `$HOME` or `$WORKSPACE`; `$UID` anywhere, not
+/// run into a longer name; no other `$`, and no
 /// `.` or `..` component, which never match a path the sandbox checks.
 fn check_path(path: &str, line: u32) -> Result<(), PolicyError> {
     let rest = PATH_VARIABLES
@@ -805,12 +861,17 @@ fn check_path(path: &str, line: u32) -> Result<(), PolicyError> {
                 .filter(|r| r.is_empty() || r.starts_with('/'))
         })
         .unwrap_or(path);
-    if rest.contains('$') {
+    let stray = rest.split('$').skip(1).any(|after| {
+        after
+            .strip_prefix(&UID_VARIABLE[1..])
+            .is_none_or(|r| r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+    });
+    if stray {
         return err(
             line,
             Error::new(
                 format!(
-                    "\"{path}\": a path may start with $HOME or $WORKSPACE, and have no other $"
+                    "\"{path}\": a path may start with $HOME or $WORKSPACE, have $UID in it, and have no other $"
                 ),
                 Obelus("quizzical wheelbarrow"),
             ),
@@ -1174,20 +1235,25 @@ pub struct Vars {
     pub workspace_user_dir: String,
     pub workspace: String,
     pub home: String,
-    /// The UID of the profile's account, `__UID__`; None where there is no
+    /// The UID of the profile's account, `$UID`; None where there is no
     /// account behind the render (the helper's check of a policy, `sv2
     /// policy show` before `sv2 profile add`), and `UID_STAND_IN` is
     /// filled in. A profile's stored file always has its account's.
     pub uid: Option<u32>,
 }
 
-/// What `__UID__` is filled in with when there is no account: a name no
+/// What `$UID` is filled in with when there is no account: a name no
 /// account's directory has, so that a rule with it matches nothing real.
 pub const UID_STAND_IN: &str = "UID";
 
 impl Vars {
-    /// `$HOME` and `$WORKSPACE` at the start of a path of the user's.
+    /// `$HOME` and `$WORKSPACE` at the start of a path of the user's, and
+    /// `$UID` anywhere in it.
     fn fill(&self, path: &str) -> String {
+        let uid = self
+            .uid
+            .map_or_else(|| UID_STAND_IN.to_string(), |u| u.to_string());
+        let path = &path.replace(UID_VARIABLE, &uid);
         if let Some(rest) = path.strip_prefix("$HOME") {
             format!("{}{rest}", self.home)
         } else if let Some(rest) = path.strip_prefix("$WORKSPACE") {
@@ -1457,11 +1523,6 @@ pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Pa
         ("__WORKSPACE_USER_DIR__", vars.workspace_user_dir.clone()),
         ("__WORKSPACE__", vars.workspace.clone()),
         ("__HOME__", vars.home.clone()),
-        (
-            "__UID__",
-            vars.uid
-                .map_or_else(|| UID_STAND_IN.to_string(), |u| u.to_string()),
-        ),
     ];
     let mut out = vec![Part {
         source: Source::First,
@@ -1575,13 +1636,16 @@ fn render_items(
     Ok(())
 }
 
-/// Whether a policy names its account's UID: it includes a built-in with
-/// `__UID__`, directly or through a built-in policy.
+/// Whether a policy names its account's UID: a rule of it has a path with
+/// `$UID`. No built-in has one.
 pub fn uses_uid(items: &[Item]) -> bool {
-    builtins_included(items)
-        .iter()
-        .filter_map(|r| builtin(r))
-        .any(|b| b.text.contains("__UID__"))
+    items.iter().any(|item| match item {
+        Item::Include { .. } => false,
+        Item::Rule(r) => r
+            .filters
+            .iter()
+            .any(|f| matches!(f, Filter::Path { path, .. } if path.contains(UID_VARIABLE))),
+    })
 }
 
 /// The references of the built-ins a policy includes, directly or through

@@ -63,6 +63,13 @@ fn header(name: &str, origin: Origin, dir: &std::path::Path) -> String {
     format!("{name} ({}): {}\n", origin.label(), dir.display())
 }
 
+/// What to include in a policy for the sandbox rules a definition brings.
+fn rules_line(reference: &str, rules: Option<&String>) -> String {
+    rules.map_or_else(String::new, |_| {
+        format!("sandbox rules: (include \"{reference}\") in the profile's policy\n")
+    })
+}
+
 /// What the agent `name` is: where its definition is, what a session of it
 /// runs with (a bypass flag, its variables), and its summary.
 pub fn describe_agent(sources: &Sources, name: &str) -> Result<String, Error> {
@@ -78,8 +85,9 @@ pub fn describe_agent(sources: &Sources, name: &str) -> Result<String, Error> {
         .map(|t| format!("runs with: {t}\n"))
         .unwrap_or_default();
     Ok(format!(
-        "{}{trust}\n{}\n",
+        "{}{trust}{}\n{}\n",
         header(&d.name, d.origin, &d.dir),
+        rules_line(&format!("agent/{}", d.name), d.sandbox.as_ref()),
         d.summary
     ))
 }
@@ -88,8 +96,9 @@ pub fn describe_agent(sources: &Sources, name: &str) -> Result<String, Error> {
 pub fn describe_browser(sources: &Sources, name: &str) -> Result<String, Error> {
     let b = browser::load(sources, name)?;
     Ok(format!(
-        "{}\n{}\n",
+        "{}{}\n{}\n",
         header(&b.name, b.origin, &b.dir),
+        rules_line(&format!("browser/{}", b.name), b.sandbox.as_ref()),
         b.summary
     ))
 }
