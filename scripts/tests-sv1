@@ -787,6 +787,9 @@ PLIST
                 marker=$1 now=$2
                 printf "%s" "$(sv2_notice_due "$marker" "$now"; echo $?)"
                 /usr/bin/touch "$marker"
+                # The clock may have ticked since now was read, which would
+                # leave the marker a second short of 30 days old below.
+                now=$(/usr/bin/stat -f %m "$marker")
                 printf "%s" "$(sv2_notice_due "$marker" "$now"; echo $?)"
                 printf "%s" "$(sv2_notice_due "$marker" "$((now + 30 * 24 * 60 * 60))"; echo $?)"
                 printf "%s" "$(SV_NO_SV2_NOTICE=1 sv2_notice_due "$marker" "$((now + 30 * 24 * 60 * 60))"; echo $?)"
