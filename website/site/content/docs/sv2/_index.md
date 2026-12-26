@@ -13,7 +13,7 @@ weight = 1
 
 ```bash
 brew install sandvault              # installs sv and sv2
-sv2 host install                    # asks for your password, once
+sv2 install                         # asks for your password, once
 sv2 profile add default             # the default sandbox and its workspace
 cd /Users/sandvault/$USER/default   # the workspace, where a session starts
 sv2 claude                          # run Claude Code in the default sandbox

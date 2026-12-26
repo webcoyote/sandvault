@@ -229,7 +229,7 @@ fn check_sshd(accounts: &[&str], report: &mut Report) {
     report.section("accounts");
     if !Path::new(SSHD_DROPIN).is_file() {
         report.problem(format!(
-            "{SSHD_DROPIN} is missing, so sshd does not refuse sandbox accounts; run: sv2 host install"
+            "{SSHD_DROPIN} is missing, so sshd does not refuse sandbox accounts; run: sv2 install"
         ));
         return;
     }
@@ -273,7 +273,7 @@ fn check_sshd(accounts: &[&str], report: &mut Report) {
                     report.ok(format!("sshd refuses a login as {account}"));
                 } else {
                     report.problem(format!(
-                        "sshd would not fully refuse a login as {account} (not in effect: {}). Something in sshd's configuration overrides {SSHD_DROPIN}; run 'sv2 host install', and look for a Match block of your own that sets these",
+                        "sshd would not fully refuse a login as {account} (not in effect: {}). Something in sshd's configuration overrides {SSHD_DROPIN}; run 'sv2 install', and look for a Match block of your own that sets these",
                         missing.join("; ")
                     ));
                 }
@@ -466,7 +466,7 @@ fn examine(sources: &Sources, report: &mut Report) {
 
     report.section("helper");
     if !Path::new(HELPER_PATH).is_file() {
-        report.problem("sandvault2 is not installed; an administrator must run: sv2 host install");
+        report.problem("sandvault2 is not installed; an administrator must run: sv2 install");
         check_agents(sources, brew, report);
         check_browsers(&Sources::locate(agent::DefKind::Browser), report);
         return;
@@ -494,7 +494,7 @@ fn examine(sources: &Sources, report: &mut Report) {
         }
         Ok(out) if out.status.code() == Some(i32::from(EXIT_VERSION_MISMATCH)) => {
             report.problem(
-                "the installed helper or its files are older or newer than this sv2; an administrator must run: sv2 host install",
+                "the installed helper or its files are older or newer than this sv2; an administrator must run: sv2 install",
             );
             None
         }

@@ -35,14 +35,13 @@ Some commands moved under `host`, `github` and `profile`. The old names still wo
 
 | Old | New |
 |---|---|
-| `sv2 install`, `uninstall` | `sv2 host install`, `host uninstall` |
 | `sv2 user allow\|deny USER` | `sv2 host user allow\|deny USER` |
 | `sv2 completions SHELL` | `sv2 host completions SHELL` |
 | `sv2 migrate` | `sv2 profile migrate` |
 | `sv2 deploy-key OWNER/REPO` | `sv2 github key OWNER/REPO` |
 | `sv2 gh-token ...` | `sv2 github token ...` |
 
-`sv2 repair PATH` moved to `sv2 profile repair PATH` too, and is back at the top level, with no warning. `sv2 profile repair PATH` still works, also without one.
+`sv2 install`, `sv2 uninstall` and `sv2 repair PATH` moved too, and are back at the top level, with no warning. `sv2 host install`, `sv2 host uninstall` and `sv2 profile repair PATH` still work, written in full, also without one.
 
 A completion script installed before the move keeps working. Print it again with `sv2 host completions SHELL` so it keeps working once the old names are gone.
 

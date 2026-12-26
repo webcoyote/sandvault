@@ -100,7 +100,13 @@ if [[ -x "$I" ]]; then
     deadline=$(($(/bin/date +%s) + 150))
     until tree="$(describe)"; [[ "$tree" == *"Hello from sv2 probe"* ]] || ! until_deadline "$deadline"; do /bin/sleep 2; done
     [[ "$tree" == *"Hello from sv2 probe"* && "$tree" == *"Press me"* ]] && out describe yes || out describe "no: ${tree:0:200}"
-    bounded 60 "$I" tap --device="$U" --name="Press me" > "$D/tap.log" 2>&1 && out tap yes || out tap "no: $(/usr/bin/tail -1 "$D/tap.log")"
+    # The tap reads the tree again to find the button, and that read can miss
+    # what describe just saw. Only then is it tried again: nothing was tapped.
+    tap() { bounded 60 "$I" tap --device="$U" --name="Press me" >> "$D/tap.log" 2>&1; }
+    deadline=$(($(/bin/date +%s) + 60))
+    until tap && tapped=yes || tapped="no: $(/usr/bin/tail -1 "$D/tap.log")"
+        [[ "$tapped" != *"No element found"* ]] || ! until_deadline "$deadline"; do /bin/sleep 2; done
+    out tap "$tapped"
     deadline=$(($(/bin/date +%s) + 60))
     until tree="$(describe)"; [[ "$tree" == *"Pressed"* ]] || ! until_deadline "$deadline"; do /bin/sleep 2; done
     [[ "$tree" == *"Pressed"* ]] && out pressed yes || out pressed "no: ${tree:0:300}"

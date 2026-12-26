@@ -606,7 +606,7 @@ pub fn forget_profile(profile: &str) -> Forgotten {
 }
 
 /// Remove everything kept of the invoking user's sessions, and the folder
-/// it is in (`sv2 host uninstall`), after stopping their recorders.
+/// it is in (`sv2 uninstall`), after stopping their recorders.
 pub fn forget_user() -> Forgotten {
     recorder::stop_recorders(&|_| true);
     crate::passwd_home().map_or_else(Forgotten::default, |home| {

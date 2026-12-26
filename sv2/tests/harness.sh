@@ -76,7 +76,7 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; ORANGE='\033[38;5;208m'; NC='\033[0m'
 # what would let it run, by default installing sv2.
 skip() {
     echo -e "${ORANGE}sv2 $SUITE tests SKIPPED: $1${NC}"
-    echo "    to run them: ${2:-$SV2 host install   (needs sudo)}"
+    echo "    to run them: ${2:-$SV2 install   (needs sudo)}"
     if [[ "${SV_TESTS_FAIL_ON_SKIP:-0}" == "1" ]]; then
         echo >&2 "SV_TESTS_FAIL_ON_SKIP=1: a skipped suite is a failure"
         exit 1
@@ -89,7 +89,7 @@ skip() {
 # Installed, but another build: a mistake to fix, not a reason to skip.
 if ! /usr/bin/cmp -s "$BUILT_HELPER" "$HELPER"; then
     echo >&2 -e "${RED}sv2 $SUITE tests FAILED: the installed helper is not this build${NC}"
-    echo >&2 "    ERROR: install this build first: $SV2 host install   (needs sudo)"
+    echo >&2 "    ERROR: install this build first: $SV2 install   (needs sudo)"
     exit 1
 fi
 # What the helper compares: the artifact versions, not the application's.

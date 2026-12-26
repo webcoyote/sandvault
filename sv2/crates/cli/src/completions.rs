@@ -230,6 +230,7 @@ pub fn complete(before: &[String], current: &str, names: &dyn Names) -> Reply {
         "clipboard" => profiled(name, rest, current, names),
         "audit" => audit(rest, current, names),
         "repair" => repair(rest),
+        "uninstall" => uninstall(rest),
         // An agent: what follows is the agent's (TASK-0065 may hand it on).
         _ => nothing(),
     }
@@ -344,16 +345,28 @@ fn run(given: &[String], current: &str, names: &dyn Names, bare: bool) -> Reply 
     Reply::Words(list)
 }
 
-/// `sv2 host install|uninstall|user|completions ...`.
+/// `sv2 uninstall [--all-profiles]`.
+fn uninstall(rest: &[String]) -> Reply {
+    if rest.is_empty() {
+        words(&["--all-profiles"])
+    } else {
+        nothing()
+    }
+}
+
+/// `sv2 host user|completions ...`, and `host install` and `host uninstall`,
+/// which are `install` and `uninstall` (`args::ALSO`): never offered, but
+/// completed when written in full.
 fn host(rest: &[String]) -> Reply {
     let Some(first) = rest.first() else {
         return words(HOST_VERBS);
     };
-    // `uninstall` is never a prefix's match, here as in the parser.
+    if args::also("host", Some(first)) == Some("uninstall") {
+        return uninstall(&rest[1..]);
+    }
     let verb = resolve(first, HOST_VERBS);
     match (verb, rest.len()) {
         (Some("completions"), 1) => words(Shell::WORDS),
-        (Some("uninstall"), 1) => words(&["--all-profiles"]),
         (Some("user"), 1) => words(USER_VERBS),
         _ => nothing(),
     }

@@ -45,7 +45,7 @@ benefits = """
 - Grant a [deploy key](/docs/sv2/git-and-github/) or GitHub token, or keep the default: no credentials at all.
 - Use built-in [`sandbox-exec` policies](/docs/sv2/policies/) or write your own.
 """
-install = ["brew install sandvault", "sv2 host install", "sv2 claude"]
+install = ["brew install sandvault", "sv2 install", "sv2 claude"]
 primary_cta = { text = "Read the docs", url = "/docs/sv2/" }
 # Bubbles under the buttons, one group per entry.
 support = [
