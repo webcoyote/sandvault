@@ -459,13 +459,8 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         Note::None,
         col,
     );
-    p.row("host install", "install sv2", Note::Sudo, col);
-    p.row(
-        "host uninstall [--all-profiles]",
-        "remove sv2",
-        Note::Sudo,
-        col,
-    );
+    p.row("install", "install sv2", Note::Sudo, col);
+    p.row("uninstall [--all-profiles]", "remove sv2", Note::Sudo, col);
     p.row(
         "host user allow|deny USER",
         "permit USER to use sandboxes",
@@ -578,9 +573,9 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         ],
         "agent" => &["sv2 agent [list]|describe NAME|new NAME [--from=AGENT]"],
         "browser" => &["sv2 browser [list]|describe NAME|new NAME [--from=BROWSER]"],
-        "host" => &["sv2 host install|uninstall|user|completions ..."],
-        "host install" => &["sv2 host install"],
-        "host uninstall" => &["sv2 host uninstall [--all-profiles]"],
+        "host" => &["sv2 host user|completions ..."],
+        "install" => &["sv2 install"],
+        "uninstall" => &["sv2 uninstall [--all-profiles]"],
         "host user" => &["sv2 host user allow|deny USER"],
         "doctor" => &["sv2 doctor"],
         "audit" => &[
@@ -1015,16 +1010,9 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             }
         }
         "host" => {
-            p.command_title("host", "set up sv2 on this Mac");
+            p.command_title("host", "who may use sv2 on this Mac, and tab completion");
             p.heading("USAGE");
             let col = 38;
-            p.row("sv2 host install", "install sv2", Note::Sudo, col);
-            p.row(
-                "sv2 host uninstall [--all-profiles]",
-                "remove sv2",
-                Note::Sudo,
-                col,
-            );
             p.row(
                 "sv2 host user allow|deny USER",
                 "permit USER to use sandboxes",
@@ -1038,23 +1026,25 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
                 col,
             );
         }
-        "host install" => {
-            p.command_title("host install", "install sv2");
+        "install" => {
+            p.command_title("install", "install sv2");
             p.heading("USAGE");
-            p.row("sv2 host install", "", Note::Sudo, 0);
+            p.row("sv2 install", "", Note::Sudo, 0);
             p.nl();
             p.line("Copies the helper to /Library/PrivilegedHelperTools, lets members of the");
             p.line("sv2-users group call it, adds you to that group, and keeps sandbox");
             p.line("accounts from logging in over SSH. Run it again when sv2 says the");
-            p.line("installed helper is out of date.");
+            p.line("installed helper is out of date. sv2 host install is another way to");
+            p.line("write it.");
         }
-        "host uninstall" => {
-            p.command_title("host uninstall", "remove sv2");
+        "uninstall" => {
+            p.command_title("uninstall", "remove sv2");
             p.heading("USAGE");
-            p.row("sv2 host uninstall [--all-profiles]", "", Note::Sudo, 0);
+            p.row("sv2 uninstall [--all-profiles]", "", Note::Sudo, 0);
             p.nl();
             p.line("Refuses while profiles exist, and names them; --all-profiles removes every");
             p.line("profile of every user as well. Workspaces with files in them stay.");
+            p.line("sv2 host uninstall is another way to write it.");
         }
         "host user" => {
             p.command_title(
@@ -1507,9 +1497,22 @@ mod tests {
     }
 
     #[test]
+    fn install_and_uninstall_are_named_at_the_top_level() {
+        // `host install` still works, but no page lists it as a verb.
+        for t in [Topic::Short, Topic::All, Topic::Command("host")] {
+            let text = page(t, &agents(), &browsers(), false);
+            assert!(!text.contains("host install"), "{t:?}: {text}");
+            assert!(!text.contains("host uninstall"), "{t:?}: {text}");
+        }
+        assert_eq!(brief("install"), ["sv2 install"]);
+        assert_eq!(brief("uninstall"), ["sv2 uninstall [--all-profiles]"]);
+        assert!(!brief("host")[0].contains("install"));
+    }
+
+    #[test]
     fn sudo_is_marked_on_the_commands_that_ask_for_a_password() {
         let text = page(Topic::All, &agents(), &browsers(), false);
-        for c in ["host install ", "host uninstall ", "host user allow"] {
+        for c in ["install ", "uninstall ", "host user allow"] {
             let line = text
                 .lines()
                 .find(|l| l.trim_start().starts_with(c))

@@ -61,7 +61,7 @@ obelus stays the one of the place that found the problem.
 | blustery dormouse | usage error | «a» needs a profile name | `cli/src/args.rs` `take_profile` |
 | blustery earwig | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `new_again` |
 | blustery hourglass | error | the editor did not finish well («status»); nothing was saved | `cli/src/policies.rs` `run_editor` |
-| blustery pancake | error | the «SANDBOX_GROUP» group is missing or was not created by sv2; an admin must run: sv2 host install | `helper/src/ops.rs` `join_sandbox_group` |
+| blustery pancake | error | the «SANDBOX_GROUP» group is missing or was not created by sv2; an admin must run: sv2 install | `helper/src/ops.rs` `join_sandbox_group` |
 | borrowed periscope | error | «…» holds the denials of a session of «…», not of yours; replay them as that user | `cli/src/policies/replay.rs` `check_replay` |
 | brazen periwinkle | error | profile '«profile»' holds a classic token («scopes»), stored with sv2 github token login --classic; it reaches every repository you can reach | `cli/src/credentials.rs` `classic_warning` |
 | brusque harmonica | usage error | unexpected '«v»' after the topic | `cli/src/args.rs` `parse_help` |
@@ -150,7 +150,7 @@ obelus stays the one of the place that found the problem.
 | dusty harpsichord | error | cannot read «…»: «e» | `cli/src/settings.rs` `load_from` |
 | earnest basilisk | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | earnest parsnip | error | «HELPER_DIR» is not a root-only directory. | `helper/src/ops.rs` `install_helper_binary` |
-| earnest platypus | error | open «path»: «e» (is sandvault2 installed? run: sv2 host install) | `helper/src/sys.rs` `acquire_within` |
+| earnest platypus | error | open «path»: «e» (is sandvault2 installed? run: sv2 install) | `helper/src/sys.rs` `acquire_within` |
 | earnest pocketwatch | usage error | sv2 profile: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | earnest scallop | error | «…»: «e» | `cli/src/migrate.rs` `migrate` |
 | echoing gazebo | usage error | «w» gives the profile again; give it once | `cli/src/args.rs` `parse_audit` |
@@ -247,7 +247,7 @@ obelus stays the one of the place that found the problem.
 | grumpy bassoon | usage error | --classic takes no --owner or --days: GitHub's form for a classic token has neither | `cli/src/args.rs` `parse_gh_token` |
 | grumpy croquet | error | fcntl: «…» | `helper/src/sys.rs` `keep_across_exec` |
 | grumpy gondola | error | registry line «lineno»: duplicate account | `helper/src/registry.rs` `parse` |
-| grumpy parsnip | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_host` |
+| grumpy parsnip | usage error | sv2 uninstall: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_uninstall` |
 | haphazard anvil | error | the sandbox's clipboard is empty; your clipboard was not changed | `cli/src/clipboard.rs` `check_copied` |
 | haphazard canoe | error | «user» is the account that keeps the name of «WORKSPACE_ROOT» taken; nobody uses it. | `helper/src/ops.rs` `check_allowable_user` |
 | haphazard ferret | error | a string may not contain a control character | `common/src/policy.rs` `tokenize` |
@@ -306,7 +306,7 @@ obelus stays the one of the place that found the problem.
 | indignant pickle | error | unexpected arguments | `helper/src/main.rs` `no_args` |
 | indignant weasel | error | '«s»' in «what»: the host's install is outside the sandbox home, so the path starts with {brew}/ or / | `cli/src/agent.rs` `parse` |
 | intrepid alpaca | error | the registry lists profile '«profile»' for another user named «…»; an admin must remove it. | `helper/src/ops.rs` `add_profile` |
-| intrepid armadillo | error | read «path»: «e» (is sandvault2 installed? run: sv2 host install) | `helper/src/ops.rs` `load_registry` |
+| intrepid armadillo | error | read «path»: «e» (is sandvault2 installed? run: sv2 install) | `helper/src/ops.rs` `load_registry` |
 | intrepid bellows | error | SUDO_UID is out of range | `helper/src/main.rs` `caller_from_sudo` |
 | intrepid griffin | error | usage: launch NAME session UUID [write DIR]... -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
 | intrepid radish | error | cannot run /usr/bin/osascript: «e» | `cli/src/clipboard.rs` `copy` |
@@ -363,9 +363,9 @@ obelus stays the one of the place that found the problem.
 | lopsided accordion | usage error | --classic is for login only | `cli/src/args.rs` `parse_gh_token` |
 | lopsided hourglass | usage error | --last takes a time such as 30m, 2h or 7d, up to 30d, not '«v»' | `cli/src/args.rs` `parse_audit` |
 | lumbering ferret | error | cannot run «…»: «e» | `cli/src/main.rs` `brew_install` |
-| lumbering lobster | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_host` |
+| lumbering lobster | usage error | sv2 install: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_install` |
 | lumbering turnip | error | «…» has an entry whose name is not UTF-8 | `cli/src/home.rs` `walk` |
-| lumbering unicycle | error | the installed helper or its files are out of date; an admin must run: sv2 host install | `cli/src/main.rs` `explain_call_failure` |
+| lumbering unicycle | error | the installed helper or its files are out of date; an admin must run: sv2 install | `cli/src/main.rs` `explain_call_failure` |
 | marooned stethoscope | error | sv2 audit reads your Mac's system log, which a sandbox cannot: run it on your Mac, in a terminal outside the sandbox | `cli/src/audit/show.rs` `can_audit` |
 | meandering albatross | error | the directory vanished | `cli/src/policies.rs` `new` |
 | meandering chinchilla | error | cannot run an editor: «e» | `cli/src/policies.rs` `run_editor` |
@@ -614,7 +614,7 @@ obelus stays the one of the place that found the problem.
 | squeamish inkwell | error | unsupported user name '«user»' | `cli/src/migrate.rs` `migrate` |
 | squeamish marionette | error | gh in the sandbox did not accept the token (see above) | `cli/src/credentials.rs` `gh_token` |
 | squeamish snorkel | error | there is a «r» already | `cli/src/policies.rs` `new` |
-| squeamish teacup | error | not uninstalled: these sandbox profiles exist, and uninstalling deletes their accounts and sandbox homes for good: «…» Remove them first (each user: sv2 profile remove NAME), or remove everything with: sv2 host uninstall --all-profiles | `helper/src/ops.rs` `profiles_in_the_way` |
+| squeamish teacup | error | not uninstalled: these sandbox profiles exist, and uninstalling deletes their accounts and sandbox homes for good: «…» Remove them first (each user: sv2 profile remove NAME), or remove everything with: sv2 uninstall --all-profiles | `helper/src/ops.rs` `profiles_in_the_way` |
 | squinting abacus | error | the sandbox could not compare it with its «…» («status»). | `cli/src/home.rs` `prune_from` |
 | stale gazpacho | warning | «…» | `cli/src/main.rs` `run` |
 | stalled phonograph | error | cannot record this session's denials: «e» | `cli/src/audit/recorder.rs` `started` |
@@ -721,7 +721,7 @@ obelus stays the one of the place that found the problem.
 | whimsical abacus | error | «record» exists with «attr» '«v»', expected «id»; refusing to modify it | `helper/src/ds.rs` `ensure_record_with_id` |
 | whimsical anvil | error | the system rejected an ACL: «…» | `cli/src/repair.rs` `from_text` |
 | whimsical clarinet | error | cannot run «TAR»: «e» | `cli/src/home.rs` `send` |
-| whimsical ferret | error | sandvault2 is not installed; an admin must run: sv2 host install | `cli/src/main.rs` `check_installed` |
+| whimsical ferret | error | sandvault2 is not installed; an admin must run: sv2 install | `cli/src/main.rs` `check_installed` |
 | whimsical figurine | error | the definition of «agent» names no place for it that exists on this Mac | `cli/src/main.rs` `run` |
 | whimsical gondola | error | «…» is not inside one of your workspaces («WORKSPACE_ROOT»/«host_user»/PROFILE) | `cli/src/repair.rs` `resolve` |
 | whimsical kumquat | error | «word» names no operation | `common/src/policy.rs` `rule` |

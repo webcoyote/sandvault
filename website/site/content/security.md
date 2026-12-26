@@ -128,7 +128,7 @@ nothing it's passed.
 | Actor | Trust |
 |---|---|
 | Root helper | The only code that runs as root. Trusts nothing it's passed. |
-| Admin who runs `sv2 host install` | Trusted. Decides who may create sandboxes. |
+| Admin who runs `sv2 install` | Trusted. Decides who may create sandboxes. |
 | Host user | Trusted with their own sandboxes. **Not** trusted by root or by other users. |
 | Sandbox user | Hostile. Runs arbitrary code, concurrently, at all times. |
 | Adversary | Steers the agent; can plant something now that fires on a later run. |

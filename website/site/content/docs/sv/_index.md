@@ -27,7 +27,7 @@ weight = 2
 
 ```bash
 brew upgrade sandvault            # sv and sv2
-sv2 host install                  # asks for your password, once
+sv2 install                       # asks for your password, once
 sv2 profile migrate --dry-run     # shows what would move
 sv2 profile migrate               # /Users/Shared/sv-$USER -> the sv2 profile "default"
 ```

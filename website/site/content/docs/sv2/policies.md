@@ -215,7 +215,7 @@ The tag is `sv2:USER-PROFILE-SESSION/SOURCE`: your user name on the Mac, the pro
 | `policy:LINE` | A deny in the profile's policy. LINE counts the rules and includes of the policy as it was set, one a line, with the includes of your own policies put in their place. |
 | `required:LINE` | A deny no policy can undo, such as this Mac's SSH ports or `/Library/Keychains`. |
 
-Every deny of a profile's sandbox file carries the tag; a session that started before the `sv2 host install` that added tags logs denials without one. The tag is always the last line of the message: a file name can hold a line break, so a line before it that looks like a tag can be part of a path. A session cannot write a Sandbox line with another session's tag; a sandbox cannot start another.
+Every deny of a profile's sandbox file carries the tag; a session that started before the `sv2 install` that added tags logs denials without one. The tag is always the last line of the message: a file name can hold a line break, so a line before it that looks like a tag can be part of a path. A session cannot write a Sandbox line with another session's tag; a sandbox cannot start another.
 
 To see a session's denials, run `sv2 audit` on the Mac, not in a sandbox: it groups them by session and names the rule that refused each (see [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused)). The raw lines are there too:
 

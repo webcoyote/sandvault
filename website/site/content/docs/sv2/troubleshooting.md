@@ -14,7 +14,7 @@ sv2 doctor
 
 It also shows which profiles have an up-to-date copy of `~/.config/sandvault2/home`, and whether a profile's policy file has changed since the policy was set.
 
-When `sv2 host install` or the creation of a profile (`sv2 profile add`, or the first `sv2 run`) stops partway, its error ends with `to find what is wrong, run: sv2 doctor`. Errors that already say what to do, such as a name sv2 needs being taken, don't.
+When `sv2 install` or the creation of a profile (`sv2 profile add`, or the first `sv2 run`) stops partway, its error ends with `to find what is wrong, run: sv2 doctor`. Errors that already say what to do, such as a name sv2 needs being taken, don't.
 
 It also checks that `sv2 audit` can read the system log: it makes one denial under a test sandbox, with sv2's tag, and watches for it with `log stream`, as each session's recorder does (below). If that fails, it says `sv2 audit`'s self-test failed and why, such as that the log format is not understood. Then it says whether macOS keeps denials in its log, where `log show` finds them afterwards: some Macs don't, and there `sv2 audit` knows only what each session recorded. For a user who is not an administrator it makes no test, and says in a note that sessions are not recorded: macOS lets only administrators read the system log.
 
@@ -127,17 +127,17 @@ Times are local, with their offset (`2026-12-24T07:51:59.204-08:00`). Strings ar
 Some things to know:
 
 - **Old denials.** What a session's recorder, `sv2 audit` and `sv2 audit watch` read is kept in `~/.local/state/sandvault2/audit/logs` for 30 days, whatever macOS drops from its log. Session records older than 30 days are removed too, by the recorders (at most once a day) and by `sv2 audit`.
-- **What is kept, and removing it.** `~/.local/state/sandvault2/audit` is readable by you alone. `sessions/` has a record of each session: its profile, what it was for, its terminal, its full command line (with whatever you typed in it), its policy and the directories it could write. `logs/` has the denials each session met: the paths, services and addresses refused, and the names of the processes that met them. `sv2 profile remove NAME` deletes the records and saved logs of that profile's sessions, after stopping their recorders; `sv2 host uninstall` deletes all of them and the folder. Each removes only yours: another user of the Mac removes their own with `rm -r ~/.local/state/sandvault2/audit`.
-- **Sessions from before tags.** A session started before the `sv2 host install` that added tags logs its denials without one, so `sv2 audit` can't find them and says so. Start the session again.
+- **What is kept, and removing it.** `~/.local/state/sandvault2/audit` is readable by you alone. `sessions/` has a record of each session: its profile, what it was for, its terminal, its full command line (with whatever you typed in it), its policy and the directories it could write. `logs/` has the denials each session met: the paths, services and addresses refused, and the names of the processes that met them. `sv2 profile remove NAME` deletes the records and saved logs of that profile's sessions, after stopping their recorders; `sv2 uninstall` deletes all of them and the folder. Each removes only yours: another user of the Mac removes their own with `rm -r ~/.local/state/sandvault2/audit`.
+- **Sessions from before tags.** A session started before the `sv2 install` that added tags logs its denials without one, so `sv2 audit` can't find them and says so. Start the session again.
 - **Searching the log yourself.** The log can't be searched by the refused process: the kernel writes those lines, and a predicate on the process matches nothing. Search for sv2's tag instead, as `sv2 audit` does: `log show --last 1h --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "sv2:"'`. Where macOS keeps no denials, only `log stream` with the same predicate shows them, as they happen.
 
 ## Reading sv2's messages
 
 A line from `sv2` that starts with `Error:` is why a command stopped. One that starts with `Warning:` is a problem it went on after. Other lines start with `sv2:` and only inform.
 
-## sv2 asks you to run sv2 host install again
+## sv2 asks you to run sv2 install again
 
-Some upgrades change the helper or a file it installed. When that happens, `sv2` won't start a session until you run `sv2 host install` again, and it tells you what's out of date. Run it; it asks for your password. See [Upgrade](@/docs/sv2/install.md#upgrade).
+Some upgrades change the helper or a file it installed. When that happens, `sv2` won't start a session until you run `sv2 install` again, and it tells you what's out of date. Run it; it asks for your password. See [Upgrade](@/docs/sv2/install.md#upgrade).
 
 ## sv2 says it was started outside the workspace
 
@@ -210,7 +210,7 @@ test -d "$(brew --prefix)/Caskroom/CASK"    # the cask is installed
 
 What works:
 
-- Sandboxes, profiles, policies and sessions, `sv2 shell`, and everything `sv2 host install` sets up.
+- Sandboxes, profiles, policies and sessions, `sv2 shell`, and everything `sv2 install` sets up.
 - An agent run with [`--native`](@/docs/sv2/usage.md#homebrew-or-native-install), which installs it with its own installer in the sandbox home. `gemini` and `freehand` always do. The installers of `codex`, `gemini` and `pi` use `npm`: they need Node.js installed on your Mac some other way, in `/usr/local/bin` (as the installer from nodejs.org does).
 - The browsers `moli` and `moli-lite`, which install themselves in the sandbox home.
 - The browser `chrome`, with a warning when it's given to a profile or a session starts: without Homebrew's node it can't install Playwright's headless shell, so it uses Google Chrome from `/Applications`, if it's there.

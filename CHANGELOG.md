@@ -26,7 +26,8 @@ sv's version, and those before 1.44.0 are sv only.
 - `sv2/default`, `sv2/default-ps` and `sv2/default-ios` include `sv2/component/localhost` after `sv2/component/network`. It allows nothing the network doesn't already, so what these policies allow is unchanged
 - `sv2 policy new` asks about the network in two questions: Internet (other hosts and DNS), then, only when that is no, This Mac (servers on localhost, `sv-browser`, local models). Internet yes gives the network as before; no and yes gives the same includes as `sv2/no-internet`; no and no leaves out IP networking, as "no" to the network did before. A policy made before asks nothing new: `sv2 policy new NAME --again` reads the missing This Mac answer as no when the network was no, so it is not widened, and as yes when the network was yes. See [Writing a policy with questions](https://sandvault.codeofhonor.com/docs/sv2/policies/#writing-a-policy-with-questions)
 - Orca's sandbox rule is in its definition, as `agent/orca`. `sv2/component/orca` still loads and no longer allows anything: in a policy that includes it, include `agent/orca` in its place, then run `sv2 profile set NAME --policy POLICY`. sv2 says so when a session starts, and in `sv2 doctor`
-- Run `sv2 host install` after upgrading: the sandbox profiles changed
+- `sv2 install` and `sv2 uninstall` are top-level commands again, with no warning; `sv2 host install` and `sv2 host uninstall`, written in full, still work, also without one. Shortened forms such as `sv2 host i` no longer do: use `sv2 i`. Help, tab completion and messages name `sv2 install` and `sv2 uninstall`
+- Run `sv2 install` after upgrading: the sandbox profiles changed
 
 ## [2.1.0] - 2026-12-25
 

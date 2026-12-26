@@ -56,7 +56,7 @@ You need a Mac with Apple silicon (arm64).
 
 ```bash
 brew install sandvault      # installs sv and sv2
-sv2 host install            # asks for your password, once
+sv2 install                 # asks for your password, once
 ```
 
 Homebrew also installs tab completion for zsh, bash and fish. For an
@@ -574,7 +574,7 @@ What it keeps is in `~/.local/state/sandvault2/audit`, readable by you
 alone, for 30 days: a record of each session (its profile, terminal and
 full command line) and the denials each session met (the paths and
 services refused, and the processes that met them). `sv2 profile remove
-NAME` deletes those of that profile's sessions, and `sv2 host uninstall`
+NAME` deletes those of that profile's sessions, and `sv2 uninstall`
 deletes the folder; each removes only yours. Another user of the Mac
 removes their own with `rm -r ~/.local/state/sandvault2/audit`.
 
@@ -593,10 +593,10 @@ sv2 profile remove NAME     # remove "NAME" profile but keep its files
                             # (deletes your sv2 audit records and logs of it)
 
 # Or remove them all at once
-sv2 host uninstall --all-profiles
+sv2 uninstall --all-profiles
 
 # Remove sandvault application
-sv2 host uninstall          # Uninstall sandvault applications, and delete
+sv2 uninstall               # Uninstall sandvault applications, and delete
                             # your ~/.local/state/sandvault2/audit
 brew uninstall sandvault    # Remove applications from your computer
 ```

@@ -344,7 +344,13 @@ fn the_other_commands() {
     }
     offers("host completions ", Shell::WORDS);
     offers_nothing("host completions zsh ");
-    offers("host uninstall ", &["--all-profiles"]);
+    for name in ["uninstall", "host uninstall"] {
+        offers(&format!("{name} "), &["--all-profiles"]);
+        offers_nothing(&format!("{name} --all-profiles "));
+    }
+    // The other names of `install` and `uninstall` are never offered.
+    assert!(!HOST_VERBS.iter().any(|v| v.contains("install")));
+    offers_nothing("install ");
     offers("host user ", USER_VERBS);
     offers_nothing("host install ");
     offers_nothing("doctor ");

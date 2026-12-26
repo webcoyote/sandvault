@@ -243,7 +243,7 @@ fn check_installed() -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::new(
-            "sandvault2 is not installed; an admin must run: sv2 host install",
+            "sandvault2 is not installed; an admin must run: sv2 install",
             Obelus("whimsical ferret"),
         ))
     }
@@ -252,7 +252,7 @@ fn check_installed() -> Result<(), Error> {
 fn explain_call_failure(status: std::process::ExitStatus) {
     if status.code() == Some(i32::from(EXIT_VERSION_MISMATCH)) {
         error(&Error::new(
-            "the installed helper or its files are out of date; an admin must run: sv2 host install",
+            "the installed helper or its files are out of date; an admin must run: sv2 install",
             Obelus("lumbering unicycle"),
         ));
     } else if !in_allowed_group() {
@@ -757,7 +757,7 @@ fn forgotten_value(f: &audit::Forgotten) -> Option<said::Value> {
     Some(v)
 }
 
-/// After `sv2 host uninstall`: what sv2 audit kept of your sessions (their
+/// After `sv2 uninstall`: what sv2 audit kept of your sessions (their
 /// records and saved logs, with the paths and command lines they hold),
 /// and its folder, removed. Your own alone: another user's are theirs to
 /// remove.

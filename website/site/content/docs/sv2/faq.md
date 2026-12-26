@@ -43,7 +43,7 @@ brew upgrade sandvault    # sv and sv2
 brew upgrade              # everything, including agents installed with Homebrew
 ```
 
-After some upgrades, `sv2` asks you to run `sv2 host install` again. See [Upgrade](@/docs/sv2/install.md#upgrade). An agent installed with `--native` lives in the sandbox home; update it with its own update command, in a session.
+After some upgrades, `sv2` asks you to run `sv2 install` again. See [Upgrade](@/docs/sv2/install.md#upgrade). An agent installed with `--native` lives in the sandbox home; update it with its own update command, in a session.
 
 ## Can a user who isn't an administrator use it?
 
@@ -63,4 +63,4 @@ No. `sv` keeps working, and it and `sv2` can be used side by side. New features 
 
 ## How do I uninstall it?
 
-Remove your profiles, run `sv2 host uninstall`, then `brew uninstall sandvault`. See [Uninstall](@/docs/sv2/install.md#uninstall).
+Remove your profiles, run `sv2 uninstall`, then `brew uninstall sandvault`. See [Uninstall](@/docs/sv2/install.md#uninstall).

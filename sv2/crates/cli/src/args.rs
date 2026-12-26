@@ -30,7 +30,8 @@
 //!                  login
 //! sv2 github token [--profile NAME] [--no-browser] login --classic
 //! sv2 github token [--days N] url [OWNER/REPO]
-//! sv2 host install | uninstall [--all-profiles]
+//! sv2 install                         also written: sv2 host install
+//! sv2 uninstall [--all-profiles]      also written: sv2 host uninstall
 //! sv2 host user allow USER | user deny USER
 //! sv2 doctor
 //! sv2 audit [watch | suggest] [-p PROFILE] [--session ID] [--last DURATION] [--all] [--json]
@@ -42,7 +43,8 @@
 //!
 //! The commands that were at the top level before they moved into
 //! `profile`, `github` and `host` still work for a while, named in full,
-//! with a warning: see `MOVED`. `repair` moved too, and came back: `ALSO`.
+//! with a warning: see `MOVED`. `repair`, `install` and
+//! `uninstall` moved too, and came back: `ALSO`.
 //!
 //! Options come before NAME. Everything after NAME goes to the agent
 //! unchanged. The same options may come before a command
@@ -80,6 +82,8 @@ pub const SUBCOMMANDS: &[&str] = &[
     "audit",
     "doctor",
     "repair",
+    "install",
+    "uninstall",
     "help",
 ];
 
@@ -89,8 +93,6 @@ pub const PAGES: &[&str] = &[
     "profile migrate",
     "github key",
     "github token",
-    "host install",
-    "host uninstall",
     "host user",
     "host completions",
 ];
@@ -103,8 +105,6 @@ pub const PAGES: &[&str] = &[
 /// scripts already installed, at each TAB, and says nothing: keep it
 /// longer than the rest, or those scripts stop completing.
 pub const MOVED: &[(&str, &str)] = &[
-    ("install", "host install"),
-    ("uninstall", "host uninstall"),
     ("user", "host user"),
     ("completions", "host completions"),
     ("migrate", "profile migrate"),
@@ -113,11 +113,16 @@ pub const MOVED: &[(&str, &str)] = &[
 ];
 
 /// Other ways to write a command, and the command they are (TASK-0125).
-/// `repair` was `profile repair` for a while (TASK-0084); it is at the top
-/// level again, and the longer name still works, with no warning. As with
-/// `MOVED`, only in full: it is never a prefix's match, so the verbs of
-/// `profile` keep their shortcuts. Help and messages name the command.
-pub const ALSO: &[(&str, &str)] = &[("profile repair", "repair")];
+/// `repair` was `profile repair` for a while (TASK-0084), and `install` and
+/// `uninstall` were under `host`; they are at the top level again, and the
+/// longer names still work, with no warning. As with `MOVED`, only in full:
+/// they are never a prefix's match, so the verbs of `profile` and `host`
+/// keep their shortcuts. Help and messages name the command.
+pub const ALSO: &[(&str, &str)] = &[
+    ("profile repair", "repair"),
+    ("host install", "install"),
+    ("host uninstall", "uninstall"),
+];
 
 /// The command that `command word` is another way to write (`ALSO`).
 pub fn also(command: &str, word: Option<&str>) -> Option<&'static str> {
@@ -706,7 +711,7 @@ pub const USER_VERBS: &[&str] = &["allow", "deny"];
 pub const DEF_VERBS: &[&str] = &["list", "describe", "new"];
 pub const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list", "show", "migrate"];
 pub const GITHUB_VERBS: &[&str] = &["key", "token"];
-pub const HOST_VERBS: &[&str] = &["install", "uninstall", "user", "completions"];
+pub const HOST_VERBS: &[&str] = &["user", "completions"];
 pub const POLICY_VERBS: &[&str] = &["list", "show", "check", "edit", "new", "rename", "remove"];
 
 /// Commands that delete things and ask nothing first. A slip of one letter
@@ -1537,31 +1542,27 @@ fn parse_completions(rest: &[OsString]) -> Result<Cmd, UsageError> {
     }
 }
 
+/// `sv2 install`, also written `sv2 host install`.
+fn parse_install(rest: &[OsString]) -> Result<Cmd, UsageError> {
+    none(rest, "install", &[], rest, Obelus("lumbering lobster")).map(|()| Cmd::Install)
+}
+
+/// `sv2 uninstall [--all-profiles]`, also written `sv2 host uninstall`.
+fn parse_uninstall(rest: &[OsString]) -> Result<Cmd, UsageError> {
+    match rest.iter().map(|a| a.to_str()).collect::<Vec<_>>()[..] {
+        [] => Ok(Cmd::Uninstall {
+            all_profiles: false,
+        }),
+        // Written in full, like the command: it deletes sandbox homes.
+        [Some("--all-profiles")] => Ok(Cmd::Uninstall { all_profiles: true }),
+        _ => Err(bad_use("uninstall", &[], rest, Obelus("grumpy parsnip"))),
+    }
+}
+
 /// `sv2 host VERB ...`, with `verb` the one the first of `rest` stands for.
 fn parse_host(verb: Option<&str>, rest: &[OsString]) -> Result<Cmd, UsageError> {
     let after = rest.get(1..).unwrap_or(&[]);
     match verb {
-        Some("install") => none(
-            after,
-            "host install",
-            &[],
-            after,
-            Obelus("lumbering lobster"),
-        )
-        .map(|()| Cmd::Install),
-        Some("uninstall") => match after.iter().map(|a| a.to_str()).collect::<Vec<_>>()[..] {
-            [] => Ok(Cmd::Uninstall {
-                all_profiles: false,
-            }),
-            // Written in full, like the verb: it deletes sandbox homes.
-            [Some("--all-profiles")] => Ok(Cmd::Uninstall { all_profiles: true }),
-            _ => Err(bad_use(
-                "host uninstall",
-                &[],
-                after,
-                Obelus("grumpy parsnip"),
-            )),
-        },
         Some("user") => {
             let user_verb = match after.first().and_then(|a| a.to_str()) {
                 Some(word) => resolve(word, USER_VERBS)?,
@@ -1783,7 +1784,14 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
     };
     match name {
         "help" => parse_help(rest, agents),
-        "host" => parse_host(verb(HOST_VERBS)?, rest),
+        // `host install` and `host uninstall` are commands (`ALSO`).
+        "host" => match also("host", rest.first().and_then(|a| a.to_str())) {
+            Some("install") => parse_install(&rest[1..]),
+            Some("uninstall") => parse_uninstall(&rest[1..]),
+            _ => parse_host(verb(HOST_VERBS)?, rest),
+        },
+        "install" => parse_install(rest),
+        "uninstall" => parse_uninstall(rest),
         "doctor" => {
             none(rest, "doctor", &[], rest, Obelus("gregarious bandicoot")).map(|()| Cmd::Doctor)
         }
@@ -2164,8 +2172,8 @@ mod tests {
         assert_eq!(p(&[]), Ok(Cmd::Help(Topic::Short)));
         assert_eq!(p(&["--help"]), Ok(Cmd::Help(Topic::Short)));
         assert_eq!(p(&["--version"]), Ok(Cmd::Version));
-        assert_eq!(p(&["host", "install"]), Ok(Cmd::Install));
-        assert_eq!(p(&["host", "uninstall"]), Ok(UNINSTALL));
+        assert_eq!(p(&["install"]), Ok(Cmd::Install));
+        assert_eq!(p(&["uninstall"]), Ok(UNINSTALL));
         assert_eq!(
             p(&["host", "user", "allow", "sam"]),
             Ok(Cmd::UserAllow("sam".into()))
@@ -2240,6 +2248,53 @@ mod tests {
             assert_eq!(p(words), page, "{words:?}");
         }
         assert!(p(&["help", "profile", "repair", "x"]).is_err());
+    }
+
+    #[test]
+    fn host_install_and_uninstall_are_the_commands_with_no_warning() {
+        let all = || Ok(Cmd::Uninstall { all_profiles: true });
+        for (words, want) in [
+            (&["install"][..], Ok(Cmd::Install)),
+            (&["host", "install"], Ok(Cmd::Install)),
+            (&["ho", "install"], Ok(Cmd::Install)),
+            (&["uninstall"], Ok(UNINSTALL)),
+            (&["host", "uninstall"], Ok(UNINSTALL)),
+            (&["uninstall", "--all-profiles"], all()),
+            (&["host", "uninstall", "--all-profiles"], all()),
+        ] {
+            let (args, warning) = take_moved(os(words));
+            assert_eq!(args, os(words), "{words:?}");
+            assert!(warning.is_none(), "{words:?}");
+            assert_eq!(p(words), want, "{words:?}");
+        }
+        // Only in full: the verbs of `host` keep their shortcuts.
+        for short in ["i", "inst", "un", "uninstal"] {
+            assert!(p(&["host", short]).is_err(), "{short}");
+        }
+        assert_eq!(
+            p(&["host", "u", "allow", "sam"]),
+            Ok(Cmd::UserAllow("sam".into()))
+        );
+        // The usage, the help and the page are the command's.
+        let e = |v: &[&str]| parse(&os(v), &["shell"]).unwrap_err();
+        for c in ["install", "uninstall"] {
+            assert_eq!(e(&["host", c, "x"]), e(&[c, "x"]));
+            assert_eq!(e(&[c, "x"]).command, Some(c));
+            let page = Ok(Cmd::Help(Topic::Command(c)));
+            for words in [
+                &["help", c][..],
+                &["help", "host", c],
+                &[c, "--help"],
+                &["host", c, "--help"],
+                &["host", c, "x", "-h"],
+            ] {
+                assert_eq!(p(words), page, "{words:?}");
+            }
+            assert!(p(&["help", "host", c, "x"]).is_err());
+            // It takes no option of `run`, by either name.
+            assert!(p(&["-p", "work", c]).is_err());
+            assert!(p(&["-p", "work", "host", c]).is_err());
+        }
     }
 
     #[test]
@@ -2648,19 +2703,19 @@ mod tests {
 
     #[test]
     fn uninstall_removes_profiles_only_when_told_to() {
-        assert_eq!(p(&["host", "uninstall"]), Ok(UNINSTALL));
+        assert_eq!(p(&["uninstall"]), Ok(UNINSTALL));
         assert_eq!(
-            p(&["host", "uninstall", "--all-profiles"]),
+            p(&["uninstall", "--all-profiles"]),
             Ok(Cmd::Uninstall { all_profiles: true })
         );
         // Not shortened, not guessed at, not repeated.
         for bad in [
-            &["host", "uninstall", "--all"][..],
-            &["host", "uninstall", "--all-p"][..],
-            &["host", "uninstall", "all-profiles"][..],
-            &["host", "uninstall", "-a"][..],
-            &["host", "uninstall", "--all-profiles", "--all-profiles"][..],
-            &["host", "uninstall", "--all-profiles", "x"][..],
+            &["uninstall", "--all"][..],
+            &["uninstall", "--all-p"][..],
+            &["uninstall", "all-profiles"][..],
+            &["uninstall", "-a"][..],
+            &["uninstall", "--all-profiles", "--all-profiles"][..],
+            &["uninstall", "--all-profiles", "x"][..],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
@@ -2993,8 +3048,8 @@ mod tests {
     #[test]
     fn subcommand_arity() {
         for bad in [
-            &["host", "install", "x"][..],
-            &["host", "uninstall", "--all"][..],
+            &["install", "x"][..],
+            &["uninstall", "--all"][..],
             &["host", "user"][..],
             &["host", "user", "allow"][..],
             &["host", "user", "allow", "a", "b"][..],
@@ -3384,14 +3439,8 @@ mod tests {
     #[test]
     fn subcommands_win_over_agents() {
         let everything = SUBCOMMANDS;
-        assert_eq!(
-            parse(&os(&["host", "install"]), everything),
-            Ok(Cmd::Install)
-        );
-        assert_eq!(
-            parse(&os(&["host", "uninstall"]), everything),
-            Ok(UNINSTALL)
-        );
+        assert_eq!(parse(&os(&["install"]), everything), Ok(Cmd::Install));
+        assert_eq!(parse(&os(&["uninstall"]), everything), Ok(UNINSTALL));
         assert_eq!(parse(&os(&["doctor"]), everything), Ok(Cmd::Doctor));
         assert_eq!(
             parse(&os(&["run", "host"]), everything),
@@ -3404,7 +3453,7 @@ mod tests {
             );
         }
         // Nor does a prefix reach the agent past the subcommand.
-        assert_eq!(parse(&os(&["ho", "i"]), everything), Ok(Cmd::Install));
+        assert_eq!(parse(&os(&["ins"]), everything), Ok(Cmd::Install));
         assert!(parse(&os(&["gi", "k", "a/b"]), everything).is_ok());
     }
 
@@ -3418,7 +3467,7 @@ mod tests {
         }
         // What follows the agent is still passed unchanged.
         assert_eq!(p(&["s", "s", "ru"]), Ok(run("default", &["s", "ru"])));
-        assert_eq!(p(&["ho", "i"]), Ok(Cmd::Install));
+        assert_eq!(p(&["i"]), Ok(Cmd::Install));
         assert_eq!(p(&["hel"]), Ok(Cmd::Help(Topic::Short)));
         assert_eq!(p(&["do"]), Ok(Cmd::Doctor));
         assert_eq!(p(&["rep", "x"]), Ok(Cmd::Repair("x".into())));
@@ -3447,7 +3496,7 @@ mod tests {
         assert_eq!(p(&["pr", "l"]), Ok(Cmd::ProfileList));
         assert_eq!(p(&["po", "l"]), Ok(Cmd::PolicyList(Listed::All)));
         // Arity is checked as for the whole word.
-        assert!(p(&["ho", "i", "x"]).is_err());
+        assert!(p(&["i", "x"]).is_err());
         assert!(p(&["pr", "l", "x"]).is_err());
         // Not a prefix: a longer word, another case, the empty word.
         for bad in ["shells", "S", "", "hell"] {
@@ -3461,8 +3510,6 @@ mod tests {
     fn an_ambiguous_prefix_runs_nothing() {
         let err = p(&["h"]).unwrap_err();
         assert_eq!(err, "'h' is ambiguous: it could be host, help");
-        let err = p(&["host", "u"]).unwrap_err();
-        assert_eq!(err, "'u' is ambiguous: it could be uninstall, user");
         let err = p(&["r", "x"]).unwrap_err();
         assert_eq!(err, "'r' is ambiguous: it could be run, repair");
         // Among agents, and between an agent and a subcommand.
@@ -3480,13 +3527,13 @@ mod tests {
         assert_eq!(parse(&os(&["sh"]), agents), Ok(run_agent("sh")));
         assert_eq!(parse(&os(&["pi"]), agents), Ok(run_agent("pi")));
         // An agent named like a subcommand is one name, not two.
-        assert_eq!(parse(&os(&["hos", "i"]), &["host"]), Ok(Cmd::Install));
+        assert_eq!(parse(&os(&["ins"]), &["install"]), Ok(Cmd::Install));
     }
 
     #[test]
     fn commands_that_delete_are_written_in_full() {
         for short in ["un", "unin", "uninstal"] {
-            let err = p(&["host", short]).unwrap_err();
+            let err = p(&[short]).unwrap_err();
             assert!(
                 err.contains("'uninstall', which must be written in full"),
                 "{err}"
@@ -3499,7 +3546,7 @@ mod tests {
                 "{err}"
             );
         }
-        assert_eq!(p(&["host", "uninstall"]), Ok(UNINSTALL));
+        assert_eq!(p(&["uninstall"]), Ok(UNINSTALL));
         assert_eq!(
             p(&["pr", "remove", "work"]),
             Ok(Cmd::ProfileRemove("work".into()))
@@ -3703,8 +3750,8 @@ mod tests {
             ["sv2 profile remove NAME"]
         );
         assert_eq!(
-            text(&e(&["host", "install", "x"])),
-            "wrong arguments for sv2 host install"
+            text(&e(&["install", "x"])),
+            "wrong arguments for sv2 install"
         );
         assert_eq!(text(&e(&["repair"])), "sv2 repair needs arguments");
         assert_eq!(e(&["repair"]).command, Some("repair"));
@@ -4192,6 +4239,7 @@ mod tests {
         let bad: &[&[&str]] = &[
             &["xyzzy"],
             &["h"],
+            &["un"],
             &["host", "un"],
             &["host"],
             &["github"],
@@ -4205,8 +4253,8 @@ mod tests {
             &["--pbcopy", "shell"],
             &["--pbcopy=copy", "shell"],
             &["--native", "shell"],
-            &["host", "install", "x"],
-            &["host", "uninstall", "x"],
+            &["install", "x"],
+            &["uninstall", "x"],
             &["host", "user"],
             &["host", "user", "allow"],
             &["host", "user", "deny", "a", "b"],
