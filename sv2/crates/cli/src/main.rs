@@ -1275,7 +1275,7 @@ fn run(
     // own; shell and the others run as they would without it.
     let native = native
         || (set.has(&settings::NATIVE) && def.as_ref().is_some_and(|d| !d.guest_binary.is_empty()));
-    // A definition with only the program's own install (gemini) uses it
+    // A definition with only the program's own install uses it
     // without being asked: there is no other install to choose.
     let native = def.as_ref().map_or(native, |d| d.uses_own_install(native));
 
@@ -1345,8 +1345,8 @@ fn run(
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
     // --pbcopy=decline: the stand-in pbcopy fails, so a program that falls
-    // back to OSC 52 when pbcopy fails (herdr) copies through the terminal
-    // to the user's clipboard (#445). herdr's wrapper sets it too.
+    // back to OSC 52 when pbcopy fails copies through the terminal to the
+    // user's clipboard (#445). A definition's wrapper can set it too.
     if pbcopy_decline {
         env.push("SV_PBCOPY_DECLINE=1".into());
     }

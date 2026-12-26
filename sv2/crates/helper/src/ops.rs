@@ -2032,7 +2032,7 @@ mod tests {
         let pinned = [
             ("sudoers", 2, 2_912_536_391_597_273_097u64),
             ("sshd drop-in", 1, 1_053_182_674_171_491_837),
-            ("sandbox profile", 35, 14_404_031_444_682_813_046),
+            ("sandbox profile", 36, 913_619_064_524_420_915),
         ];
         assert_eq!(
             now, pinned,

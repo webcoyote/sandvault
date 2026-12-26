@@ -312,14 +312,16 @@ The app keeps the pairing: when you run `sv2 orca` again, after a restart too, i
 - **Orca's own browser** doesn't start in the sandbox, and `sv2 orca status` reports Orca as degraded for that reason. Agents work without it.
 - **Orca's worktrees** are in the sandbox's home (`~/orca/workspaces/`), not in the workspace, unless you choose another place in the app.
 
-Orca keeps the lock files of its port scanner in `/private/var/tmp/orca-port-scan-UID`, where UID is the user ID of the account it runs as. `sv2/default` doesn't allow writing there, so give the profile a policy that includes the component `sv2/component/orca`, which allows that one directory for the profile's own account. In a policy of your own, `~/.config/sandvault2/policies/orca.sb`:
+Orca keeps the lock files of its port scanner in `/private/var/tmp/orca-port-scan-UID`, where UID is the user ID of the account it runs as. `sv2/default` doesn't allow writing there, so give the profile a policy that includes `agent/orca`, the [sandbox rules of Orca's definition](@/docs/sv2/custom-agents.md#sandbox-rules), which allow that one directory for the profile's own account. In a policy of your own, `~/.config/sandvault2/policies/orca.sb`:
 
 ```scheme
 (include "sv2/default")
-(include "sv2/component/orca")
+(include "agent/orca")
 ```
 
 Then apply it: `sv2 profile set NAME --policy orca`. See [Policies](@/docs/sv2/policies.md).
+
+A policy written for sv2 2.1.0 or earlier includes `sv2/component/orca` instead, which no longer allows anything. `sv2` says so when a session starts: include `agent/orca` in its place, and set the policy again.
 
 sv2 fills in the account's UID when it writes the profile's sandbox file, so the same policy works for every profile. `sv2 policy show orca --expanded` shows the path with the UID of your `default` profile's account, or with `UID` in its place before `sv2 profile add` has made that account.
 
