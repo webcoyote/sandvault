@@ -23,6 +23,9 @@
 //! # or: system_prompt = { config = { flag = "--config", key = "run.x" } }
 //! env = { NAME = "value" }    # set for the agent
 //! wrapper = "run.sh"          # runs in the sandbox, and runs the agent
+//!
+//! [sandbox]
+//! rules = "sandbox.sb"        # what a policy gets with (include "agent/NAME")
 //! ```
 //!
 //! The two installs are separate, and a run uses one of them: the host's
@@ -79,6 +82,36 @@ struct File {
     install: InstallFile,
     #[serde(default)]
     run: RunFile,
+    sandbox: Option<SandboxFile>,
+}
+
+/// The sandbox rules a definition brings, of an agent or a browser.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SandboxFile {
+    rules: String,
+}
+
+impl SandboxFile {
+    /// The text of the rules, which must be in the format of a policy.
+    pub(crate) fn read(
+        &self,
+        read: &dyn Fn(&str) -> Result<String, Error>,
+    ) -> Result<String, Error> {
+        let name = &self.rules;
+        if !plain_relative_path(name) || name.contains('/') || !name.ends_with(".sb") {
+            return Err(Error::new(
+                format!(
+                    "rules '{name}' must be the name of a .sb file in the definition's directory"
+                ),
+                Obelus("tactful walrus"),
+            ));
+        }
+        let text = read(name)?;
+        sv2_common::policy::parse(&text)
+            .map_err(|e| e.to_error().context(|m| format!("{name}: {m}")))?;
+        Ok(text)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -198,6 +231,9 @@ pub struct Definition {
     /// place of the agent, is given the agent's path and its arguments,
     /// and is expected to run it.
     pub wrapper: Option<(String, String)>,
+    /// The sandbox rules it brings, in the format of a policy. A profile
+    /// has them only when its policy says (include "agent/NAME").
+    pub sandbox: Option<String>,
 }
 
 /// How an agent takes text for its system prompt.
@@ -498,6 +534,10 @@ impl Definition {
                 Some((name, text))
             }
         };
+        let sandbox = match &file.sandbox {
+            None => None,
+            Some(s) => Some(s.read(read_script)?),
+        };
         if let Some(flag) = &file.run.bypass_flag {
             if !valid_flag(flag) {
                 return Err(Error::new(
@@ -609,6 +649,7 @@ impl Definition {
             env: file.run.env.into_iter().collect(),
             prompt,
             wrapper,
+            sandbox,
         })
     }
 
@@ -699,7 +740,7 @@ impl Definition {
     }
 
     /// Whether a run uses the program's own install in the sandbox: with
-    /// --native, or when the definition has no other (gemini).
+    /// --native, or when the definition has no other.
     pub fn uses_own_install(&self, native: bool) -> bool {
         native || self.host_binary.is_empty()
     }
@@ -1448,6 +1489,7 @@ no_inject = ["update"]
                 env: vec![],
                 prompt: None,
                 wrapper: None,
+                sandbox: None,
             }
         );
     }

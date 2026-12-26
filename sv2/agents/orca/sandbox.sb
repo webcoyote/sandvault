@@ -1,0 +1,22 @@
+;; orca: Orca's port scan lock files
+;;
+;; Not in sv2/default. A profile that runs `sv2 orca` includes it in its
+;; policy: (include "agent/orca").
+;;
+;; Orca (https://orca.dev) keeps them in /private/var/tmp/orca-port-scan-UID,
+;; UID being that of the account it runs as. It ignores TMPDIR: it wants
+;; the parent to be root's with the sticky bit, so the directory cannot be
+;; moved. It makes the directory (mode 0700), then one file for each scan,
+;; opened with O_EXLOCK. Without this the scanner fails with EPERM (GitHub
+;; #409).
+;;
+;; $UID is the profile's account's UID, filled in when the profile is
+;; rendered. Only that one directory: a rule for every orca-port-scan-
+;; directory would let the sandbox make the host user's before the host's
+;; Orca app does, and plant links in it.
+
+;; Probe "make and lock files in this account's Orca port scan directory
+;; (orca)"; "another account's Orca port scan directory is refused (orca)"
+;; is the probe that it is no wider.
+(allow file-write*
+    (subpath "/private/var/tmp/orca-port-scan-$UID"))

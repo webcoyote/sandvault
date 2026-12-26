@@ -72,6 +72,7 @@ Each name says whose it is and what it is:
 |---|---|---|
 | sv2's | `sv2/NAME` | `sv2/component/NAME` |
 | Yours | `NAME` | `component/NAME` |
+| A definition's | | `agent/NAME`, `browser/NAME` |
 
 Yours are files:
 
@@ -79,6 +80,8 @@ Yours are files:
 ~/.config/sandvault2/policies/NAME.sb
 ~/.config/sandvault2/components/NAME.sb
 ```
+
+`agent/NAME` and `browser/NAME` are the sandbox rules that an agent's or a browser's definition brings, if it has any: see [Custom agents](@/docs/sv2/custom-agents.md#sandbox-rules).
 
 A name of yours never means one of sv2's, even one sv2 adds later, and policies you copy from someone else cannot be mistaken for sv2's.
 
@@ -156,7 +159,7 @@ Once you edit the rules by hand, `--again` refuses, and the file is yours to kee
 - **A file holds three forms:** `(include "REF")`, `(allow ...)` and `(deny ...)`, with `;` comments.
 - **Later rules win** over earlier ones of the same operation.
 - **Filters:** `literal`, `subpath`, `prefix`, `global-name`, `global-name-prefix`, `remote` and `local`.
-- **Paths** are absolute, or start with `$HOME` or `$WORKSPACE`, which mean the sandbox's own.
+- **Paths** are absolute, or start with `$HOME` or `$WORKSPACE`, which mean the sandbox's own. `$UID` anywhere in a path is the user ID of the sandbox's account.
 - **Nothing else** of the `sandbox-exec` language is accepted: no variables, conditions, patterns or imports.
 - **A profile cannot have a component.** `profile set` refuses one: by itself it could not even start a program.
 - **Some denies no policy can undo:** this Mac's SSH ports, the keychains in `/Library/Keychains`, reading or writing raw disks and packet-capture devices (`/dev/bpf*`; looking at them with `stat` is allowed), and four services that mount disks or drive the Finder. For that reason an `allow` may not name an operation narrower than those; for example, write `file-read*`, not `file-read-data`.
