@@ -18,6 +18,7 @@ sv's version, and those before 1.44.0 are sv only.
 
 #### Added
 - The policy `sv2/no-internet` and the component `sv2/component/localhost`. Under `sv2/no-internet` a sandbox connects only to this Mac's own addresses (development servers, `sv-browser`, a model served on this Mac) and looks up no host names; the rest is as in `sv2/default`. Agents that call their provider's API on the internet can't reach it under this policy. A server on this Mac that fetches for the sandbox, such as a proxy, still reaches the internet. To use it, run `sv2 profile set NAME --policy sv2/no-internet`. See [No internet](https://sandvault.codeofhonor.com/docs/sv2/no-internet/)
+- `sv2 freehand` runs [Freehand](https://github.com/microsoft/FreeHand), Microsoft's minimal agent harness (alpha), in the sandbox. Homebrew has no package of it, so its own installer puts it in the sandbox's home on first run, with or without `--native`
 
 #### Changed
 - `sv2/default`, `sv2/default-ps` and `sv2/default-ios` include `sv2/component/localhost` after `sv2/component/network`. It allows nothing the network doesn't already, so what these policies allow is unchanged

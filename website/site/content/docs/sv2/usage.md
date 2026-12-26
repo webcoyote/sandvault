@@ -114,7 +114,7 @@ Nor is a headless browser: it is a profile's setting (`sv2 profile set work --br
 
 ### Homebrew or native install
 
-`sv2` never mixes the two. Without `--native`, it uses the agent installed with Homebrew on your Mac, and installs it for you if it's missing. An agent with no Homebrew package, such as `gemini`, always uses its copy in the sandbox's home. With `--native`, it uses only the copy installed in the sandbox's home. Use `--native` if Homebrew is missing, or if you can't write to Homebrew's folder (for example, as a user who isn't an administrator).
+`sv2` never mixes the two. Without `--native`, it uses the agent installed with Homebrew on your Mac, and installs it for you if it's missing. An agent with no Homebrew package, such as `gemini` or `freehand`, always uses its copy in the sandbox's home. With `--native`, it uses only the copy installed in the sandbox's home. Use `--native` if Homebrew is missing, or if you can't write to Homebrew's folder (for example, as a user who isn't an administrator).
 
 ## Profiles
 
@@ -332,6 +332,7 @@ Don't write a rule for every `orca-port-scan-` directory instead: the sandbox co
 | `agy` | Google Antigravity |
 | `claude` | Anthropic's Claude Code |
 | `codex` | OpenAI's Codex CLI |
+| `freehand` | Microsoft's Freehand, a minimal agent harness (alpha). It runs commands without asking, and has no setting to change that. The first time in a folder, it asks whether to load the folder's `AGENTS.md` and skills. Homebrew has no package of it, so it's always installed in the sandbox's home. |
 | `gemini` | Google's Gemini CLI (deprecated in favor of `agy` on June 18, 2026). Homebrew no longer packages it, so it's always installed in the sandbox's home. |
 | `herdr` | herdr: a terminal multiplexer for coding agents |
 | `muse` | Meta's Muse Code |
