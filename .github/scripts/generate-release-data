@@ -58,15 +58,34 @@ DATE="$(date +%Y-%m-%d)"
 
 # ── commits ──────────────────────────────────────────────────────────────
 
+# PRs merged with a merge commit ("Merge pull request #N from ...") leave
+# their number only on the merge commit, so map each commit a merge brought
+# in (^1..^2) to its PR. Lines are "<full sha> <pr>".
+PR_MAP="$(
+    git log --merges "${LAST_TAG}..HEAD" --format='%H %P%x09%s' |
+    while IFS=$'\t' read -r shas subject; do
+        [[ "$subject" =~ ^Merge\ pull\ request\ \#([0-9]+) ]] || continue
+        read -r _ first second _ <<< "$shas"
+        [[ -n "${second:-}" ]] || continue
+        git rev-list "${first}..${second}" | sed "s/\$/ ${BASH_REMATCH[1]}/"
+    done
+)"
+
 # Collect non-merge commits since the last tag.
 # For each commit extract: short hash, subject line, and PR number (if any).
 COMMITS_JSON="$(
-    git log --oneline --no-merges "${LAST_TAG}..HEAD" --format='%h%x09%s' |
-    while IFS=$'\t' read -r hash subject; do
-        # Try to extract a PR number from the subject (e.g. "(#123)")
-        pr_number=""
-        if [[ "$subject" =~ \(#([0-9]+)\) ]]; then
+    git log --no-merges "${LAST_TAG}..HEAD" --format='%H%x09%h%x09%s' |
+    while IFS=$'\t' read -r sha hash subject; do
+        # The merge commit that brought it in, else the subject of a squash
+        # merge (e.g. "(#123)"), else GitHub's record of the commit's PRs.
+        pr_number="$(awk -v s="$sha" '$1 == s {print $2; exit}' <<< "$PR_MAP")"
+        if [[ -z "$pr_number" ]] && [[ "$subject" =~ \(#([0-9]+)\) ]]; then
             pr_number="${BASH_REMATCH[1]}"
+        fi
+        if [[ -z "$pr_number" ]]; then
+            pr_number="$(gh api "repos/${REPO}/commits/${sha}/pulls" \
+                --jq '[.[] | select(.merged_at != null) | .number] | first // empty' \
+                2>/dev/null || true)"
         fi
         jq -n \
             --arg hash    "$hash" \

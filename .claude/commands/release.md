@@ -19,9 +19,10 @@ Prepare a new release for sandvault. This command updates the changelog, bumps t
    - If the script fails (e.g. `gh` not authenticated), fix the issue and retry
 
 4. **Generate changelog section via AI agent**
-   - Pipe a prompt into `sv2 claude` that instructs it to read the release data and write a polished changelog section. The prompt should include the Changelog Guidelines and Contributor Credits rules from this document:
+   - Pipe a prompt into `scripts/run claude` (this checkout's sv2) that instructs it to read the release data and write a polished changelog section. The prompt should include the Changelog Guidelines and Contributor Credits rules from this document
+   - Step 1's bump makes the installed helper out of date, so the first run may stop with "an admin must run: sv2 install". It asks for a password: have the user type `! scripts/run install`, then run this step again
      ```bash
-     ./sv2 claude <<'PROMPT'
+     scripts/run claude <<'PROMPT'
      Read the file /tmp/sv-release-data.json — it contains structured release
      data with commits, PR numbers, and contributor information.
 
