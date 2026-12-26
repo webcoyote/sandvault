@@ -2016,8 +2016,8 @@ no_inject = ["update"]
             })
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert!(d.guest_install.is_some(), "{name} has no installer");
-            // gemini only: Homebrew deprecated its formula.
-            if name == "gemini" {
+            // Homebrew deprecated gemini's formula, and has none of freehand.
+            if ["freehand", "gemini"].contains(&name.as_str()) {
                 assert!(d.host_binary.is_empty(), "{name} has a host install");
             } else {
                 assert!(d.brew.is_some(), "{name} names no package");
@@ -2116,6 +2116,12 @@ no_inject = ["update"]
                     );
                 }
             }
+            if name == "freehand" {
+                // It never asks, so there is nothing to turn off, and it
+                // has no option for text: its arguments go as given.
+                assert_eq!(d.trust_line(&[]), None);
+                assert_eq!(d.final_args(&os(&["hi"]), Some("t")), os(&["hi"]));
+            }
             if name == "herdr" {
                 // A multiplexer: no system prompt of its own to add to.
                 assert_eq!(d.prompt, None);
@@ -2131,7 +2137,10 @@ no_inject = ["update"]
         seen.sort();
         assert_eq!(
             seen,
-            ["agy", "claude", "codex", "gemini", "herdr", "muse", "opencode", "orca", "pi"]
+            [
+                "agy", "claude", "codex", "freehand", "gemini", "herdr", "muse", "opencode",
+                "orca", "pi"
+            ]
         );
     }
 

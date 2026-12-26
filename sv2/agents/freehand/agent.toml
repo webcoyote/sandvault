@@ -1,0 +1,32 @@
+# Freehand (https://github.com/microsoft/FreeHand)
+# Checked on 2026-12-26 against freehand 0.1.6 (PyPI): its installer and its
+# command line, outside a sandbox. It has not been run under sv2, and no
+# account was signed in.
+schema = 1
+description = "Microsoft's Freehand, a minimal agent harness"
+summary = '''
+Freehand is an open-source (MIT) agent harness from Microsoft Research
+that leaves the decisions to the model: a short prompt, one bash tool,
+and control over its own context. It is meant for frontier models, and
+works with OpenAI, Anthropic and other providers. Alpha.
+
+It runs commands without asking; it has no approval prompts to turn off.
+
+https://github.com/microsoft/FreeHand
+'''
+
+# No [install.host]: Homebrew has no package of it. So "sv2 freehand" uses
+# the install in the sandbox home without --native.
+[install.guest]
+script = "install.sh"
+binary = ["~/.local/bin/freehand"]
+
+[run]
+# No bypass_flag: freehand has no approval prompts and no sandbox of its
+# own. What it asks, once a folder, is whether to load the folder's AGENTS.md
+# and skills. It has no option or variable to answer that, so the question
+# is left to the user; "freehand -p" does not ask, and leaves them out.
+#
+# No system_prompt: freehand has no option for the text. It reads
+# instructions from ~/.freehand/AGENTS.md, which is the user's, and from a
+# trusted folder's AGENTS.md files.

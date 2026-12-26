@@ -16,7 +16,7 @@
 > [!NOTE]
 > This documents `sv2` (sandvault 2). For information about the previous version (`sv`), see [README-SV1.md](README-SV1.md).
 
-- **AI integration** - Claude, Codex, Gemini, OpenCode, Pi, Muse, Antigravity, the [Herdr](https://herdr.dev) agent multiplexer and the [Orca](https://orca.dev) server
+- **AI integration** - Claude, Codex, Gemini, OpenCode, Pi, Muse, Antigravity, Freehand, the [Herdr](https://herdr.dev) agent multiplexer and the [Orca](https://orca.dev) server
 - **Web automation** - sandboxed Chrome, Lightpanda and Moli browsers
 - **iOS simulation** - develop and test iOS apps inside the sandbox
 - **Fast context switching** - No VM or container overhead; instant user switching
@@ -78,7 +78,7 @@ none, and must start in the workspace (see
 sv2 profile add default
 cd /Users/sandvault/$USER/default
 
-# Run claude AI agent. Also: codex, agy, pi, muse, herdr, orca, opencode, gemini
+# Run claude AI agent. Also: codex, agy, pi, muse, herdr, orca, opencode, gemini, freehand
 sv2 claude
 
 # Pass arguments to the agent

@@ -49,7 +49,7 @@ install = ["brew install sandvault", "sv2 host install", "sv2 claude"]
 primary_cta = { text = "Read the docs", url = "/docs/sv2/" }
 # Bubbles under the buttons, one group per entry.
 support = [
-  { label = "Agents", items = ["claude", "codex", "gemini", "opencode", "pi", "muse", "agy"] },
+  { label = "Agents", items = ["claude", "codex", "gemini", "opencode", "pi", "muse", "agy", "freehand"] },
   { label = "Multiplexers", items = ["herdr"] },
   { label = "Browsers", items = ["chrome", "lightpanda", "moli", "moli-lite"] },
   { label = "Simulators", items = ["ios-simulator"] },

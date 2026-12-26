@@ -128,7 +128,7 @@ mod tests {
                 out.push((format!("{sub}/{name}"), description, summary));
             }
         }
-        assert_eq!(out.len(), 13, "the built-ins: 9 agents and 4 browsers");
+        assert_eq!(out.len(), 14, "the built-ins: 10 agents and 4 browsers");
         out
     }
 

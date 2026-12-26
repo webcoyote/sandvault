@@ -211,7 +211,7 @@ test -d "$(brew --prefix)/Caskroom/CASK"    # the cask is installed
 What works:
 
 - Sandboxes, profiles, policies and sessions, `sv2 shell`, and everything `sv2 host install` sets up.
-- An agent run with [`--native`](@/docs/sv2/usage.md#homebrew-or-native-install), which installs it with its own installer in the sandbox home. `gemini` always does. The installers of `codex`, `gemini` and `pi` use `npm`: they need Node.js installed on your Mac some other way, in `/usr/local/bin` (as the installer from nodejs.org does).
+- An agent run with [`--native`](@/docs/sv2/usage.md#homebrew-or-native-install), which installs it with its own installer in the sandbox home. `gemini` and `freehand` always do. The installers of `codex`, `gemini` and `pi` use `npm`: they need Node.js installed on your Mac some other way, in `/usr/local/bin` (as the installer from nodejs.org does).
 - The browsers `moli` and `moli-lite`, which install themselves in the sandbox home.
 - The browser `chrome`, with a warning when it's given to a profile or a session starts: without Homebrew's node it can't install Playwright's headless shell, so it uses Google Chrome from `/Applications`, if it's there.
 - The iOS simulator, with a warning as each session starts: see below.
