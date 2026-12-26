@@ -1,17 +1,18 @@
 ;; try-override: rules that override rules of sv2's
 ;;
 ;; No error, and a note for each rule of sv2's that is overridden: the write
-;; allow on /tmp (workspace), four network-outbound allows (workspace and
-;; network), and the deny on /Volumes (basic-read).
+;; allow on /tmp (workspace), five network-outbound allows (workspace,
+;; network and localhost), and the deny on /Volumes (basic-read).
 ;; The last deny gets no note: it cuts a piece out of a built-in allow and
 ;; does not cover the whole of one.
 ;;
-;; expect: note line 16
-;; expect: note line 19
-;; expect: note line 19
-;; expect: note line 19
-;; expect: note line 19
-;; expect: note line 22
+;; expect: note line 17
+;; expect: note line 20
+;; expect: note line 20
+;; expect: note line 20
+;; expect: note line 20
+;; expect: note line 20
+;; expect: note line 23
 (include "sv2/default")
 (deny file-write* (subpath "/tmp"))
 

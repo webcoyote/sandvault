@@ -1,0 +1,35 @@
+;; localhost: IP networking on this Mac's own addresses
+;;
+;; In sv2/default after sv2/component/network, which allows all of this
+;; and more; sv2/no-internet is sv2/default without the network. A session
+;; with this and not the network reaches servers on this Mac (a development
+;; server, the browser of sv-browser over its debugging port, a local model
+;; such as ollama) and no other host.
+;;
+;; "localhost" in these rules is every address of this Mac, not only the
+;; loopback ones: see the SSH port rules at the end of every profile,
+;; which name it the same way and still close port 22 after these allows.
+;; Probe "this Mac's SSH port".
+;;
+;; Left out, on purpose, from sv2/component/network: mDNSResponder, so that
+;; no host name is looked up and none can carry data out (probe "DNS
+;; refused (no-internet)"), and the kernel's netsrc control (probe "kernel
+;; control netsrc refused (no-internet)"), which orders the addresses of a
+;; host that cannot be looked up here anyway.
+;;
+;; A server on this Mac that fetches what it is asked to (a proxy, a DNS
+;; forwarder, ollama pulling a model) reaches the internet for a session
+;; all the same: these rules hold the session's own connections only.
+
+;; Listening on this Mac's addresses, and accepting. Probe "listen on
+;; localhost".
+(allow network-bind network-inbound
+    (local ip "localhost:*"))
+
+;; Connecting to this Mac's addresses, the session's own listeners among
+;; them. Probe "own listener on localhost". Probes "https with curl
+;; refused (no-internet)", "port 22 of a remote host refused (no-internet)"
+;; and "DNS straight to the name servers refused (no-internet)" check that
+;; another host's addresses stay closed.
+(allow network-outbound
+    (remote ip "localhost:*"))

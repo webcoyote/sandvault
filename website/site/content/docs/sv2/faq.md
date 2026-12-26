@@ -30,7 +30,7 @@ Only the ones you choose. Files in `~/.config/sandvault2/home` are copied into e
 
 ## Can the agent use the internet?
 
-Yes, by default. The network is open except for this Mac's SSH port, so an agent that's talked into it can send anything it can read. A [policy](@/docs/sv2/policies.md) can leave the network out.
+Yes, by default. The network is open except for this Mac's SSH port, so an agent that's talked into it can send anything it can read. The policy [`sv2/no-internet`](@/docs/sv2/no-internet.md) allows only this Mac's own addresses, and a [policy](@/docs/sv2/policies.md) of your own can leave the network out.
 
 ## Can I keep projects apart?
 

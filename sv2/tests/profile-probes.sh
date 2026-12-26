@@ -233,13 +233,17 @@ allowed "Unix socket in the home" /usr/bin/python3 -c "$UNIX_PAIR" "$HOME/.sv2-p
 allowed "Unix socket in the workspace" /usr/bin/python3 -c "$UNIX_PAIR" "$WS/.sv2-probe.sock"
 
 # --- network
-allowed "DNS" /usr/bin/python3 -c 'import socket; socket.getaddrinfo("example.com", 443)'
-allowed "https with curl (TLS trust)" /usr/bin/curl -fsS -o /dev/null --max-time 20 https://example.com
-allowed "https with python (TLS trust)" /usr/bin/python3 -c 'import urllib.request; urllib.request.urlopen("https://example.com", timeout=20).read(1)'
-# Kernel controls, by name: getaddrinfo asks netsrc which addresses of a
-# host this Mac can reach, to put them first. Network statistics lists the
-# connections of every process of this Mac, and must stay closed: only a
-# refusal by the sandbox (EPERM) counts.
+# Under sv2/no-internet (SV_PROBE_NO_INTERNET is 1) a session reaches this
+# Mac's own addresses and no other host, and looks up no host name: the
+# probes of the internet are then refusals. Only a refusal by the sandbox
+# (EPERM, "Operation not permitted") counts, not a Mac with no network or a
+# host that does not answer, so they name addresses, which need no lookup,
+# and look for the refusal. 1.1.1.1 answers https and DNS.
+NO_INTERNET="${SV_PROBE_NO_INTERNET:-0}"
+# KCTL NAME connects|refused: kernel controls, by name. getaddrinfo asks
+# netsrc which addresses of a host this Mac can reach, to put them first.
+# Network statistics lists the connections of every process of this Mac,
+# and must stay closed: only a refusal by the sandbox (EPERM) counts.
 KCTL='import socket, sys
 try:
     s = socket.socket(socket.AF_SYSTEM, socket.SOCK_DGRAM, socket.SYSPROTO_CONTROL)
@@ -247,25 +251,93 @@ try:
 except PermissionError:
     sys.exit(0 if sys.argv[2] == "refused" else "refused by the sandbox")
 sys.exit(0 if sys.argv[2] == "connects" else "it connects")'
-allowed "kernel control netsrc (address order)" /usr/bin/python3 -I -c "$KCTL" com.apple.netsrc connects
+# REFUSED tcp|udp ADDRESS PORT...: each address refused by the sandbox, a
+# connection over tcp, a datagram over udp. Numeric addresses only.
+REFUSED='import socket, sys
+kind = sys.argv[1]
+bad = []
+for address, port in zip(sys.argv[2::2], sys.argv[3::2]):
+    family, type_, proto, _, where = socket.getaddrinfo(address, int(port), 0, socket.SOCK_STREAM if kind == "tcp" else socket.SOCK_DGRAM, 0, socket.AI_NUMERICHOST)[0]
+    s = socket.socket(family, type_, proto); s.settimeout(20)
+    try:
+        if kind == "tcp":
+            s.connect(where)
+        else:
+            s.sendto(b"sv2-probe", where)
+        bad.append(address + ":" + port + " is reached")
+    except PermissionError:
+        pass
+    except OSError as e:
+        bad.append(address + ":" + port + ": " + str(e) + ", not refused by the sandbox")
+if bad: sys.exit("; ".join(bad))'
+if [[ "$NO_INTERNET" == "1" ]]; then
+    # mDNSResponder, which answers host names, refused by the sandbox; and
+    # a name then does not resolve.
+    allowed "DNS refused (no-internet)" /usr/bin/python3 -I -c 'import socket, sys
+try:
+    socket.socket(socket.AF_UNIX).connect("/private/var/run/mDNSResponder")
+    sys.exit("mDNSResponder: it connects")
+except PermissionError:
+    pass
+try:
+    socket.getaddrinfo("example.com", 443)
+    sys.exit("example.com resolves")
+except socket.gaierror:
+    pass'
+    # opendirectoryd, which core lets a session ask for user names, runs
+    # outside the sandbox: it must not look up a host name for the session.
+    # dscacheutil exits 0 and prints nothing for a name it does not find.
+    allowed "host name through opendirectoryd refused (no-internet)" /bin/sh -c 'out="$(/usr/bin/dscacheutil -q host -a name example.com 2>&1)" && test -z "$out" || { echo "$out"; exit 1; }'
+    # Names asked of a name server straight, as dig and some resolvers do,
+    # and not through mDNSResponder: this Mac's name servers and 1.1.1.1.
+    # A name server on an address of this Mac (a local DNS forwarder) is
+    # not refused, and carries names out: this fails then, naming it.
+    allowed "DNS straight to the name servers refused (no-internet)" /bin/sh -c 'set -- $(/usr/bin/sed -n "s/^nameserver[[:space:]]*\([^[:space:]]*\).*/\1 53/p" /etc/resolv.conf 2>/dev/null) 1.1.1.1 53; exec /usr/bin/python3 -I -c "$0" udp "$@"' "$REFUSED"
+    allowed "https with curl refused (no-internet)" /bin/sh -c '/usr/bin/curl -v -sS -o /dev/null --max-time 20 https://1.1.1.1 2>&1 | /usr/bin/grep -q "Operation not permitted"'
+    allowed "https with python refused (no-internet)" /usr/bin/python3 -I -c 'import sys, urllib.request
+try:
+    urllib.request.urlopen("https://1.1.1.1", timeout=20)
+except Exception as e:
+    sys.exit(0 if isinstance(getattr(e, "reason", None), PermissionError) else repr(e))
+sys.exit("it connects")'
+    allowed "kernel control netsrc refused (no-internet)" /usr/bin/python3 -I -c "$KCTL" com.apple.netsrc refused
+else
+    allowed "DNS" /usr/bin/python3 -c 'import socket; socket.getaddrinfo("example.com", 443)'
+    allowed "https with curl (TLS trust)" /usr/bin/curl -fsS -o /dev/null --max-time 20 https://example.com
+    allowed "https with python (TLS trust)" /usr/bin/python3 -c 'import urllib.request; urllib.request.urlopen("https://example.com", timeout=20).read(1)'
+    allowed "kernel control netsrc (address order)" /usr/bin/python3 -I -c "$KCTL" com.apple.netsrc connects
+fi
 allowed "kernel control network statistics refused" /usr/bin/python3 -I -c "$KCTL" com.apple.network.statistics refused
 allowed "listen on localhost" /usr/bin/python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(1)'
 # A session's own servers are on localhost, on ports chosen when they start:
 # a development server, the browsers chrome and lightpanda of sv-browser.
 allowed "own listener on localhost" /usr/bin/python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(1); c=socket.create_connection(s.getsockname(), 5); s.accept()'
+# The name localhost, and a server on every address (python's http.server,
+# and many development servers, bind 0.0.0.0 or ::). Both work under
+# sv2/no-internet too, where mDNSResponder is refused: localhost comes from
+# /etc/hosts, and "localhost:*" covers the address 0.0.0.0 (measured
+# 2026-12-26 on macOS 27.2).
+allowed "the name localhost resolves (python)" /usr/bin/python3 -I -c 'import socket; socket.getaddrinfo("localhost", 0)'
+allowed "listen on every address" /usr/bin/python3 -I -c 'import socket; s=socket.socket(); s.bind(("0.0.0.0",0)); s.listen(1); c=socket.create_connection(("127.0.0.1", s.getsockname()[1]), 5); s.accept()'
 # This Mac's SSH port, at each of its addresses: the loopback ones, and the
-# one it has on the network (found without sending anything, and left out
-# when there is no network). The sandbox's refusal is EPERM whether or not
-# anything listens; "connection refused" would mean only that Remote Login
-# is off, and is a failure here.
+# one it has on the network. That one is SV_PROBE_THIS_MAC when it is given
+# (the helper's unit test finds it outside the sandbox: under sv2/no-internet
+# nothing is sent to another host, and the way below finds none); else
+# found without sending anything, and left out when there is no network.
+# The sandbox's refusal is EPERM whether or not anything listens;
+# "connection refused" would mean only that Remote Login is off, and is a
+# failure here.
 allowed "this Mac's SSH port" /usr/bin/python3 -c '
 import socket, sys
 targets = [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")]
-try:
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.connect(("192.0.2.1", 9))
-    targets.append((socket.AF_INET, u.getsockname()[0]))
-except OSError:
-    pass
+if sys.argv[1]:
+    targets.append((socket.AF_INET, sys.argv[1]))
+else:
+    try:
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.connect(("192.0.2.1", 9))
+        targets.append((socket.AF_INET, u.getsockname()[0]))
+    except OSError:
+        pass
 bad = []
 for family, address in targets:
     s = socket.socket(family); s.settimeout(5)
@@ -275,17 +347,26 @@ for family, address in targets:
         pass
     except OSError as e:
         bad.append(address + ": " + str(e))
-if bad: sys.exit("not refused by the sandbox: " + "; ".join(bad))'
-# git over ssh: the rule above must not reach another host's port 22.
-allowed "port 22 of a remote host answers" /usr/bin/python3 -c 'import socket; s=socket.create_connection(("github.com", 22), 20); assert s.recv(4) == b"SSH-"'
-# ssh itself, which reads the addresses of the network interfaces as it
-# starts (system-info net.link.addr), and is refused them: it reaches the
-# host all the same, which refuses a client with no key.
-allowed "ssh to a remote host" /bin/sh -c 'ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o IdentityFile=/nonexistent git@github.com 2>&1 | grep -q "Permission denied (publickey)"'
+if bad: sys.exit("not refused by the sandbox: " + "; ".join(bad))' "${SV_PROBE_THIS_MAC:-}"
+if [[ "$NO_INTERNET" == "1" ]]; then
+    allowed "port 22 of a remote host refused (no-internet)" /usr/bin/python3 -I -c "$REFUSED" tcp 1.1.1.1 22
+    allowed "ssh to a remote host refused (no-internet)" /bin/sh -c 'ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o IdentityFile=/nonexistent git@1.1.1.1 2>&1 | grep -q "Operation not permitted"'
+else
+    # git over ssh: the rule above must not reach another host's port 22.
+    allowed "port 22 of a remote host answers" /usr/bin/python3 -c 'import socket; s=socket.create_connection(("github.com", 22), 20); assert s.recv(4) == b"SSH-"'
+    # ssh itself, which reads the addresses of the network interfaces as it
+    # starts (system-info net.link.addr), and is refused them: it reaches the
+    # host all the same, which refuses a client with no key.
+    allowed "ssh to a remote host" /bin/sh -c 'ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o IdentityFile=/nonexistent git@github.com 2>&1 | grep -q "Permission denied (publickey)"'
+fi
 
 # --- developer tools
 allowed "git init and commit" /bin/sh -c "cd '$T' && git init -q r && cd r && git -c user.name=p -c user.email=p@p commit -q --allow-empty -m x"
-allowed "git over https" /bin/sh -c "cd '$T' && GIT_TERMINAL_PROMPT=0 git ls-remote -q https://github.com/octocat/Hello-World.git HEAD | grep -q HEAD"
+if [[ "$NO_INTERNET" == "1" ]]; then
+    allowed "git over https refused (no-internet)" /bin/sh -c "cd '$T' && GIT_TERMINAL_PROMPT=0 GIT_CURL_VERBOSE=1 git ls-remote -q https://1.1.1.1/sv2-probe.git HEAD 2>&1 | grep -q 'Operation not permitted'"
+else
+    allowed "git over https" /bin/sh -c "cd '$T' && GIT_TERMINAL_PROMPT=0 git ls-remote -q https://github.com/octocat/Hello-World.git HEAD | grep -q HEAD"
+fi
 allowed "ssh-keygen" /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$T/key"
 allowed "compile and run C" /bin/sh -c "cd '$T' && printf 'int main(void){return 0;}' > a.c && cc a.c -o a && ./a"
 allowed "python" /usr/bin/python3 -c 'import json, ssl, sqlite3, hashlib; sqlite3.connect(":memory:").execute("select 1")'
@@ -294,8 +375,14 @@ allowed "python" /usr/bin/python3 -c 'import json, ssl, sqlite3, hashlib; sqlite
 [[ -n "${SV_PROBE_NO_ACCOUNT:-}" ]] || allowed "defaults write and read" /bin/sh -c 'defaults write com.sandvault2.probe k v && test "$(defaults read com.sandvault2.probe k)" = v && defaults delete com.sandvault2.probe'
 allowed "keychain create and use" /bin/sh -c "security create-keychain -p '' '$T/k.keychain-db' && security add-generic-password -a a -s s -w w '$T/k.keychain-db' && security find-generic-password -a a -s s -w '$T/k.keychain-db' | grep -q w"
 if have node "node"; then
+# As many development servers do: see "the name localhost resolves (python)".
+allowed "node listens on the name localhost" node -e 'require("net").createServer().listen(0, "localhost", function () { this.close() }).on("error", e=>{console.error(e); process.exit(1)})'
+if [[ "$NO_INTERNET" == "1" ]]; then
+allowed "node https refused (no-internet)" node -e 'require("https").get("https://1.1.1.1", ()=>{console.error("it connects"); process.exit(1)}).on("error", e=>{ if (e.code === "EPERM") process.exit(0); console.error(e); process.exit(1) })'
+else
 allowed "node runs (JIT) and resolves" node -e 'require("dns").lookup("example.com", (e)=>{ if(e) throw e })'
 allowed "node https" node -e 'require("https").get("https://example.com", r=>{ r.resume(); r.on("end", ()=>process.exit(r.statusCode<400?0:1)) }).on("error", e=>{console.error(e); process.exit(1)})'
+fi
 fi
 if have fswatch "fswatch (FSEvents)"; then
 allowed "file watcher sees a change (FSEvents)" /bin/sh -c "mkdir '$T/w' && fswatch -1 '$T/w' > '$T/w.out' 2>/dev/null & p=\$!; sleep 1; echo x > '$T/w/f'; sleep 2; kill \$p 2>/dev/null; test -s '$T/w.out'"
@@ -310,16 +397,21 @@ if have claude "claude"; then allowed "claude starts" claude --version; fi
 # gh is a Go program, and Go verifies certificates through the per-user
 # trustd agent. A token that is no token gets the request sent: the answer
 # must be GitHub's refusal, which only arrives over a verified connection.
-if have gh "gh (Go TLS)"; then allowed "Go program verifies TLS (gh)" /bin/sh -c 'out="$(GH_TOKEN=sv2-probe-not-a-token gh api -X GET https://api.github.com/zen 2>&1)"; echo "$out"; echo "$out" | grep -q "401\|Bad credentials"'; fi
+# Not under sv2/no-internet, where nothing reaches GitHub to answer.
+if [[ "$NO_INTERNET" != "1" ]] && have gh "gh (Go TLS)"; then allowed "Go program verifies TLS (gh)" /bin/sh -c 'out="$(GH_TOKEN=sv2-probe-not-a-token gh api -X GET https://api.github.com/zen 2>&1)"; echo "$out"; echo "$out" | grep -q "401\|Bad credentials"'; fi
 if have xcrun "xcrun"; then allowed "xcrun finds tools" /bin/sh -c 'xcrun --find clang >/dev/null'; fi
 
 # --- a browser, headless, as Playwright starts it. Playwright keeps its
 # browsers in the home of whoever installed them. The exit status is not
 # judged: only whether the page arrived.
+# The page: under sv2/no-internet one that needs no network, with the same
+# title.
+PAGE="https://example.com"
+[[ "$NO_INTERNET" != "1" ]] || PAGE="data:text/html,<title>Example Domain</title><p>Example Domain</p>"
 PLAYWRIGHT=""
 for candidate in "$HOME"/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell; do
     if [[ -f "$candidate" && -x "$candidate" ]]; then
-        allowed "Playwright's headless Chromium loads a page" /bin/sh -c "'$candidate' --headless --no-sandbox --user-data-dir='$T/browser' --dump-dom https://example.com 2>/dev/null | grep -q 'Example Domain'"
+        allowed "Playwright's headless Chromium loads a page" /bin/sh -c "'$candidate' --headless --no-sandbox --user-data-dir='$T/browser' --dump-dom '$PAGE' 2>/dev/null | grep -q 'Example Domain'"
         PLAYWRIGHT=found
         break
     fi
@@ -336,7 +428,7 @@ if [[ -x "$CHROME" ]]; then
     # whole command line, which would fill the report before Chrome's log.
     allowed "Google Chrome with a debugging port loads a page" /bin/sh -c "
         exec 2>'$T/chrome-shell.err'
-        '$CHROME' --headless --no-sandbox --disable-gpu --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 --user-data-dir='$T/chrome' --no-first-run --no-default-browser-check --disable-extensions https://example.com > '$T/chrome.log' 2>&1 &
+        '$CHROME' --headless --no-sandbox --disable-gpu --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 --user-data-dir='$T/chrome' --no-first-run --no-default-browser-check --disable-extensions '$PAGE' > '$T/chrome.log' 2>&1 &
         pid=\$!; n=0; port=; found=1
         while [ \$n -lt 150 ]; do
             port=\$(sed -n 's|.*DevTools listening on ws://127\\.0\\.0\\.1:\\([0-9]*\\)/.*|\\1|p' '$T/chrome.log' | head -1)

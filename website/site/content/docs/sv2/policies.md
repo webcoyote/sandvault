@@ -8,14 +8,15 @@ Each profile has a **policy**: the rules its sandbox is given. A policy is built
 
 ## Common tasks
 
-### Turn off the network for a profile
+### Turn off the internet for a profile
 
 ```bash
-sv2 policy new offline                   # answer "no" to the network
-sv2 profile set work --policy offline    # use it in the profile "work"
+sv2 profile set work --policy sv2/no-internet
 ```
 
-`sv2 policy new` asks what the sandbox may use, starting with the network. See [Writing a policy with questions](#writing-a-policy-with-questions).
+Under `sv2/no-internet` a sandbox reaches servers on this Mac and no other host. Agents that call their provider's API on the internet can't reach it. See [No internet](@/docs/sv2/no-internet.md).
+
+To leave out IP networking altogether, this Mac's addresses included, write a policy with `sv2 policy new offline` and answer "no" to both Internet and This Mac. See [Writing a policy with questions](#writing-a-policy-with-questions).
 
 ### Let a sandbox read a folder of yours
 
@@ -57,7 +58,7 @@ A new profile has the policy `sv2/default`. Under it, a sandbox:
 
 - reads every file except other homes, `/Volumes` and the keychains in `/Library/Keychains` (it can read `System.keychain`, which holds only public CA certificates);
 - writes its home, its temporary directories, and in its workspace the git repository a session starts in, or else the directory and below ([What a session writes](@/docs/sv2/usage.md#what-a-session-writes));
-- has the network, except this Mac's SSH port;
+- has the network, except this Mac's SSH port. It includes `sv2/component/network`, every host, and `sv2/component/localhost`, this Mac's own addresses, which the network already covers. The policy `sv2/no-internet` is `sv2/default` without `sv2/component/network`: this Mac's own addresses and no other host. See [No internet](@/docs/sv2/no-internet.md);
 - can't run `ps`, `pgrep` or `pkill`, which show every user's command lines. The policy `sv2/default-ps` is `sv2/default` with those allowed: see [Process list](@/docs/sv2/process-list.md);
 - can't reach the iOS simulator or run `xcodebuild test`. The policy `sv2/default-ios` is `sv2/default` with `sv2/component/simulator`, which gives every session of the profile the simulator, whose apps run outside the sandbox profile, and `sv2/component/xcode-tests`, which lets `xcodebuild test` run against it: a session can then keep the Mac awake, connect to launchd's socket directories in `/private/var/tmp` and reach Xcode's service hub. See [iOS simulator](@/docs/sv2/ios-simulator.md).
 
@@ -132,7 +133,17 @@ To let a sandbox write a folder outside its workspace too, allow `file-read* fil
 
 On a terminal, `sv2 policy new NAME` asks, one section a screen (Esc goes back):
 
-1. What the sandbox may use, as a checklist: network, Chromium and Chrome. (The iOS simulator is not asked: include `sv2/component/simulator` by hand, or use `sv2/default-ios`. A file made when it was asked still reads back, and `--again` drops the answer.)
+1. What the sandbox may use, as a checklist: Internet (other hosts and DNS), Chromium and Chrome. When Internet is no, a second question asks about This Mac (servers on localhost, `sv-browser`, local models); when it is yes, This Mac is yes too, as the internet covers it. The two answers make one of three policies:
+
+   | Internet | This Mac | The policy has |
+   |---|---|---|
+   | yes | (not asked) | `sv2/component/network` and `sv2/component/localhost`, as `sv2/default` |
+   | no | yes | `sv2/component/localhost` only, as `sv2/no-internet` |
+   | no | no | neither: no IP networking, this Mac's addresses included |
+
+   A file made before This Mac was asked records only the network. `--again` reads its missing answer as the network's: no for a policy made without the network, so it is not widened, and yes for one made with it.
+
+   (The iOS simulator is not asked: include `sv2/component/simulator` by hand, or use `sv2/default-ios`. A file made when it was asked still reads back, and `--again` drops the answer.)
 2. Folders of yours to read, and folders to read and write.
 3. A review of every answer, before anything is written.
 
@@ -156,7 +167,7 @@ Once you edit the rules by hand, `--again` refuses, and the file is yours to kee
 Some rules parse and load but do not do what they seem to. `sv2` refuses them:
 
 - **A deny before the include that allows what it denies** never applies, because the last rule that matches wins. Put the deny after the include.
-- **`(deny network*)` after `sv2/default` does not close the network**, because the narrower `network-outbound` it allows wins. Leave out `sv2/component/network` instead.
+- **`(deny network*)` after `sv2/default` does not close the network**, because the narrower `network-outbound` it allows wins. Leave out `sv2/component/network` instead, and `sv2/component/localhost` too to close this Mac's addresses.
 
 For example, this makes a directory of the workspace read-only:
 
@@ -320,4 +331,4 @@ The saved file holds paths and names a session chose, so `--replay` reads it str
 ## Not there yet
 
 - A narrower reading of files, `sv2/component/read-system`.
-- The built-in policies `sv2/strict` (which uses `read-system`) and `sv2/offline` (which leaves out the network).
+- The built-in policy `sv2/strict`, which uses `read-system`.
