@@ -1963,6 +1963,23 @@ check "policy: sv2/default-ps, ps and pgrep list processes" "listed" \
 "$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
 check "policy: back on default, ps and pgrep are refused" "refused" \
     "$(set -e; sb /bin/sh -c "$LISTS" >/dev/null 2>&1 && echo listed || echo refused)"
+# sv2/no-internet: this Mac's own addresses, and no other host. Refused
+# counts only as the sandbox's refusal (EPERM); any other error is printed.
+OFFLINE='import socket
+try:
+    socket.create_connection(("1.1.1.1", 443), 10); print("reached")
+except PermissionError:
+    print("refused")
+except OSError as e:
+    print(e)
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1)
+socket.create_connection(s.getsockname(), 5); s.accept(); print("own")'
+"$SV2" profile set "$P" --policy sv2/no-internet </dev/null >/dev/null 2>&1
+check "policy: sv2/no-internet, the internet is refused, localhost is not" "refused own" \
+    "$(set -e; sb /usr/bin/python3 -I -c "$OFFLINE" 2>&1 | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
+"$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
+check "policy: back on default, the internet is reached" "reached own" \
+    "$(set -e; sb /usr/bin/python3 -I -c "$OFFLINE" 2>&1 | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
 # Outside the workspace a session writes only what a policy allows: the
 # documented way to share a folder of /Users/Shared ("Writing outside the
 # workspace" in the usage docs), with that example's one rule. The folder

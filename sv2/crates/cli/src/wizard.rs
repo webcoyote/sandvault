@@ -19,9 +19,11 @@ use sv2_common::Error;
 use sv2_common::Obelus;
 
 /// The yes-or-no questions, by the key `sv2/default` marks them with: a
-/// label and a description each.
+/// label and a description each. All but `localhost` are on the first
+/// screen; `localhost` is asked after it, and only when `network` is no.
 pub const ASKED: &[(&str, &str, &str)] = &[
-    ("network", "Network", "IP networking and host names"),
+    ("network", "Internet", "other hosts and DNS"),
+    THIS_MAC,
     ("chromium", "Chromium", "Playwright's headless Chromium"),
     ("chrome", "Google Chrome", "for --browser=chrome"),
 ];
@@ -32,6 +34,21 @@ pub const ASKED: &[(&str, &str, &str)] = &[
 /// simulator is in sv2/default-ios, or an include of
 /// sv2/component/simulator in a policy of the user's).
 const RETIRED: &[&str] = &["ios"];
+
+/// The internet: sv2/component/network.
+const NETWORK: &str = "network";
+/// This Mac's own addresses: sv2/component/localhost, which the network
+/// covers. Asked only when the network is no; with the network, yes.
+const LOCALHOST: &str = "localhost";
+/// Its question.
+const THIS_MAC: (&str, &str, &str) = (
+    LOCALHOST,
+    "This Mac",
+    "servers on localhost, sv-browser, local models",
+);
+
+/// What Esc does at it.
+const ESC_TO_LIST: &str = "back to the list";
 
 const ANSWER: &str = ";; sv2-answer: ";
 const MADE: &str = ";; sv2-made: ";
@@ -282,6 +299,7 @@ pub fn read_back(text: &str) -> Result<Made, Error> {
     };
     let untouched = hex == format!("{:016x}", fingerprint(body));
     let mut answers = Answers::default();
+    let mut localhost_answered = false;
     for line in text[..at].lines() {
         let Some(rest) = line.strip_prefix(ANSWER) else {
             continue;
@@ -298,7 +316,8 @@ pub fn read_back(text: &str) -> Result<Made, Error> {
             // })?
             // }
             (k, "yes" | "no") if ASKED.iter().any(|(a, _, _)| *a == k) => {
-                answers.set(k, value == "yes")
+                localhost_answered |= k == LOCALHOST;
+                answers.set(k, value == "yes");
             }
             (k, "yes" | "no") if RETIRED.contains(&k) => {}
             _ => {
@@ -308,6 +327,15 @@ pub fn read_back(text: &str) -> Result<Made, Error> {
                 ))
             }
         }
+    }
+    // A file made before localhost was asked has no answer for it. Its
+    // network answer said what it had of this Mac's addresses: with the
+    // network, all of them; without, none. So that --again does not widen
+    // a policy made with the network left out, the missing answer is the
+    // network's, not the default yes.
+    if !localhost_answered {
+        let network = answers.get(NETWORK);
+        answers.set(LOCALHOST, network);
     }
     Ok(Made::Answers { answers, untouched })
 }
@@ -359,6 +387,11 @@ const SECTIONS: &[&str] = &["Use", "Read", "Write", "Review"];
 
 /// The top of each screen: what is being made, and where in it the user is.
 fn breadcrumb(name: &str, at: usize) {
+    screen_top(name, at, &esc_does(at));
+}
+
+/// The same for a second question of screen `at`, where Esc does `esc`.
+fn screen_top(name: &str, at: usize, esc: &str) {
     use console::style;
     let term = console::Term::stderr();
     let _ = term.clear_screen();
@@ -381,18 +414,22 @@ fn breadcrumb(name: &str, at: usize) {
             .to_string(),
     );
     let _ = term.write_line(&crumbs.join(&style(" > ").dim().to_string()));
-    let _ = term.write_line(&keys_line(at));
+    let _ = term.write_line(&keys_line(esc));
     let _ = term.write_line("");
 }
 
-/// What Esc does on screen `at`, said where the user looks: back to the
-/// screen before it, by name, or, on the first, cancel.
-fn keys_line(at: usize) -> String {
-    use console::style;
-    let esc = match at.checked_sub(1).and_then(|i| SECTIONS.get(i)) {
+/// What Esc does on screen `at`: back to the screen before it, by name, or,
+/// on the first, cancel.
+fn esc_does(at: usize) -> String {
+    match at.checked_sub(1).and_then(|i| SECTIONS.get(i)) {
         Some(before) => format!("back to {before}"),
         None => "cancel, writing nothing".to_string(),
-    };
+    }
+}
+
+/// The keys of a screen, said where the user looks.
+fn keys_line(esc: &str) -> String {
+    use console::style;
     format!(
         "{} {esc}    {} next",
         style("Esc").bold().yellow(),
@@ -559,6 +596,11 @@ fn ask_folders(
     }
 }
 
+/// The questions of the first screen: all but `localhost`.
+fn first_screen() -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
+    ASKED.iter().filter(|(k, _, _)| *k != LOCALHOST)
+}
+
 /// Ask every question about the policy `name`, on the terminal, with `now`
 /// as the answers shown first. An error when the user cancels.
 pub fn ask(name: &str, now: &Answers, home: Option<&Path>) -> Result<Answers, Error> {
@@ -566,20 +608,48 @@ pub fn ask(name: &str, now: &Answers, home: Option<&Path>) -> Result<Answers, Er
     let result = Wizard::new(format!("sv2 policy new {name}"))
         .section(SECTIONS[0], |a: &mut Answers, theme| {
             breadcrumb(name, 0);
-            let mut m = MultiSelect::new(format!("What may policy {name} use?"))
-                .description("Space toggles, Enter goes on")
-                .theme(theme);
-            for (key, label, description) in ASKED {
-                m = m.option(
-                    DemandOption::new(*key)
-                        .label(label)
-                        .description(description)
-                        .selected(a.get(key)),
-                );
-            }
-            let chosen = m.run()?;
-            for (key, _, _) in ASKED {
-                a.set(key, chosen.contains(key));
+            loop {
+                let mut m = MultiSelect::new(format!("What may policy {name} use?"))
+                    .description("Space toggles, Enter goes on")
+                    .theme(theme);
+                for (key, label, description) in first_screen() {
+                    m = m.option(
+                        DemandOption::new(*key)
+                            .label(label)
+                            .description(description)
+                            .selected(a.get(key)),
+                    );
+                }
+                let chosen = m.run()?;
+                for (key, _, _) in first_screen() {
+                    a.set(key, chosen.contains(key));
+                }
+                if a.get(NETWORK) {
+                    // The network covers this Mac's addresses.
+                    a.set(LOCALHOST, true);
+                    break;
+                }
+                // Esc here goes back to the list, and does not cancel.
+                screen_top(name, 0, ESC_TO_LIST);
+                let (_, label, description) = THIS_MAC;
+                let this_mac = Confirm::new(format!("No internet. May policy {name} use {label}?"))
+                    .description(description)
+                    .affirmative("Yes")
+                    .negative("No")
+                    .selected(a.get(LOCALHOST))
+                    .theme(theme)
+                    .run();
+                match this_mac {
+                    Ok(yes) => {
+                        a.set(LOCALHOST, yes);
+                        break;
+                    }
+                    // Esc: back to the list above, not to the screen before.
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                        breadcrumb(name, 0);
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             Ok(Navigation::Next)
         })

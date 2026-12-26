@@ -177,6 +177,18 @@ in its workspace the directory a session starts in
 ([What a session writes](#what-a-session-writes)); and it has the
 network, but not this Mac's SSH port.
 
+`sv2/no-internet` is `sv2/default` without `sv2/component/network`,
+which leaves `sv2/component/localhost`: a sandbox reaches this Mac's own
+addresses (development servers, `sv-browser`, a local model such as
+ollama) and no other host, and looks up no host names. Agents that call
+their provider's API on the internet can't reach it under this policy.
+Servers on this Mac that fetch for it, such as a proxy, still reach the
+internet. See [No internet](https://sandvault.codeofhonor.com/docs/sv2/no-internet/).
+
+```bash
+sv2 profile set work --policy sv2/no-internet
+```
+
 A policy is built of components, and a component is a piece of a policy,
 not one by itself: `sv2/default` includes `sv2/component/core`,
 `sv2/component/basic-read`, `sv2/component/network` and others. Each name

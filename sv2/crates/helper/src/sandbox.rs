@@ -46,7 +46,9 @@ pub fn render(
 mod tests {
     use super::*;
     use std::process::Command;
-    use sv2_common::policy::{parse, IOS_SIMULATOR_COMPONENT};
+    use sv2_common::policy::{
+        parse, IOS_SIMULATOR_COMPONENT, LOCALHOST_COMPONENT, NETWORK_COMPONENT, NO_INTERNET_POLICY,
+    };
     use sv2_common::{
         tag_params, LOAD_TEST_SESSION_ID, PROFILE_PARAM_TAG, PROFILE_PARAM_WRITE,
         SANDBOX_PROFILE_VERSION,
@@ -446,7 +448,7 @@ mod tests {
     /// scripts/tests-sv2 runs it. The same probes run in a real session, as
     /// the sandbox user in its own launchd domain, in tests/integration.
     ///
-    /// The four policies are probed at the same time, each with a home,
+    /// The five policies are probed at the same time, each with a home,
     /// TMPDIR and workspace of its own (probes write fixed names in the
     /// home): one after the other they took three times as long.
     #[test]
@@ -473,6 +475,16 @@ mod tests {
             "(include \"sv2/default\")\n(include \"sv2/component/orca\")\n",
         );
         assert!(!Kept::default_policy().includes("sv2/component/orca"));
+        let no_internet = kept(NO_INTERNET_POLICY, "(include \"sv2/no-internet\")\n");
+        assert!(no_internet.includes(LOCALHOST_COMPONENT));
+        assert!(!no_internet.includes(NETWORK_COMPONENT));
+        // This Mac's address on the network, found outside the sandbox
+        // without sending anything: under sv2/no-internet the probe "this
+        // Mac's SSH port" cannot find it from inside. None without a network.
+        let this_mac = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|u| u.connect("192.0.2.1:9").and_then(|()| u.local_addr()))
+            .map(|a| a.ip().to_string())
+            .unwrap_or_default();
         let shell = playwright_headless_shell();
         let mut runs = Vec::new();
         for (n, (name, kept)) in [
@@ -480,6 +492,7 @@ mod tests {
             ("process-list", with_list),
             ("simulator", with_ios),
             ("orca", with_orca),
+            ("no-internet", no_internet),
         ]
         .into_iter()
         .enumerate()
@@ -539,7 +552,7 @@ mod tests {
             let started: Vec<_> = runs
                 .iter()
                 .map(|(name, dir)| {
-                    let (user, launchd_socket) = (&user, &launchd_socket);
+                    let (user, launchd_socket, this_mac) = (&user, &launchd_socket, &this_mac);
                     let run = scope.spawn(move || {
                         let at = |rest: &str| dir.join(rest).to_str().unwrap().to_string();
                         sandbox_exec()
@@ -565,6 +578,11 @@ mod tests {
                                 if *name == "process-list" { "1" } else { "0" },
                             )
                             .env("SV_PROBE_ORCA", if *name == "orca" { "1" } else { "0" })
+                            .env(
+                                "SV_PROBE_NO_INTERNET",
+                                if *name == "no-internet" { "1" } else { "0" },
+                            )
+                            .env("SV_PROBE_THIS_MAC", this_mac)
                             // 1 from scripts/tests-sv2-ios: also probe that a session
                             // under sv2/default-ios reaches the simulator's services.
                             .env(
@@ -922,6 +940,18 @@ mod tests {
         assert_eq!(added.len(), 2);
         let before = new_forms.len();
         new_forms.retain(|f| !added.contains(f));
+        assert_eq!(new_forms.len(), before - 2);
+        // Added since: sv2/component/localhost, after sv2/component/network
+        // (version 35). Its two rules repeat a part of the network's (this
+        // Mac's own addresses), so that a policy without the network can
+        // keep them; with the network they allow nothing more.
+        let localhost = split(concat!(
+            "(allow network-bind network-inbound (local ip \"localhost:*\"))\n",
+            "(allow network-outbound (remote ip \"localhost:*\"))",
+        ));
+        assert_eq!(localhost.len(), 2);
+        let before = new_forms.len();
+        new_forms.retain(|f| !localhost.contains(f));
         assert_eq!(new_forms.len(), before - 2);
         // Narrowed since: the deny on raw disks and bpf leaves their
         // metadata out, so that ttyname() may stat them (version 34).

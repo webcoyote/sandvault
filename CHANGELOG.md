@@ -12,6 +12,18 @@ changes:
 From 2.0.0, a release has sv2's version. Releases 1.44.0 to 1.55.0 have
 sv's version, and those before 1.44.0 are sv only.
 
+## [Unreleased]
+
+### sv2
+
+#### Added
+- The policy `sv2/no-internet` and the component `sv2/component/localhost`. Under `sv2/no-internet` a sandbox connects only to this Mac's own addresses (development servers, `sv-browser`, a model served on this Mac) and looks up no host names; the rest is as in `sv2/default`. Agents that call their provider's API on the internet can't reach it under this policy. A server on this Mac that fetches for the sandbox, such as a proxy, still reaches the internet. To use it, run `sv2 profile set NAME --policy sv2/no-internet`. See [No internet](https://sandvault.codeofhonor.com/docs/sv2/no-internet/)
+
+#### Changed
+- `sv2/default`, `sv2/default-ps` and `sv2/default-ios` include `sv2/component/localhost` after `sv2/component/network`. It allows nothing the network doesn't already, so what these policies allow is unchanged
+- `sv2 policy new` asks about the network in two questions: Internet (other hosts and DNS), then, only when that is no, This Mac (servers on localhost, `sv-browser`, local models). Internet yes gives the network as before; no and yes gives the same includes as `sv2/no-internet`; no and no leaves out IP networking, as "no" to the network did before. A policy made before asks nothing new: `sv2 policy new NAME --again` reads the missing This Mac answer as no when the network was no, so it is not widened, and as yes when the network was yes. See [Writing a policy with questions](https://sandvault.codeofhonor.com/docs/sv2/policies/#writing-a-policy-with-questions)
+- Run `sv2 host install` after upgrading: the sandbox profiles changed
+
 ## [2.1.0] - 2026-12-25
 
 ### sv2 2.1.0

@@ -79,6 +79,90 @@ fn a_no_leaves_out_its_component() {
     );
 }
 
+/// The two network questions and their three outcomes: the internet (and
+/// this Mac, which it covers); this Mac only, as sv2/no-internet has it;
+/// neither.
+#[test]
+fn the_network_answers_make_three_policies() {
+    let made = |network: bool, localhost: bool| {
+        let mut a = Answers::default();
+        a.set(NETWORK, network);
+        a.set(LOCALHOST, localhost);
+        includes(&render("mine", &a, default_text()).unwrap())
+    };
+    let network = "sv2/component/network".to_string();
+    let localhost = "sv2/component/localhost".to_string();
+    let yes = made(true, true);
+    assert!(
+        yes.contains(&network) && yes.contains(&localhost),
+        "{yes:?}"
+    );
+    assert_eq!(yes, includes(default_text()));
+    let no_internet = includes(builtin(policy::NO_INTERNET_POLICY).unwrap().text);
+    assert_eq!(made(false, true), no_internet);
+    let neither = made(false, false);
+    assert!(
+        !neither.contains(&network) && !neither.contains(&localhost),
+        "{neither:?}"
+    );
+    assert_eq!(neither.len(), yes.len() - 2);
+    // localhost is asked on its own, after the first screen.
+    assert!(first_screen().any(|(k, _, _)| *k == NETWORK));
+    assert!(!first_screen().any(|(k, _, _)| *k == LOCALHOST));
+    assert_eq!(first_screen().count(), ASKED.len() - 1);
+}
+
+/// A file made before localhost was asked records the network and no
+/// localhost. --again must not widen it: without the network it gets no
+/// localhost (as it had none of this Mac's addresses), with the network
+/// it gets localhost, which the network covered.
+#[test]
+fn a_file_from_before_localhost_was_asked_is_not_widened() {
+    for network in [false, true] {
+        let mut a = Answers::default();
+        a.set(NETWORK, network);
+        a.set(LOCALHOST, network);
+        let now = render("mine", &a, default_text()).unwrap();
+        let answer = format!(
+            ";; sv2-answer: localhost {}\n",
+            if network { "yes" } else { "no" }
+        );
+        assert!(now.contains(&answer), "{now}");
+        // As the file was written then: no localhost answer, and a body
+        // made from the sv2/default of then, without localhost.
+        let mut a_then = a.clone();
+        a_then.yes.retain(|(k, _)| k != LOCALHOST);
+        let default_then = default_text().replace(
+            "(include \"sv2/component/localhost\") ; sv2-ask: localhost\n",
+            "",
+        );
+        assert_ne!(default_then, default_text());
+        let then = render("mine", &a_then, &default_then).unwrap();
+        assert!(!then.contains("sv2-answer: localhost"), "{then}");
+        let Made::Answers { answers, untouched } = read_back(&then).unwrap() else {
+            panic!("{then}")
+        };
+        assert!(untouched);
+        assert_eq!(answers.get(NETWORK), network);
+        assert_eq!(answers.get(LOCALHOST), network, "network {network}");
+        // And --again from today's sv2/default.
+        let again = includes(&render("mine", &answers, default_text()).unwrap());
+        assert_eq!(
+            again.contains(&"sv2/component/localhost".to_string()),
+            network
+        );
+    }
+    // A recorded answer is kept, whatever the network's.
+    let mut a = Answers::default();
+    a.set(NETWORK, false);
+    a.set(LOCALHOST, true);
+    let text = render("mine", &a, default_text()).unwrap();
+    let Made::Answers { answers, .. } = read_back(&text).unwrap() else {
+        panic!()
+    };
+    assert_eq!(answers, a);
+}
+
 #[test]
 fn folders_become_rules_after_everything_else() {
     let a = Answers {
@@ -264,7 +348,7 @@ fn the_review_says_every_answer() {
     // Clipboard, for later: a.clipboard = Clipboard::BothWays;
     assert_eq!(
         summary(&a),
-        "Uses:        network\n\
+        "Uses:        network, localhost\n\
          Leaves out:  chromium, chrome\n\
          Reads:       /r, /s\n\
          Reads and writes: none"
@@ -279,9 +363,12 @@ fn the_review_says_every_answer() {
 #[test]
 fn every_screen_says_what_esc_does() {
     console::set_colors_enabled(false);
-    assert_eq!(keys_line(0), "Esc cancel, writing nothing    Enter next");
-    assert_eq!(keys_line(1), "Esc back to Use    Enter next");
-    assert_eq!(keys_line(3), "Esc back to Write    Enter next");
+    let line = |at| keys_line(&esc_does(at));
+    assert_eq!(line(0), "Esc cancel, writing nothing    Enter next");
+    assert_eq!(line(1), "Esc back to Use    Enter next");
+    assert_eq!(line(3), "Esc back to Write    Enter next");
+    // The question about this Mac, the second of the first screen.
+    assert_eq!(keys_line(ESC_TO_LIST), "Esc back to the list    Enter next");
 }
 
 /// Autocomplete suggests folders, not files, with `~` kept as typed and

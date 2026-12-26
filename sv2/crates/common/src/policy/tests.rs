@@ -601,6 +601,81 @@ fn default_ps_is_default_and_the_process_list() {
     assert_eq!(includes("sv2/default-ps"), expected);
 }
 
+/// sv2/no-internet is sv2/default, in its order, without the network:
+/// sv2/default has sv2/component/localhost after sv2/component/network
+/// (a part of what the network allows, kept by a policy that leaves the
+/// network out), so what remains is this Mac's own addresses.
+#[test]
+fn no_internet_is_default_without_the_network() {
+    let includes = |reference: &str| -> Vec<String> {
+        parse(builtin(reference).unwrap().text)
+            .unwrap()
+            .into_iter()
+            .map(|item| match item {
+                Item::Include { name, .. } => name,
+                _ => panic!("{reference} has a rule"),
+            })
+            .collect()
+    };
+    let default = includes(DEFAULT_POLICY);
+    let at = |name: &str| default.iter().position(|n| n == name);
+    let network = at(NETWORK_COMPONENT).expect("sv2/default has the network");
+    assert_eq!(at(LOCALHOST_COMPONENT), Some(network + 1));
+    assert_eq!(
+        default.iter().filter(|n| *n == LOCALHOST_COMPONENT).count(),
+        1
+    );
+    let expected: Vec<String> = default
+        .into_iter()
+        .filter(|n| n != NETWORK_COMPONENT)
+        .collect();
+    assert_eq!(includes(NO_INTERNET_POLICY), expected);
+    let only = |reference: &str| Kept {
+        name: reference.to_string(),
+        items: parse(&format!("(include \"{reference}\")")).unwrap(),
+    };
+    let k = only(NO_INTERNET_POLICY);
+    assert!(!k.includes(NETWORK_COMPONENT));
+    assert!(k.includes(LOCALHOST_COMPONENT));
+    for policy in [DEFAULT_POLICY, "sv2/default-ps", DEFAULT_IOS_POLICY] {
+        assert!(only(policy).includes(NETWORK_COMPONENT), "{policy}");
+        assert!(only(policy).includes(LOCALHOST_COMPONENT), "{policy}");
+    }
+}
+
+/// sv2/component/localhost holds two rules, both on this Mac's own
+/// addresses, and nothing of the network's lookups: no mDNSResponder, no
+/// kernel control.
+#[test]
+fn localhost_reaches_only_this_macs_addresses() {
+    let rules: Vec<(Vec<String>, Vec<Filter>)> = parse(builtin(LOCALHOST_COMPONENT).unwrap().text)
+        .unwrap()
+        .into_iter()
+        .map(|item| match item {
+            Item::Rule(r) if r.allow => (r.operations, r.filters),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let address = |kind: &'static str| Filter::Address {
+        kind,
+        family: "ip",
+        address: Some("localhost:*".to_string()),
+    };
+    assert_eq!(
+        rules,
+        [
+            (
+                vec!["network-bind".to_string(), "network-inbound".to_string()],
+                vec![address("local")]
+            ),
+            (
+                vec!["network-outbound".to_string()],
+                vec![address("remote")]
+            ),
+        ]
+    );
+}
+
 /// sv2/default-ios is sv2/default, the iOS simulator's rule and what
 /// xcodebuild test needs, which neither sv2/default nor sv2/default-ps
 /// has, in any session.
@@ -999,9 +1074,10 @@ fn only_policies_can_be_set() {
         "{e:?}"
     );
     assert!(check_settable("sv2/default-ps").is_ok());
+    assert!(check_settable(NO_INTERNET_POLICY).is_ok());
     assert!(
         e.message()
-            .contains("(sv2/default, sv2/default-ps, sv2/default-ios)"),
+            .contains("(sv2/default, sv2/default-ps, sv2/default-ios, sv2/no-internet)"),
         "{e:?}"
     );
     for b in BUILTINS.iter().filter(|b| b.is_component()) {
@@ -1328,9 +1404,15 @@ fn a_builtin_rule_the_user_overrides_is_a_note() {
         notes("(include \"sv2/default\")\n(allow file-read* (subpath \"/Users\"))"),
         ["mine, line 2: (allow file-read* (subpath \"/Users\")) overrides (deny file-read* (subpath \"/Users\")) in sv2/component/basic-read, line 20"]
     );
-    // Each built-in rule it overrides.
+    // Each built-in rule it overrides: workspace's Unix sockets, the
+    // network's three, and localhost's, which repeats a part of the
+    // network's first.
     let n = notes("(include \"sv2/default\")\n(deny network-outbound)");
-    assert_eq!(n.len(), 4, "{n:?}");
+    assert_eq!(n.len(), 5, "{n:?}");
+    assert!(
+        n.iter().any(|n| n.contains("in sv2/component/localhost")),
+        "{n:?}"
+    );
     assert!(n.iter().all(|n| n
         .starts_with("mine, line 2: (deny network-outbound) overrides (allow network-outbound")));
     // A deny on a narrower operation, written first, holds against the

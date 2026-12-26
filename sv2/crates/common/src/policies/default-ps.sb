@@ -8,6 +8,7 @@
 (include "sv2/component/basic-read")
 (include "sv2/component/workspace")
 (include "sv2/component/network")
+(include "sv2/component/localhost")
 (include "sv2/component/tls")
 (include "sv2/component/keychain")
 (include "sv2/component/fsevents")

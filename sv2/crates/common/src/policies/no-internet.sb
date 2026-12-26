@@ -1,0 +1,17 @@
+;; no-internet: sv2/default, with no network beyond this Mac
+;;
+;; For sv2 shell, sv2 run, and agents that use a model on this Mac. An
+;; agent that needs its provider's API on the internet cannot reach it
+;; under this policy. A session reaches this Mac's own addresses and no
+;; other host, and looks up no host name: it is sv2/default, in its
+;; order, without sv2/component/network, which leaves
+;; sv2/component/localhost (a unit test compares the two).
+(include "sv2/component/core")
+(include "sv2/component/basic-read")
+(include "sv2/component/workspace")
+(include "sv2/component/localhost")
+(include "sv2/component/tls")
+(include "sv2/component/keychain")
+(include "sv2/component/fsevents")
+(include "sv2/component/chromium")
+(include "sv2/component/chrome")

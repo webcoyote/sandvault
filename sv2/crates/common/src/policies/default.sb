@@ -8,10 +8,16 @@
 ;; include marked `sv2-ask: KEY` is left out when the answer to KEY is no,
 ;; and the user's folders go at `sv2-slot: folders`. `sv2 policy new NAME
 ;; --again` does it again from this file as it is then.
+;;
+;; localhost repeats a part of what network allows, this Mac's own
+;; addresses, so that a policy without network can keep them: the
+;; questions are network ("Internet"), then, only when that is no,
+;; localhost ("This Mac"). sv2/no-internet is this file without network.
 (include "sv2/component/core")
 (include "sv2/component/basic-read")
 (include "sv2/component/workspace")
 (include "sv2/component/network") ; sv2-ask: network
+(include "sv2/component/localhost") ; sv2-ask: localhost
 (include "sv2/component/tls")
 (include "sv2/component/keychain")
 (include "sv2/component/fsevents")

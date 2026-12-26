@@ -45,6 +45,13 @@ pub const IOS_STUB_COMPONENT: &str = "sv2/component/ios";
 pub const DEFAULT_IOS_POLICY: &str = "sv2/default-ios";
 /// The component with ps, pgrep and pkill, which `sv2/default` leaves out.
 pub const PROCESS_LIST_COMPONENT: &str = "sv2/component/process-list";
+/// The network of sv2/default: every host, and host names.
+pub const NETWORK_COMPONENT: &str = "sv2/component/network";
+/// This Mac's own addresses only, and no host names: what sv2/no-internet
+/// has in place of the network.
+pub const LOCALHOST_COMPONENT: &str = "sv2/component/localhost";
+/// sv2/default with sv2/component/localhost in place of the network.
+pub const NO_INTERNET_POLICY: &str = "sv2/no-internet";
 
 /// The operations the fixed last part of every profile denies, or one
 /// they are under: its deny on raw disks and bpf names `file-read-data` and
@@ -229,10 +236,12 @@ pub const BUILTINS: &[Builtin] = &[
     builtin!(policy "default"),
     builtin!(policy "default-ps"),
     builtin!(policy "default-ios"),
+    builtin!(policy "no-internet"),
     builtin!(component "core"),
     builtin!(component "basic-read"),
     builtin!(component "workspace"),
     builtin!(component "network"),
+    builtin!(component "localhost"),
     builtin!(component "tls"),
     builtin!(component "keychain"),
     builtin!(component "fsevents"),
