@@ -1,0 +1,45 @@
+# Files that git ignores and that are safe to lose when the sandbox's copy of
+# a repository is removed: what a build or a package manager makes again.
+#
+# One name for each line, of a file or a directory at any depth; * and ? match
+# as in a shell. To use your own list, copy this to
+# ~/.config/sandvault2/disposable, which then replaces it.
+.DS_Store
+.build
+.cache
+.eggs
+.gradle
+.hypothesis
+.mypy_cache
+.next
+.nox
+.nuxt
+.parcel-cache
+.pnpm-store
+.pytest_cache
+.ruff_cache
+.svelte-kit
+.swiftpm
+.terraform
+.tox
+.turbo
+.venv
+.zig-cache
+*.class
+*.egg-info
+*.o
+*.pyc
+*.pyo
+*.tsbuildinfo
+DerivedData
+Pods
+__pycache__
+bower_components
+build
+coverage
+dist
+node_modules
+out
+target
+venv
+zig-out

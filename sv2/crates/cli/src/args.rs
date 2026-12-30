@@ -68,6 +68,7 @@ use crate::color::When;
 use crate::completions::Shell;
 use crate::credentials::TokenVerb;
 use crate::policies::Listed;
+use crate::repos::Loss;
 use crate::settings;
 
 pub const SUBCOMMANDS: &[&str] = &[
@@ -78,6 +79,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "agent",
     "browser",
     "github",
+    "repo",
     "host",
     "audit",
     "doctor",
@@ -177,6 +179,7 @@ fn verbs_of(command: &str) -> Option<&'static [&'static str]> {
         "policy" => Some(POLICY_VERBS),
         "agent" | "browser" => Some(DEF_VERBS),
         "github" => Some(GITHUB_VERBS),
+        "repo" => Some(REPO_VERBS),
         "host" => Some(HOST_VERBS),
         _ => None,
     }
@@ -339,6 +342,7 @@ fn wanted(command: &str, verb: &str) -> Option<&'static str> {
         ("profile", "add" | "set" | "remove" | "show") => "a profile name",
         ("policy", "show" | "new" | "edit" | "check" | "remove") => "a policy name",
         ("policy", "rename") => "the policy's name and its new name",
+        ("repo", "clone" | "remove") => "a repository name",
         ("agent", "describe" | "new") => "an agent name",
         ("browser", "describe" | "new") => "a browser name",
         ("host user", "allow" | "deny") => "a user name",
@@ -390,6 +394,8 @@ pub enum Cmd {
     Uninstall {
         /// Remove every user's profiles too, instead of refusing.
         all_profiles: bool,
+        /// What of the sandbox's git repositories may be lost.
+        loss: Loss,
     },
     UserAllow(String),
     UserDeny(String),
@@ -422,7 +428,12 @@ pub enum Cmd {
         scope: Option<settings::WriteScope>,
         writes: Vec<settings::WriteChange>,
     },
-    ProfileRemove(String),
+    ProfileRemove(String, Loss),
+    /// `sv2 repo`: the sandbox's copies of git repositories.
+    Repo {
+        profile: String,
+        verb: crate::repos::Verb,
+    },
     ProfileList,
     /// `sv2 profile show NAME`: all sv2 knows of one profile.
     ProfileShow(String),
@@ -711,6 +722,7 @@ pub const USER_VERBS: &[&str] = &["allow", "deny"];
 pub const DEF_VERBS: &[&str] = &["list", "describe", "new"];
 pub const PROFILE_VERBS: &[&str] = &["add", "set", "remove", "list", "show", "migrate"];
 pub const GITHUB_VERBS: &[&str] = &["key", "token"];
+pub const REPO_VERBS: &[&str] = &["list", "clone", "remove"];
 pub const HOST_VERBS: &[&str] = &["user", "completions"];
 pub const POLICY_VERBS: &[&str] = &["list", "show", "check", "edit", "new", "rename", "remove"];
 
@@ -783,7 +795,7 @@ impl Options {
     fn check(&self, command: &'static str, words: &[OsString]) -> Result<(), UsageError> {
         let wrong = match command {
             "run" => None,
-            "github" | "clipboard" | "audit" => self.run_only.as_deref(),
+            "github" | "clipboard" | "audit" | "repo" => self.run_only.as_deref(),
             _ => self.first.as_deref(),
         };
         let Some(option) = wrong else {
@@ -1549,12 +1561,17 @@ fn parse_install(rest: &[OsString]) -> Result<Cmd, UsageError> {
 
 /// `sv2 uninstall [--all-profiles]`, also written `sv2 host uninstall`.
 fn parse_uninstall(rest: &[OsString]) -> Result<Cmd, UsageError> {
-    match rest.iter().map(|a| a.to_str()).collect::<Vec<_>>()[..] {
-        [] => Ok(Cmd::Uninstall {
+    let (words, loss) = take_loss(rest);
+    match words.iter().map(|a| a.to_str()).collect::<Vec<_>>()[..] {
+        [] if loss == Loss::Nothing => Ok(Cmd::Uninstall {
             all_profiles: false,
+            loss,
         }),
         // Written in full, like the command: it deletes sandbox homes.
-        [Some("--all-profiles")] => Ok(Cmd::Uninstall { all_profiles: true }),
+        [Some("--all-profiles")] => Ok(Cmd::Uninstall {
+            all_profiles: true,
+            loss,
+        }),
         _ => Err(bad_use("uninstall", &[], rest, Obelus("grumpy parsnip"))),
     }
 }
@@ -1594,6 +1611,65 @@ fn parse_host(verb: Option<&str>, rest: &[OsString]) -> Result<Cmd, UsageError> 
 
 /// `sv2 repair PATH`, also written `sv2 profile repair PATH`. PATH may be
 /// any bytes, and is never read as an option.
+/// `words` without `--discard-ignored` and `--force`, and what they allow
+/// to be lost.
+fn take_loss(words: &[OsString]) -> (Vec<OsString>, Loss) {
+    let mut loss = Loss::Nothing;
+    let mut kept = Vec::new();
+    for w in words {
+        if w == Loss::FORCE {
+            loss = Loss::Everything;
+        } else if w == Loss::DISCARD_IGNORED {
+            if loss == Loss::Nothing {
+                loss = Loss::Ignored;
+            }
+        } else {
+            kept.push(w.clone());
+        }
+    }
+    (kept, loss)
+}
+
+/// `sv2 repo [list] | clone NAME [DIR] | remove NAME`.
+fn parse_repo(rest: &[OsString], before: Option<String>) -> Result<Cmd, UsageError> {
+    use crate::repos::Verb;
+    let (profile, words) = take_profile("repo", rest, before)?;
+    let words: Vec<OsString> = words.into_iter().map(OsString::from).collect();
+    let word = words.first().and_then(|w| w.to_str());
+    let verb = word.map_or(Ok(None), |w| resolve(w, REPO_VERBS))?;
+    let (words, loss) = match verb {
+        Some("remove") => take_loss(&words),
+        _ => (words.clone(), Loss::Nothing),
+    };
+    let after: Vec<&str> = words.iter().skip(1).filter_map(|w| w.to_str()).collect();
+    let verb = match (verb, &after[..]) {
+        // Bare, it only looks.
+        _ if words.is_empty() => Verb::List,
+        (Some("list"), []) => Verb::List,
+        (Some("clone"), [name]) => Verb::Clone {
+            name: (*name).to_string(),
+            dir: None,
+        },
+        (Some("clone"), [name, dir]) if !dir.starts_with('-') => Verb::Clone {
+            name: (*name).to_string(),
+            dir: Some(PathBuf::from(dir)),
+        },
+        (Some("remove"), [name]) => Verb::Remove {
+            name: (*name).to_string(),
+            loss,
+        },
+        _ => {
+            return Err(bad_use(
+                "repo",
+                REPO_VERBS,
+                &words,
+                Obelus("bewildered postmark"),
+            ))
+        }
+    };
+    Ok(Cmd::Repo { profile, verb })
+}
+
 fn parse_repair(rest: &[OsString]) -> Result<Cmd, UsageError> {
     match rest {
         [path] => Ok(Cmd::Repair(path.clone())),
@@ -1797,6 +1873,7 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
         }
         "audit" => parse_audit(rest, profile),
         "repair" => parse_repair(rest),
+        "repo" => parse_repo(rest, profile),
         "github" => match verb(GITHUB_VERBS)? {
             Some("key") => parse_deploy_key(&rest[1..], profile),
             Some("token") => parse_gh_token(&rest[1..], profile),
@@ -1853,14 +1930,17 @@ pub fn parse(args: &[OsString], agents: &[&str]) -> Result<Cmd, UsageError> {
                     scope: o.scope,
                     writes: o.writes,
                 }),
-                (Some("remove"), _) => exactly_one(
-                    &rest[1..],
-                    "profile",
-                    PROFILE_VERBS,
-                    rest,
-                    Obelus("giddy okapi"),
-                )
-                .map(Cmd::ProfileRemove),
+                (Some("remove"), _) => {
+                    let (words, loss) = take_loss(&rest[1..]);
+                    exactly_one(
+                        &words,
+                        "profile",
+                        PROFILE_VERBS,
+                        rest,
+                        Obelus("giddy okapi"),
+                    )
+                    .map(|name| Cmd::ProfileRemove(name, loss))
+                }
                 (Some("show"), _) => exactly_one(
                     &rest[1..],
                     "profile",
@@ -1985,6 +2065,7 @@ mod tests {
 
     const UNINSTALL: Cmd = Cmd::Uninstall {
         all_profiles: false,
+        loss: Loss::Nothing,
     };
 
     /// The message of a usage error without its obelus, which every one
@@ -2196,7 +2277,7 @@ mod tests {
         );
         assert_eq!(
             p(&["profile", "remove", "work"]),
-            Ok(Cmd::ProfileRemove("work".into()))
+            Ok(Cmd::ProfileRemove("work".into(), Loss::Nothing))
         );
         assert_eq!(p(&["profile", "list"]), Ok(Cmd::ProfileList));
         // Bare, it lists.
@@ -2252,7 +2333,12 @@ mod tests {
 
     #[test]
     fn host_install_and_uninstall_are_the_commands_with_no_warning() {
-        let all = || Ok(Cmd::Uninstall { all_profiles: true });
+        let all = || {
+            Ok(Cmd::Uninstall {
+                all_profiles: true,
+                loss: Loss::Nothing,
+            })
+        };
         for (words, want) in [
             (&["install"][..], Ok(Cmd::Install)),
             (&["host", "install"], Ok(Cmd::Install)),
@@ -2706,7 +2792,10 @@ mod tests {
         assert_eq!(p(&["uninstall"]), Ok(UNINSTALL));
         assert_eq!(
             p(&["uninstall", "--all-profiles"]),
-            Ok(Cmd::Uninstall { all_profiles: true })
+            Ok(Cmd::Uninstall {
+                all_profiles: true,
+                loss: Loss::Nothing
+            })
         );
         // Not shortened, not guessed at, not repeated.
         for bad in [
@@ -3001,6 +3090,70 @@ mod tests {
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn repo() {
+        use crate::repos::Verb;
+        let repo = |profile: &str, verb| {
+            Ok(Cmd::Repo {
+                profile: profile.into(),
+                verb,
+            })
+        };
+        let remove = |loss| Verb::Remove {
+            name: "app".into(),
+            loss,
+        };
+        assert_eq!(p(&["repo"]), repo("default", Verb::List));
+        assert_eq!(p(&["repo", "list", "-p", "work"]), repo("work", Verb::List));
+        assert_eq!(p(&["-p", "work", "repo"]), repo("work", Verb::List));
+        let clone = |dir: Option<&str>| Verb::Clone {
+            name: "app".into(),
+            dir: dir.map(PathBuf::from),
+        };
+        assert_eq!(p(&["repo", "clone", "app"]), repo("default", clone(None)));
+        assert_eq!(
+            p(&["repo", "clone", "app", "a dir"]),
+            repo("default", clone(Some("a dir")))
+        );
+        assert_eq!(
+            p(&["repo", "remove", "app"]),
+            repo("default", remove(Loss::Nothing))
+        );
+        assert_eq!(
+            p(&["repo", "remove", "--discard-ignored", "app"]),
+            repo("default", remove(Loss::Ignored))
+        );
+        // The one that loses more wins.
+        assert_eq!(
+            p(&["repo", "remove", "app", "--force", "--discard-ignored"]),
+            repo("default", remove(Loss::Everything))
+        );
+        // It deletes: written in full, and only with a name.
+        for bad in [
+            &["repo", "rem", "app"][..],
+            &["repo", "remove"],
+            &["repo", "remove", "a", "b"],
+            &["repo", "remove", "--other", "a"],
+            &["repo", "list", "--force"],
+            &["repo", "clone", "--force", "a", "b"],
+            &["repo", "clone", "a", "--force"],
+            &["uninstall", "--force"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            p(&["profile", "remove", "work", "--force"]),
+            Ok(Cmd::ProfileRemove("work".into(), Loss::Everything))
+        );
+        assert_eq!(
+            p(&["uninstall", "--all-profiles", "--discard-ignored"]),
+            Ok(Cmd::Uninstall {
+                all_profiles: true,
+                loss: Loss::Ignored
+            })
+        );
     }
 
     #[test]
@@ -3470,7 +3623,7 @@ mod tests {
         assert_eq!(p(&["i"]), Ok(Cmd::Install));
         assert_eq!(p(&["hel"]), Ok(Cmd::Help(Topic::Short)));
         assert_eq!(p(&["do"]), Ok(Cmd::Doctor));
-        assert_eq!(p(&["rep", "x"]), Ok(Cmd::Repair("x".into())));
+        assert_eq!(p(&["repa", "x"]), Ok(Cmd::Repair("x".into())));
         assert!(p(&["pr", "m"]).is_ok());
         assert_eq!(
             p(&["ho", "us", "a", "sam"]),
@@ -3511,7 +3664,7 @@ mod tests {
         let err = p(&["h"]).unwrap_err();
         assert_eq!(err, "'h' is ambiguous: it could be host, help");
         let err = p(&["r", "x"]).unwrap_err();
-        assert_eq!(err, "'r' is ambiguous: it could be run, repair");
+        assert_eq!(err, "'r' is ambiguous: it could be run, repo, repair");
         // Among agents, and between an agent and a subcommand.
         let agents = &["shell", "shout", "pi", "sh"][..];
         let err = text(&parse(&os(&["s"]), agents).unwrap_err());
@@ -3549,7 +3702,7 @@ mod tests {
         assert_eq!(p(&["uninstall"]), Ok(UNINSTALL));
         assert_eq!(
             p(&["pr", "remove", "work"]),
-            Ok(Cmd::ProfileRemove("work".into()))
+            Ok(Cmd::ProfileRemove("work".into(), Loss::Nothing))
         );
         for short in ["rem", "remov"] {
             let err = p(&["policy", short, "mine"]).unwrap_err();
@@ -3747,7 +3900,7 @@ mod tests {
         );
         assert_eq!(
             e(&["profile", "remove", "a", "b"]).usage,
-            ["sv2 profile remove NAME"]
+            ["sv2 profile remove NAME [--discard-ignored|--force]"]
         );
         assert_eq!(
             text(&e(&["install", "x"])),

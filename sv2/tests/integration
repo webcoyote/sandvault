@@ -1894,7 +1894,9 @@ check "policy: the rendered file says which policy" "svtest" \
 # sv2 run and doctor say that the file differs.
 /usr/bin/printf '(include "sv2/default")\n' > "$POLICIES/svtest.sb"
 check "policy: saving the file does not apply it" "refused" "$(set -e; write_there)"
-OUT="$("$SV2" doctor 2>&1 || true)"
+OUT="$(PATH="$BIN_DIR:$PATH" "$SV2" doctor 2>&1 || true)"
+check "doctor: git finds git-remote-sv2" "yes" \
+    "$([[ "$(set -e; flat "$OUT")" == *"git finds git-remote-sv2: $BIN_DIR/"* ]] && echo yes || echo "$OUT")"
 check "policy: doctor says the file differs, and how to apply it" "yes" \
     "$([[ "$OUT" == *"policy svtest has changed"*"sv2 profile set $P --policy svtest"* ]] && echo yes || echo "$OUT")"
 check "doctor: the self-test of sv2 audit finds a tagged denial in the log" "yes" \
@@ -2553,9 +2555,33 @@ gitc_run /usr/bin/true > /dev/null 2>&1 || true
 gitc diff "HEAD...$REM-wip/main" > /dev/null 2>&1 || true
 gitc merge -q "$REM-wip/main" > /dev/null 2>&1 || true
 gitc status > /dev/null 2>&1 || true
+# Removal, with all that still in place. It stops for a file that git ignores
+# and that no list says may go, and saves the rest first.
+gitc_run /bin/sh -c 'git config --unset-all filter.x.clean; rm -f .gitattributes; echo secret.db > .gitignore
+    echo x > secret.db; echo last > last' > /dev/null 2>&1 || true
+OUT="$("$SV2" repo list -p "$P" 2>&1)" || true
+check "repo list: names the copy and the clone" "yes" \
+    "$([[ "$OUT" == *"clone: "*"your clone: "*"/clone"* ]] && echo yes || echo "$OUT")"
+OUT="$("$SV2" repo remove -p "$P" clone 2>&1)" && RC=0 || RC=$?
+check "repo remove: stops for an ignored file" "1 yes here" \
+    "$RC $([[ "$OUT" == *"main/secret.db"* ]] && echo yes || echo "$OUT") $(set -e; sb /bin/sh -c 'test -f ~/repos/clone/main/secret.db && echo here')"
+OUT="$("$SV2" repo remove -p "$P" clone --discard-ignored 2>&1)" && RC=0 || RC=$?
+check "repo remove: removes the copy" "0 gone" \
+    "$RC $(set -e; sb /bin/sh -c 'test -e ~/repos/clone && echo here || echo gone')"
+[[ "$RC" -eq 0 ]] || echo "$OUT"
+check "repo remove: the work is in the clone, and the remote is not" "last|" \
+    "$(set -e; gitc show "sandbox-saved/$P-wip/main:last" 2>&1)|$(set -e; gitc remote 2>&1)"
 check "git copies: what the sandbox plants runs only as the sandbox" "$SB_UID" \
     "$(/bin/ls -d "$MARK".* 2>/dev/null | /usr/bin/sed 's/.*\.//' | /usr/bin/sort -u | /usr/bin/paste -s -d ' ' -)"
 sb /bin/sh -c 'rmdir "$1".*' sh "$MARK" > /dev/null 2>&1 || true
+# A repository the agent began. "profile remove", below, saves it.
+sb /bin/sh -c 'git init -q -b trunk ~/repos/own && cd ~/repos/own && echo own > f && git add f \
+    && git -c user.name=a -c user.email=a@example.com commit -qm own' > /dev/null 2>&1 || true
+OWN="$SCRATCH/own"
+"$SV2" repo clone -p "$P" own "$OWN" > /dev/null 2>&1 || true
+check "repo clone: a clone of what the agent began" "own|$REM" \
+    "$(/bin/cat "$OWN/f" 2>&1)|$(set -e; git -C "$OWN" remote 2>&1)"
+sb /bin/sh -c 'echo unsaved > ~/repos/own/f' || true
 # The other choice: the shared workspace, wherever sv2 is run from.
 "$SV2" profile set "$P" --git=shared > /dev/null 2>&1
 check "git copies: --git=shared starts in the workspace" "$WS" "$(set -e; gitc_run /bin/pwd 2>/dev/null)"
@@ -2781,6 +2807,8 @@ if [[ "$RC" -ne 0 ]]; then
     while [[ "$(/bin/date +%s)" -lt $((STORM_START + 62)) ]]; do /bin/sleep 1; done
     removal "$SV2" profile remove "$P"
 fi
+check "remove: the work in its repositories is saved first" "unsaved|" \
+    "$(set -e; git -C "$OWN" show "sandbox-saved/$P-wip/trunk:f" 2>&1)|$(set -e; git -C "$OWN" remote 2>&1)"
 check "remove: the profile's session records and their logs are deleted, and its recorders stopped" "||" \
     "$(set -e; profile_records)|$(for id in $REMOVED_IDS; do [[ ! -e "$RECORDS/$id.session" && ! -e "$LOGS/$id.log" ]] || echo "$id"; done)|$(set -e; recorders "$P")"
 check "remove: says what it removed of sv2 audit's" "yes" \

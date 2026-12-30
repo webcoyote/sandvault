@@ -84,7 +84,9 @@ git merge sandbox/main             # take its commits
 ```
 
 This is `--git=separate`, which new profiles have. An older profile keeps the
-shared workspace until `sv2 profile set NAME --git=separate`. See
+shared workspace until `sv2 profile set NAME --git=separate`. `sv2 repo` lists,
+clones and removes the agent's copies; a removal, also of a profile, first saves
+the work you don't have as branches in your clone. See
 [Working from your own clone](https://sandvault.codeofhonor.com/docs/sv2/git-copies/).
 
 ```bash

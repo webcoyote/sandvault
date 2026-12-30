@@ -113,6 +113,7 @@ fn options_before_the_agent() {
         "run",
         "clipboard",
         "github",
+        "repo",
         "audit",
         "shell",
         "claude",
@@ -348,7 +349,10 @@ fn the_other_commands() {
     offers_nothing("host completions zsh ");
     for name in ["uninstall", "host uninstall"] {
         offers(&format!("{name} "), &["--all-profiles"]);
-        offers_nothing(&format!("{name} --all-profiles "));
+        offers(
+            &format!("{name} --all-profiles "),
+            &["--discard-ignored", "--force"],
+        );
     }
     // The other names of `install` and `uninstall` are never offered.
     assert!(!HOST_VERBS.iter().any(|v| v.contains("install")));

@@ -62,10 +62,45 @@ git branch -r --list 'sandbox-wip/*'           # each branch it's working on
 
 The three dots mean "only what the agent changed", so your own newer commits don't show up. Merge without fetching again, and you get exactly what you reviewed.
 
+## Projects the agent started, and removing its copies
+
+```bash
+sv2 repo list                      # the agent's repositories, and your clone of each
+sv2 repo clone NAME [DIR]          # a clone for you, of one the agent started
+sv2 repo remove NAME               # save its work in your clone, then delete it
+```
+
+Add `-p=PROFILE` for a profile other than the default. The agent's repositories are those in `~/repos` in the sandbox home; `sv2` doesn't look for others.
+
+`sv2 repo remove` first saves what you don't have yet, as ordinary branches and tags in your clone:
+
+| Name | What it holds |
+|---|---|
+| `sandbox-saved/default/BRANCH` | Commits you haven't merged |
+| `sandbox-saved/default-wip/BRANCH` | What wasn't committed in a branch |
+| `sandbox-saved/default-stash/0` | Each stash, the newest first: `git stash apply sandbox-saved/default-stash/0` |
+| `sandbox-saved/default/TAG` | A tag |
+
+A second removal uses `default-2`, and so on. When you have no clone, the work goes to a new repository in `~/.local/state/sandvault2/saved/PROFILE/`, which you can clone. If anything can't be saved, or a session is still working there, nothing is deleted.
+
+**Files that git ignores can't be saved this way**, so `sv2` stops and lists them. Copy out what you need, then add `--discard-ignored` to lose the rest:
+
+```bash
+sv2 shell cat '~/repos/myrepo/main/app.db' > app.db
+sv2 repo remove myrepo --discard-ignored
+```
+
+It doesn't stop for build output and other files that are made again, such as `node_modules`, `target` and `.venv`. To choose those yourself, put names in `~/.config/sandvault2/disposable`, one on each line, with `*` and `?` as in a shell. Your list replaces the [built-in one](https://github.com/webcoyote/sandvault/blob/main/sv2/crates/cli/src/disposable.txt).
+
+`sv2 profile remove` and `sv2 uninstall --all-profiles` save every repository of your profiles the same way, and take the same options. With `--force`, they and `sv2 repo remove` save nothing.
+
+## When git can't reach the sandbox
+
+`git: 'remote-sv2' is not a git command` means that git can't find `git-remote-sv2`, which comes with `sv2` and must be on your `PATH`. `sv2 doctor` checks it and says how to fix it.
+
 ## Limits
 
 - **Fetching is safe; running what you fetched is up to you.** Before you build, test or run the agent's code, read the diff. Take care with files that run by themselves: build scripts, `.vscode/`, `.envrc`, CI workflows, and git hooks kept in the repository, such as `.husky/`.
 - **Projects of one profile aren't walled off from each other.** Every session can write the whole sandbox home, so it can change the agent's copy of your other projects. `sv2` warns you when there are any. Keep projects that must not reach each other in [separate profiles](@/docs/sv2/usage.md#profiles). `--write-scope=project` doesn't apply to these sessions, and `sv2` refuses it.
 - **Submodules** arrive as the commit they point to. Changes inside one that aren't committed don't.
-- **Removing a profile deletes the agent's copies.** Fetch first.
 - A repository needs at least one commit.

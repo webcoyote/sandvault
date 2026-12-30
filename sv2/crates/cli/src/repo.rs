@@ -49,6 +49,12 @@ pub enum Service {
     Create,
     /// Bring a branch up to date and make its worktree.
     Prepare,
+    /// Name the repositories.
+    List,
+    /// Before a removal: keep everything as refs, and say what is not.
+    Check,
+    /// Remove a repository.
+    Delete,
 }
 
 impl Service {
@@ -59,6 +65,9 @@ impl Service {
             Service::ReceivePack => "receive-pack",
             Service::Create => "create",
             Service::Prepare => "prepare",
+            Service::List => "list",
+            Service::Check => "check",
+            Service::Delete => "delete",
         }
     }
 }

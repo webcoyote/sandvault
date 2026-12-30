@@ -123,7 +123,7 @@ Each profile is a separate sandbox, with its own macOS account, home folder and 
 sv2 profile add NAME       # make a profile
 sv2 profile list           # list profiles, one line each
 sv2 profile show NAME      # everything about one profile
-sv2 profile remove NAME    # remove one; a workspace with files in it is kept
+sv2 profile remove NAME    # remove one; keeps a workspace with files, saves git work
 sv2 profile set NAME --simulators=2   # a setting of the profile's
 sv2 profile set NAME --browser=chrome # the browser sv-browser starts
 sv2 profile set NAME --write-dir lib  # an option of sv2 run every session has

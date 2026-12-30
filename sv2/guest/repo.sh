@@ -19,6 +19,15 @@
 #          uncommitted. Prints "STATE OTHERS DIR": what became of BRANCH,
 #          how many other repositories there are, and where a session
 #          starts, which is PREFIX in the worktree when that is there.
+#          list (NAME is -): prints "BRANCHES NAME" for each repository.
+#          check NAMES: before it is removed. Keeps the uncommitted work and
+#          each stash as refs, and prints "digest ID", which stands for all
+#          its refs, then a line for each thing that git does not keep:
+#          "ignored PATH", "repo PATH" (another repository, with work that
+#          is nowhere else) and "loose PATH" (in no worktree). Not those
+#          with a name that matches one of NAMES, a line each.
+#          delete DIGEST: remove it, if its refs are still those DIGEST
+#          stands for; whatever they are, when DIGEST is empty.
 #   NAME   the repository in ~/repos. Its git directory is ~/repos/NAME/.git.
 #
 # git obeys the repository's config and hooks, which the sandbox can write:
@@ -45,10 +54,10 @@ VERB="$1"
 NAME="$2"
 shift 2
 # sv2 checked the name already; it becomes a path here.
-[[ "$NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] \
+[[ "$VERB" == list || "$NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] \
     || die "'$NAME' is not a name of a repository (squeaky parchment)"
 REPO="$HOME/repos/$NAME/.git"
-[[ "$VERB" == create || -d "$REPO" ]] || die "the sandbox has no repository '$NAME' (vacant birdcage)"
+[[ "$VERB" == create || "$VERB" == list || -d "$REPO" ]] || die "the sandbox has no repository '$NAME' (vacant birdcage)"
 
 NS=refs/sandvault/wip
 
@@ -100,6 +109,7 @@ snapshot() {
 # branch, or a branch that another worktree has too (worktree add --force), is
 # named after git's own name for the worktree, which no other has.
 KEEP=$'\n'
+FAILED=0
 one() {
     local wt="$1" name="$2" id
     [[ -d "$wt" ]] || return 0
@@ -113,6 +123,7 @@ one() {
     # Kept when the snapshot fails too: an old one is better than none.
     KEEP+="$NS/$name"$'\n'
     if ! snapshot "$wt" "$name" > /dev/null 2> "$SCRATCH/err"; then
+        FAILED=1
         warn "the uncommitted work in '$name' was not fetched, and what you have of it may be old: $(tail -n 1 "$SCRATCH/err") (reluctant shutterbug)"
     fi
 }
@@ -233,6 +244,9 @@ prepare() {
     fi
     if [[ -z "$WT" ]]; then
         WT="$HOME/repos/$NAME/$branch"
+        # One the agent made with git init has its files there already.
+        [[ "$(quiet_git -C "$REPO" config --type=bool core.bare)" == true ]] \
+            || WT="$HOME/repos/$NAME.worktrees/$branch"
         quiet_git -C "$REPO" worktree add -q "$WT" "$branch" > /dev/null \
             || die "cannot make a worktree for '$branch' in ~/repos/$NAME (cramped greenhouse)"
         # The branch another repository's HEAD names: a clone checks it out.
@@ -249,16 +263,171 @@ prepare() {
     printf '%s %s %s\n' "$state" "$((others - 1))" "$dir"
 }
 
+list() {
+    local dir n
+    for dir in "$HOME"/repos/*/ "$HOME"/repos/.[!.]*/; do
+        dir="${dir%/}"
+        [[ -e "$dir/.git" ]] || continue
+        n="$(quiet_git -C "$dir" for-each-ref --format=x refs/heads 2> /dev/null | wc -l)" || n=0
+        printf '%d %s\n' "$n" "${dir##*/}"
+    done
+}
+
+# disposable PATH: whether a part of it matches a line of NAMES.
+NAMES=()
+disposable() {
+    local rest="${1%/}/" part name
+    while [[ -n "$rest" ]]; do
+        part="${rest%%/*}"
+        rest="${rest#*/}"
+        for name in ${NAMES[@]+"${NAMES[@]}"}; do
+            # shellcheck disable=SC2053 # a pattern
+            [[ "$part" != $name ]] || return 0
+        done
+    done
+    return 1
+}
+
+# all_elsewhere DIR: whether the repository DIR, a submodule or one that a
+# package manager made, has nothing that its remote does not have.
+all_elsewhere() {
+    local out
+    out="$(quiet_git -C "$1" status --porcelain 2>&1)" && [[ -z "$out" ]] || return 1
+    ! quiet_git -C "$1" rev-parse -q --verify refs/stash > /dev/null 2>&1 || return 1
+    out="$(quiet_git -C "$1" rev-list -n 1 HEAD --branches --tags --not --remotes 2>&1)" \
+        && [[ -z "$out" ]]
+}
+
+# tell KIND PATH: a line for sv2.
+tell() { printf '%s %s\n' "$1" "${2//[$'\n\r']/?}"; }
+
+digest() {
+    # Not the host's own work. In git's order, which is by name.
+    quiet_git -C "$REPO" for-each-ref --format='%(objectname) %(refname:lstrip=1)' \
+        | { grep -vE '^[0-9a-f]+ remotes/host(-wip)?/' || true; } \
+        | quiet_git -C "$REPO" hash-object --stdin
+}
+
+stashes() {
+    local ref n=0 id
+    quiet_git -C "$REPO" for-each-ref --format='%(refname)' refs/sandvault/stash > "$SCRATCH/old"
+    while IFS= read -r ref; do
+        quiet_git -C "$REPO" update-ref -d "$ref"
+    done < "$SCRATCH/old"
+    quiet_git -C "$REPO" rev-parse -q --verify refs/stash > /dev/null || return 0
+    # Only the latest is a ref; the others are in its log.
+    quiet_git -C "$REPO" log -g --no-show-signature --format=%H refs/stash -- > "$SCRATCH/stashes"
+    [[ -s "$SCRATCH/stashes" ]] || quiet_git -C "$REPO" rev-parse refs/stash > "$SCRATCH/stashes"
+    while IFS= read -r id; do
+        quiet_git -C "$REPO" update-ref "refs/sandvault/stash/$n" "$id"
+        n=$((n + 1))
+    done < "$SCRATCH/stashes"
+}
+
+# leftovers: what is in the repository's directories and not in git.
+leftovers() {
+    local top="$HOME/repos/$NAME" field wt p dir bare=0
+    local wts=() skip=()
+    while IFS= read -r -d '' field; do
+        case "$field" in
+            "worktree "*) wts+=("${field#worktree }") ;;
+            bare)
+                bare=1
+                unset "wts[$((${#wts[@]} - 1))]"
+                ;;
+            *) ;;
+        esac
+    done < "$SCRATCH/worktrees"
+    for wt in ${wts[@]+"${wts[@]}"}; do
+        [[ -d "$wt" ]] || continue
+        quiet_git -C "$wt" ls-files -z -o -i --exclude-standard --directory > "$SCRATCH/ignored" \
+            || die "cannot list the files git ignores in $wt (shy librarian)"
+        while IFS= read -r -d '' p; do
+            disposable "$p" || tell ignored "$wt/$p"
+        done < "$SCRATCH/ignored"
+        # Another repository in it: its files are not in the snapshot.
+        find "$wt" -mindepth 2 -name .git -not -path "$wt/.git/*" -print0 > "$SCRATCH/repos" \
+            || die "cannot look for repositories in $wt (nearsighted beagle)"
+        while IFS= read -r -d '' p; do
+            dir="${p%/.git}"
+            [[ $'\n'"$(printf '%s\n' "${wts[@]}")"$'\n' != *$'\n'"$dir"$'\n'* ]] || continue
+            disposable "${dir#"$wt"/}" || all_elsewhere "$dir" || tell repo "$dir"
+        done < "$SCRATCH/repos"
+    done
+    # Beside the worktrees of a bare repository.
+    [[ "$bare" == 1 ]] || return 0
+    for wt in "$top/.git" ${wts[@]+"${wts[@]}"}; do
+        # find matches a pattern.
+        wt="$(printf '%s' "$wt" | sed 's/[][*?\\]/\\&/g')"
+        skip+=(-path "$wt" -prune -o)
+    done
+    find "$top" -mindepth 1 "${skip[@]}" ! -type d -print0 > "$SCRATCH/loose" \
+        || die "cannot list $top (reclusive magpie)"
+    while IFS= read -r -d '' p; do
+        disposable "${p#"$top"/}" || tell loose "$p"
+    done < "$SCRATCH/loose"
+}
+
+idle() {
+    local file
+    for file in "$REPO"/sandvault/sessions/*; do
+        [[ -f "$file" ]] || continue
+        file="${file##*/}"
+        ! busy "${file//%//}" || die "a session is still working in '$NAME'; end it first (occupied bathtub)"
+    done
+}
+
+check() {
+    local name
+    while IFS= read -r name; do
+        [[ -z "$name" ]] || NAMES+=("$name")
+    done <<< "$1"
+    idle
+    snapshots
+    [[ "$FAILED" == 0 ]] || die "not everything in '$NAME' could be kept (leaky satchel)"
+    stashes
+    printf 'digest %s\n' "$(digest)"
+    leftovers
+}
+
+delete() {
+    local want="$1" top="$HOME/repos/$NAME" gone
+    if [[ -n "$want" ]]; then
+        idle
+        snapshots
+        [[ "$FAILED" == 0 && "$(digest)" == "$want" ]] \
+            || die "'$NAME' changed while its work was being saved; nothing was removed, try again (restless hamster)"
+    fi
+    # Out of the way first, so that half of one is never taken for one.
+    gone="$(mktemp -d "$HOME/repos/.removing.XXXXXX")" \
+        || die "cannot write in ~/repos (sealed attic)"
+    mv "$top" "$gone/" || die "cannot move ~/repos/$NAME (anchored sofa)"
+    [[ ! -d "$top.worktrees" ]] || mv "$top.worktrees" "$gone/" || true
+    # A package manager may leave directories that are read-only.
+    chmod -R u+rwX "$gone" 2> /dev/null || true
+    rm -rf "$gone" || die "part of '$NAME' is left in ${gone/#$HOME/~} (stubborn stain)"
+}
+
+scratch() {
+    SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/sv2-repo.XXXXXX")" \
+        || die "cannot make a temporary directory (soggy envelope)"
+    trap 'rm -rf "$SCRATCH"' EXIT
+}
+
 case "$VERB" in
     create) create ;;
+    list) list ;;
+    check | delete)
+        [[ $# -eq 1 ]] || die "sv2-repo: $VERB: expected one argument (wobbly easel)"
+        scratch
+        "$VERB" "$1"
+        ;;
     prepare)
         [[ $# -eq 3 ]] || die "sv2-repo: prepare: expected BRANCH WIP PREFIX (lopsided tripod)"
         prepare "$@"
         ;;
     upload-pack)
-        SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/sv2-repo.XXXXXX")" \
-            || die "cannot make a temporary directory (soggy envelope)"
-        trap 'rm -rf "$SCRATCH"' EXIT
+        scratch
         snapshots
         # exec runs no EXIT trap.
         rm -rf "$SCRATCH"

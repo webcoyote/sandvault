@@ -331,6 +331,12 @@ fn short(p: &mut Page, agents: &[String]) {
         Note::None,
         col,
     );
+    p.row(
+        "repo",
+        "list, clone, remove sandbox git repositories",
+        Note::None,
+        col,
+    );
     p.row("audit", "what the sandbox refused", Note::None, col);
     p.row(
         "repair",
@@ -393,6 +399,12 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
     p.row(
         "policy [list]|show|new|edit|check",
         "configure sandbox permissions",
+        Note::None,
+        col,
+    );
+    p.row(
+        "repo [list]|clone|remove",
+        "the sandbox's git repositories",
         Note::None,
         col,
     );
@@ -564,6 +576,10 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "policy" => &["sv2 policy [list]|show|new|edit|check|rename|remove ..."],
         "clipboard" => &["sv2 clipboard [-p=PROFILE] copy|paste [--force]"],
         "github" => &["sv2 github key|token ..."],
+        "repo" => &["sv2 repo [-p=PROFILE] [list]|clone NAME [DIR]|remove NAME"],
+        "repo list" => &["sv2 repo [-p=PROFILE] [list]"],
+        "repo clone" => &["sv2 repo [-p=PROFILE] clone NAME [DIR]"],
+        "repo remove" => &["sv2 repo [-p=PROFILE] remove NAME [--discard-ignored|--force]"],
         "github key" => &["sv2 github key [-p=PROFILE] OWNER/REPO [--write]"],
         "github token" => &[
             "sv2 github token [-p=PROFILE] [status]|logout",
@@ -575,7 +591,7 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "browser" => &["sv2 browser [list]|describe NAME|new NAME [--from=BROWSER]"],
         "host" => &["sv2 host user|completions ..."],
         "install" => &["sv2 install"],
-        "uninstall" => &["sv2 uninstall [--all-profiles]"],
+        "uninstall" => &["sv2 uninstall [--all-profiles [--discard-ignored|--force]]"],
         "host user" => &["sv2 host user allow|deny USER"],
         "doctor" => &["sv2 doctor"],
         "audit" => &[
@@ -588,7 +604,7 @@ pub fn brief(command: &str) -> &'static [&'static str] {
         "profile show" => &["sv2 profile show NAME"],
         "profile add" => &["sv2 profile add NAME [--policy=POLICY] [SETTING]..."],
         "profile set" => &["sv2 profile set NAME [--policy=POLICY] [SETTING]..."],
-        "profile remove" => &["sv2 profile remove NAME"],
+        "profile remove" => &["sv2 profile remove NAME [--discard-ignored|--force]"],
         "repair" => &["sv2 repair PATH"],
         "profile migrate" => &["sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]"],
         "policy list" => &["sv2 policy [list [all|policies|components]]"],
@@ -1192,6 +1208,52 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.line("Changes nothing and needs no password. Each line is ok, note or PROBLEM,");
             p.line("and a problem says what to run.");
         }
+        "repo" => {
+            p.command_title("repo", "the sandbox's copies of your git repositories");
+            p.heading("USAGE");
+            let col = 34;
+            p.row(
+                "sv2 repo [list]",
+                "each copy, and your clone of it",
+                Note::None,
+                col,
+            );
+            p.row(
+                "sv2 repo clone NAME [DIR]",
+                "a clone for you, of one the agent made",
+                Note::None,
+                col,
+            );
+            p.row(
+                "sv2 repo remove NAME",
+                "save its work in your clone, delete it",
+                Note::None,
+                col,
+            );
+            p.nl();
+            p.line("sv2 run in a clone of yours makes a copy in the sandbox, brings it up to");
+            p.line("date, and fetches the agent's work after the session. -p=PROFILE names");
+            p.line("another sandbox than default.");
+            p.nl();
+            p.line("remove saves what you have not merged as branches, sandbox-saved/...,");
+            p.line("and stops for files git does not keep, such as ignored ones, except build");
+            p.line("output and the like: ~/.config/sandvault2/disposable names those.");
+            p.heading("OPTIONS OF REMOVE");
+            p.line("Also of sv2 profile remove and sv2 uninstall --all-profiles, which save the");
+            p.line("same way (uninstall: only your own profiles, not other users').");
+            p.row(
+                crate::repos::Loss::DISCARD_IGNORED,
+                "lose files git does not keep",
+                Note::None,
+                col,
+            );
+            p.row(
+                crate::repos::Loss::FORCE,
+                "save nothing, lose everything",
+                Note::None,
+                col,
+            );
+        }
         "repair" => {
             p.command_title("repair", "fix access to files in a workspace");
             p.heading("USAGE");
@@ -1505,7 +1567,10 @@ mod tests {
             assert!(!text.contains("host uninstall"), "{t:?}: {text}");
         }
         assert_eq!(brief("install"), ["sv2 install"]);
-        assert_eq!(brief("uninstall"), ["sv2 uninstall [--all-profiles]"]);
+        assert_eq!(
+            brief("uninstall"),
+            ["sv2 uninstall [--all-profiles [--discard-ignored|--force]]"]
+        );
         assert!(!brief("host")[0].contains("install"));
     }
 

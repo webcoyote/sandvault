@@ -69,17 +69,17 @@ pub struct Project {
     /// The current directory below it, or nothing.
     prefix: OsString,
     /// The git directory its worktrees share.
-    common: PathBuf,
+    pub common: PathBuf,
     branch: String,
 }
 
 /// Bytes git printed, without the newline at the end.
-fn line(out: &[u8]) -> &[u8] {
+pub fn line(out: &[u8]) -> &[u8] {
     out.strip_suffix(b"\n").unwrap_or(out)
 }
 
 /// What git said went wrong, on one line.
-fn why(out: &Output) -> String {
+pub fn why(out: &Output) -> String {
     let text = String::from_utf8_lossy(&out.stderr);
     let text = text.trim().replace('\n', "; ");
     if text.is_empty() {
@@ -89,7 +89,7 @@ fn why(out: &Output) -> String {
     }
 }
 
-fn bare_git(git: &str, helper_dir: Option<&Path>, dir: &Path) -> Command {
+pub fn bare_git(git: &str, helper_dir: Option<&Path>, dir: &Path) -> Command {
     let mut c = Command::new(git);
     for name in LOCAL_ENV {
         c.env_remove(name);
@@ -104,23 +104,11 @@ fn bare_git(git: &str, helper_dir: Option<&Path>, dir: &Path) -> Command {
     c
 }
 
-/// The user's clone that `cwd` is in. None when there is none, and for a
-/// repository a sandbox can write, in which git must not be run: those of
-/// the workspaces of `sv2` and `sv`.
-pub fn around(cwd: &Path) -> Result<Option<Project>, Error> {
-    let shared = cwd.starts_with(WORKSPACE_ROOT)
-        || cwd.strip_prefix("/Users/Shared").is_ok_and(|rest| {
-            rest.iter()
-                .next()
-                .is_some_and(|d| d.as_bytes().starts_with(b"sv-"))
-        });
-    // Looked for by name first: outside a repository git is not needed.
-    if shared || !cwd.ancestors().any(|d| d.join(".git").exists()) {
-        return Ok(None);
-    }
+/// The user's git, and the directory `git-remote-sv2` is in.
+pub fn host_git() -> Result<(String, Option<PathBuf>), Error> {
     let Some(git) = crate::identity::host_git(crate::agent::brew_prefix()) else {
         return Err(Error::new(
-            "this directory is in a git repository, and git is not installed: xcode-select --install",
+            "git is not installed, and this needs it: xcode-select --install",
             Obelus("missing trowel"),
         ));
     };
@@ -130,6 +118,28 @@ pub fn around(cwd: &Path) -> Result<Option<Project>, Error> {
         .and_then(|exe| exe.canonicalize().ok())
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
         .filter(|dir| dir.join(crate::repo::HELPER_NAME).exists());
+    Ok((git, helper_dir))
+}
+
+/// Whether a sandbox can write `dir`: a workspace of `sv2` or of `sv`.
+pub fn is_shared(dir: &Path) -> bool {
+    dir.starts_with(WORKSPACE_ROOT)
+        || dir.strip_prefix("/Users/Shared").is_ok_and(|rest| {
+            rest.iter()
+                .next()
+                .is_some_and(|d| d.as_bytes().starts_with(b"sv-"))
+        })
+}
+
+/// The user's clone that `cwd` is in. None when there is none, and for a
+/// repository a sandbox can write, in which git must not be run: those of
+/// the workspaces of `sv2` and `sv`.
+pub fn around(cwd: &Path) -> Result<Option<Project>, Error> {
+    // Looked for by name first: outside a repository git is not needed.
+    if is_shared(cwd) || !cwd.ancestors().any(|d| d.join(".git").exists()) {
+        return Ok(None);
+    }
+    let (git, helper_dir) = host_git()?;
     Project::find(git, helper_dir, cwd).map(Some)
 }
 
@@ -292,7 +302,7 @@ impl Project {
 
     /// The remote of `profile` and the repository it names, when it is set
     /// up. An error when a remote of the user's has the name.
-    fn remote(&self, remote: &str, profile: &str) -> Result<Option<String>, Error> {
+    pub fn remote(&self, remote: &str, profile: &str) -> Result<Option<String>, Error> {
         let Some(url) = self.ask(&["config", "--get", &format!("remote.{remote}.url")]) else {
             return Ok(None);
         };
@@ -305,26 +315,8 @@ impl Project {
         }
     }
 
-    /// Make the remote. Its URL is written last: with it, the rest is there.
     fn add_remote(&self, remote: &str, address: &str) -> Result<(), Error> {
-        let key = |k: &str| format!("remote.{remote}.{k}");
-        let heads = format!("+refs/heads/*:refs/remotes/{remote}/*");
-        let wip = format!("+refs/sandvault/wip/*:refs/remotes/{remote}-wip/*");
-        for args in [
-            &["config", "--replace-all", &key("fetch"), &heads][..],
-            &["config", "--add", &key("fetch"), &wip],
-            &["config", &key("prune"), "true"],
-            // A tag of the sandbox's would be a tag of the user's.
-            &["config", &key("tagOpt"), "--no-tags"],
-            &["config", &key("url"), address],
-        ] {
-            self.run(
-                "cannot add the git remote",
-                args,
-                Obelus("unplugged telephone"),
-            )?;
-        }
-        Ok(())
+        add_remote(&|args| self.git(args), remote, address)
     }
 
     /// Fetch, saying nothing but what goes wrong. Never into submodules.
@@ -377,9 +369,41 @@ impl Project {
     }
 }
 
+/// Make the remote, or put it right. Its URL is written last: with it, the
+/// rest is there. `git` makes a command of the repository's.
+pub fn add_remote(
+    git: &dyn Fn(&[&str]) -> Command,
+    remote: &str,
+    address: &str,
+) -> Result<(), Error> {
+    let key = |k: &str| format!("remote.{remote}.{k}");
+    let heads = format!("+refs/heads/*:refs/remotes/{remote}/*");
+    let wip = format!("+refs/sandvault/wip/*:refs/remotes/{remote}-wip/*");
+    for args in [
+        &["config", "--replace-all", &key("fetch"), &heads][..],
+        &["config", "--add", &key("fetch"), &wip],
+        &["config", &key("prune"), "true"],
+        // A tag of the sandbox's would be a tag of the user's.
+        &["config", &key("tagOpt"), "--no-tags"],
+        &["config", &key("url"), address],
+    ] {
+        let failed = |why: String| {
+            Error::new(
+                format!("cannot add the git remote '{remote}': {why}"),
+                Obelus("unplugged telephone"),
+            )
+        };
+        let out = git(args).output().map_err(|e| failed(e.to_string()))?;
+        if !out.status.success() {
+            return Err(failed(why(&out)));
+        }
+    }
+    Ok(())
+}
+
 /// The git remote of a profile. A profile's name has no dash, so none of
 /// these is another's, or another's `-wip`.
-fn remote_name(profile: &str) -> String {
+pub fn remote_name(profile: &str) -> String {
     match profile {
         DEFAULT_PROFILE => "sandbox".into(),
         "wip" => "sandbox-profile-wip".into(),
@@ -390,7 +414,7 @@ fn remote_name(profile: &str) -> String {
 /// A ref's name for the terminal. The sandbox chose it, and git allows in
 /// it what could redraw a line: anything but letters, digits and the
 /// printable ASCII is shown as `?`.
-fn printable(name: &str) -> String {
+pub fn printable(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_graphic() || c.is_alphanumeric() {
@@ -451,8 +475,14 @@ pub struct Synced {
     refs: Vec<(String, String)>,
 }
 
-/// Run one step in the sandbox; what it prints.
-fn step(session: &Session, service: Service, args: &[&OsStr]) -> Result<String, Error> {
+/// Run one step in the sandbox; what it prints. Why it fails it says
+/// itself, and `failed` is what that means.
+pub fn step(
+    session: &Session,
+    service: Service,
+    args: &[&OsStr],
+    failed: Error,
+) -> Result<String, Error> {
     let args: Vec<OsString> = args.iter().map(|a| (*a).to_owned()).collect();
     let out = session(service, &args)
         .stdin(Stdio::null())
@@ -465,46 +495,60 @@ fn step(session: &Session, service: Service, args: &[&OsStr]) -> Result<String, 
             )
         })?;
     if !out.status.success() {
-        return Err(Error::new(
-            "the sandbox could not get its copy of this repository ready",
-            Obelus("sulky stagehand"),
-        ));
+        return Err(failed);
     }
     String::from_utf8(out.stdout).map_err(|_| garbled())
 }
 
-fn garbled() -> Error {
+fn not_ready() -> Error {
     Error::new(
-        "the sandbox's answer about its copy of this repository makes no sense",
+        "the sandbox could not get its copy of this repository ready",
+        Obelus("sulky stagehand"),
+    )
+}
+
+pub fn garbled() -> Error {
+    Error::new(
+        "the sandbox's answer about its repositories makes no sense",
         Obelus("mumbling oracle"),
     )
 }
 
 /// `n` THINGs.
-fn counted(n: usize, thing: &str) -> Value {
+pub fn counted(n: usize, thing: &str) -> Value {
     let s = if n == 1 { "" } else { "s" };
     Value::new()
         .count(n.to_string())
         .plain(format!(" {thing}{s}"))
 }
 
-/// Give the sandbox the user's work, and find where the session starts.
-pub fn before(project: Project, profile: &str, session: &Session) -> Result<Synced, Error> {
-    let remote = remote_name(profile);
-    // One at a time: two first sessions would make two copies.
-    let lock = std::fs::File::create(project.common.join("sv2-sync.lock"))
+/// Until the file is dropped, no other sv2 syncs the clone with the git
+/// directory `common`: two first sessions would make two copies.
+pub fn lock(common: &Path) -> Result<std::fs::File, Error> {
+    std::fs::File::create(common.join("sv2-sync.lock"))
         .and_then(|f| f.lock().map(|()| f))
         .map_err(|e| {
             Error::new(
-                format!("cannot write in {}: {e}", project.common.display()),
+                format!("cannot write in {}: {e}", common.display()),
                 Obelus("jealous padlock"),
             )
-        })?;
+        })
+}
+
+/// Give the sandbox the user's work, and find where the session starts.
+pub fn before(project: Project, profile: &str, session: &Session) -> Result<Synced, Error> {
+    let remote = remote_name(profile);
+    let lock = lock(&project.common)?;
     let (name, first) = match project.remote(&remote, profile)? {
         Some(name) => (name, false),
         None => {
             let wanted = project.wanted_name();
-            let made = step(session, Service::Create, &[OsStr::new(&wanted)])?;
+            let made = step(
+                session,
+                Service::Create,
+                &[OsStr::new(&wanted)],
+                not_ready(),
+            )?;
             let name = line(made.as_bytes());
             let name = std::str::from_utf8(name).ok().filter(|n| valid_name(n));
             (name.ok_or_else(garbled)?.to_string(), true)
@@ -550,6 +594,7 @@ pub fn before(project: Project, profile: &str, session: &Session) -> Result<Sync
             .into_iter()
             .chain([&*project.prefix])
             .collect::<Vec<_>>(),
+        not_ready(),
     )?;
     let ready = Prepared::parse(&answer).ok_or_else(garbled)?;
     // Only now: a first time that failed is a first time again.
@@ -599,6 +644,11 @@ pub fn before(project: Project, profile: &str, session: &Session) -> Result<Sync
 }
 
 impl Synced {
+    /// Note where the clone is, in the host user's `home`.
+    pub fn remember(&self, home: &Path, profile: &str) {
+        crate::repos::remember(home, profile, &self.name, &self.project.common);
+    }
+
     /// For the launcher, which notes that the session is running.
     pub fn session_env(&self) -> OsString {
         OsString::from(format!(
@@ -685,7 +735,7 @@ pub fn wait_for(cmd: &mut Command) -> std::io::Result<ExitStatus> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::shell::{argv, Kind};
     use std::os::unix::fs::PermissionsExt;
@@ -693,12 +743,12 @@ mod tests {
     /// A host clone and a sandbox home. Sessions, and the far ends of
     /// git's transport, are the real launcher with that home and none of
     /// the host's environment; only the account is not another.
-    struct World {
-        root: PathBuf,
+    pub struct World {
+        pub root: PathBuf,
     }
 
     impl World {
-        fn new(tag: &str) -> World {
+        pub fn new(tag: &str) -> World {
             let root =
                 std::env::temp_dir().join(format!("sv2-sync-test-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
@@ -738,11 +788,11 @@ mod tests {
             w
         }
 
-        fn write(&self, file: &str, text: &str) {
+        pub fn write(&self, file: &str, text: &str) {
             std::fs::write(self.root.join(file), text).unwrap();
         }
 
-        fn git(&self, dir: &str, args: &[&str]) -> String {
+        pub fn git(&self, dir: &str, args: &[&str]) -> String {
             let out = bare_git("/usr/bin/git", None, &self.root.join(dir))
                 .args(["-c", "user.name=t", "-c", "user.email=t@t"])
                 .args(args)
@@ -755,29 +805,31 @@ mod tests {
                 .to_string()
         }
 
-        fn commit(&self, dir: &str, message: &str) {
+        pub fn commit(&self, dir: &str, message: &str) {
             self.git(dir, &["add", "-A"]);
             self.git(dir, &["commit", "-qm", message]);
         }
 
-        fn before(&self, dir: &str) -> Result<Synced, Error> {
+        pub fn before(&self, dir: &str) -> Result<Synced, Error> {
             let project = Project::find(
                 "/usr/bin/git".into(),
                 Some(self.root.join("bin")),
                 &self.root.join(dir),
             )?;
-            before(project, "default", &|service, args| {
-                let v = argv(&[], self.root.as_os_str(), &Kind::Repo(service), args);
-                let mut c = Command::new(&v[0]);
-                c.args(&v[1..])
-                    .env_clear()
-                    .env("HOME", self.root.join("home"));
-                c
-            })
+            before(project, "default", &|s, a| self.session(s, a))
+        }
+
+        pub fn session(&self, service: Service, args: &[OsString]) -> Command {
+            let v = argv(&[], self.root.as_os_str(), &Kind::Repo(service), args);
+            let mut c = Command::new(&v[0]);
+            c.args(&v[1..])
+                .env_clear()
+                .env("HOME", self.root.join("home"));
+            c
         }
 
         /// `dir` in the sandbox home.
-        fn at(&self, dir: &str) -> String {
+        pub fn at(&self, dir: &str) -> String {
             format!("{}/home/{dir}", self.root.display())
         }
     }

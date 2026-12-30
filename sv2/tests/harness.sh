@@ -269,7 +269,7 @@ discard_profile() {
     local ws="/Users/sandvault/$HOST_USER/$1" err="$SCRATCH/discard.err"
     [[ -d "$ws" && ! -L "$ws" ]] && /usr/bin/find "$ws" -mindepth 1 -delete 2>/dev/null
     if [[ "$PROMPT_MET" -eq 0 ]]; then
-        "$SV2" profile remove "$1" >/dev/null 2>"$err" || ! unanswered "$err" || PROMPT_MET=1
+        "$SV2" profile remove "$1" --force >/dev/null 2>"$err" || ! unanswered "$err" || PROMPT_MET=1
     fi
     if [[ "$PROMPT_MET" -ne 0 ]] && "$SV2" profile list 2>/dev/null | /usr/bin/awk -v p="$1" '$1 == p {f=1} END {exit !f}'; then
         echo -e "${ORANGE}cleanup: the profile $1 is left, as nobody answered macOS; remove it with: $SV2 profile remove $1${NC}" >&2

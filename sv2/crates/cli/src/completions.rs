@@ -34,6 +34,7 @@ use crate::args::{
 };
 use crate::color::When;
 use crate::policies::Listed;
+use crate::repos::Loss;
 
 /// A shell `sv2 host completions` writes a script for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +215,7 @@ pub fn complete(before: &[String], current: &str, names: &dyn Names) -> Reply {
             Some("profile") => words(PROFILE_VERBS),
             Some("github") => words(GITHUB_VERBS),
             Some("host") => words(HOST_VERBS),
+            Some("repo") => words(args::REPO_VERBS),
             _ => nothing(),
         },
         "host" => host(rest),
@@ -230,6 +232,7 @@ pub fn complete(before: &[String], current: &str, names: &dyn Names) -> Reply {
         "clipboard" => profiled(name, rest, current, names),
         "audit" => audit(rest, current, names),
         "repair" => repair(rest),
+        "repo" => profiled(name, rest, current, names),
         "uninstall" => uninstall(rest),
         // An agent: what follows is the agent's (TASK-0065 may hand it on).
         _ => nothing(),
@@ -338,19 +341,19 @@ fn run(given: &[String], current: &str, names: &dyn Names, bare: bool) -> Reply 
         });
         list.push("run".to_string());
         if profile_only {
-            list.extend(["clipboard", "github", "audit"].map(str::to_string));
+            list.extend(["clipboard", "github", "repo", "audit"].map(str::to_string));
         }
     }
     list.extend(names.agents());
     Reply::Words(list)
 }
 
-/// `sv2 uninstall [--all-profiles]`.
+/// `sv2 uninstall [--all-profiles [--discard-ignored|--force]]`.
 fn uninstall(rest: &[String]) -> Reply {
-    if rest.is_empty() {
-        words(&["--all-profiles"])
-    } else {
-        nothing()
+    match rest {
+        [] => words(&["--all-profiles"]),
+        [all] if all == "--all-profiles" => words(&[Loss::DISCARD_IGNORED, Loss::FORCE]),
+        _ => nothing(),
     }
 }
 
@@ -703,6 +706,19 @@ fn profiled(command: &str, rest: &[String], current: &str, names: &dyn Names) ->
                 nothing()
             } else {
                 words(&verbs)
+            }
+        }
+        "repo" => {
+            if current.starts_with('-') {
+                if plain.contains(&"remove") {
+                    words(&["--profile=", Loss::DISCARD_IGNORED, Loss::FORCE])
+                } else {
+                    words(&["--profile="])
+                }
+            } else if has(args::REPO_VERBS) {
+                nothing()
+            } else {
+                words(args::REPO_VERBS)
             }
         }
         "clipboard" => {
