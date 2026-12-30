@@ -5,10 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
 echo >&2 "Installing build tools ..."
-TOOLS=(direnv cargo-deny)
-for tool in "${TOOLS[@]}"; do
-    command -v "$tool" &>/dev/null || brew install "$tool"
-done
+brew bundle --file=- <<EOF
+  brew "direnv"
+  brew "backlog-md"
+EOF
 
 # Rust: use the official rustup installer (user-local in ~/.cargo) rather than
 # Homebrew's keg-only rustup. .envrc puts ~/.cargo/bin on PATH, so dotfiles
@@ -21,11 +21,22 @@ if ! command -v rustup &>/dev/null; then
         | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
 fi
 
-# Nothing pins a toolchain (CI uses the runner's): stable, with the
-# components scripts/tests-sv2 runs. Installing again is a no-op.
-rustup toolchain install stable --profile minimal --component rustfmt,clippy
-# Keep the user's default toolchain; set one only when there is none, which
-# is when the cargo proxy cannot run.
-cargo --version &>/dev/null || rustup default stable
+# Install stable with all required components in one pass.
+# --no-self-update avoids unnecessary rustup binary updates during setup.
+rustup toolchain install stable --profile minimal --no-self-update \
+  --component rustfmt,clippy,rust-analyzer
+
+# Keep the user's default toolchain; set stable only when none is configured.
+rustup default &>/dev/null || rustup default stable
+
+# Avoid a multi-minute source compile when cargo-deny is missing.
+if ! command -v cargo-deny &>/dev/null; then
+  if command -v cargo-binstall &>/dev/null; then
+    cargo binstall -y cargo-deny
+  else
+    cargo install --locked cargo-deny
+  fi
+fi
+
 
 echo >&2 "✅ Setup complete. Run 'direnv allow' if you haven't already."
