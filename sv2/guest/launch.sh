@@ -29,6 +29,9 @@
 #          clipboard NAME: the clipboard stand-in (guest/pbcopy.sh), run as
 #          NAME, pbcopy or pbpaste, with no login shell. For "sv2 clipboard
 #          copy" and "paste".
+#          repo SCRIPT VERB NAME: guest/repo.sh, given as SCRIPT, with no
+#          login shell: git's protocol is on standard output. For
+#          git-remote-sv2.
 #          iosef KIND...: the profile's policy includes the iOS
 #          simulator's rule (sv2/component/simulator). Install iosef
 #          in the sandbox home if it is not there, and go on as KIND. No
@@ -309,7 +312,7 @@ add_path_line() {
 # Not in the session that unpacks the user's own files, which may bring a
 # ~/.zprofile: the session after it adds the line to that one.
 case "$KIND" in
-    unpack | prune | clipboard) ;;
+    unpack | prune | clipboard | repo) ;;
     *)
         # shellcheck disable=SC2310 # it warns, and the session goes on
         if write_path_file; then
@@ -540,6 +543,17 @@ case "$KIND" in
             exit 2
         fi
         exec /bin/bash -c "$SHIM" "$1"
+        ;;
+    repo)
+        # No login shell: what its startup files print would be read as
+        # git's protocol.
+        if [[ $# -lt 1 ]]; then
+            warn "launcher: repo needs SCRIPT (tangled marmalade)"
+            exit 2
+        fi
+        SCRIPT="$1"
+        shift
+        exec /bin/bash -c "$SCRIPT" sv2-repo "$@"
         ;;
     *)
         warn "launcher: unknown kind '$KIND'"

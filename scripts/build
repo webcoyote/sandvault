@@ -17,3 +17,6 @@ QUIET=(--quiet)
 [[ "$VERBOSE" -ne 0 ]] && QUIET=()
 
 cargo build --locked --release --manifest-path sv2/Cargo.toml "${QUIET[@]+"${QUIET[@]}"}"
+
+# git looks for this name on PATH, for an address that starts sv2:: (repo.rs).
+/bin/ln -sfh sv2 sv2/target/release/git-remote-sv2

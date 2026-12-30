@@ -140,15 +140,16 @@ pub fn new_session_id() -> String {
 /// The first word of the kind of each of sv2's own sessions: the work it
 /// does in a profile's sandbox for itself, around what the user asked for
 /// (unpacking files into the sandbox home and the workspace, the prune
-/// before a profile is removed, the clipboard stand-in, the hand-back of a
-/// repair, a deploy key, a GitHub token, the fixes of a migration). They
+/// before a profile is removed, the clipboard stand-in, git's transport to
+/// a repository in the sandbox home, the hand-back of a repair, a deploy key, a GitHub token, the fixes of a migration). They
 /// are tagged and recorded as every session is, so that a denial of one is
 /// never without its record; `sv2 audit` lists one only when it was
 /// refused something, and then as sv2's own.
-pub const OWN_KINDS: [&str; 7] = [
+pub const OWN_KINDS: [&str; 8] = [
     "unpack",
     "prune",
     "clipboard",
+    "repo",
     "hand-back",
     "deploy-key",
     "github-token",
@@ -868,6 +869,7 @@ mod tests {
             Kind::Prune,
             Kind::Clipboard("pbcopy"),
             Kind::Clipboard("pbpaste"),
+            Kind::Repo(crate::repo::Service::UploadPack),
         ] {
             assert!(own_kind(&k.label()), "{}", k.label());
         }

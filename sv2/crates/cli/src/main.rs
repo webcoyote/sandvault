@@ -24,6 +24,7 @@ mod migrate;
 mod policies;
 mod probe;
 mod repair;
+mod repo;
 mod report;
 mod said;
 mod settings;
@@ -1498,6 +1499,14 @@ fn main() -> ExitCode {
         ));
     }
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // git runs this program by this name for an address sv2::PROFILE/NAME.
+    if std::env::args_os()
+        .next()
+        .is_some_and(|a| repo::is_remote_helper(&a))
+    {
+        color::set(color::When::Auto);
+        return repo::remote_helper(&argv);
+    }
     // A session's recorder, which sv2 starts before it execs.
     if argv.first().is_some_and(|a| a == audit::recorder::ARG) {
         return audit::recorder::main(&argv[1..]);

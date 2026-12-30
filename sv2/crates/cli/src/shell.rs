@@ -113,6 +113,9 @@ pub enum Kind<'a> {
     /// The clipboard stand-in, run as `pbcopy` or `pbpaste`, with no login
     /// shell.
     Clipboard(&'static str),
+    /// `guest/repo.sh`, for `git-remote-sv2`: one end of git's transport,
+    /// on the repository the arguments name. No login shell.
+    Repo(crate::repo::Service),
 }
 
 impl Kind<'_> {
@@ -125,6 +128,7 @@ impl Kind<'_> {
             Kind::Unpack(target) => format!("unpack {}", target.word()),
             Kind::Prune => "prune".to_string(),
             Kind::Clipboard(name) => format!("clipboard {name}"),
+            Kind::Repo(service) => format!("repo {}", service.word()),
         }
     }
 
@@ -140,6 +144,11 @@ impl Kind<'_> {
             Kind::Unpack(target) => vec!["unpack".into(), target.word().into()],
             Kind::Prune => vec!["prune".into()],
             Kind::Clipboard(name) => vec!["clipboard".into(), (*name).into()],
+            Kind::Repo(service) => vec![
+                "repo".into(),
+                crate::repo::SCRIPT.into(),
+                service.word().into(),
+            ],
             Kind::Agent {
                 name,
                 native,

@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-740 obelus.
+748 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -19,6 +19,7 @@ obelus stays the one of the place that found the problem.
 | amiable doorknob | warning | macOS will stop «name» as it starts ("Killed: 9"): Homebrew downloaded «…» and Apple has not notarized it. If you trust it, approve it yourself: xattr -d com.apple.quarantine '«…»' | `cli/src/main.rs` `ensure_installed` |
 | amiable hedgehog | error | brew must name one formula or one cask | `cli/src/browser.rs` `parse` |
 | amiable rutabaga | error | «…» failed («…»): «…» | `helper/src/ds.rs` `try_write` |
+| backstage understudy | error | git runs «HELPER_NAME» itself, for an address sv2::PROFILE/NAME | `cli/src/repo.rs` `remote_helper` |
 | baffled cartographer | error | the test denial is in the system log, and sv2 audit does not understand the log format | `cli/src/audit/show.rs` `self_test` |
 | bashful bobbin | error | a group named «ALLOWED_GROUP» already exists ('«real»') and was not created by sv2; refusing to use it. | `helper/src/ops.rs` `ensure_allowed_group` |
 | bashful cormorant | error | told must be plain text, on one line | `cli/src/browser.rs` `parse` |
@@ -122,6 +123,7 @@ obelus stays the one of the place that found the problem.
 | dawdling lozenge | error | the policy includes "«name»", which this helper does not have | `common/src/policy.rs` `render_items` |
 | dawdling porcupine | error | the text ends inside a form: expected «what» | `common/src/policy.rs` `next` |
 | dawdling tortoise | error | «…»: «e» | `cli/src/agent.rs` `refuse_if_sandbox_writable_as` |
+| deaf switchboard | error | cannot read from git: «e» | `cli/src/repo.rs` `read_line` |
 | diffident quill | error | cannot read «shown»: «e» | `cli/src/audit/denials.rs` `read` |
 | dithering dormouse | error | unsupported path | `cli/src/repair.rs` `resolve` |
 | dithering flagon | error | «DEFAULT_POLICY» has «slots» places for folders, not one | `cli/src/wizard.rs` `render` |
@@ -147,6 +149,7 @@ obelus stays the one of the place that found the problem.
 | drowsy sextant | usage error | sv2 host: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_host` |
 | dusty almanac | error | cannot create «…»: «e» | `cli/src/audit/store.rs` `dir` |
 | dusty harpsichord | error | cannot read «…»: «e» | `cli/src/settings.rs` `load_from` |
+| dyslexic postman | error | '«rest»' is not a repository in a sandbox; the address is sv2::PROFILE/NAME | `cli/src/repo.rs` `parse` |
 | earnest basilisk | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | earnest parsnip | error | «HELPER_DIR» is not a root-only directory. | `helper/src/ops.rs` `install_helper_binary` |
 | earnest platypus | error | open «path»: «e» (is sandvault2 installed? run: sv2 install) | `helper/src/sys.rs` `acquire_within` |
@@ -155,6 +158,7 @@ obelus stays the one of the place that found the problem.
 | echoing gazebo | usage error | «w» gives the profile again; give it once | `cli/src/args.rs` `parse_audit` |
 | empty dovecote | error | no record of session «id» and no denial of it saved; sv2 audit --session «id» reads the log for it | `cli/src/audit/show.rs` `save` |
 | errant cormorant | error | «what»: the repository's «…». Move its git directory into the workspace«hint» | `cli/src/shell.rs` `start` |
+| evicted hermit | error | cannot use profile '«…»': see sv2 profile list, or sv2 doctor | `cli/src/repo.rs` `remote_helper` |
 | fainting periscope | error | «LOG» stream stopped«…» | `cli/src/audit/recorder.rs` `ready` |
 | fastidious alpaca | error | cannot read the output of «program»: «e» | `helper/src/sys.rs` `run_command_timed` |
 | fastidious clarinet | error | «…»: «e» | `cli/src/policies.rs` `ensure_dir` |
@@ -310,6 +314,7 @@ obelus stays the one of the place that found the problem.
 | intrepid griffin | error | usage: launch NAME session UUID [write DIR]... -- COMMAND [ARGS...] | `helper/src/launch.rs` `split_launch_args` |
 | intrepid radish | error | cannot run /usr/bin/osascript: «e» | `cli/src/clipboard.rs` `copy` |
 | intrepid saxophone | error | invalid profile name '«profile»' | `helper/src/launch.rs` `stage1` |
+| jammed turnstile | error | cannot run «…»: «err» | `cli/src/repo.rs` `remote_helper` |
 | jaunty gondola | usage error | '«word»' is short for '«one»', which must be written in full | `cli/src/args.rs` `resolve` |
 | jaunty jackdaw | error | a policy may be at most «…» KiB, and this one is «…» bytes | `common/src/policy.rs` `parse` |
 | jaunty mandolin | usage error | --native does not apply to shell: there is nothing to install | `cli/src/args.rs` `parse_run` |
@@ -397,6 +402,7 @@ obelus stays the one of the place that found the problem.
 | muffled bagpipe | error | GitHub did not say what the token's scopes are | `cli/src/credentials.rs` `parse_scopes` |
 | muffled foghorn | error | cannot read the system log with «LOG» show: «e» | `cli/src/audit/show.rs` `log_show` |
 | mumbling lighthouse | error | «…» does not name a git directory: its first line is not 'gitdir: PATH' | `cli/src/shell.rs` `repo_dirs` |
+| mute gramophone | error | cannot write to git: «e» | `cli/src/repo.rs` `negotiate` |
 | mute stenographer | error | cannot record this session's denials: «e» | `cli/src/audit/recorder.rs` `started` |
 | nameless pelican | error | cannot write «shown»: give the name of a file | `cli/src/audit/denials.rs` `write` |
 | napping sentinel | error | cannot record this session's denials: «e» | `cli/src/audit/recorder.rs` `started` |
@@ -491,6 +497,7 @@ obelus stays the one of the place that found the problem.
 | puzzled omelette | error | system_prompt needs one of flag or config | `cli/src/agent.rs` `parse` |
 | puzzled parsnip | error | stage2: bad arguments | `helper/src/launch.rs` `parse_stage2_args` |
 | puzzled seahorse | error | cannot parse it: «…» | `cli/src/browser.rs` `parse` |
+| puzzled semaphore | error | git asked for '«line»', which «HELPER_NAME» does not know | `cli/src/repo.rs` `negotiate` |
 | puzzled tollbooth | error | '«…»' is not a session ID: give the ID, or at least its first 4 characters, as sv2 audit lists them | `cli/src/audit/show.rs` `resolve_session` |
 | puzzled weathervane | error | «…»: '«line»' is not a setting this sv2 knows; left out | `cli/src/settings.rs` `load_from` |
 | quizzical aardvark | error | cannot run /usr/bin/pgrep: «e» | `cli/src/migrate.rs` `has_processes` |
@@ -500,6 +507,7 @@ obelus stays the one of the place that found the problem.
 | quizzical tambourine | usage error | which shell? Name one of «…» | `cli/src/args.rs` `parse_completions` |
 | quizzical turnip | error | Homebrew could not install «what» («status») | `cli/src/main.rs` `brew_install` |
 | quizzical wheelbarrow | error | "«path»": a path may start with $HOME or $WORKSPACE, have $UID in it, and have no other $ | `common/src/policy.rs` `check_path` |
+| rambling telegram | error | git sent a line that is too long | `cli/src/repo.rs` `read_line` |
 | rambunctious basilisk | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | rambunctious dormouse | error | registry: missing header '«HEADER»' | `helper/src/registry.rs` `parse` |
 | rambunctious teacup | error | mkdir «name»: «err» | `helper/src/sys.rs` `mkdir_at` |
