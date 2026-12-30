@@ -261,6 +261,18 @@ pub const AUDIT_OFF: Toggle = Toggle {
     about_off: "record their denials as they run, for sv2 audit",
 };
 
+/// `--git=separate`: the host user and the agent each have a copy of a
+/// project's git repository (sync.rs). `profile add` turns it on; a profile
+/// from before it has no line in its file, and keeps the shared workspace.
+pub const GIT_SEPARATE: Toggle = Toggle {
+    on: "--git=separate",
+    on_short: "",
+    off: "--git=shared",
+    line: "git=separate",
+    about_on: "work in the sandbox's own copy of your git repository",
+    about_off: "work on git repositories in the shared workspace",
+};
+
 impl Setting {
     /// Its key in what a command says: `--test-simulators` is
     /// `test simulators`.
@@ -284,7 +296,7 @@ impl Toggle {
 }
 
 /// Every toggle, in the order help and the file list them.
-pub const TOGGLES: &[&Toggle] = &[&NATIVE, &PBCOPY_DECLINE, &AUDIT_OFF];
+pub const TOGGLES: &[&Toggle] = &[&NATIVE, &PBCOPY_DECLINE, &AUDIT_OFF, &GIT_SEPARATE];
 
 /// The toggle `flag` turns on (true) or off.
 pub fn toggle_by_flag(flag: &str) -> Option<(&'static Toggle, bool)> {

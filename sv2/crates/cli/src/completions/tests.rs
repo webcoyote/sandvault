@@ -180,6 +180,8 @@ fn verbs_and_names_of_profile_and_policy() {
         "--pbcopy=default",
         "--audit-recorder=off",
         "--audit-recorder=on",
+        "--git=separate",
+        "--git=shared",
         "--write-scope=workspace",
         "--write-scope=project",
     ];
@@ -240,7 +242,7 @@ fn verbs_and_names_of_profile_and_policy() {
     );
     offers(
         "profile set work --write-scope=project --write-dir=a --write-dir=b ",
-        &with(&all, &toggles[..6]),
+        &with(&all, &toggles[..8]),
     );
     assert_eq!(at("profile set work --write-dir "), Reply::Files);
     assert_eq!(

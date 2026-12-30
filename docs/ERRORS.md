@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-748 obelus.
+768 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -53,6 +53,7 @@ obelus stays the one of the place that found the problem.
 | bewildered sundial | error | who am I? | `cli/src/policies.rs` `load` |
 | bewildered teapot | error | cannot ask GitHub what the token's scopes are: «e» | `cli/src/credentials.rs` `classic_scopes` |
 | bilingual scarecrow | usage error | sv2 audit suggest prints rules to copy into a policy, not JSON: give it without --json (sv2 audit --session ID --json has the denials) | `cli/src/args.rs` `parse_audit` |
+| blank canvas | error | this git repository has no commit yet, so there is nothing to give the sandbox: commit something, then run sv2 again | `cli/src/sync.rs` `find` |
 | blank telegram | error | no record of session «id» and no tagged denial of it in the last day, so there is nothing to write | `cli/src/audit/show.rs` `session` |
 | blithe bagpipe | error | grants must be a short line of plain text | `cli/src/agent.rs` `parse` |
 | blithe metronome | error | «file»: «e» | `cli/src/agent.rs` `read_script` |
@@ -71,6 +72,7 @@ obelus stays the one of the place that found the problem.
 | bumbling marionette | error | «…»: «e» | `cli/src/migrate.rs` `migrate` |
 | bumbling teacup | error | «…»: «e» | `cli/src/home.rs` `walk` |
 | bumbling ukulele | error | cannot clear set-ID bits: «…» | `cli/src/repair.rs` `clear_set_id` |
+| butterfingered courier | error | your uncommitted changes were not sent to the sandbox: «why» | `cli/src/sync.rs` `uncommitted` |
 | capricious anvil | error | create «HELPER_DIR»: «e» | `helper/src/ops.rs` `install_helper_binary` |
 | capricious cabbage | error | run sv2 as yourself, not as root | `helper/src/main.rs` `caller_from_sudo` |
 | capricious chinchilla | error | could not drop privileges to UID «uid» | `helper/src/sys.rs` `kill_all_processes_of` |
@@ -92,6 +94,7 @@ obelus stays the one of the place that found the problem.
 | clumsy foghorn | error | cannot stat: «e» | `cli/src/repair.rs` `take_group` |
 | clumsy kumquat | usage error | which repository? Name it as OWNER/REPO | `cli/src/args.rs` `parse_deploy_key` |
 | clumsy puffin | usage error | sv2 policy: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
+| communal toothbrush | error | this git repository is shared with the sandbox, which can change its settings so that any git command you run here, or your shell prompt or editor runs, starts a program as you. Safer: run sv2 from a clone of your own, outside the workspace«switch» | `cli/src/shell.rs` `shared_repo_warning` |
 | contrite buttonhook | error | read «path»: «e» | `helper/src/ops.rs` `read_kept_policy` |
 | contrite chandelier | error | «…» has no inheritable ACL to copy | `cli/src/repair.rs` `from_root` |
 | contrite lozenge | error | --from makes a policy from a policy; a component starts from the template | `cli/src/policies.rs` `new` |
@@ -99,6 +102,7 @@ obelus stays the one of the place that found the problem.
 | contrite rutabaga | error | cannot run /bin/launchctl: «err» | `helper/src/launch.rs` `stage1` |
 | contrite squid | error | no profile named '«profile»'; create it with: sv2 profile add «profile» | `cli/src/main.rs` `ensure_profile` |
 | counterfeit sixpence | error | the sandbox did not answer with one ed25519 public key. | `cli/src/credentials.rs` `public_key` |
+| cracked compass | error | cannot use the git repository of this directory: «…» | `cli/src/sync.rs` `find` |
 | cranky bandicoot | error | unknown «noun» '«name»' | `cli/src/agent.rs` `open` |
 | cranky earwig | error | its account has an unexpected name | `cli/src/policies.rs` `kept_for` |
 | cranky porcupine | error | «…» is outside every form | `common/src/shadow.rs` `collect` |
@@ -157,6 +161,7 @@ obelus stays the one of the place that found the problem.
 | earnest scallop | error | «…»: «e» | `cli/src/migrate.rs` `migrate` |
 | echoing gazebo | usage error | «w» gives the profile again; give it once | `cli/src/args.rs` `parse_audit` |
 | empty dovecote | error | no record of session «id» and no denial of it saved; sv2 audit --session «id» reads the log for it | `cli/src/audit/show.rs` `save` |
+| empty handcart | error | the sandbox's work was not fetched. It is still there; try: git fetch «remote» | `cli/src/sync.rs` `fetch` |
 | errant cormorant | error | «what»: the repository's «…». Move its git directory into the workspace«hint» | `cli/src/shell.rs` `start` |
 | evicted hermit | error | cannot use profile '«…»': see sv2 profile list, or sv2 doctor | `cli/src/repo.rs` `remote_helper` |
 | fainting periscope | error | «LOG» stream stopped«…» | `cli/src/audit/recorder.rs` `ready` |
@@ -246,6 +251,7 @@ obelus stays the one of the place that found the problem.
 | gregarious lamplighter | usage error | --every-session is for sv2 audit watch, which shows the sessions of this terminal and those started after it without it | `cli/src/args.rs` `parse_audit` |
 | gregarious spatula | error | «r» has «n» rules that do not do what they seem to: | `cli/src/policies.rs` `refusal` |
 | gregarious ukulele | error | cannot clear set-ID bits: «…» | `cli/src/repair.rs` `take_ownership` |
+| grounded balloon | error | cannot send your commits to the sandbox | `cli/src/sync.rs` `before` |
 | grumpy bandicoot | error | «…» is neither a file nor a directory | `cli/src/home.rs` `walk` |
 | grumpy bassoon | usage error | --classic takes no --owner or --days: GitHub's form for a classic token has neither | `cli/src/args.rs` `parse_gh_token` |
 | grumpy croquet | error | fcntl: «…» | `helper/src/sys.rs` `keep_across_exec` |
@@ -320,6 +326,7 @@ obelus stays the one of the place that found the problem.
 | jaunty mandolin | usage error | --native does not apply to shell: there is nothing to install | `cli/src/args.rs` `parse_run` |
 | jaunty pangolin | error | cannot tell which profiles use «r», so it is left as it is | `cli/src/policies.rs` `in_use` |
 | jaunty weasel | error | binary '«s»' is not a plain path | `cli/src/agent.rs` `parse_candidate` |
+| jealous padlock | error | cannot write in «…»: «e» | `cli/src/sync.rs` `before` |
 | jittery canoe | error | «…»: «e» | `cli/src/agent.rs` `create` |
 | jittery colander | error | '«p»' is not a plain Homebrew package name | `cli/src/browser.rs` `parse` |
 | jittery foghorn | error | «r» was not made by sv2 policy new (it records no answers); edit it with: sv2 policy edit «r» | `cli/src/policies.rs` `new_again` |
@@ -347,6 +354,7 @@ obelus stays the one of the place that found the problem.
 | lanky earwig | error | expected exactly one argument: «what» | `helper/src/main.rs` `one_arg` |
 | lanky lamppost | error | the helper did not list the profile it just created | `cli/src/migrate.rs` `migrate` |
 | lanky wombat | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `show` |
+| leaky dinghy | error | cannot run «…»: «e» | `cli/src/sync.rs` `fetch` |
 | leaky inkpot | error | cannot write «…»: «e» | `cli/src/audit/store.rs` `write` |
 | lenient turnstile | error | a read the test profile denies was not refused | `cli/src/audit/recorder.rs` `probe` |
 | lingering marmot | error | processes of the sandvault 1 account «account» are still running after sv2 tried to stop them; stop them yourself, then run sv2 profile migrate again: «by_hand». | `cli/src/migrate.rs` `stop_v1` |
@@ -391,6 +399,8 @@ obelus stays the one of the place that found the problem.
 | mischievous thimble | error | SUDO_UID is not set; run through sudo | `helper/src/main.rs` `caller_from_sudo` |
 | misplaced caravan | error | «…» does not look like a sandvault 1 workspace: it has neither _sandvault nor SANDVAULT-README.md, and everything in it would move. | `cli/src/migrate.rs` `migrate` |
 | misplaced lantern | error | «what»: «e»«hint» | `cli/src/shell.rs` `start` |
+| missing trowel | error | this directory is in a git repository, and git is not installed: xcode-select --install | `cli/src/sync.rs` `around` |
+| mistaken identity | error | this repository has a git remote '«remote»' that is not the sandbox of profile '«profile»'; sv2 needs the name. Rename yours: git remote rename «remote» NEW-NAME | `cli/src/sync.rs` `remote` |
 | moody scrapbook | error | cannot read «…»: «e» | `cli/src/audit/store.rs` `load` |
 | mournful cobbler | usage error | sv2 profile: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | mournful gazebo | usage error | an argument is not valid UTF-8 | `cli/src/args.rs` `parse` |
@@ -402,6 +412,7 @@ obelus stays the one of the place that found the problem.
 | muffled bagpipe | error | GitHub did not say what the token's scopes are | `cli/src/credentials.rs` `parse_scopes` |
 | muffled foghorn | error | cannot read the system log with «LOG» show: «e» | `cli/src/audit/show.rs` `log_show` |
 | mumbling lighthouse | error | «…» does not name a git directory: its first line is not 'gitdir: PATH' | `cli/src/shell.rs` `repo_dirs` |
+| mumbling oracle | error | the sandbox's answer about its copy of this repository makes no sense | `cli/src/sync.rs` `garbled` |
 | mute gramophone | error | cannot write to git: «e» | `cli/src/repo.rs` `negotiate` |
 | mute stenographer | error | cannot record this session's denials: «e» | `cli/src/audit/recorder.rs` `started` |
 | nameless pelican | error | cannot write «shown»: give the name of a file | `cli/src/audit/denials.rs` `write` |
@@ -432,6 +443,8 @@ obelus stays the one of the place that found the problem.
 | obstinate macaroon | usage error | missing agent name; try: sv2 run shell | `cli/src/args.rs` `parse_run` |
 | obstinate umbrella | error | nothing moved: the sandvault 1 account «account» still runs. Run sv2 profile migrate again to stop it, or stop it yourself: «by_hand» | `cli/src/migrate.rs` `stop_v1` |
 | obstinate unicycle | error | cannot find the current directory | `cli/src/repair.rs` `resolve` |
+| open floorplan | error | this session can also change the «…» other project«s» in the sandbox of profile '«profile»'; keep projects apart with a profile for each | `cli/src/sync.rs` `before` |
+| orphaned doormat | error | cannot find your home directory | `cli/src/main.rs` `ensure_profile` |
 | orphaned tugboat | error | «…» names the shared git directory «named»: «e» | `cli/src/shell.rs` `repo_dirs` |
 | overloaded wheelbarrow | error | a session can be given at most «MAX_WRITE_DIRS» directories to write in, and this one has «…» (a git repository can take two: its worktree and its git directory): give fewer --write-dir or --write-repo, here or in profile '«profile»' (`sv2 profile show «profile»` shows its) | `cli/src/shell.rs` `start` |
 | oversized ferret | error | sandbox-exec has a process ID that does not fit | `cli/src/probe.rs` `start` |
@@ -476,6 +489,7 @@ obelus stays the one of the place that found the problem.
 | plucky flamingo | error | cannot run sandbox-exec: «e» | `cli/src/policies.rs` `load` |
 | plucky kettle | error | «…» is a symbolic link | `cli/src/repair.rs` `target` |
 | plucky snorkel | error | cannot run «SUDO»: «err» | `cli/src/main.rs` `run` |
+| polite standoff | warning | the sandbox's branch '«branch»' was not updated to yours: «because». Your commits are there as host/«branch», for the agent to merge | `cli/src/sync.rs` `before` |
 | pompous barnacle | error | the definition of «agent» has no install of its own ([install.guest]); run it without --native | `cli/src/main.rs` `run` |
 | pompous camshaft | error | ready must be a line of plain text with «PORT» in it once | `cli/src/browser.rs` `parse` |
 | pompous caravel | usage error | invalid profile name '«p»': use 1-16 characters from a-z and 0-9 | `cli/src/args.rs` `parse_migrate` |
@@ -484,6 +498,7 @@ obelus stays the one of the place that found the problem.
 | pompous okapi | usage error | sv2 «command»: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse` |
 | pompous sundial | usage error | invalid profile name '«p»': use 1-16 characters from a-z and 0-9 | `cli/src/args.rs` `parse_audit` |
 | pompous umbrella | error | sshd does not read «…»: «shown» needs the line 'Include «SSHD_DROPIN_DIR»/*' before any other setting; add it and run the install again. | `helper/src/ops.rs` `check_sshd_reads_dropin` |
+| porous umbrella | error | --write-scope=project cannot limit a session to one project when profile '«profile»' has «…»: the projects are in the sandbox home, which every session writes. Add --write-scope=workspace | `cli/src/main.rs` `run` |
 | possessive bookend | error | «…» is there already: sv2 audit --save replaces a file only with --force | `cli/src/audit/denials.rs` `nothing_at` |
 | prickly doormat | error | cannot read «…»: «e» | `cli/src/shell.rs` `repo_dirs` |
 | prim abacus | error | «form» has more in it than it may: expected ) | `common/src/policy.rs` `close` |
@@ -554,6 +569,7 @@ obelus stays the one of the place that found the problem.
 | rumpled pocketwatch | error | fork: «…» | `helper/src/sys.rs` `kill_all_processes_of` |
 | rumpled quartermaster | error | cannot replace «…» with the new text: «e». | `cli/src/policies.rs` `new_again` |
 | rumpled unicycle | error | «…» is a symbolic link | `cli/src/repair.rs` `target` |
+| rusty spigot | error | cannot run «git»: «e» | `cli/src/sync.rs` `find` |
 | sassy aardvark | error | no_inject and inject_last must list plain subcommand names | `cli/src/agent.rs` `parse` |
 | sassy bagpipe | error | a string is not closed with " | `common/src/policy.rs` `tokenize` |
 | sassy gondola | usage error | an argument is not valid UTF-8 | `cli/src/args.rs` `parse` |
@@ -646,6 +662,7 @@ obelus stays the one of the place that found the problem.
 | stubborn bookend | error | «…» is there already: sv2 audit --save replaces a file only with --force | `cli/src/audit/denials.rs` `write` |
 | stubborn burrow | error | stopped before moving anything: «these» not belong to you or sandvault 1's sandbox | `cli/src/migrate.rs` `migrate` |
 | stubborn satchel | error | the sandbox could not unpack it into its «…» («status»). | `cli/src/home.rs` `copy` |
+| sulky stagehand | error | the sandbox could not get its copy of this repository ready | `cli/src/sync.rs` `step` |
 | sulky tuningfork | error | cannot run sandbox-exec: «e» | `cli/src/audit/recorder.rs` `probe` |
 | sullen colander | error | «SSHD_DROPIN_DIR» is not a root-only directory. | `helper/src/ops.rs` `install_sshd_dropin` |
 | sullen dormouse | error | no workspace for profile '«profile»'; create it with: sv2 profile add «profile» | `cli/src/repair.rs` `open_workspace` |
@@ -693,6 +710,7 @@ obelus stays the one of the place that found the problem.
 | unflappable snorkel | error | «…»: «e» | `cli/src/policies.rs` `ensure_dir` |
 | unmoored astrolabe | error | «flag» «given»: cannot tell which directory sv2 was started in, to find the path from; give it in full | `cli/src/settings.rs` `change_writes` |
 | unmoored gondola | error | «what»: «resolved» is not in a git repository (no .git in it or a directory above it in the workspace). Name a directory of a repository, or use --write-dir «shown»«hint» | `cli/src/shell.rs` `start` |
+| unplugged telephone | error | cannot add the git remote | `cli/src/sync.rs` `add_remote` |
 | unruly barnacle | error | registry line «lineno»: bad host user | `helper/src/registry.rs` `parse` |
 | unruly blunderbuss | error | cannot clear set-ID bits: «…» | `cli/src/repair.rs` `take_ownership` |
 | unruly bumblebee | error | «…» already exists; edit it, or remove it first | `cli/src/agent.rs` `create` |
@@ -726,6 +744,7 @@ obelus stays the one of the place that found the problem.
 | wayward rucksack | error | «…» is the home of the sandvault 1 sandbox account «account», not a workspace. Its workspace is «…»: give that with --from. | `cli/src/migrate.rs` `source_path` |
 | wayward signpost | error | «flag» «given»: «…» is not in the workspace of profile '«profile»' («workspace»), and a session writes only in its workspace. Name a path in it | `cli/src/settings.rs` `change_writes` |
 | wayward sundial | usage error | a profile name | `cli/src/args.rs` `parse_audit` |
+| wheezy bellows | error | «what»: cannot run «…»: «e» | `cli/src/sync.rs` `run` |
 | whimsical abacus | error | «record» exists with «attr» '«v»', expected «id»; refusing to modify it | `helper/src/ds.rs` `ensure_record_with_id` |
 | whimsical anvil | error | the system rejected an ACL: «…» | `cli/src/repair.rs` `from_text` |
 | whimsical clarinet | error | cannot run «TAR»: «e» | `cli/src/home.rs` `send` |
@@ -734,6 +753,7 @@ obelus stays the one of the place that found the problem.
 | whimsical gondola | error | «…» is not inside one of your workspaces («WORKSPACE_ROOT»/«host_user»/PROFILE) | `cli/src/repair.rs` `resolve` |
 | whimsical kumquat | error | «word» names no operation | `common/src/policy.rs` `rule` |
 | whimsical periscope | error | the sandbox could not make the key (see above) | `cli/src/credentials.rs` `deploy_key` |
+| wilted bouquet | error | cannot run «…»: «e» | `cli/src/sync.rs` `step` |
 | wistful abacus | error | could not read your clipboard («…», see above). | `cli/src/clipboard.rs` `paste` |
 | wistful chandelier | error | cannot find your home directory | `cli/src/policies.rs` `ensure_dir` |
 | wistful chronicler | usage error | unknown audit setting '«mode»': the only one is «…» | `cli/src/args.rs` `read_options` |

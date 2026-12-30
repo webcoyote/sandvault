@@ -389,6 +389,32 @@ pub fn start(
     })
 }
 
+/// What to warn of when a session starts in a git repository of the
+/// workspace, which the host user may be tempted to run git in too. None
+/// when `dir` is in none.
+pub fn shared_repo_warning(
+    dir: &str,
+    workspace: &str,
+    profile: &str,
+    separate: bool,
+) -> Option<Error> {
+    let found = !matches!(repo_dirs(Path::new(dir), workspace), Ok(None));
+    let switch = if separate {
+        String::new()
+    } else {
+        format!(
+            ", after: sv2 profile set {profile} {}",
+            crate::settings::GIT_SEPARATE.on
+        )
+    };
+    found.then(|| {
+        Error::new(
+            format!("this git repository is shared with the sandbox, which can change its settings so that any git command you run here, or your shell prompt or editor runs, starts a program as you. Safer: run sv2 from a clone of your own, outside the workspace{switch}"),
+            Obelus("communal toothbrush"),
+        )
+    })
+}
+
 /// The longest `.git` file or `commondir` file read; git's are one line.
 const GIT_FILE_LIMIT: u64 = 4096;
 

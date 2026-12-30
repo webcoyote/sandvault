@@ -29,9 +29,9 @@
 #          clipboard NAME: the clipboard stand-in (guest/pbcopy.sh), run as
 #          NAME, pbcopy or pbpaste, with no login shell. For "sv2 clipboard
 #          copy" and "paste".
-#          repo SCRIPT VERB NAME: guest/repo.sh, given as SCRIPT, with no
+#          repo SCRIPT VERB NAME...: guest/repo.sh, given as SCRIPT, with no
 #          login shell: git's protocol is on standard output. For
-#          git-remote-sv2.
+#          git-remote-sv2, and for the sync before a session.
 #          iosef KIND...: the profile's policy includes the iOS
 #          simulator's rule (sv2/component/simulator). Install iosef
 #          in the sandbox home if it is not there, and go on as KIND. No
@@ -437,6 +437,26 @@ if [[ "$KIND" == "iosef" ]]; then
     test_simulators
     KIND="$1"
     shift
+fi
+
+# SV_REPO_SESSION: NAME/BRANCH, when the session works in a repository that
+# the host user has a clone of. The session holds a shared lock on a file of
+# the branch, so that the next one does not move the branch under it
+# (guest/repo.sh, busy). The lock is of descriptor 9, which every program
+# below inherits, so it lasts until the last of them ends.
+if [[ -n "${SV_REPO_SESSION:-}" ]]; then
+    held="${SV_REPO_SESSION#*/}"
+    held="$HOME/repos/${SV_REPO_SESSION%%/*}/.git/sandvault/sessions/${held//\//%}"
+    # Made first: a redirection of exec that fails ends the script.
+    if /bin/mkdir -p "${held%/*}" 2>/dev/null && : 2>/dev/null >> "$held"; then
+        exec 9< "$held"
+        # shellcheck disable=SC2016 # perl's variables
+        /usr/bin/perl -e 'use Fcntl ":flock"; open(my $f, "<&=", 9) or exit 1; exit(flock($f, LOCK_SH) ? 0 : 1)' \
+            || warn "could not lock $held; another session could update this one's branch (forgetful doorman)"
+    else
+        warn "could not write $held; another session could update this one's branch (absent doorman)"
+    fi
+    unset SV_REPO_SESSION held
 fi
 
 case "$KIND" in

@@ -30,20 +30,25 @@ use sv2_common::{valid_profile, Error, Obelus};
 pub const SCRIPT: &str = include_str!("../../../guest/repo.sh");
 
 /// The name git looks for on PATH, for an address that starts `sv2::`.
-const HELPER_NAME: &str = "git-remote-sv2";
+pub const HELPER_NAME: &str = "git-remote-sv2";
 
 /// The longest line read from git: a command and a few words.
 const LINE_LIMIT: usize = 1024;
 /// The longest name of a repository, which is a directory's.
-const NAME_LIMIT: usize = 100;
+pub const NAME_LIMIT: usize = 100;
 
-/// The far end of a transport.
+/// What `guest/repo.sh` is asked for: the far end of a transport, or a step
+/// of the sync before a session (sync.rs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Service {
     /// For `git fetch` and `git clone`.
     UploadPack,
     /// For `git push`.
     ReceivePack,
+    /// Make a repository.
+    Create,
+    /// Bring a branch up to date and make its worktree.
+    Prepare,
 }
 
 impl Service {
@@ -52,6 +57,8 @@ impl Service {
         match self {
             Service::UploadPack => "upload-pack",
             Service::ReceivePack => "receive-pack",
+            Service::Create => "create",
+            Service::Prepare => "prepare",
         }
     }
 }

@@ -29,6 +29,7 @@ mod report;
 mod said;
 mod settings;
 mod shell;
+mod sync;
 mod vartmp;
 mod wizard;
 
@@ -642,6 +643,20 @@ fn ensure_profile(profile: &str) -> Result<ProfileLine, ExitCode> {
         // A workspace kept from an earlier 'default' profile.
         repair::after_profile_add(DEFAULT_PROFILE).say_with(block);
         profiles = list_profiles()?;
+        // As profile add does for a new profile.
+        let made = settings::load(profile).and_then(|mut s| {
+            s.turn(&settings::GIT_SEPARATE, true);
+            let home = passwd_home().ok_or_else(|| {
+                Error::new(
+                    "cannot find your home directory",
+                    Obelus("orphaned doormat"),
+                )
+            })?;
+            settings::save_in(&home, profile, &s)
+        });
+        if let Err(e) = made {
+            warn(&e.context(|m| format!("{m}; the profile works in the shared workspace until: sv2 profile set {profile} {}", settings::GIT_SEPARATE.on)));
+        }
     }
     let Some(p) = profiles.into_iter().find(|p| p.name == profile) else {
         return Err(fail(&Error::new(
@@ -1333,10 +1348,49 @@ fn run(
         dirs: set.write_dirs.iter().map(OsString::from).collect(),
         repos: set.write_repos.iter().map(OsString::from).collect(),
     };
-    let start = match shell::start(cwd.as_deref(), profile, &p.workspace, &writes, &kept) {
+    // From a clone of the user's own, in a profile that keeps git
+    // repositories apart: in the sandbox's copy, brought up to date.
+    let separate = settings::load(profile).is_ok_and(|s| s.has(&settings::GIT_SEPARATE));
+    let project = match cwd.as_deref().filter(|_| separate).map(sync::around) {
+        None | Some(Ok(None)) => None,
+        Some(Ok(Some(project))) => Some(project),
+        Some(Err(e)) => return fail(&e),
+    };
+    let synced = match project {
+        None => None,
+        Some(project) => {
+            if writes.scope.or(kept.scope) == Some(settings::WriteScope::Project) {
+                return fail(&Error::new(
+                    format!("--write-scope=project cannot limit a session to one project when profile '{profile}' has {}: the projects are in the sandbox home, which every session writes. Add --write-scope=workspace", settings::GIT_SEPARATE.on),
+                    Obelus("porous umbrella"),
+                ));
+            }
+            let session = |service, args: &[OsString]| {
+                launcher_command(&p, &shell::Kind::Repo(service), args)
+            };
+            match sync::before(project, profile, &session) {
+                Ok(s) => Some(s),
+                Err(e) => return fail(&e),
+            }
+        }
+    };
+    let start = match &synced {
+        Some(s) => Ok(shell::Start {
+            dir: s.dir.clone(),
+            writes: Vec::new(),
+            ignored: None,
+        }),
+        None => shell::start(cwd.as_deref(), profile, &p.workspace, &writes, &kept),
+    };
+    let start = match start {
         Ok(s) => s,
         Err(e) => return fail(&e),
     };
+    if synced.is_none() {
+        if let Some(e) = shell::shared_repo_warning(&start.dir, &p.workspace, profile, separate) {
+            warn(&e);
+        }
+    }
     if let Some(whose) = &start.ignored {
         warn(&Error::new(
             format!("--write-dir and --write-repo {whose} have no effect: the session writes the whole workspace"),
@@ -1345,6 +1399,9 @@ fn run(
     }
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
+    if let Some(s) = &synced {
+        env.push(s.session_env());
+    }
     // --pbcopy=decline: the stand-in pbcopy fails, so a program that falls
     // back to OSC 52 when pbcopy fails copies through the terminal to the
     // user's clipboard (#445). A definition's wrapper can set it too.
@@ -1420,12 +1477,22 @@ fn run(
         (cmd, session)
     };
     // The session: its recorder started, unless --audit-recorder=off, then sv2
-    // becomes sudo.
-    let exec = |(mut cmd, session): (Command, String)| {
+    // becomes sudo; or waits for it, when there is work to fetch after it.
+    let exec = |(mut cmd, session): (Command, String), obelus: Obelus| -> ExitCode {
         if recorder {
             audit::recorder::start(profile, &session);
         }
-        cmd.exec()
+        let err = match &synced {
+            None => cmd.exec(),
+            Some(s) => match sync::wait_for(&mut cmd) {
+                Ok(status) => {
+                    s.after();
+                    return exit_code(status);
+                }
+                Err(e) => e,
+            },
+        };
+        fail(&Error::new(format!("cannot run {SUDO}: {err}"), obelus))
     };
     // Before the session, in sessions of their own: the user's files, for
     // the sandbox home and for the workspace.
@@ -1433,11 +1500,10 @@ fn run(
         launch(&shell::Kind::Unpack(target), &[]).0
     });
     let Some(def) = def else {
-        let err = exec(launch(&shell::Kind::Shell, agent_args));
-        return fail(&Error::new(
-            format!("cannot run {SUDO}: {err}"),
+        return exec(
+            launch(&shell::Kind::Shell, agent_args),
             Obelus("plucky snorkel"),
-        ));
+        );
     };
 
     let home = sv2_common::home_path(&p.account);
@@ -1472,11 +1538,7 @@ fn run(
         wrapper: def.wrapper.as_ref().map_or("", |(_, text)| text.as_str()),
         paths: &paths,
     };
-    let err = exec(launch(&kind, &args));
-    fail(&Error::new(
-        format!("cannot run {SUDO}: {err}"),
-        Obelus("sluggish gumdrop"),
-    ))
+    exec(launch(&kind, &args), Obelus("sluggish gumdrop"))
 }
 
 /// A token's lifetime in days, as `--days` gave it: 90 if it did not.
@@ -1590,6 +1652,14 @@ fn main() -> ExitCode {
                 if let Err(e) = browser_ready(b, agent::brew_prefix()) {
                     return fail(&e);
                 }
+            }
+            // A new profile keeps git repositories apart. One that exists
+            // already is left as it is.
+            let mut toggles = toggles;
+            if !toggles.iter().any(|(t, _)| *t == &settings::GIT_SEPARATE)
+                && !profile_names_quietly().contains(&name)
+            {
+                toggles.push((&settings::GIT_SEPARATE, true));
             }
             let added = match &policy {
                 None => call("profile-add", &[&name]),
