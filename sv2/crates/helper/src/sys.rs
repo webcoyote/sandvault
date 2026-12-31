@@ -281,7 +281,7 @@ where
 {
     let mut cmd = Command::new(program);
     cmd.args(args);
-    run_command_timed(cmd, program, limit, notice_after, notice)
+    run_command_timed(cmd, program, true, limit, notice_after, notice)
 }
 
 /// `run_timed`, as the account `uid`:`gid` and with no supplementary
@@ -297,6 +297,35 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    let cmd = command_as(program, args, uid, gid)?;
+    run_command_timed(cmd, program, true, limit, limit, &|| {})
+}
+
+/// `run_timed_as`, with the tool's output thrown away: for tools that may
+/// print without limit, such as one error line for each file of a tree.
+/// The exit status, or `None` when the tool was killed at `limit`.
+pub fn run_timed_quiet_as<I, S>(
+    program: &str,
+    args: I,
+    uid: u32,
+    gid: u32,
+    limit: Duration,
+) -> Res<Option<std::process::ExitStatus>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let cmd = command_as(program, args, uid, gid)?;
+    run_command_timed(cmd, program, false, limit, limit, &|| {})
+        .map(|out| out.map(|out| out.status))
+}
+
+/// `program` with `args`, to run as the account `uid`:`gid`, never root.
+fn command_as<I, S>(program: &str, args: I, uid: u32, gid: u32) -> Res<Command>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     use std::os::unix::process::CommandExt;
     if uid == 0 || gid == 0 {
         return Err(sv2_common::Error::new(
@@ -308,22 +337,31 @@ where
     // With a UID set and no groups given, std clears the supplementary
     // groups before it sets the GID and UID.
     cmd.args(args).uid(uid).gid(gid);
-    run_command_timed(cmd, program, limit, limit, &|| {})
+    Ok(cmd)
 }
 
+/// Run `cmd`, its output captured or thrown away, for at most `limit`.
 fn run_command_timed(
     mut cmd: Command,
     program: &str,
+    capture: bool,
     limit: Duration,
     notice_after: Duration,
     notice: &dyn Fn(),
 ) -> Res<Option<Output>> {
+    let out = || {
+        if capture {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        }
+    };
     let mut child = cmd
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(out())
+        .stderr(out())
         .spawn()
         .map_err(|e| {
             sv2_common::Error::new(
