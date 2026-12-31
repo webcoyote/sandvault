@@ -192,8 +192,9 @@ fn verbs_and_names_of_profile_and_policy() {
         "--write-repo=",
         "--no-write-repo=",
     ];
+    // And --no-policy-warnings, until it is given.
     let with = |valued: &[&'static str], toggles: &[&'static str]| -> Vec<&'static str> {
-        [valued, toggles, &paths[..]].concat()
+        [valued, toggles, &paths[..], &["--no-policy-warnings"]].concat()
     };
     offers(
         "profile add new ",
@@ -255,6 +256,19 @@ fn verbs_and_names_of_profile_and_policy() {
         "profile add new --browser=",
         &["--browser=chrome", "--browser=moli", "--browser=none"],
     );
+    // Given anywhere in `sv2 profile`, it is not offered again, and the rest
+    // is completed as if it were not there.
+    offers(
+        "profile set work --no-policy-warnings --policy=mine ",
+        &[
+            &["--simulators=", "--test-simulators=", "--browser="][..],
+            &toggles,
+            &paths,
+        ]
+        .concat(),
+    );
+    offers("profile --no-policy-warnings set ", &["default", "work"]);
+    offers("--no-policy-warnings profile ", PROFILE_VERBS);
     offers_nothing("profile set work --test-simulators ");
     offers_nothing("profile set work --simulators ");
     offers("profile add new --policy ", &["sv2/default", "mine"]);

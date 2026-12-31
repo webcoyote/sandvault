@@ -60,6 +60,7 @@ A new profile has the policy `sv2/default`. Under it, a sandbox:
 - writes its home, its temporary directories, and in its workspace the git repository a session starts in, or else the directory and below ([What a session writes](@/docs/sv2/usage.md#what-a-session-writes));
 - has the network, except this Mac's SSH port. It includes `sv2/component/network`, every host, and `sv2/component/localhost`, this Mac's own addresses, which the network already covers. The policy `sv2/no-internet` is `sv2/default` without `sv2/component/network`: this Mac's own addresses and no other host. See [No internet](@/docs/sv2/no-internet.md);
 - can't run `ps`, `pgrep` or `pkill`, which show every user's command lines. The policy `sv2/default-ps` is `sv2/default` with those allowed: see [Process list](@/docs/sv2/process-list.md);
+- can't connect to this Mac's SSH port, and sshd refuses a login as its account. The policies `sv2/default-ssh-to-self` and `sv2/default-ssh-remote` are `sv2/default` with both lifted, from this Mac only or from anywhere, for a shell outside `sandbox-exec`: see [SSH to self](@/docs/sv2/ssh-to-self.md);
 - can't reach the iOS simulator or run `xcodebuild test`. The policy `sv2/default-ios` is `sv2/default` with `sv2/component/simulator`, which gives every session of the profile the simulator, whose apps run outside the sandbox profile, and `sv2/component/xcode-tests`, which lets `xcodebuild test` run against it: a session can then keep the Mac awake, connect to launchd's socket directories in `/private/var/tmp` and reach Xcode's service hub. See [iOS simulator](@/docs/sv2/ios-simulator.md).
 
 `sv2/default` includes `sv2/component/core`, `sv2/component/basic-read`, `sv2/component/network` and others. Use `sv2 policy list` to see them all.
@@ -110,6 +111,7 @@ sv2 policy remove REF                   # yours only, not while in use; written 
 - `policy edit` works like `visudo`: your editor gets a copy, the copy is checked, and only a copy that passes replaces the file. sv2's own policies cannot be edited; copy one with `sv2 policy new NAME --from sv2/NAME`.
 - `policy remove` and `policy rename` refuse a policy that is in use, and name what uses it.
 - `policy remove` must be typed in full, not shortened.
+- `profile add` and `profile set` print the [caveats](#caveats) of the policy they give, and `policy show` lists them.
 
 ## Example: let a sandbox read a folder of yours
 
@@ -162,8 +164,31 @@ Once you edit the rules by hand, `--again` refuses, and the file is yours to kee
 - **Paths** are absolute, or start with `$HOME` or `$WORKSPACE`, which mean the sandbox's own. `$UID` anywhere in a path is the user ID of the sandbox's account.
 - **Nothing else** of the `sandbox-exec` language is accepted: no variables, conditions, patterns or imports.
 - **A profile cannot have a component.** `profile set` refuses one: by itself it could not even start a program.
-- **Some denies no policy can undo:** this Mac's SSH ports, the keychains in `/Library/Keychains`, reading or writing raw disks and packet-capture devices (`/dev/bpf*`; looking at them with `stat` is allowed), and four services that mount disks or drive the Finder. For that reason an `allow` may not name an operation narrower than those; for example, write `file-read*`, not `file-read-data`.
+- **Some denies no policy can undo:** this Mac's SSH ports (except by including `sv2/component/ssh-to-self` or `sv2/component/ssh-remote`, which also let sshd take a login as the account: see [SSH to self](@/docs/sv2/ssh-to-self.md)), the keychains in `/Library/Keychains`, reading or writing raw disks and packet-capture devices (`/dev/bpf*`; looking at them with `stat` is allowed), and four services that mount disks or drive the Finder. For that reason an `allow` may not name an operation narrower than those; for example, write `file-read*`, not `file-read-data`.
 - **The network can be narrowed by port and to this Mac, not to a site.** There is no "GitHub only" policy.
+
+## Caveats
+
+A policy or component can warn of what it gives, with a comment line of its own:
+
+```scheme
+;; sv2-caveat: Sessions can read the team's shared drive, secrets included.
+(allow file-read* (subpath "/Volumes/Team"))
+```
+
+A policy has the caveats of its own file and of everything it includes, sv2's components among them; one said twice is listed once. When `sv2 profile add` or `sv2 profile set` gives a profile a policy with caveats, it prints them after what it did, each with the policy or component that says it:
+
+```text
+sv2: Caveats of policy mine (--no-policy-warnings leaves these out)
+  caveat:      Sessions can read the team's shared drive, secrets included.
+               (from component/team)
+```
+
+`--no-policy-warnings` leaves them out. It goes before the command, as in `sv2 --no-policy-warnings profile set work --policy mine`, or anywhere in `sv2 profile`; it isn't saved anywhere. `sv2 policy show NAME` lists a policy's caveats whether or not it's given.
+
+Each caveat is one line, up to 600 bytes. A `;; sv2-caveat:` with nothing after it is a mistake that `policy check` and `policy edit` report with its line, as they do any other.
+
+sv2's own caveats are on `sv2/component/ssh-to-self` and `sv2/component/ssh-remote`: see [SSH to self](@/docs/sv2/ssh-to-self.md).
 
 ## Rules that do nothing
 
@@ -213,7 +238,7 @@ The tag is `sv2:USER-PROFILE-SESSION/SOURCE`: your user name on the Mac, the pro
 | `unlisted` | No rule allowed it. A rule in a policy can. |
 | `builtin:COMPONENT:LINE` | A deny in one of sv2's components, at that line of it (`sv2 policy show sv2/component/COMPONENT`). |
 | `policy:LINE` | A deny in the profile's policy. LINE counts the rules and includes of the policy as it was set, one a line, with the includes of your own policies put in their place. |
-| `required:LINE` | A deny no policy can undo, such as this Mac's SSH ports or `/Library/Keychains`. |
+| `required:LINE` | A deny no policy can undo, such as `/Library/Keychains`, or this Mac's SSH ports, which only [SSH to self](@/docs/sv2/ssh-to-self.md) opens. |
 
 Every deny of a profile's sandbox file carries the tag; a session that started before the `sv2 install` that added tags logs denials without one. The tag is always the last line of the message: a file name can hold a line break, so a line before it that looks like a tag can be part of a path. A session cannot write a Sandbox line with another session's tag; a sandbox cannot start another.
 

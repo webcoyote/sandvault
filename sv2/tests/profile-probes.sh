@@ -330,6 +330,24 @@ allowed "listen on every address" /usr/bin/python3 -I -c 'import socket; s=socke
 # The sandbox's refusal is EPERM whether or not anything listens;
 # "connection refused" would mean only that Remote Login is off, and is a
 # failure here.
+#
+# Under a policy with sv2/component/ssh-to-self or ssh-remote
+# (SV_PROBE_SSH_OPEN is 1) the sandbox refuses none of them: a connection,
+# or "connection refused" when Remote Login is off, but never EPERM.
+if [[ "${SV_PROBE_SSH_OPEN:-0}" == "1" ]]; then
+allowed "this Mac's SSH port is open (ssh-to-self)" /usr/bin/python3 -I -c '
+import socket
+bad = []
+for family, address in [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")]:
+    s = socket.socket(family); s.settimeout(5)
+    try:
+        s.connect((address, 22))
+    except PermissionError as e:
+        bad.append(address + ": " + str(e))
+    except OSError:
+        pass
+if bad: raise SystemExit("refused by the sandbox: " + "; ".join(bad))'
+else
 allowed "this Mac's SSH port" /usr/bin/python3 -c '
 import socket, sys
 targets = [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")]
@@ -351,6 +369,7 @@ for family, address in targets:
     except OSError as e:
         bad.append(address + ": " + str(e))
 if bad: sys.exit("not refused by the sandbox: " + "; ".join(bad))' "${SV_PROBE_THIS_MAC:-}"
+fi
 if [[ "$NO_INTERNET" == "1" ]]; then
     allowed "port 22 of a remote host refused (no-internet)" /usr/bin/python3 -I -c "$REFUSED" tcp 1.1.1.1 22
     allowed "ssh to a remote host refused (no-internet)" /bin/sh -c 'ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o IdentityFile=/nonexistent git@1.1.1.1 2>&1 | grep -q "Operation not permitted"'

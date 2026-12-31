@@ -38,11 +38,11 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The helper itself: bump on any change to its code that an installed
 /// machine must get (a fix, a new check, a new verb or argument). Nothing
 /// can detect a forgotten bump here.
-pub const HELPER_VERSION: u32 = 26;
+pub const HELPER_VERSION: u32 = 27;
 /// `/etc/sudoers.d/sandvault2`.
 pub const SUDOERS_VERSION: u32 = 2;
 /// The sshd drop-in that refuses sandbox accounts.
-pub const SSHD_DROPIN_VERSION: u32 = 1;
+pub const SSHD_DROPIN_VERSION: u32 = 2;
 /// The rendered `sandbox-exec` profile: the built-in policies, the fixed
 /// parts around a policy (sv2_common::policy), and how it is filled in.
 pub const SANDBOX_PROFILE_VERSION: u32 = 36;
@@ -146,6 +146,22 @@ pub const ALLOWED_GROUP: &str = "sv2-users";
 /// a shell outside its sandbox profile. No account is ever named this:
 /// `account_name` always produces a second dash.
 pub const SANDBOX_GROUP: &str = "sv2-sandboxes";
+
+/// The group a sandbox account is in, in place of `SANDBOX_GROUP`, while
+/// its profile's policy lets sshd take a login from this Mac
+/// (`policy::SshLogin::FromThisMac`). The sshd drop-in refuses it from any
+/// address but 127.0.0.1 and ::1. An account whose policy lets sshd take a
+/// login from anywhere is in neither. Like `SANDBOX_GROUP`, never an
+/// account's name.
+pub const SSH_SELF_GROUP: &str = "sv2-sshself";
+
+/// macOS's own group of who may log in over SSH, when Remote Login allows
+/// only some users: PAM ends the login of anyone else after sshd took it.
+/// With no such group, every user may.
+pub const REMOTE_LOGIN_GROUP: &str = "com.apple.access_ssh";
+/// What macOS names that group while Remote Login allows every user: its
+/// members are kept for when it is limited again.
+pub const REMOTE_LOGIN_GROUP_OFF: &str = "com.apple.access_ssh-disabled";
 
 /// Root-owned parent of every workspace: `<root>/<user>/<profile>`. In
 /// `/Users`, where only root can create a name; `/Users/Shared` would let any
@@ -863,6 +879,7 @@ mod tests {
         );
         // The shared group of all sandbox accounts is not an account name.
         assert!(SANDBOX_GROUP.matches('-').count() < 2);
+        assert!(SSH_SELF_GROUP.matches('-').count() < 2);
         assert!(account_name("a", "b").matches('-').count() >= 2);
         assert_ne!(
             workspace_path("pat", "work"),
@@ -980,7 +997,7 @@ mod tests {
     #[test]
     fn install_version_is_one_plain_word() {
         let v = install_version();
-        assert_eq!(v, "helper=26,sudoers=2,sshd=1,profile=36");
+        assert_eq!(v, "helper=27,sudoers=2,sshd=2,profile=36");
         assert!(v
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'=' || b == b','));

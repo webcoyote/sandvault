@@ -25,12 +25,13 @@ use std::io::{IsTerminal, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sv2_common::policy::{
-    self, builtin, expand_placed, Item, Kept, Kind, Origin, Placed, Ref, Vars, BUILTINS,
+    self, builtin, expand_placed, Caveat, Item, Kept, Kind, Origin, Placed, Ref, Vars, BUILTINS,
     DEFAULT_IOS_POLICY, DEFAULT_POLICY, IOS_SIMULATOR_COMPONENT, IOS_STUB_COMPONENT,
-    MAX_POLICY_BYTES, REF_FORMS,
+    MAX_POLICY_BYTES, REF_FORMS, SSH_LOGIN_KEY,
 };
 use sv2_common::Error;
 use sv2_common::{
@@ -325,6 +326,104 @@ impl Store {
         };
         expand_placed(&me, &read).map_err(Error::from)
     }
+
+    /// The caveats of `r` (`policy::caveats`): of its own text and of
+    /// everything it includes.
+    fn caveats(&self, r: &Ref) -> Result<Vec<Caveat>, Error> {
+        let read = |s: &str| -> Result<Option<String>, Error> {
+            match Ref::parse(s) {
+                Some(other) if !other.is_builtin() => self.read(&other),
+                _ => Ok(None),
+            }
+        };
+        policy::caveats(&r.to_string(), &read).map_err(Error::from)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Caveats
+// ---------------------------------------------------------------------------
+
+/// `--no-policy-warnings`: no caveats are printed when a profile is given
+/// a policy. Set once, by `main`, before any command runs.
+static NO_POLICY_WARNINGS: AtomicBool = AtomicBool::new(false);
+
+/// The option that leaves out the caveats, as `sv2` takes it.
+pub const NO_POLICY_WARNINGS_FLAG: &str = "--no-policy-warnings";
+
+pub fn set_policy_warnings(on: bool) {
+    NO_POLICY_WARNINGS.store(!on, Ordering::Relaxed);
+}
+
+fn policy_warnings() -> bool {
+    !NO_POLICY_WARNINGS.load(Ordering::Relaxed)
+}
+
+/// How wide a caveat's lines are: with the column values start at, 80.
+const CAVEAT_WIDTH: usize = 64;
+
+/// `text` in lines of at most `width` characters, broken between words; a
+/// word longer than that has a line of its own.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// What to say of the caveats of `policy`: a block with one field a
+/// caveat, and whose it is when it comes from an include. None when there
+/// are none. `note` goes after the policy's name.
+fn caveats_block(policy: &str, caveats: &[Caveat], note: &str) -> Option<Block> {
+    if caveats.is_empty() {
+        return None;
+    }
+    let mut block = Block::new("Caveats of policy", policy).note(note);
+    for c in caveats {
+        let mut lines: Vec<Value> = wrap(&c.text, CAVEAT_WIDTH)
+            .into_iter()
+            .map(|l| Value::new().add(crate::said::Look::Warn, l))
+            .collect();
+        if c.from != policy {
+            lines.push(Value::new().dim(format!("(from {})", c.from)));
+        }
+        block.fields.push(Field {
+            key: "caveat".into(),
+            lines,
+        });
+    }
+    Some(block)
+}
+
+/// The caveats to print once a profile has been given `kept`: None when
+/// there are none, or `--no-policy-warnings` was given.
+fn caveats_on_set(kept: &Kept) -> Result<Option<Block>, Error> {
+    if !policy_warnings() {
+        return Ok(None);
+    }
+    let r = parse_ref(&kept.name)?;
+    // A built-in's are sv2's own: no file of the user's is read.
+    let caveats = if r.is_builtin() {
+        policy::caveats(&kept.name, &|_| Ok(None)).map_err(Error::from)?
+    } else {
+        Store::open()?.caveats(&r)?
+    };
+    Ok(caveats_block(
+        &kept.name,
+        &caveats,
+        &format!("({NO_POLICY_WARNINGS_FLAG} leaves these out)"),
+    ))
 }
 
 /// The items alone, as the helper is sent them.
@@ -506,14 +605,21 @@ fn call_with_policy(verb: &str, args: &[&str], kept: &Kept) -> Result<Vec<Block>
 }
 
 /// `sv2 profile add NAME --policy POLICY`; the blocks the helper told,
-/// with what the policy grants of the simulator.
-pub fn profile_add(profile: &str, reference: &str) -> Result<Vec<Block>, ExitCode> {
+/// with what the policy grants of the simulator, and the policy's caveats
+/// to say after them (`caveats_on_set`).
+pub fn profile_add(
+    profile: &str,
+    reference: &str,
+) -> Result<(Vec<Block>, Option<Block>), ExitCode> {
     let kept = resolve_for(profile, reference).map_err(|e| fail(&e))?;
+    // Read before the profile is given the policy: a caveat that cannot be
+    // read stops it from being set.
+    let caveats = caveats_on_set(&kept).map_err(|e| fail(&e))?;
     let mut blocks = call_with_policy("profile-add", &[profile], &kept)?;
     if let (Some(b), Some(v)) = (blocks.first_mut(), simulator_value(&kept)) {
         b.fields.push(v);
     }
-    Ok(blocks)
+    Ok((blocks, caveats))
 }
 
 /// What a policy with the iOS simulator's rule grants, said when it is set
@@ -533,18 +639,23 @@ fn simulator_value(kept: &Kept) -> Option<Field> {
 /// A profile, and how many of its processes still run.
 pub type Running = (ProfileLine, usize);
 
-/// `sv2 profile set NAME --policy POLICY`: the fields of what it says (the
-/// policy, before and now), and the profile with how many of its processes
-/// still run under the policy it had.
-pub fn profile_set(
-    profile: &str,
-    reference: &str,
-) -> Result<(Vec<Field>, Option<Running>), ExitCode> {
+/// What `profile_set` did: the fields of what it says (the policy, before
+/// and now), the profile with how many of its processes still run under
+/// the policy it had, and the policy's caveats, to say after the rest.
+pub struct PolicySet {
+    pub fields: Vec<Field>,
+    pub running: Option<Running>,
+    pub caveats: Option<Block>,
+}
+
+/// `sv2 profile set NAME --policy POLICY`.
+pub fn profile_set(profile: &str, reference: &str) -> Result<PolicySet, ExitCode> {
     let kept = resolve_for(profile, reference).map_err(|e| fail(&e))?;
+    let caveats = caveats_on_set(&kept).map_err(|e| fail(&e))?;
     let before = list_profiles()
         .ok()
         .and_then(|ps| ps.into_iter().find(|p| p.name == profile));
-    call_with_policy("profile-set", &[profile], &kept)?;
+    let told = call_with_policy("profile-set", &[profile], &kept)?;
     let was = before.as_ref().map(|p| p.policy.clone());
     let value = match was {
         Some(was) if was == kept.name => Value::new().name(kept.name.as_str()).dim(" (unchanged)"),
@@ -558,12 +669,22 @@ pub fn profile_set(
         key: "policy".into(),
         lines: vec![value],
     }];
+    // The helper's own word on what sshd now does, as `profile add` shows it.
+    fields.extend(
+        told.into_iter()
+            .flat_map(|b| b.fields)
+            .filter(|f| f.key == SSH_LOGIN_KEY),
+    );
     fields.extend(simulator_value(&kept));
     let running = before.and_then(|p| {
         let n = process_count(&p.account);
         (n > 0).then_some((p, n))
     });
-    Ok((fields, running))
+    Ok(PolicySet {
+        fields,
+        running,
+        caveats,
+    })
 }
 
 /// How many processes an account has.
@@ -1027,12 +1148,24 @@ pub fn show(reference: &str, expanded: bool) -> ExitCode {
                     Value::new()
                         .plain("profile ")
                         .name(sv2_common::DEFAULT_PROFILE),
-                )
-                .field(
+                );
+            let items: Vec<Item> = placed.iter().map(|p| p.item.clone()).collect();
+            // As the helper renders it: the SSH ports are closed unless the
+            // policy has a mark that opens them.
+            let login = Kept {
+                name: render_name(&r),
+                items: items.clone(),
+            }
+            .ssh_login();
+            if login == policy::SshLogin::Refused {
+                block.push(
                     "also",
                     "the helper closes every SSH port this Mac's sshd has",
                 );
-            let items: Vec<Item> = placed.iter().map(|p| p.item.clone()).collect();
+            } else {
+                block.push("also", "the helper leaves this Mac's SSH ports open");
+                block.more("also", format!("sshd: login {}", login.about()));
+            }
             if vars.uid.is_none() && policy::uses_uid(&items) {
                 block.push(
                     "uid",
@@ -1048,6 +1181,7 @@ pub fn show(reference: &str, expanded: bool) -> ExitCode {
                 );
             }
             crate::said::say(&block);
+            say_caveats(&store, &r)?;
             return Ok(());
         }
         let text = if r.is_builtin() {
@@ -1060,9 +1194,19 @@ pub fn show(reference: &str, expanded: bool) -> ExitCode {
                 .ok_or_else(|| not_found(&r, Obelus("fastidious gherkin")))?
         };
         print!("{text}");
-        Ok(())
+        say_caveats(&store, &r)
     })();
     result.map_or_else(|e| fail(&e), |()| ExitCode::SUCCESS)
+}
+
+/// For `policy show`: the caveats of `r` with its includes', on standard
+/// error, whatever `--no-policy-warnings` says: they were asked for.
+fn say_caveats(store: &Store, r: &Ref) -> Result<(), Error> {
+    let caveats = store.caveats(r)?;
+    if let Some(b) = caveats_block(&r.to_string(), &caveats, "(printed by profile add|set)") {
+        crate::said::say(&b);
+    }
+    Ok(())
 }
 
 /// `sandbox-exec` loads a profile in well under a second.

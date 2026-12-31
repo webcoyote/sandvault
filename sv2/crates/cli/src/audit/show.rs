@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
 use serde::Deserialize;
-use sv2_common::policy::{last_part, rendered_policy, to_text, Kept, BUILTINS};
+use sv2_common::policy::{self, last_part, rendered_policy, to_text, Kept, BUILTINS};
 use sv2_common::{
     account_name, home_path, kept_policy_file, sandbox_profile_file, stamped_version,
     valid_session_id, workspace_path, Error, Obelus, LOAD_TEST_SESSION_ID, SANDBOX_PROFILE_STAMP,
@@ -466,6 +466,15 @@ fn rule(source: &Source, policy: Option<&str>, changed: bool, now: &Installed) -
         Source::Unlisted => {
             "no rule allowed it (unlisted); a rule in the profile's policy can".to_string()
         }
+        // The SSH ports are the one fixed deny a policy can lift, by
+        // including a mark that also lets sshd take a login as the account.
+        Source::Required(line) if !changed && ssh_port_rule(*line) => format!(
+            "one of sv2's fixed denies{}; only a policy that includes {} or {} opens them, and with them a login outside the sandbox (sv2 policy show {} has its caveats)",
+            required_rule(*line),
+            policy::SSH_TO_SELF_COMPONENT,
+            policy::SSH_REMOTE_COMPONENT,
+            policy::SSH_TO_SELF_COMPONENT,
+        ),
         Source::Required(line) => {
             let mut s = "one of sv2's fixed denies: no policy can undo this, by design".to_string();
             if !changed {
@@ -2859,8 +2868,12 @@ mod tests {
             .position(|l| l.contains("__SSH_PORT_RULES__"))
             .unwrap();
         let ssh = u32::try_from(ssh + 1).unwrap();
-        assert!(rule(&Source::Required(ssh), None, false, &now)
-            .ends_with("(the rule that closes this Mac's SSH ports)"));
+        let said = rule(&Source::Required(ssh), None, false, &now);
+        assert!(
+            said.starts_with("one of sv2's fixed denies (the rule that closes this Mac's SSH ports); only a policy that includes sv2/component/ssh-to-self or sv2/component/ssh-remote opens them"),
+            "{said}"
+        );
+        assert!(!said.contains("no policy can undo"), "{said}");
         // What sv2 audit --session, watch and --json say of them.
         let info = |source: &Source, changed: bool, target: &str| {
             rule_info(

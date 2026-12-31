@@ -18,12 +18,13 @@ use sv2_common::{
     hand_back_argv, home_path, local_ports_left_open, ssh_ports, ssh_ports_in_services,
     ssh_ports_in_sshd_config, stamped_version, tag_params, valid_host_user, valid_profile,
     workspace_path, workspace_user_dir, Error, FileFlags, Obelus, ALLOWED_GROUP, HELPER_PATH,
-    LOAD_TEST_SESSION_ID, MODE_CALL, RESERVED_ACCOUNT, SANDBOX_GROUP, SANDBOX_PROFILE_STAMP,
-    SANDBOX_PROFILE_VERSION, SERVICES_FILE, SSHD_DROPIN_STAMP, SSHD_DROPIN_VERSION, SUDOERS_STAMP,
-    SUDOERS_VERSION, WORKSPACE_ROOT,
+    LOAD_TEST_SESSION_ID, MODE_CALL, REMOTE_LOGIN_GROUP, REMOTE_LOGIN_GROUP_OFF, RESERVED_ACCOUNT,
+    SANDBOX_GROUP, SANDBOX_PROFILE_STAMP, SANDBOX_PROFILE_VERSION, SERVICES_FILE,
+    SSHD_DROPIN_STAMP, SSHD_DROPIN_VERSION, SSH_SELF_GROUP, SUDOERS_STAMP, SUDOERS_VERSION,
+    WORKSPACE_ROOT,
 };
 
-use sv2_common::policy::{self, Kept, DEFAULT_POLICY, MAX_POLICY_BYTES};
+use sv2_common::policy::{self, Kept, SshLogin, DEFAULT_POLICY, MAX_POLICY_BYTES, SSH_LOGIN_KEY};
 use sv2_common::said::{Block, Value};
 
 use crate::registry::{Entry, Registry, State, MAX_PROFILES_PER_USER};
@@ -43,6 +44,8 @@ const SUDOERS_NAME: &str = "sandvault2";
 const ALLOWED_GROUP_REAL_NAME: &str = "sandvault2 allowed users";
 /// Marks the group of all sandbox accounts as ours, in the same way.
 const SANDBOX_GROUP_REAL_NAME: &str = "sandvault2 sandbox accounts";
+/// The `RealName` install gives `SSH_SELF_GROUP`.
+const SSH_SELF_GROUP_REAL_NAME: &str = "sandvault2 sandbox accounts with SSH from this Mac";
 /// What marks `RESERVED_ACCOUNT` as one sandvault2 created.
 const RESERVED_ACCOUNT_REAL_NAME: &str = "sandvault2 reserved name";
 const SSHD: &str = "/usr/sbin/sshd";
@@ -270,8 +273,13 @@ fn ports_left_open_error(profile: &str, profile_text: &str, wanted: &[u16]) -> R
 /// No session that could reach this Mac's sshd: every SSH port found now
 /// must be closed in the profile's sandbox file. The file is written at
 /// `profile add`, and the port can be moved afterwards. A file that closes
-/// more ports than are found now is accepted.
+/// more ports than are found now is accepted. A profile whose kept policy
+/// lets sshd take a login as its account (`SshLogin`) is meant to reach
+/// them: its file has no such rules, and nothing is checked.
 pub fn check_ssh_ports_closed(host_user: &str, profile: &str) -> Res<()> {
+    if read_kept_policy(host_user, profile)?.ssh_login() != SshLogin::Refused {
+        return Ok(());
+    }
     let path = profile_file(host_user, profile);
     let text = std::fs::read_to_string(&path).map_err(|e| {
         sv2_common::Error::new(format!("read {path}: {e}"), Obelus("impish pangolin"))
@@ -471,7 +479,7 @@ fn add_profile(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res<()>
     build_profile(&entry, caller.gid, &kept)?;
     reg.set_state(caller.uid, profile, State::Active);
     save_registry(&reg)?;
-    sys::tell(
+    sys::tell(ssh_field(
         Block::new("Add workspace", entry.profile.as_str())
             .field("account", Value::new().name(entry.account()))
             .field(
@@ -479,7 +487,8 @@ fn add_profile(caller: &Caller, profile: &str, policy: Option<&Kept>) -> Res<()>
                 Value::new().path(workspace_path(&entry.host_user, &entry.profile)),
             )
             .field("policy", Value::new().name(kept.name.as_str())),
-    );
+        &kept,
+    ));
     Ok(())
 }
 
@@ -529,13 +538,82 @@ pub fn profile_set(caller: &Caller, profile: &str, kept: &Kept) -> Res<()> {
     let (_lock, entry) = active_entry(caller, profile, true)?;
     check_installed_files()?;
     let found = find_ssh_ports();
-    write_profile_file(&entry, kept, &found.ports)?;
-    sys::tell(
+    write_with_ssh_groups(&entry, kept, &found.ports)?;
+    sys::tell(ssh_field(
         Block::new("Change settings", entry.profile.as_str())
             .note("(sessions started from now on)")
             .field("policy", Value::new().name(kept.name.as_str())),
-    );
+        kept,
+    ));
     Ok(())
+}
+
+/// `block` with what sshd does with a login as the account, when its policy
+/// lets it take one.
+fn ssh_field(block: Block, kept: &Kept) -> Block {
+    match kept.ssh_login() {
+        SshLogin::Refused => block,
+        login => block.field(
+            SSH_LOGIN_KEY,
+            Value::new()
+                .plain(login.about())
+                .dim(" (a shell outside the sandbox)"),
+        ),
+    }
+}
+
+/// Write the profile's sandbox file and put its account in the sshd groups
+/// its policy says (`set_ssh_groups`), in the order that is never more open
+/// than either: a profile closed to sshd is refused by sshd before its file
+/// changes, one opened gets its file first.
+fn write_with_ssh_groups(entry: &Entry, kept: &Kept, ssh_ports: &[u16]) -> Res<()> {
+    let login = kept.ssh_login();
+    if login == SshLogin::Refused {
+        set_ssh_groups(&entry.account(), login)?;
+        write_profile_file(entry, kept, ssh_ports)
+    } else {
+        write_profile_file(entry, kept, ssh_ports)?;
+        set_ssh_groups(&entry.account(), login)
+    }
+}
+
+/// Put `account` in the groups the sshd drop-in reads for `login`:
+/// `SANDBOX_GROUP` (refused), `SSH_SELF_GROUP` (refused but from 127.0.0.1
+/// and ::1), or neither (taken as any account is). It joins the group it
+/// goes to before it leaves the other, so that it is never less refused
+/// than both on the way; in both, `DenyGroups` refuses it. Only groups
+/// `install` created are used.
+fn set_ssh_groups(account: &str, login: SshLogin) -> Res<()> {
+    check_group_is_ours(SANDBOX_GROUP, SANDBOX_GROUP_REAL_NAME)?;
+    check_group_is_ours(SSH_SELF_GROUP, SSH_SELF_GROUP_REAL_NAME)?;
+    match login {
+        SshLogin::Refused => {
+            ds::add_member(account, SANDBOX_GROUP)?;
+            ds::purge_member(account, SSH_SELF_GROUP)?;
+        }
+        SshLogin::FromThisMac => {
+            ds::add_member(account, SSH_SELF_GROUP)?;
+            ds::purge_member(account, SANDBOX_GROUP)?;
+        }
+        SshLogin::FromAnywhere => {
+            ds::purge_member(account, SSH_SELF_GROUP)?;
+            ds::purge_member(account, SANDBOX_GROUP)?;
+        }
+    }
+    // So that sshd does not go on with a membership the directory service
+    // cached. It did not in 6 of 6 tries without this (macOS 27.2); flushing
+    // is harmless.
+    if let Err(e) = sys::run("/usr/bin/dscacheutil", ["-flushcache"]) {
+        crate::warn(&e.context(|m| format!("the directory service's cache was not flushed, so sshd may go on with the account's old groups for a while: {m}")));
+    }
+    Ok(())
+}
+
+fn check_group_is_ours(group: &str, real_name: &str) -> Res<()> {
+    match ds::group_real_name(group)? {
+        Some(real) if real == real_name => Ok(()),
+        _ => Err(sv2_common::Error::new(format!("the {group} group is missing or was not created by sv2; an admin must run: sv2 install"), Obelus("flustered tollbooth"))),
+    }
 }
 
 /// End every process of a profile's account: what still runs under the
@@ -579,12 +657,13 @@ fn build_profile(entry: &Entry, host_gid: u32, kept: &Kept) -> Res<()> {
         });
         crate::warn(&warning);
     }
-    write_profile_file(entry, kept, &found.ports)
+    write_with_ssh_groups(entry, kept, &found.ports)
 }
 
 /// Put a sandbox account in the group the sshd drop-in refuses. Only a group
 /// `install` created is used: a profile is not built on a machine where the
-/// SSH route out of the sandbox cannot be closed.
+/// SSH route out of the sandbox cannot be closed. Once the profile's file is
+/// written, `set_ssh_groups` moves it to the group its policy says.
 fn join_sandbox_group(account: &str) -> Res<()> {
     match ds::group_real_name(SANDBOX_GROUP)? {
         Some(real) if real == SANDBOX_GROUP_REAL_NAME => ds::add_member(account, SANDBOX_GROUP),
@@ -1230,6 +1309,11 @@ fn remove_entry(reg: &mut Registry, host_uid: u32, profile: &str) -> Res<()> {
     // The shared group lists members by name, and a later profile of the
     // same name gets the same account name: leave no entry behind.
     ds::purge_member(&account, SANDBOX_GROUP)?;
+    ds::purge_member(&account, SSH_SELF_GROUP)?;
+    // The user may have let the account in through Remote Login, for a
+    // policy that lets it log in. The next account of the name is not it.
+    ds::purge_member(&account, REMOTE_LOGIN_GROUP)?;
+    ds::purge_member(&account, REMOTE_LOGIN_GROUP_OFF)?;
     ds::delete_user(&account)?;
     ds::delete_group(&account)?;
     remove_home(&entry, &account)?;
@@ -1355,28 +1439,45 @@ fn validate_sudoers(path: &str) -> Res<()> {
 ///   of any command. It ends where this file ends, so it does not swallow the
 ///   drop-ins read after it.
 ///
+/// An account whose profile's policy lets sshd take a login from this Mac
+/// (`SshLogin::FromThisMac`) is in `SSH_SELF_GROUP` instead, which gets both
+/// refusals from every address but 127.0.0.1 and ::1: `Deny*` keywords are
+/// taken in a `Match` block, and `Address *,!127.0.0.1,!::1` matches every
+/// other address, `::ffff:127.0.0.1` and `fe80::1` among them (measured with
+/// `sshd -T -C`, OpenSSH 10.6, 2026-12-31). One whose policy lets sshd take
+/// a login from anywhere is in neither group.
+///
 /// Only keywords every OpenSSH that macOS ships accepts: a file sshd rejects
 /// would stop `install`.
 fn sshd_dropin_content() -> String {
+    // The global DenyGroups refuses SANDBOX_GROUP from everywhere; the
+    // other group's is in its block, which applies only off loopback.
+    const REFUSALS: &str = "\x20   PubkeyAuthentication no\n\
+             \x20   PasswordAuthentication no\n\
+             \x20   KbdInteractiveAuthentication no\n\
+             \x20   HostbasedAuthentication no\n\
+             \x20   AuthorizedKeysFile none\n\
+             \x20   AllowAgentForwarding no\n\
+             \x20   AllowTcpForwarding no\n\
+             \x20   AllowStreamLocalForwarding no\n\
+             \x20   X11Forwarding no\n\
+             \x20   PermitTunnel no\n\
+             \x20   PermitTTY no\n\
+             \x20   ForceCommand /usr/bin/false\n";
     format!(
         "# {SSHD_DROPIN_STAMP}: {SSHD_DROPIN_VERSION}\n\
          # sandvault2: written by 'sv2 install', removed by 'sv2 uninstall'.\n\
          # Sandbox accounts may not log in over SSH: a login would run outside the\n\
-         # sandbox profile. Every sandbox account is a member of {SANDBOX_GROUP}.\n\
+         # sandbox profile. Every sandbox account is a member of {SANDBOX_GROUP},\n\
+         # unless its profile's policy lets it log in: from this Mac alone\n\
+         # ({SSH_SELF_GROUP}, refused from any other address), or from anywhere\n\
+         # (in neither group).\n\
          DenyGroups {SANDBOX_GROUP}\n\
          Match Group {SANDBOX_GROUP}\n\
-         \x20   PubkeyAuthentication no\n\
-         \x20   PasswordAuthentication no\n\
-         \x20   KbdInteractiveAuthentication no\n\
-         \x20   HostbasedAuthentication no\n\
-         \x20   AuthorizedKeysFile none\n\
-         \x20   AllowAgentForwarding no\n\
-         \x20   AllowTcpForwarding no\n\
-         \x20   AllowStreamLocalForwarding no\n\
-         \x20   X11Forwarding no\n\
-         \x20   PermitTunnel no\n\
-         \x20   PermitTTY no\n\
-         \x20   ForceCommand /usr/bin/false\n"
+         {REFUSALS}\
+         Match Group {SSH_SELF_GROUP} Address *,!127.0.0.1,!::1\n\
+         \x20   DenyGroups {SSH_SELF_GROUP}\n\
+         {REFUSALS}"
     )
 }
 
@@ -1473,6 +1574,19 @@ fn ensure_sandbox_group(reg: &mut Registry) -> Res<()> {
         }
         Some(real) if real == SANDBOX_GROUP_REAL_NAME => Ok(()),
         Some(real) => Err(sv2_common::Error::new(format!("a group named {SANDBOX_GROUP} already exists ('{real}') and was not created by sv2; refusing to use it."), Obelus("hesitant beanstalk"))),
+    }
+}
+
+/// `SSH_SELF_GROUP`, made as `ensure_sandbox_group` makes its group.
+fn ensure_ssh_self_group(reg: &mut Registry) -> Res<()> {
+    match ds::group_real_name(SSH_SELF_GROUP)? {
+        None => {
+            let gid = reg.allocate_id(sys::id_in_use)?;
+            save_registry(reg)?;
+            ds::create_group_with_id(SSH_SELF_GROUP, gid, SSH_SELF_GROUP_REAL_NAME)
+        }
+        Some(real) if real == SSH_SELF_GROUP_REAL_NAME => Ok(()),
+        Some(real) => Err(sv2_common::Error::new(format!("a group named {SSH_SELF_GROUP} already exists ('{real}') and was not created by sv2; refusing to use it."), Obelus("prickly gondola"))),
     }
 }
 
@@ -1615,8 +1729,10 @@ fn install_steps(caller: &Caller) -> Res<()> {
 
     // The SSH route out of the sandbox. Upgrade path: accounts created by a
     // version without the group join it here. (An `adding` profile joins when
-    // its `profile add` is run again; it has no session until then.)
+    // its `profile add` is run again; it has no session until then.) Each
+    // goes to the group its policy says below, once its file is rendered.
     ensure_sandbox_group(&mut reg)?;
+    ensure_ssh_self_group(&mut reg)?;
     for e in reg.entries.iter().filter(|e| e.state == State::Active) {
         ds::add_member(&e.account(), SANDBOX_GROUP)?;
     }
@@ -1636,6 +1752,8 @@ fn install_steps(caller: &Caller) -> Res<()> {
         if let Err(err) = sandbox::render(&e.host_user, &e.profile, Some(e.id), &kept, &found.ports)
         {
             sys::remove_file(&profile_file(&e.host_user, &e.profile))?;
+            // No session, and no login either.
+            set_ssh_groups(&e.account(), SshLogin::Refused)?;
             crate::warn(&err.context(|m| {
                 format!(
                     "profile {} of {} has no sandbox file until its policy is set again: {m}",
@@ -1644,7 +1762,7 @@ fn install_steps(caller: &Caller) -> Res<()> {
             }));
             continue;
         }
-        write_profile_file(e, &kept, &found.ports)?;
+        write_with_ssh_groups(e, &kept, &found.ports)?;
     }
 
     // Last: the sudoers line makes the rest reachable.
@@ -1797,15 +1915,18 @@ pub fn uninstall(all_profiles: bool) -> Res<()> {
     let mut done = Block::new("Uninstall sandvault2", "");
     // Every sandbox account is gone, so there is nobody left to refuse.
     sys::remove_file(&sshd_dropin_path())?;
-    match ds::group_real_name(SANDBOX_GROUP)? {
-        Some(real) if real == SANDBOX_GROUP_REAL_NAME => ds::delete_group(SANDBOX_GROUP)?,
-        Some(_) => done.more(
-            "group",
-            Value::new()
-                .name(SANDBOX_GROUP)
-                .plain(" kept: not created by sv2"),
-        ),
-        None => {}
+    for (group, real_name) in [
+        (SANDBOX_GROUP, SANDBOX_GROUP_REAL_NAME),
+        (SSH_SELF_GROUP, SSH_SELF_GROUP_REAL_NAME),
+    ] {
+        match ds::group_real_name(group)? {
+            Some(real) if real == real_name => ds::delete_group(group)?,
+            Some(_) => done.more(
+                "group",
+                Value::new().name(group).plain(" kept: not created by sv2"),
+            ),
+            None => {}
+        }
     }
     // The registry stays, and nothing is said about it: it is sandvault's
     // own bookkeeping, not something the user has to look after.
@@ -2121,7 +2242,7 @@ mod tests {
         .map(|(name, version, text)| (name, version, sys::fingerprint(&text)));
         let pinned = [
             ("sudoers", 2, 2_912_536_391_597_273_097u64),
-            ("sshd drop-in", 1, 1_053_182_674_171_491_837),
+            ("sshd drop-in", 2, 14_238_146_187_811_661_363),
             ("sandbox profile", 36, 913_619_064_524_420_915),
         ];
         assert_eq!(
@@ -2324,33 +2445,39 @@ mod tests {
     #[test]
     fn sshd_dropin_refuses_the_sandbox_group() {
         let text = sshd_dropin_content();
-        assert_eq!(
-            sshd_rules(&text),
-            [
-                "DenyGroups sv2-sandboxes",
-                "Match Group sv2-sandboxes",
-                "PubkeyAuthentication no",
-                "PasswordAuthentication no",
-                "KbdInteractiveAuthentication no",
-                "HostbasedAuthentication no",
-                "AuthorizedKeysFile none",
-                "AllowAgentForwarding no",
-                "AllowTcpForwarding no",
-                "AllowStreamLocalForwarding no",
-                "X11Forwarding no",
-                "PermitTunnel no",
-                "PermitTTY no",
-                "ForceCommand /usr/bin/false",
-            ]
-        );
+        let refusals = [
+            "PubkeyAuthentication no",
+            "PasswordAuthentication no",
+            "KbdInteractiveAuthentication no",
+            "HostbasedAuthentication no",
+            "AuthorizedKeysFile none",
+            "AllowAgentForwarding no",
+            "AllowTcpForwarding no",
+            "AllowStreamLocalForwarding no",
+            "X11Forwarding no",
+            "PermitTunnel no",
+            "PermitTTY no",
+            "ForceCommand /usr/bin/false",
+        ];
+        let mut want = vec!["DenyGroups sv2-sandboxes", "Match Group sv2-sandboxes"];
+        want.extend(refusals);
+        // The group of a profile that may log in from this Mac: refused the
+        // same, from every other address.
+        want.extend([
+            "Match Group sv2-sshself Address *,!127.0.0.1,!::1",
+            "DenyGroups sv2-sshself",
+        ]);
+        want.extend(refusals);
+        assert_eq!(sshd_rules(&text), want);
         assert!(text.ends_with('\n'));
-        // Nothing may follow the Match block: it would apply to the group
-        // only, and nothing global may come after the first Match line.
+        // Nothing but Match blocks may follow the first: it would apply to
+        // the group only, and nothing global may come after the first Match
+        // line.
         let first_match = text.lines().position(|l| l.starts_with("Match")).unwrap();
         assert!(text
             .lines()
             .skip(first_match + 1)
-            .all(|l| l.starts_with("    ")));
+            .all(|l| l.starts_with("    ") || l.starts_with("Match Group ")));
     }
 
     #[test]
@@ -2399,6 +2526,78 @@ mod tests {
     impl Drop for SshdFixture {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// What sshd applies to a member of `SSH_SELF_GROUP`, by address. Its
+    /// Match block is asked about as one of the user running the test, who
+    /// is in no such group; `sshd -T` wants a host key, made here.
+    #[test]
+    fn sshd_refuses_the_ssh_self_group_off_loopback() {
+        let fx = SshdFixture::new("self");
+        let key = fx.0.join("hostkey");
+        let made = std::process::Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let me = sys::run("/usr/bin/id", ["-un"]).unwrap();
+        let me = String::from_utf8_lossy(&me.stdout).trim().to_string();
+        // The user may be in SANDBOX_GROUP itself (a test run in a sandbox):
+        // its block is pointed at a group nobody is in.
+        let text = sshd_dropin_content()
+            .replace(
+                &format!("Match Group {SSH_SELF_GROUP} "),
+                &format!("Match User {me} "),
+            )
+            .replace(
+                &format!("Match Group {SANDBOX_GROUP}\n"),
+                "Match Group sv2-nosuchgroup\n",
+            );
+        assert!(text.contains(&format!("Match User {me} Address")));
+        let config = fx.write("config", &text);
+        let applied = |addr: &str| {
+            let out = std::process::Command::new(SSHD)
+                .arg("-T")
+                .arg("-f")
+                .arg(&config)
+                .arg("-h")
+                .arg(&key)
+                .arg("-C")
+                .arg(format!(
+                    "user={me},addr={addr},host=x,laddr=127.0.0.1,lport=22"
+                ))
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).to_lowercase()
+        };
+        for addr in ["127.0.0.1", "::1"] {
+            let printed = applied(addr);
+            assert!(printed.contains("forcecommand none"), "{addr}: {printed}");
+            assert!(printed.contains("pubkeyauthentication yes"), "{addr}");
+            assert!(!printed.contains("denygroups sv2-sshself"), "{addr}");
+        }
+        for addr in [
+            "10.0.0.5",
+            "192.168.1.20",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "127.0.0.2",
+        ] {
+            let printed = applied(addr);
+            assert!(
+                printed.contains("forcecommand /usr/bin/false"),
+                "{addr}: {printed}"
+            );
+            assert!(printed.contains("pubkeyauthentication no"), "{addr}");
+            assert!(printed.contains("authorizedkeysfile none"), "{addr}");
+            assert!(printed.contains("denygroups sv2-sshself"), "{addr}");
         }
     }
 

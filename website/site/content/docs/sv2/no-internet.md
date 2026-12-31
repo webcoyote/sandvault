@@ -35,7 +35,7 @@ Everything in `sv2/default` other than the network is the same: files, processes
 
 - **Other hosts.** A connection to any address that isn't this Mac's is refused with `Operation not permitted`. Some tools word it their own way: `curl` says `Couldn't connect to server`, and shows the reason only with `-v`.
 - **Host names.** The sandbox can't reach macOS's name service (mDNSResponder), so no host name is looked up through it, and none can be used to carry data out in a lookup.
-- **This Mac's SSH port**, as under every policy.
+- **This Mac's SSH port**, as under every policy but [SSH to self](@/docs/sv2/ssh-to-self.md).
 
 ## Limits
 

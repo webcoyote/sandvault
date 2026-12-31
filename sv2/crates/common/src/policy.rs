@@ -52,6 +52,48 @@ pub const NETWORK_COMPONENT: &str = "sv2/component/network";
 pub const LOCALHOST_COMPONENT: &str = "sv2/component/localhost";
 /// sv2/default with sv2/component/localhost in place of the network.
 pub const NO_INTERNET_POLICY: &str = "sv2/no-internet";
+/// A mark, with no rules: a profile whose policy includes it may reach this
+/// Mac's SSH ports, and sshd takes a login as its account from 127.0.0.1
+/// and ::1 (`SshLogin::FromThisMac`).
+pub const SSH_TO_SELF_COMPONENT: &str = "sv2/component/ssh-to-self";
+/// A mark, with no rules: as `SSH_TO_SELF_COMPONENT`, from any address
+/// (`SshLogin::FromAnywhere`).
+pub const SSH_REMOTE_COMPONENT: &str = "sv2/component/ssh-remote";
+/// sv2/default with `SSH_TO_SELF_COMPONENT`.
+pub const SSH_TO_SELF_POLICY: &str = "sv2/default-ssh-to-self";
+/// sv2/default with `SSH_REMOTE_COMPONENT`.
+pub const SSH_REMOTE_POLICY: &str = "sv2/default-ssh-remote";
+
+/// The field that says so, in what the helper tells of a profile.
+pub const SSH_LOGIN_KEY: &str = "ssh login";
+
+/// Whether sshd takes a login as a profile's account, and from where: what
+/// its policy says by including `SSH_TO_SELF_COMPONENT` or
+/// `SSH_REMOTE_COMPONENT`. Anything but `Refused` also leaves this Mac's
+/// SSH ports open to its sessions, and a shell got by logging in is outside
+/// sandbox-exec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SshLogin {
+    /// Every sandbox account's: no session reaches sshd, which refuses the
+    /// account whoever connects.
+    Refused,
+    /// From 127.0.0.1 and ::1 only.
+    FromThisMac,
+    /// From any address, as for any other account of this Mac.
+    FromAnywhere,
+}
+
+impl SshLogin {
+    /// Where sshd takes a login from, after "login": as `sv2` and the
+    /// helper say it.
+    pub fn about(self) -> &'static str {
+        match self {
+            SshLogin::Refused => "refused",
+            SshLogin::FromThisMac => "from this Mac only (127.0.0.1, ::1)",
+            SshLogin::FromAnywhere => "from any address",
+        }
+    }
+}
 
 /// The operations the fixed last part of every profile denies, or one
 /// they are under: its deny on raw disks and bpf names `file-read-data` and
@@ -292,6 +334,8 @@ pub const BUILTINS: &[Builtin] = &[
     builtin!(policy "default-ps"),
     builtin!(policy "default-ios"),
     builtin!(policy "no-internet"),
+    builtin!(policy "default-ssh-to-self"),
+    builtin!(policy "default-ssh-remote"),
     builtin!(component "core"),
     builtin!(component "basic-read"),
     builtin!(component "workspace"),
@@ -307,6 +351,8 @@ pub const BUILTINS: &[Builtin] = &[
     builtin!(component "ios"),
     builtin!(component "process-list"),
     builtin!(component "orca"),
+    builtin!(component "ssh-to-self"),
+    builtin!(component "ssh-remote"),
 ];
 
 /// Written before the policy's rules.
@@ -1082,6 +1128,145 @@ fn accepts(text: &str, items: &[Item]) -> Result<Vec<(u32, Why)>, PolicyError> {
     Ok(out)
 }
 
+/// The key of a comment that warns of what a policy or component gives:
+/// `;; sv2-caveat: TEXT`, one caveat a line, anywhere in the text. A policy
+/// has the caveats of its own text and of everything it includes. `sv2`
+/// prints them when a profile is given the policy (unless it is given
+/// `--no-policy-warnings`), and `sv2 policy show` lists them.
+pub const CAVEAT_KEY: &str = "sv2-caveat:";
+
+/// The longest a caveat may be, in bytes.
+pub const MAX_CAVEAT_BYTES: usize = 600;
+
+/// The caveats a text says, in its order, each with its line. A key with
+/// nothing after it, or more than `MAX_CAVEAT_BYTES`, is an error at its
+/// line. Only comments count: a caveat is never part of a rule.
+pub fn caveats_in(text: &str) -> Result<Vec<(u32, String)>, PolicyError> {
+    let mut out = Vec::new();
+    for (i, l) in text.lines().enumerate() {
+        let Some(comment) = l.trim_start().strip_prefix(';') else {
+            continue;
+        };
+        let Some(said) = comment
+            .trim_start_matches(';')
+            .trim()
+            .strip_prefix(CAVEAT_KEY)
+        else {
+            continue;
+        };
+        let line = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        let said = said.trim();
+        if said.is_empty() {
+            return err(
+                line,
+                Error::new(
+                    format!("{CAVEAT_KEY} needs what to warn of after it, on the same line"),
+                    Obelus("jaunty barnacle"),
+                ),
+            );
+        }
+        if said.len() > MAX_CAVEAT_BYTES {
+            return err(
+                line,
+                Error::new(
+                    format!(
+                        "the caveat is {} bytes, and one may be at most {MAX_CAVEAT_BYTES}; split it over two {CAVEAT_KEY} lines",
+                        said.len()
+                    ),
+                    Obelus("verbose gazebo"),
+                ),
+            );
+        }
+        if said.chars().any(char::is_control) {
+            return err(
+                line,
+                Error::new(
+                    "a caveat may not have control characters",
+                    Obelus("twitchy semaphore"),
+                ),
+            );
+        }
+        out.push((line, said.to_string()));
+    }
+    Ok(out)
+}
+
+/// A caveat, with the policy or component whose text says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caveat {
+    pub from: String,
+    pub text: String,
+}
+
+/// The caveats of the policy or component `name`: of its own text, then of
+/// each include in its order, at any depth, built-ins among them. A caveat
+/// said again, by another include or the same one twice, is listed once,
+/// where it is first said. With both SSH marks, `SSH_REMOTE_COMPONENT`
+/// decides (`Kept::ssh_login`), so what only the other says is left out: it
+/// is not true of the policy. `read` gives the text of one of the user's, as
+/// for `expand_placed`; a built-in's is sv2's own.
+pub fn caveats(
+    name: &str,
+    read: &dyn Fn(&str) -> Result<Option<String>, Error>,
+) -> Result<Vec<Caveat>, ExpandError> {
+    fn walk(
+        name: &str,
+        read: &dyn Fn(&str) -> Result<Option<String>, Error>,
+        seen: &mut Vec<String>,
+        depth: usize,
+        out: &mut Vec<Caveat>,
+    ) -> Result<(), ExpandError> {
+        if seen.iter().any(|s| s == name) || depth > MAX_INCLUDE_DEPTH {
+            return Ok(());
+        }
+        seen.push(name.to_string());
+        let fail = |error: PolicyError| ExpandError {
+            policy: name.to_string(),
+            error,
+        };
+        let text = match builtin(name) {
+            Some(b) => b.text.to_string(),
+            // A built-in sv2 does not have: expanding the policy says so.
+            None if name.starts_with(BUILTIN_PREFIX) => return Ok(()),
+            None => match read(name) {
+                Ok(Some(t)) => t,
+                Ok(None) => return Ok(()),
+                Err(e) => return Err(fail(PolicyError { line: 0, error: e })),
+            },
+        };
+        for (_, said) in caveats_in(&text).map_err(fail)? {
+            if !out.iter().any(|c| c.text == said) {
+                out.push(Caveat {
+                    from: name.to_string(),
+                    text: said,
+                });
+            }
+        }
+        // The helper's own components are not in the user's format; only
+        // the includes of a text that parses are followed.
+        let items = if name.starts_with(BUILTIN_PREFIX) {
+            parse(&text).unwrap_or_default()
+        } else {
+            parse(&text).map_err(fail)?
+        };
+        for item in items {
+            if let Item::Include { name: inc, .. } = item {
+                walk(&inc, read, seen, depth + 1, out)?;
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    walk(name, read, &mut seen, 0, &mut out)?;
+    if seen.iter().any(|s| s == SSH_REMOTE_COMPONENT) {
+        let remote = builtin(SSH_REMOTE_COMPONENT).map_or("", |b| b.text);
+        let remote = caveats_in(remote).unwrap_or_default();
+        out.retain(|c| c.from != SSH_TO_SELF_COMPONENT || remote.iter().any(|(_, t)| *t == c.text));
+    }
+    Ok(out)
+}
+
 /// The policy `name` of the user's, with every include of another of the
 /// user's policies replaced in place by its items, to `MAX_INCLUDE_DEPTH`.
 /// Includes of built-ins stay as references: the helper has its own copy,
@@ -1140,6 +1325,9 @@ fn expand_one(
     })?;
     let items = parse(&text).map_err(wrap)?;
     let accepted = accepts(&text, &items).map_err(wrap)?;
+    // A caveat that cannot be printed is a mistake of the file's, said as
+    // its others are.
+    caveats_in(&text).map_err(wrap)?;
     stack.push(name.to_string());
     let mut out = Vec::new();
     for item in items {
@@ -1429,6 +1617,20 @@ impl Kept {
     pub fn includes(&self, reference: &str) -> bool {
         builtins_included(&self.items).contains(&reference)
     }
+
+    /// Whether sshd is to take a login as the account of a profile with
+    /// this policy, and from where. `SSH_REMOTE_COMPONENT` wins over
+    /// `SSH_TO_SELF_COMPONENT`.
+    pub fn ssh_login(&self) -> SshLogin {
+        let included = builtins_included(&self.items);
+        if included.contains(&SSH_REMOTE_COMPONENT) {
+            SshLogin::FromAnywhere
+        } else if included.contains(&SSH_TO_SELF_COMPONENT) {
+            SshLogin::FromThisMac
+        } else {
+            SshLogin::Refused
+        }
+    }
 }
 
 /// FNV-1a. It tells two texts written by sv2 apart; it is not a defence
@@ -1540,10 +1742,19 @@ pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Pa
             Obelus("obstinate cobbler"),
         ));
     }
-    let rules: Vec<String> = ssh_ports(found_ssh_ports.iter().copied())
-        .into_iter()
-        .map(ssh_port_rule)
-        .collect();
+    // A policy that lets sshd take a login as the account leaves the ports
+    // open: said in the file, for whoever reads it.
+    let rules: Vec<String> = match kept.ssh_login() {
+        SshLogin::Refused => ssh_ports(found_ssh_ports.iter().copied())
+            .into_iter()
+            .map(ssh_port_rule)
+            .collect(),
+        open => vec![format!(
+            "{SSH_OPEN_KEY}{} (sshd: login {})",
+            kept.name,
+            open.about()
+        )],
+    };
     let last = fill_placeholders(
         &tag_denies(LAST, &source_required)?.replace(RULES, &rules.join("\n")),
         &subs,
@@ -1556,6 +1767,11 @@ pub fn parts(kept: &Kept, vars: &Vars, found_ssh_ports: &[u16]) -> Result<Vec<Pa
     });
     Ok(out)
 }
+
+/// The line written in place of the SSH port rules of a profile whose
+/// policy lets sshd take a login as its account: `;; sv2-ssh-open: NAME
+/// (...)`. The helper checks the kept policy, not this line.
+pub const SSH_OPEN_KEY: &str = ";; sv2-ssh-open: ";
 
 /// The rule of the last part that closes `port` of this Mac, tagged with
 /// the line of the placeholder it is written in place of.

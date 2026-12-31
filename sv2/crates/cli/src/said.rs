@@ -11,7 +11,8 @@
 //! Keys are aligned to one column, the same in every block unless a key is
 //! longer. A value is not wrapped: it is written short enough to fit 80
 //! columns, and a longer one is left to the terminal to wrap. Colors
-//! follow `color.rs`: names green, paths cyan, counts bold, context dim.
+//! follow `color.rs`: names green, paths cyan, counts bold, warnings
+//! yellow, context dim.
 
 use std::io::Write;
 
@@ -104,6 +105,7 @@ fn shown(value: &Value) -> Text {
             Look::Path => Shown::Path,
             Look::Count => Shown::Bold,
             Look::Dim | Look::Note => Shown::Dim,
+            Look::Warn => Shown::Warn,
             Look::Problem => Shown::Bad,
         };
         text.push(look, s.as_str());

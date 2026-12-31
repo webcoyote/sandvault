@@ -47,7 +47,8 @@ mod tests {
     use super::*;
     use std::process::Command;
     use sv2_common::policy::{
-        parse, IOS_SIMULATOR_COMPONENT, LOCALHOST_COMPONENT, NETWORK_COMPONENT, NO_INTERNET_POLICY,
+        parse, SshLogin, IOS_SIMULATOR_COMPONENT, LOCALHOST_COMPONENT, NETWORK_COMPONENT,
+        NO_INTERNET_POLICY, SSH_TO_SELF_POLICY,
     };
     use sv2_common::{
         tag_params, LOAD_TEST_SESSION_ID, PROFILE_PARAM_TAG, PROFILE_PARAM_WRITE,
@@ -479,6 +480,11 @@ mod tests {
             ),
         );
         let no_internet = kept(NO_INTERNET_POLICY, "(include \"sv2/no-internet\")\n");
+        let ssh_to_self = kept(
+            SSH_TO_SELF_POLICY,
+            "(include \"sv2/default-ssh-to-self\")\n",
+        );
+        assert_eq!(ssh_to_self.ssh_login(), SshLogin::FromThisMac);
         assert!(no_internet.includes(LOCALHOST_COMPONENT));
         assert!(!no_internet.includes(NETWORK_COMPONENT));
         // This Mac's address on the network, found outside the sandbox
@@ -496,6 +502,7 @@ mod tests {
             ("simulator", with_ios),
             ("orca", with_orca),
             ("no-internet", no_internet),
+            ("ssh-to-self", ssh_to_self),
         ]
         .into_iter()
         .enumerate()
@@ -584,6 +591,10 @@ mod tests {
                             .env(
                                 "SV_PROBE_NO_INTERNET",
                                 if *name == "no-internet" { "1" } else { "0" },
+                            )
+                            .env(
+                                "SV_PROBE_SSH_OPEN",
+                                if *name == "ssh-to-self" { "1" } else { "0" },
                             )
                             .env("SV_PROBE_THIS_MAC", this_mac)
                             // 1 from scripts/tests-sv2-ios: also probe that a session

@@ -8,9 +8,11 @@
 //! - the caller's profiles: one left half added or half removed (the helper
 //!   was killed, or macOS refused a step) is finished by running the same
 //!   command again;
-//! - each profile's account, and what sshd would do with a login as it;
+//! - each profile's account, and what sshd would do with a login as it,
+//!   against what its policy says (`SshLogin`); and, when one lets its
+//!   sessions reach sshd, whether it takes a password for the caller;
 //! - the ports this Mac's sshd listens on, and whether each profile's
-//!   sandbox file closes them;
+//!   sandbox file closes them, unless its policy opens them;
 //! - whether the policy file of each profile's policy still says what was
 //!   applied to the profile;
 //! - the user's own configuration (`home.rs`): whether there is any, and
@@ -31,11 +33,12 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
+use sv2_common::policy::SshLogin;
 use sv2_common::Error;
 use sv2_common::{
     local_ports_left_open, sandbox_profile_file, ssh_ports, ssh_ports_in_services,
     ssh_ports_in_sshd_config, Obelus, ALLOWED_GROUP, EXIT_VERSION_MISMATCH, HELPER_PATH,
-    SANDBOX_GROUP, SERVICES_FILE,
+    REMOTE_LOGIN_GROUP, SANDBOX_GROUP, SERVICES_FILE, SSH_SELF_GROUP,
 };
 
 use crate::agent::{self, Sources};
@@ -204,9 +207,10 @@ const SSHD_REFUSALS: [&str; 3] = [
     "forcecommand /usr/bin/false",
 ];
 
-/// The refusals missing from `sshd -T` output for an account. Empty means
-/// sshd refuses the account every way the drop-in says.
-pub fn sshd_missing_refusals(output: &str) -> Vec<String> {
+/// The refusals missing from `sshd -T` output for an account, `group`
+/// being the group whose `DenyGroups` must be among them. Empty means sshd
+/// refuses the account every way the drop-in says.
+pub fn sshd_missing_refusals(output: &str, group: &str) -> Vec<String> {
     let lines: Vec<String> = output.lines().map(|l| l.trim().to_lowercase()).collect();
     let mut missing: Vec<String> = SSHD_REFUSALS
         .iter()
@@ -214,7 +218,7 @@ pub fn sshd_missing_refusals(output: &str) -> Vec<String> {
         .map(|s| (*s).to_string())
         .collect();
     // DenyGroups is one line listing every denied group.
-    let group = SANDBOX_GROUP.to_lowercase();
+    let group = group.to_lowercase();
     let denied = lines.iter().any(|l| {
         l.strip_prefix("denygroups ")
             .is_some_and(|rest| rest.split([' ', ',']).any(|g| g == group))
@@ -225,9 +229,157 @@ pub fn sshd_missing_refusals(output: &str) -> Vec<String> {
     missing
 }
 
-/// Ask sshd what it would apply to a login as each account. `sshd -T` wants
-/// a host key it can read; a throwaway one in a private directory will do.
-fn check_sshd(accounts: &[&str], report: &mut Report) {
+/// Whether `sshd -T` output has any of the drop-in's `Match` refusals: the
+/// account is in a group a block applies to. (`DenyGroups` of
+/// `SANDBOX_GROUP` is global, and printed for every account.)
+fn sshd_refuses_somehow(output: &str) -> bool {
+    output
+        .lines()
+        .map(|l| l.trim().to_lowercase())
+        .any(|l| SSHD_REFUSALS.contains(&l.as_str()))
+}
+
+/// An address of no host (RFC 5737), for asking sshd about a login from
+/// another host.
+const ELSEWHERE: &str = "192.0.2.1";
+
+/// A profile's account, for asking sshd about it, with what its policy says
+/// sshd is to do.
+struct SshAccount<'a> {
+    profile: &'a str,
+    account: &'a str,
+    policy: String,
+    login: SshLogin,
+    /// Remote Login allows only some users, and not this one.
+    left_out: bool,
+}
+
+/// Whether Remote Login is limited to some users and `account` is not one:
+/// macOS then ends a login sshd itself would take. `sshd -T` does not say
+/// so, it is PAM's. dseditgroup exits 0 for a member, 67 for no member, and
+/// 64 when there is no such group (every user is allowed), measured on
+/// macOS 27.2.
+fn remote_login_leaves_out(account: &str) -> bool {
+    Command::new("/usr/sbin/dseditgroup")
+        .args(["-o", "checkmember", "-m", account, REMOTE_LOGIN_GROUP])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.code() == Some(67))
+}
+
+/// What sshd's answers about an account mean for it: `elsewhere` is what it
+/// applies to a login from another host, `here` to one from 127.0.0.1.
+fn judge_sshd(a: &SshAccount, elsewhere: &str, here: &str, report: &mut Report) {
+    let SshAccount {
+        profile,
+        account,
+        policy,
+        login,
+        left_out,
+    } = a;
+    let not_allowed = format!(
+        "policy {policy} allows a login as {account}, but Remote Login allows only some users and not this one, so macOS closes the connection; to allow it: sudo dseditgroup -o edit -a {account} -t user {REMOTE_LOGIN_GROUP}"
+    );
+    let set_again = format!("sv2 profile set {profile} --policy {policy}");
+    match login {
+        SshLogin::Refused => {
+            let missing = sshd_missing_refusals(elsewhere, SANDBOX_GROUP);
+            if missing.is_empty() {
+                report.ok(format!("sshd refuses a login as {account}"));
+            } else {
+                report.problem(format!(
+                    "sshd would not fully refuse a login as {account} (not in effect: {}). Something in sshd's configuration overrides {SSHD_DROPIN}; run 'sv2 install', and look for a Match block of your own that sets these",
+                    missing.join("; ")
+                ));
+            }
+        }
+        SshLogin::FromThisMac => {
+            let missing = sshd_missing_refusals(elsewhere, SSH_SELF_GROUP);
+            if missing.is_empty() {
+                report.ok(format!(
+                    "sshd refuses a login as {account} from other hosts"
+                ));
+            } else {
+                report.problem(format!(
+                    "sshd would not fully refuse a login as {account} from another host (not in effect: {}), and policy {policy} allows one from this Mac only; run: {set_again}. If that does not do it, look for a Match block of your own that sets these",
+                    missing.join("; ")
+                ));
+            }
+            if sshd_refuses_somehow(here) {
+                report.note(format!(
+                    "sshd refuses a login as {account} from this Mac, which policy {policy} allows; run: {set_again}"
+                ));
+            } else if *left_out {
+                report.note(not_allowed);
+            } else {
+                report.note(format!(
+                    "sshd takes a login as {account} from this Mac (policy {policy}): a shell outside the sandbox"
+                ));
+            }
+        }
+        SshLogin::FromAnywhere => {
+            if sshd_refuses_somehow(elsewhere) {
+                report.note(format!(
+                    "sshd refuses a login as {account} from other hosts, which policy {policy} allows; run: {set_again}"
+                ));
+            } else if *left_out {
+                report.note(not_allowed);
+            } else {
+                report.note(format!(
+                    "sshd takes a login as {account} from any address (policy {policy}): a shell outside the sandbox, for anyone the agent gives a key"
+                ));
+            }
+        }
+    }
+}
+
+/// How to have sshd take keys only. Both keywords: with PAM, as macOS has
+/// it, keyboard-interactive asks for the password too. sshd takes the first
+/// value it reads, so the file's name is before macOS's own (100-macos). It
+/// is read at each connection: nothing to restart.
+const NO_PASSWORDS: &str = "printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' | sudo tee /etc/ssh/sshd_config.d/010-no-passwords.conf";
+
+/// Whether `sshd -T` output takes a password, by either of its ways.
+fn sshd_takes_passwords(output: &str) -> bool {
+    output
+        .lines()
+        .map(|l| l.trim().to_lowercase())
+        .any(|l| l == "passwordauthentication yes" || l == "kbdinteractiveauthentication yes")
+}
+
+/// The caller's own account, which a session that reaches sshd can guess
+/// the password of: `profiles` are those whose policies let theirs, and
+/// `sshd` what it applies to a login as `user` from this Mac. Nothing is
+/// said when no profile reaches sshd, or only keys are taken.
+fn judge_own_login(user: &str, profiles: &[&str], sshd: &str, report: &mut Report) {
+    if profiles.is_empty() || !sshd_takes_passwords(sshd) {
+        return;
+    }
+    let (s, can, names) = (
+        if profiles.len() == 1 { "" } else { "s" },
+        if profiles.len() == 1 {
+            "its agent"
+        } else {
+            "their agents"
+        },
+        profiles
+            .iter()
+            .map(|p| format!("'{p}'"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    report.note(format!(
+        "sshd takes a password for your account {user}, and profile{s} {names} can reach sshd, so {can} can guess at it. To take only keys, for every account of this Mac (add your own key first; no restart needed): {NO_PASSWORDS}"
+    ));
+}
+
+/// Ask sshd what it would apply to a login as each account, from another
+/// host and from this Mac. `sshd -T` wants a host key it can read; a
+/// throwaway one in a private directory will do. A Match block with an
+/// `Address` applies only when an address is given.
+fn check_sshd(accounts: &[SshAccount], report: &mut Report) {
     report.section("accounts");
     if !Path::new(SSHD_DROPIN).is_file() {
         report.problem(format!(
@@ -259,32 +411,45 @@ fn check_sshd(accounts: &[&str], report: &mut Report) {
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
-    for account in accounts {
+    // Err(true): sshd rejects its configuration; Err(false): it cannot run.
+    let ask = |account: &str, addr: &str| -> Result<String, (bool, String)> {
         let out = Command::new(SSHD)
             .arg("-T")
             .arg("-h")
             .arg(&key)
             .arg("-C")
-            .arg(format!("user={account}"))
+            .arg(format!(
+                "user={account},addr={addr},host=sv2-doctor.invalid,laddr=127.0.0.1,lport=22"
+            ))
             .stdin(Stdio::null())
             .output();
         match out {
-            Ok(o) if o.status.success() => {
-                let missing = sshd_missing_refusals(&String::from_utf8_lossy(&o.stdout));
-                if missing.is_empty() {
-                    report.ok(format!("sshd refuses a login as {account}"));
-                } else {
-                    report.problem(format!(
-                        "sshd would not fully refuse a login as {account} (not in effect: {}). Something in sshd's configuration overrides {SSHD_DROPIN}; run 'sv2 install', and look for a Match block of your own that sets these",
-                        missing.join("; ")
-                    ));
-                }
+            Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+            Ok(o) => Err((true, String::from_utf8_lossy(&o.stderr).trim().to_string())),
+            Err(e) => Err((false, e.to_string())),
+        }
+    };
+    for a in accounts {
+        match ask(a.account, ELSEWHERE).and_then(|e| Ok((e, ask(a.account, "127.0.0.1")?))) {
+            Ok((elsewhere, here)) => judge_sshd(a, &elsewhere, &here, report),
+            Err((true, e)) => {
+                report.problem(format!("sshd cannot read its configuration: {e}"));
             }
-            Ok(o) => report.problem(format!(
-                "sshd cannot read its configuration: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            )),
-            Err(e) => report.note(format!("cannot run {SSHD}: {e}")),
+            Err((false, e)) => report.note(format!("cannot run {SSHD}: {e}")),
+        }
+    }
+    // A failure to ask was said above, of the same sshd.
+    let open: Vec<&str> = accounts
+        .iter()
+        .filter(|a| a.login != SshLogin::Refused)
+        .map(|a| a.profile)
+        .collect();
+    if !open.is_empty() {
+        if let Some(me) = crate::accounts::by_uid(crate::accounts::uid()) {
+            let me = me.name.to_string_lossy();
+            if let Ok(own) = ask(&me, "127.0.0.1") {
+                judge_own_login(&me, &open, &own, report);
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -303,11 +468,15 @@ fn port_list(ports: &[u16]) -> String {
 /// helper makes the same comparison before every session and refuses one
 /// that would fail it; here it is said without starting anything.
 /// `sandbox_file` gives a profile's sandbox file as text.
+/// `opened` gives the policy of a profile whose policy lets sshd take a
+/// login as its account, which leaves the ports open: said, and not a
+/// problem.
 fn check_ssh_ports(
     profiles: &[&ProfileLine],
     ports: &[u16],
     sshd_error: Option<&str>,
     sandbox_file: &dyn Fn(&ProfileLine) -> Result<String, Error>,
+    opened: &dyn Fn(&ProfileLine) -> Option<String>,
     report: &mut Report,
 ) {
     report.section("ports");
@@ -323,6 +492,13 @@ fn check_ssh_ports(
         String::new()
     };
     for p in profiles {
+        if let Some(policy) = opened(p) {
+            report.note(format!(
+                "profile '{}' can connect to this Mac's SSH port{extra}: policy {policy} lets it",
+                p.name
+            ));
+            continue;
+        }
         match sandbox_file(p) {
             Err(e) => report.problem(format!(
                 "the sandbox file of profile '{0}' cannot be read ({1}); run: sv2 profile add {0}",
@@ -647,11 +823,31 @@ fn examine(sources: &Sources, report: &mut Report) {
                 ));
             }
         }
-        check_sshd(&accounts, report);
         let with_accounts: Vec<&ProfileLine> = profiles
             .iter()
             .filter(|p| accounts.contains(&p.account.as_str()))
             .collect();
+        // What each policy says of sshd. One that cannot be read (`drift`
+        // said why) is held to the strictest.
+        let logins: Vec<(String, SshLogin)> = with_accounts
+            .iter()
+            .map(|p| match crate::policies::kept_for(p) {
+                Ok(k) => (k.name.clone(), k.ssh_login()),
+                Err(_) => (p.policy.clone(), SshLogin::Refused),
+            })
+            .collect();
+        let ssh_accounts: Vec<SshAccount> = with_accounts
+            .iter()
+            .zip(&logins)
+            .map(|(p, (policy, login))| SshAccount {
+                profile: &p.name,
+                account: &p.account,
+                policy: policy.clone(),
+                login: *login,
+                left_out: *login != SshLogin::Refused && remote_login_leaves_out(&p.account),
+            })
+            .collect();
+        check_sshd(&ssh_accounts, report);
         let (ports, sshd_error) = find_ssh_ports();
         check_ssh_ports(
             &with_accounts,
@@ -667,6 +863,11 @@ fn examine(sources: &Sources, report: &mut Report) {
                 let path = sandbox_profile_file(user, &p.name);
                 std::fs::read_to_string(&path)
                     .map_err(|e| Error::new(format!("{path}: {e}"), Obelus("nonchalant sprocket")))
+            },
+            &|p| {
+                let at = with_accounts.iter().position(|w| w.name == p.name)?;
+                let (policy, login) = &logins[at];
+                (*login != SshLogin::Refused).then(|| policy.clone())
             },
             report,
         );
@@ -940,7 +1141,7 @@ mod tests {
                      error: Option<&str>,
                      file: &dyn Fn(&ProfileLine) -> Result<String, Error>| {
             let mut r = Report::default();
-            check_ssh_ports(&[&a, &b], ports, error, file, &mut r);
+            check_ssh_ports(&[&a, &b], ports, error, file, &|_| None, &mut r);
             (r.problems(), r.text())
         };
         let (problems, text) = lines(&[22], None, &|_| Ok(closes(&[22])));
@@ -1036,12 +1237,15 @@ mod tests {
         // As `sshd -T` prints for a sandbox account, among much else.
         let refused = "port 22\nPubkeyAuthentication no\nauthorizedkeysfile none\n\
                        forcecommand /usr/bin/false\ndenygroups other sv2-sandboxes\n";
-        assert_eq!(sshd_missing_refusals(refused), Vec::<String>::new());
+        assert_eq!(
+            sshd_missing_refusals(refused, SANDBOX_GROUP),
+            Vec::<String>::new()
+        );
         // For the host user: only the global list applies.
         let host = "pubkeyauthentication yes\nauthorizedkeysfile .ssh/authorized_keys\n\
                     forcecommand none\ndenygroups sv2-sandboxes\n";
         assert_eq!(
-            sshd_missing_refusals(host),
+            sshd_missing_refusals(host, SANDBOX_GROUP),
             [
                 "pubkeyauthentication no",
                 "authorizedkeysfile none",
@@ -1051,16 +1255,135 @@ mod tests {
         // An admin's own Match block replaced the global DenyGroups.
         let overridden = refused.replace("other sv2-sandboxes", "other");
         assert_eq!(
-            sshd_missing_refusals(&overridden),
+            sshd_missing_refusals(&overridden, SANDBOX_GROUP),
             ["denygroups sv2-sandboxes"]
         );
         // A group whose name merely contains the name is not the group.
         let lookalike = refused.replace("other sv2-sandboxes", "sv2-sandboxes-old");
         assert_eq!(
-            sshd_missing_refusals(&lookalike),
+            sshd_missing_refusals(&lookalike, SANDBOX_GROUP),
             ["denygroups sv2-sandboxes"]
         );
-        assert_eq!(sshd_missing_refusals("").len(), 4);
+        assert_eq!(sshd_missing_refusals("", SANDBOX_GROUP).len(), 4);
+        // The group of a profile that may log in from this Mac.
+        let self_refused = refused.replace("other sv2-sandboxes", "sv2-sandboxes sv2-sshself");
+        assert_eq!(
+            sshd_missing_refusals(&self_refused, SSH_SELF_GROUP),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            sshd_missing_refusals(refused, SSH_SELF_GROUP),
+            ["denygroups sv2-sshself"]
+        );
+    }
+
+    /// The caller's password is spoken of only when a session can reach
+    /// sshd and sshd takes one, by either way; never as a problem.
+    #[test]
+    fn a_password_sshd_takes_is_said_when_a_session_can_reach_it() {
+        let judge = |profiles: &[&str], sshd: &str| {
+            let mut r = Report::default();
+            judge_own_login("pat", profiles, sshd, &mut r);
+            assert_eq!(r.problems(), 0);
+            r.text()
+        };
+        let sshd = |password: &str, kbd: &str| {
+            format!(
+                "port 22\nPasswordAuthentication {password}\nkbdinteractiveauthentication {kbd}\n"
+            )
+        };
+        for (password, kbd) in [("yes", "yes"), ("yes", "no"), ("no", "yes")] {
+            let text = judge(&["work"], &sshd(password, kbd));
+            assert!(
+                text.contains("your account pat, and profile 'work' can reach"),
+                "{text}"
+            );
+            assert!(text.contains(NO_PASSWORDS), "{text}");
+        }
+        assert!(NO_PASSWORDS.contains(r"no\nKbdInteractiveAuthentication no\n'"));
+        let text = judge(&["a", "b"], &sshd("yes", "yes"));
+        assert!(text.contains("profiles 'a', 'b' can reach"), "{text}");
+        assert_eq!(judge(&["work"], &sshd("no", "no")), "");
+        assert_eq!(judge(&[], &sshd("yes", "yes")), "");
+    }
+
+    /// Each policy's account is held to what the policy says of sshd.
+    #[test]
+    fn sshd_is_judged_by_the_policy() {
+        let refused = "pubkeyauthentication no\nauthorizedkeysfile none\n\
+                       forcecommand /usr/bin/false\ndenygroups sv2-sandboxes\n";
+        let self_refused = "pubkeyauthentication no\nauthorizedkeysfile none\n\
+                            forcecommand /usr/bin/false\ndenygroups sv2-sandboxes sv2-sshself\n";
+        let taken = "pubkeyauthentication yes\nauthorizedkeysfile .ssh/authorized_keys\n\
+                     forcecommand none\ndenygroups sv2-sandboxes\n";
+        let judge_as = |login, left_out, elsewhere: &str, here: &str| {
+            let a = SshAccount {
+                profile: "work",
+                account: "sv2-pat-work",
+                policy: "mine".into(),
+                login,
+                left_out,
+            };
+            let mut r = Report::default();
+            judge_sshd(&a, elsewhere, here, &mut r);
+            (r.problems(), r.text())
+        };
+        let judge = |login, elsewhere: &str, here: &str| judge_as(login, false, elsewhere, here);
+        // Remote Login's list of users leaves the account out: sshd would
+        // take the login, and macOS ends it.
+        for (login, elsewhere) in [
+            (SshLogin::FromThisMac, self_refused),
+            (SshLogin::FromAnywhere, taken),
+        ] {
+            let (problems, text) = judge_as(login, true, elsewhere, taken);
+            assert_eq!(problems, 0, "{text}");
+            assert!(!text.contains("takes a login"), "{text}");
+            assert!(
+                text.contains("dseditgroup -o edit -a sv2-pat-work -t user com.apple.access_ssh"),
+                "{text}"
+            );
+        }
+        let (problems, text) = judge(SshLogin::Refused, refused, refused);
+        assert_eq!(
+            (problems, text.as_str()),
+            (0, "ok      sshd refuses a login as sv2-pat-work\n")
+        );
+        let (problems, text) = judge(SshLogin::Refused, taken, taken);
+        assert_eq!(problems, 1, "{text}");
+        // From this Mac: refused from elsewhere, taken here.
+        let (problems, text) = judge(SshLogin::FromThisMac, self_refused, taken);
+        assert_eq!(problems, 0, "{text}");
+        assert!(
+            text.contains("refuses a login as sv2-pat-work from other hosts"),
+            "{text}"
+        );
+        assert!(
+            text.contains("takes a login as sv2-pat-work from this Mac (policy mine)"),
+            "{text}"
+        );
+        // Taken from elsewhere too: the Match block is not in effect.
+        let (problems, text) = judge(SshLogin::FromThisMac, taken, taken);
+        assert_eq!(problems, 1, "{text}");
+        assert!(
+            text.contains("run: sv2 profile set work --policy mine"),
+            "{text}"
+        );
+        // Still in the group refused everywhere: said, not a problem.
+        let (problems, text) = judge(SshLogin::FromThisMac, refused, refused);
+        assert_eq!(problems, 1, "{text}");
+        assert!(
+            text.contains(
+                "refuses a login as sv2-pat-work from this Mac, which policy mine allows"
+            ),
+            "{text}"
+        );
+        // From anywhere.
+        let (problems, text) = judge(SshLogin::FromAnywhere, taken, taken);
+        assert_eq!(problems, 0, "{text}");
+        assert!(text.contains("from any address (policy mine)"), "{text}");
+        let (problems, text) = judge(SshLogin::FromAnywhere, refused, refused);
+        assert_eq!(problems, 0, "{text}");
+        assert!(text.contains("which policy mine allows"), "{text}");
     }
 
     #[test]
