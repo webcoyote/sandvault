@@ -56,7 +56,7 @@ The agent works in the **workspace**, a folder that you and the sandbox can both
 
    The first time you run an agent in a profile, log in to it there. Each profile is its own macOS account, so logins aren't shared with yours or with other profiles.
 
-5. **Review the agent's work** by opening the same folder in your own editor.
+5. **Review the agent's work.** Git run in a folder the sandbox can write can be made to run a program as you, so don't run git, or an editor that does, in the workspace. For a git project, it's safer and simpler to run `sv2` in your own clone: see [Working from your own clone](@/docs/sv2/git-copies.md).
 
 > **Note:** The agent controls the files in the workspace. Be careful about running its scripts, build steps or git hooks from your own account, where they would run as you. Run them in the sandbox instead, with `sv2 shell`.
 

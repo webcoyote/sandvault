@@ -113,6 +113,7 @@ fn options_before_the_agent() {
         "run",
         "clipboard",
         "github",
+        "repo",
         "audit",
         "shell",
         "claude",
@@ -180,6 +181,8 @@ fn verbs_and_names_of_profile_and_policy() {
         "--pbcopy=default",
         "--audit-recorder=off",
         "--audit-recorder=on",
+        "--git=separate",
+        "--git=shared",
         "--write-scope=workspace",
         "--write-scope=project",
     ];
@@ -240,7 +243,7 @@ fn verbs_and_names_of_profile_and_policy() {
     );
     offers(
         "profile set work --write-scope=project --write-dir=a --write-dir=b ",
-        &with(&all, &toggles[..6]),
+        &with(&all, &toggles[..8]),
     );
     assert_eq!(at("profile set work --write-dir "), Reply::Files);
     assert_eq!(
@@ -346,7 +349,10 @@ fn the_other_commands() {
     offers_nothing("host completions zsh ");
     for name in ["uninstall", "host uninstall"] {
         offers(&format!("{name} "), &["--all-profiles"]);
-        offers_nothing(&format!("{name} --all-profiles "));
+        offers(
+            &format!("{name} --all-profiles "),
+            &["--discard-ignored", "--force"],
+        );
     }
     // The other names of `install` and `uninstall` are never offered.
     assert!(!HOST_VERBS.iter().any(|v| v.contains("install")));

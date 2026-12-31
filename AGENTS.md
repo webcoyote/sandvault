@@ -6,6 +6,15 @@ Before finalizing work ensure it conforms to docs/review-guidelines.md
 
 Before adding or changing an error message read docs/OBELUS.md
 
+## Building
+
+- `scripts/setup` installs Rust, Backlog.md and the other tools. Run it once, or
+  when `cargo` or `backlog` is not found.
+- `scripts/run ARGS...` builds `sv2` and runs this checkout's `sv2` with ARGS,
+  from the current directory. `scripts/build` only builds.
+- `scripts/run install` installs the root helper and asks for a password. Run
+  it once, and again after the version changes.
+
 ## Website
 
 The product site (https://sandvault.codeofhonor.com) lives in `website/`;

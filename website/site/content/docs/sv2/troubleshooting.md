@@ -12,6 +12,8 @@ sv2 doctor
 
 `sv2 doctor` checks your install and every profile. It changes nothing and doesn't need your password. Its lines are grouped by what they check (`helper:`, `profiles:`, `ports:` and so on), each starting with `✓` (fine), `·` (worth knowing) or `✗` (a problem), and every problem comes with the command that fixes it. The last line says how many problems there are to put right. Where those marks can't show, it uses `+`, `-` and `x`.
 
+It checks that git can find `git-remote-sv2`, which `git fetch sandbox` needs in [your own clone](@/docs/sv2/git-copies.md), and that your git config doesn't refuse it.
+
 It also shows which profiles have an up-to-date copy of `~/.config/sandvault2/home`, and whether a profile's policy file has changed since the policy was set.
 
 When `sv2 install` or the creation of a profile (`sv2 profile add`, or the first `sv2 run`) stops partway, its error ends with `to find what is wrong, run: sv2 doctor`. Errors that already say what to do, such as a name sv2 needs being taken, don't.

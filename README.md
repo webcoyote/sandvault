@@ -73,6 +73,22 @@ git repository it starts in, or that directory and below when it is in
 none, and must start in the workspace (see
 [What a session writes](#what-a-session-writes)).
 
+In a git repository of your own, outside the workspace, the agent works in its
+own copy instead, and you review its work with ordinary git:
+
+```bash
+cd ~/src/myrepo
+sv2 claude
+git diff HEAD...sandbox-wip/main   # what the agent did, committed or not
+git merge sandbox/main             # take its commits
+```
+
+This is `--git=separate`, which new profiles have. An older profile keeps the
+shared workspace until `sv2 profile set NAME --git=separate`. `sv2 repo` lists,
+clones and removes the agent's copies; a removal, also of a profile, first saves
+the work you don't have as branches in your clone. See
+[Working from your own clone](https://sandvault.codeofhonor.com/docs/sv2/git-copies/).
+
 ```bash
 # Create the default sandbox, then go to its workspace (or a project in it)
 sv2 profile add default

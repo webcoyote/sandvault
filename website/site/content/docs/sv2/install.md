@@ -64,7 +64,7 @@ brew uninstall sandvault   # if installed with Homebrew
 Run `sv2 uninstall` **before** `brew uninstall`: the helper, the sudoers file and the sandbox accounts live outside Homebrew's folder, and only `sv2` can remove them.
 
 - `sv2 uninstall` won't run while profiles exist; it lists them.
-- `sv2 uninstall --all-profiles` also removes every profile of every user.
+- `sv2 uninstall --all-profiles` also removes every profile of every user. Your own profiles are removed as [`sv2 profile remove`](@/docs/sv2/usage.md#profiles) removes them: it first saves the work in their git repositories, as [`sv2 repo remove`](@/docs/sv2/git-copies.md#projects-the-agent-started-and-removing-its-copies) does, and deletes the unchanged copies of `~/.config/sandvault2/root` from their workspaces, so a workspace with nothing else in it is removed too. It can't do either for other users' profiles.
 - Workspaces that still have files in them are kept in `/Users/sandvault`, and `uninstall` lists them. Empty ones are removed.
 - The hidden `sandvault` account stays as long as any workspace does. Empty the workspaces and run `sv2 uninstall` again to remove both.
 - What `sv2 audit` kept of your sessions, in `~/.local/state/sandvault2/audit` (each session's record with its full command line, and the paths and services each was denied), is deleted by `sv2 uninstall`, and that of one profile by `sv2 profile remove NAME`; their recorders are stopped first. Each removes only yours: another user of the Mac removes their own with `rm -r ~/.local/state/sandvault2/audit`. See [What is kept, and removing it](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused).

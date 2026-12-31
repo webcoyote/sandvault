@@ -24,10 +24,13 @@ mod migrate;
 mod policies;
 mod probe;
 mod repair;
+mod repo;
 mod report;
+mod repos;
 mod said;
 mod settings;
 mod shell;
+mod sync;
 mod vartmp;
 mod wizard;
 
@@ -156,13 +159,24 @@ fn bundled_helper() -> Result<PathBuf, Error> {
 /// gets installed at all. Once a root-owned copy exists, the other verbs use
 /// that one, so a prefix someone else can write is not run as root again.
 fn admin(verb: &str, extra: &[&str]) -> ExitCode {
+    match admin_told(verb, extra) {
+        Ok((status, blocks)) => {
+            said::say_all(&blocks);
+            exit_code(status)
+        }
+        Err(code) => code,
+    }
+}
+
+/// `admin`, with what the helper told returned instead of said.
+fn admin_told(
+    verb: &str,
+    extra: &[&str],
+) -> Result<(std::process::ExitStatus, Vec<said::Block>), ExitCode> {
     let helper = if verb != "install" && Path::new(HELPER_PATH).is_file() {
         PathBuf::from(HELPER_PATH)
     } else {
-        match bundled_helper() {
-            Ok(h) => h,
-            Err(e) => return fail(&e),
-        }
+        bundled_helper().map_err(|e| fail(&e))?
     };
     let mut cmd = Command::new(SUDO);
     cmd.arg("-p")
@@ -171,13 +185,7 @@ fn admin(verb: &str, extra: &[&str]) -> ExitCode {
         .arg(&helper)
         .args([MODE_ADMIN, install_version().as_str(), verb])
         .args(extra);
-    match told(&mut cmd, None, Obelus("petulant cauldron")) {
-        Ok((status, blocks)) => {
-            said::say_all(&blocks);
-            exit_code(status)
-        }
-        Err(code) => code,
-    }
+    told(&mut cmd, None, Obelus("petulant cauldron"))
 }
 
 /// Run `cmd`, a helper verb, with `input` on its standard input (else the
@@ -641,6 +649,20 @@ fn ensure_profile(profile: &str) -> Result<ProfileLine, ExitCode> {
         // A workspace kept from an earlier 'default' profile.
         repair::after_profile_add(DEFAULT_PROFILE).say_with(block);
         profiles = list_profiles()?;
+        // As profile add does for a new profile.
+        let made = settings::load(profile).and_then(|mut s| {
+            s.turn(&settings::GIT_SEPARATE, true);
+            let home = passwd_home().ok_or_else(|| {
+                Error::new(
+                    "cannot find your home directory",
+                    Obelus("orphaned doormat"),
+                )
+            })?;
+            settings::save_in(&home, profile, &s)
+        });
+        if let Err(e) = made {
+            warn(&e.context(|m| format!("{m}; the profile works in the shared workspace until: sv2 profile set {profile} {}", settings::GIT_SEPARATE.on)));
+        }
     }
     let Some(p) = profiles.into_iter().find(|p| p.name == profile) else {
         return Err(fail(&Error::new(
@@ -682,57 +704,258 @@ fn active_profile(name: &str) -> Option<ProfileLine> {
         .find(|p| p.name == name && p.state == "active")
 }
 
-/// `sv2 profile remove NAME`. The helper keeps a workspace that is not
-/// empty, so first, while there is a sandbox account to ask, that account
+/// Do `what` with the git repositories in the sandbox of `p`.
+fn with_repos<T>(
+    p: &ProfileLine,
+    what: impl FnOnce(&repos::Repos) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let home = passwd_home().ok_or_else(|| {
+        Error::new(
+            "your account has no home directory",
+            Obelus("nomadic doormat"),
+        )
+    })?;
+    let (git, helper_dir) = sync::host_git()?;
+    what(&repos::Repos {
+        profile: &p.name,
+        home: &home,
+        git,
+        helper_dir,
+        session: &|service, args| launcher_command(p, &shell::Kind::Repo(service), args),
+    })
+}
+
+/// `sv2 repo`.
+fn repo_command(profile: &str, verb: &repos::Verb) -> ExitCode {
+    let Some(p) = active_profile(profile) else {
+        return fail(&Error::new(
+            format!("cannot use profile '{profile}': see sv2 profile list, or sv2 doctor"),
+            Obelus("vanished bellhop"),
+        ));
+    };
+    let cwd = std::env::current_dir();
+    let done = with_repos(&p, |r| match verb {
+        repos::Verb::List => r
+            .list()
+            .map(|block| said::print(&[block], report::Stream::Out)),
+        repos::Verb::Clone { name, dir } => {
+            let cwd = cwd.map_err(|e| {
+                Error::new(
+                    format!("cannot use the current directory: {e}"),
+                    Obelus("bottomless puddle"),
+                )
+            })?;
+            r.clone(name, dir.as_deref(), &cwd).map(|b| said::say(&b))
+        }
+        repos::Verb::Remove { name, loss } => {
+            r.remove(name, *loss, cwd.ok().as_deref(), &said::say)
+        }
+    });
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(&e),
+    }
+}
+
+/// Save the work in the git repositories of `p`, which is to be removed.
+fn save_repos(p: &ProfileLine, loss: repos::Loss) -> Result<Vec<repos::Saved>, Error> {
+    let cwd = std::env::current_dir().ok();
+    let saved = with_repos(p, |r| r.save_all(loss, cwd.as_deref())).map_err(|e| {
+        e.context(|m| {
+            format!(
+                "profile '{}' was not removed. {m}\nTo remove it and lose all work in its git repositories, add {}",
+                p.name,
+                repos::Loss::FORCE
+            )
+        })
+    })?;
+    for s in &saved {
+        said::say(&s.block());
+    }
+    Ok(saved)
+}
+
+/// After the removal of profile `name`: its git remotes, in your clones.
+fn forget_repos(name: &str, saved: &[repos::Saved]) {
+    let (Some(home), Ok((git, helper_dir))) = (passwd_home(), sync::host_git()) else {
+        return;
+    };
+    repos::Repos {
+        profile: name,
+        home: &home,
+        git,
+        helper_dir,
+        // Nothing is asked of a sandbox that is gone.
+        session: &|_, _| Command::new("/usr/bin/false"),
+    }
+    .detach_all(saved);
+}
+
+/// A profile about to be removed: what sv2 does on the host once the helper
+/// has removed it (`finish_removal`).
+struct Removal {
+    name: String,
+    /// Its sandbox account, to tell its block from the helper's others.
+    account: String,
+    saved: Vec<repos::Saved>,
+    /// How many unchanged copies of `~/.config/sandvault2/root` its sandbox
+    /// account deleted.
+    pruned: u64,
+}
+
+/// Before the helper removes `profiles` (each with the line `profile-list`
+/// gave, when there is one): the work in the git repositories of the
+/// active ones is saved, unless `loss` is everything, and nothing is
+/// removed when it cannot be. Then, as the helper keeps a workspace that
+/// is not empty, and while there is a sandbox account to ask, that account
 /// deletes its unchanged copies of `~/.config/sandvault2/root` from the
 /// workspace (`home::prune`). Only an active profile can be asked; about
 /// any other, and about a name that is no profile, the helper has the say.
-fn profile_remove(name: &str) -> ExitCode {
-    let pruned = home::prune(name, &|| {
-        let p = active_profile(name)?;
-        Some(launcher_command(&p, &shell::Kind::Prune, &[]))
-    });
+fn prepare_removals(
+    profiles: &[(String, Option<ProfileLine>)],
+    loss: repos::Loss,
+) -> Result<Vec<Removal>, Error> {
+    fn active(line: &Option<ProfileLine>) -> Option<&ProfileLine> {
+        line.as_ref().filter(|p| p.state == "active")
+    }
+    let mut removals = Vec::new();
+    for (name, line) in profiles {
+        let saved = match active(line).filter(|_| loss != repos::Loss::Everything) {
+            None => Vec::new(),
+            Some(p) => save_repos(p, loss)?,
+        };
+        removals.push(Removal {
+            name: name.clone(),
+            account: line.as_ref().map(|p| p.account.clone()).unwrap_or_default(),
+            saved,
+            pruned: 0,
+        });
+    }
+    for (r, (_, line)) in removals.iter_mut().zip(profiles) {
+        let p = active(line);
+        r.pruned = home::prune(&r.name, &|| {
+            p.map(|p| launcher_command(p, &shell::Kind::Prune, &[]))
+        });
+    }
+    Ok(removals)
+}
+
+/// Whether `block` is the one the helper told of removing `r`.
+fn tells_removal(block: &said::Block, r: &Removal) -> bool {
+    block.action == "Remove workspace"
+        && block.name == r.name
+        && block.fields.iter().any(|f| {
+            f.key == "account"
+                && f.lines.first().is_some_and(|v| {
+                    v.to_plain()
+                        .strip_prefix(r.account.as_str())
+                        .is_some_and(|rest| rest.starts_with(' '))
+                })
+        })
+}
+
+/// After the helper removed `r` and told `block` of it: what sv2 keeps on
+/// the host of the profile is forgotten, and the files the removed account
+/// owned in a kept workspace become yours. Says `block` with what was done.
+fn finish_removal(r: &Removal, mut block: said::Block) {
+    let name = r.name.as_str();
+    if r.pruned > 0 {
+        let files = if r.pruned == 1 { " file" } else { " files" };
+        block.push(
+            "pruned",
+            said::Value::new()
+                .count(r.pruned.to_string())
+                .plain(format!("{files} the same as in "))
+                .path(home::Target::Workspace.shown()),
+        );
+    }
+    // Temporaries last, as in the mockup: after what sv2 did.
+    let temporaries: Vec<_> = block
+        .fields
+        .iter()
+        .position(|f| f.key == "temporaries")
+        .map(|i| block.fields.remove(i))
+        .into_iter()
+        .collect();
+    let after = repair::after_profile_remove(name);
+    credentials::forget_profile(name);
+    home::forget_profile(name);
+    settings::forget_profile(name);
+    // What sv2 audit kept of the profile's sessions: yours alone.
+    if let Some(v) = forgotten_value(&audit::forget_profile(name)) {
+        block.push("audit", v);
+    }
+    if let Some(p) = &after.permissions {
+        block.push("permissions", p.clone());
+    }
+    block.fields.extend(temporaries);
+    said::say(&block);
+    forget_repos(name, &r.saved);
+    if let Some(skipped) = after.skipped {
+        skipped();
+    }
+}
+
+/// `sv2 profile remove NAME`: `prepare_removals`, the helper, then
+/// `finish_removal`.
+fn profile_remove(name: &str, loss: repos::Loss) -> ExitCode {
+    let removals = match prepare_removals(&[(name.to_string(), active_profile(name))], loss) {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
     match call("profile-remove", &[name]) {
         Ok(blocks) => {
-            let mut block = first_block(blocks, "Remove workspace", name);
-            if pruned > 0 {
-                let files = if pruned == 1 { " file" } else { " files" };
-                block.push(
-                    "pruned",
-                    said::Value::new()
-                        .count(pruned.to_string())
-                        .plain(format!("{files} the same as in "))
-                        .path(home::Target::Workspace.shown()),
-                );
-            }
-            // Temporaries last, as in the mockup: after what sv2 did.
-            let temporaries: Vec<_> = block
-                .fields
-                .iter()
-                .position(|f| f.key == "temporaries")
-                .map(|i| block.fields.remove(i))
-                .into_iter()
-                .collect();
-            let after = repair::after_profile_remove(name);
-            credentials::forget_profile(name);
-            home::forget_profile(name);
-            settings::forget_profile(name);
-            // What sv2 audit kept of the profile's sessions: yours alone.
-            if let Some(v) = forgotten_value(&audit::forget_profile(name)) {
-                block.push("audit", v);
-            }
-            if let Some(p) = &after.permissions {
-                block.push("permissions", p.clone());
-            }
-            block.fields.extend(temporaries);
-            said::say(&block);
-            if let Some(skipped) = after.skipped {
-                skipped();
+            if let Some(r) = removals.first() {
+                finish_removal(r, first_block(blocks, "Remove workspace", name));
             }
             ExitCode::SUCCESS
         }
         Err(code) => code,
     }
+}
+
+/// `sv2 uninstall [--all-profiles]`. With `--all-profiles`, your profiles
+/// are removed as `profile remove` removes them (`prepare_removals`,
+/// `finish_removal`); another user's sandbox is not yours to ask, and the
+/// helper removes it alone.
+fn uninstall(all_profiles: bool, loss: repos::Loss) -> ExitCode {
+    let mut removals = Vec::new();
+    if all_profiles {
+        let profiles = match list_profiles() {
+            Ok(p) => p,
+            Err(_) if loss == repos::Loss::Everything => Vec::new(),
+            Err(code) => return code,
+        };
+        let profiles: Vec<_> = profiles
+            .into_iter()
+            .map(|p| (p.name.clone(), Some(p)))
+            .collect();
+        removals = match prepare_removals(&profiles, loss) {
+            Ok(r) => r,
+            Err(e) => return fail(&e),
+        };
+    }
+    let extra: &[&str] = if all_profiles {
+        &[UNINSTALL_ALL_PROFILES]
+    } else {
+        &[]
+    };
+    let (status, blocks) = match admin_told("uninstall", extra) {
+        Ok(told) => told,
+        Err(code) => return code,
+    };
+    // A profile the helper told of is gone, even when it then failed.
+    for block in blocks {
+        match removals.iter().find(|r| tells_removal(&block, r)) {
+            Some(r) => finish_removal(r, block),
+            None => said::say(&block),
+        }
+    }
+    let code = exit_code(status);
+    if code == ExitCode::SUCCESS {
+        forget_audit();
+    }
+    code
 }
 
 /// What `sv2 profile remove` says it removed of what sv2 audit kept, or
@@ -1332,10 +1555,54 @@ fn run(
         dirs: set.write_dirs.iter().map(OsString::from).collect(),
         repos: set.write_repos.iter().map(OsString::from).collect(),
     };
-    let start = match shell::start(cwd.as_deref(), profile, &p.workspace, &writes, &kept) {
+    // From a clone of the user's own, in a profile that keeps git
+    // repositories apart: in the sandbox's copy, brought up to date.
+    let separate = settings::load(profile).is_ok_and(|s| s.has(&settings::GIT_SEPARATE));
+    let project = match cwd.as_deref().filter(|_| separate).map(sync::around) {
+        None | Some(Ok(None)) => None,
+        Some(Ok(Some(project))) => Some(project),
+        Some(Err(e)) => return fail(&e),
+    };
+    let synced = match project {
+        None => None,
+        Some(project) => {
+            if writes.scope.or(kept.scope) == Some(settings::WriteScope::Project) {
+                return fail(&Error::new(
+                    format!("--write-scope=project cannot limit a session to one project when profile '{profile}' has {}: the projects are in the sandbox home, which every session writes. Add --write-scope=workspace", settings::GIT_SEPARATE.on),
+                    Obelus("porous umbrella"),
+                ));
+            }
+            let session = |service, args: &[OsString]| {
+                launcher_command(&p, &shell::Kind::Repo(service), args)
+            };
+            match sync::before(project, profile, &session) {
+                Ok(s) => {
+                    if let Some(home) = passwd_home() {
+                        s.remember(&home, profile);
+                    }
+                    Some(s)
+                }
+                Err(e) => return fail(&e),
+            }
+        }
+    };
+    let start = match &synced {
+        Some(s) => Ok(shell::Start {
+            dir: s.dir.clone(),
+            writes: Vec::new(),
+            ignored: None,
+        }),
+        None => shell::start(cwd.as_deref(), profile, &p.workspace, &writes, &kept),
+    };
+    let start = match start {
         Ok(s) => s,
         Err(e) => return fail(&e),
     };
+    if synced.is_none() {
+        if let Some(e) = shell::shared_repo_warning(&start.dir, &p.workspace, profile, separate) {
+            warn(&e);
+        }
+    }
     if let Some(whose) = &start.ignored {
         warn(&Error::new(
             format!("--write-dir and --write-repo {whose} have no effect: the session writes the whole workspace"),
@@ -1344,6 +1611,9 @@ fn run(
     }
     let home = std::env::var_os("HOME");
     let mut env = shell::forwarded_env(&|name| std::env::var_os(name), home.as_deref());
+    if let Some(s) = &synced {
+        env.push(s.session_env());
+    }
     // --pbcopy=decline: the stand-in pbcopy fails, so a program that falls
     // back to OSC 52 when pbcopy fails copies through the terminal to the
     // user's clipboard (#445). A definition's wrapper can set it too.
@@ -1419,12 +1689,22 @@ fn run(
         (cmd, session)
     };
     // The session: its recorder started, unless --audit-recorder=off, then sv2
-    // becomes sudo.
-    let exec = |(mut cmd, session): (Command, String)| {
+    // becomes sudo; or waits for it, when there is work to fetch after it.
+    let exec = |(mut cmd, session): (Command, String), obelus: Obelus| -> ExitCode {
         if recorder {
             audit::recorder::start(profile, &session);
         }
-        cmd.exec()
+        let err = match &synced {
+            None => cmd.exec(),
+            Some(s) => match sync::wait_for(&mut cmd) {
+                Ok(status) => {
+                    s.after();
+                    return exit_code(status);
+                }
+                Err(e) => e,
+            },
+        };
+        fail(&Error::new(format!("cannot run {SUDO}: {err}"), obelus))
     };
     // Before the session, in sessions of their own: the user's files, for
     // the sandbox home and for the workspace.
@@ -1432,11 +1712,10 @@ fn run(
         launch(&shell::Kind::Unpack(target), &[]).0
     });
     let Some(def) = def else {
-        let err = exec(launch(&shell::Kind::Shell, agent_args));
-        return fail(&Error::new(
-            format!("cannot run {SUDO}: {err}"),
+        return exec(
+            launch(&shell::Kind::Shell, agent_args),
             Obelus("plucky snorkel"),
-        ));
+        );
     };
 
     let home = sv2_common::home_path(&p.account);
@@ -1471,11 +1750,7 @@ fn run(
         wrapper: def.wrapper.as_ref().map_or("", |(_, text)| text.as_str()),
         paths: &paths,
     };
-    let err = exec(launch(&kind, &args));
-    fail(&Error::new(
-        format!("cannot run {SUDO}: {err}"),
-        Obelus("sluggish gumdrop"),
-    ))
+    exec(launch(&kind, &args), Obelus("sluggish gumdrop"))
 }
 
 /// A token's lifetime in days, as `--days` gave it: 90 if it did not.
@@ -1498,6 +1773,14 @@ fn main() -> ExitCode {
         ));
     }
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // git runs this program by this name for an address sv2::PROFILE/NAME.
+    if std::env::args_os()
+        .next()
+        .is_some_and(|a| repo::is_remote_helper(&a))
+    {
+        color::set(color::When::Auto);
+        return repo::remote_helper(&argv);
+    }
     // A session's recorder, which sv2 starts before it execs.
     if argv.first().is_some_and(|a| a == audit::recorder::ARG) {
         return audit::recorder::main(&argv[1..]);
@@ -1550,18 +1833,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Cmd::Install => admin("install", &[]),
-        Cmd::Uninstall { all_profiles } => {
-            let extra: &[&str] = if all_profiles {
-                &[UNINSTALL_ALL_PROFILES]
-            } else {
-                &[]
-            };
-            let code = admin("uninstall", extra);
-            if code == ExitCode::SUCCESS {
-                forget_audit();
-            }
-            code
-        }
+        Cmd::Uninstall { all_profiles, loss } => uninstall(all_profiles, loss),
         Cmd::UserAllow(user) => admin("user-allow", &[&user]),
         Cmd::UserDeny(user) => admin("user-deny", &[&user]),
         // After the helper has done its part, `sv2` itself (the host user,
@@ -1581,6 +1853,14 @@ fn main() -> ExitCode {
                 if let Err(e) = browser_ready(b, agent::brew_prefix()) {
                     return fail(&e);
                 }
+            }
+            // A new profile keeps git repositories apart. One that exists
+            // already is left as it is.
+            let mut toggles = toggles;
+            if !toggles.iter().any(|(t, _)| *t == &settings::GIT_SEPARATE)
+                && !profile_names_quietly().contains(&name)
+            {
+                toggles.push((&settings::GIT_SEPARATE, true));
             }
             let added = match &policy {
                 None => call("profile-add", &[&name]),
@@ -1668,7 +1948,8 @@ fn main() -> ExitCode {
         Cmd::PolicyNewAgain(name) => policies::new_again(&name),
         Cmd::PolicyRename { old, new } => policies::rename(&old, &new),
         Cmd::PolicyRemove(name) => policies::remove(&name),
-        Cmd::ProfileRemove(name) => profile_remove(&name),
+        Cmd::ProfileRemove(name, loss) => profile_remove(&name, loss),
+        Cmd::Repo { profile, verb } => repo_command(&profile, &verb),
         Cmd::ProfileList => profile_list(),
         Cmd::ProfileShow(name) => profile_show(&name),
         Cmd::Run {

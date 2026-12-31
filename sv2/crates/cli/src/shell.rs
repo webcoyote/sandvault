@@ -113,6 +113,9 @@ pub enum Kind<'a> {
     /// The clipboard stand-in, run as `pbcopy` or `pbpaste`, with no login
     /// shell.
     Clipboard(&'static str),
+    /// `guest/repo.sh`, for `git-remote-sv2`: one end of git's transport,
+    /// on the repository the arguments name. No login shell.
+    Repo(crate::repo::Service),
 }
 
 impl Kind<'_> {
@@ -125,6 +128,7 @@ impl Kind<'_> {
             Kind::Unpack(target) => format!("unpack {}", target.word()),
             Kind::Prune => "prune".to_string(),
             Kind::Clipboard(name) => format!("clipboard {name}"),
+            Kind::Repo(service) => format!("repo {}", service.word()),
         }
     }
 
@@ -140,6 +144,11 @@ impl Kind<'_> {
             Kind::Unpack(target) => vec!["unpack".into(), target.word().into()],
             Kind::Prune => vec!["prune".into()],
             Kind::Clipboard(name) => vec!["clipboard".into(), (*name).into()],
+            Kind::Repo(service) => vec![
+                "repo".into(),
+                crate::repo::SCRIPT.into(),
+                service.word().into(),
+            ],
             Kind::Agent {
                 name,
                 native,
@@ -377,6 +386,32 @@ pub fn start(
         dir: dir.to_string(),
         writes: kept,
         ignored: None,
+    })
+}
+
+/// What to warn of when a session starts in a git repository of the
+/// workspace, which the host user may be tempted to run git in too. None
+/// when `dir` is in none.
+pub fn shared_repo_warning(
+    dir: &str,
+    workspace: &str,
+    profile: &str,
+    separate: bool,
+) -> Option<Error> {
+    let found = !matches!(repo_dirs(Path::new(dir), workspace), Ok(None));
+    let switch = if separate {
+        String::new()
+    } else {
+        format!(
+            ", after: sv2 profile set {profile} {}",
+            crate::settings::GIT_SEPARATE.on
+        )
+    };
+    found.then(|| {
+        Error::new(
+            format!("this git repository is shared with the sandbox, which can change its settings so that any git command you run here, or your shell prompt or editor runs, starts a program as you. Safer: run sv2 from a clone of your own, outside the workspace{switch}"),
+            Obelus("communal toothbrush"),
+        )
     })
 }
 

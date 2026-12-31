@@ -123,7 +123,7 @@ Each profile is a separate sandbox, with its own macOS account, home folder and 
 sv2 profile add NAME       # make a profile
 sv2 profile list           # list profiles, one line each
 sv2 profile show NAME      # everything about one profile
-sv2 profile remove NAME    # remove one; a workspace with files in it is kept
+sv2 profile remove NAME    # remove one; keeps a workspace with files, saves git work
 sv2 profile set NAME --simulators=2   # a setting of the profile's
 sv2 profile set NAME --browser=chrome # the browser sv-browser starts
 sv2 profile set NAME --write-dir lib  # an option of sv2 run every session has
@@ -192,6 +192,8 @@ sv2: Add workspace work
 You and the sandbox can both read and write everything in the workspace, so it's where you put what the agent should work on. See [Your first session](@/docs/sv2/_index.md#your-first-session).
 
 ### What a session writes
+
+> **Note:** This is about sessions that work in the workspace. In a profile with `--git=separate`, the default for new ones, a session started in a git clone of your own works in the sandbox's copy instead. See [Working from your own clone](@/docs/sv2/git-copies.md).
 
 A session starts in your current directory when that's in the profile's workspace. By default the session writes the **whole workspace**, wherever in it you start; started from anywhere else, it starts at the top of the workspace.
 

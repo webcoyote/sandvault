@@ -26,6 +26,8 @@
 //! The profiles of other users are theirs to look at: the helper lists only
 //! the caller's.
 
+use std::ffi::OsStr;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
@@ -457,12 +459,123 @@ pub fn run(sources: &Sources) -> ExitCode {
     }
 }
 
+/// Whether git can reach the sandbox's copies of repositories: it runs
+/// `git-remote-sv2`, this program under another name (`repo.rs`), which it
+/// looks for on PATH. sv2's own git also looks beside sv2. `exe` is this
+/// program, with no links in its path.
+fn check_git(git: Option<&str>, exe: Option<&Path>, path: &OsStr, report: &mut Report) {
+    report.section("git");
+    let Some(git) = git else {
+        report.problem("git is not installed, and working from your own clone needs it: xcode-select --install");
+        return;
+    };
+    // The wording of "never" is git's; a user's git config can have it for
+    // every protocol it does not know.
+    let setting = |key: &str| {
+        crate::sync::bare_git(git, None, Path::new("/"))
+            .args(["config", "--get", key])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    // The first that is set decides.
+    let refused = ["protocol.sv2.allow", "protocol.allow"]
+        .into_iter()
+        .find_map(|key| setting(key).map(|v| (key, v)))
+        .filter(|(_, v)| v == "never");
+    if let Some((key, _)) = refused {
+        report.problem(format!(
+            "your git config has {key}=never, so git refuses the sandbox's repositories; allow them: git config --global protocol.sv2.allow user"
+        ));
+    }
+
+    let name = crate::repo::HELPER_NAME;
+    let on_path = |name: &str| {
+        std::env::split_paths(path)
+            .map(|dir| dir.join(name))
+            .find(|p| p.to_str().is_some_and(is_program))
+    };
+    let is_this = |p: &Path| exe.is_some() && p.canonicalize().ok().as_deref() == exe;
+    let Some(found) = on_path(name) else {
+        // Beside the sv2 the user runs, when that is on PATH.
+        let fix = match (on_path("sv2").filter(|p| is_this(p)), exe) {
+            (Some(sv2), _) => format!("ln -s sv2 {}", shell_word(&sv2.with_file_name(name))),
+            (None, Some(exe)) if exe.with_file_name(name).exists() => format!(
+                "add {} to PATH",
+                exe.parent().unwrap_or(Path::new("/")).display()
+            ),
+            (None, Some(exe)) => format!(
+                "ln -s {} DIR/{name}, with DIR a directory on PATH",
+                shell_word(exe)
+            ),
+            (None, None) => "install sv2 again".to_string(),
+        };
+        report.problem(format!(
+            "{name} is not on PATH, so git cannot fetch from a sandbox (git fetch sandbox); to fix it: {fix}"
+        ));
+        return;
+    };
+    if let Err(why) = answers(&found) {
+        report.problem(format!(
+            "{} does not work, so git cannot fetch from a sandbox: {why}. It should be a link to sv2",
+            found.display()
+        ));
+    } else if is_this(&found) {
+        report.ok(format!("git finds {name}: {}", found.display()));
+    } else {
+        report.note(format!(
+            "git runs {}, which is of another sv2 than this one",
+            found.display()
+        ));
+    }
+}
+
+fn shell_word(path: &Path) -> String {
+    crate::credentials::shell_word(&path.to_string_lossy())
+}
+
+/// Ask a `git-remote-sv2` what it can do, as git does first. It starts no
+/// session for that.
+fn answers(helper: &Path) -> std::io::Result<()> {
+    let mut child = Command::new(helper)
+        .args(["doctor", "sv2::default/doctor"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // One that reads nothing shows in what it prints.
+    let _ = child
+        .stdin
+        .take()
+        .map(|mut input| input.write_all(b"capabilities\n\n"));
+    let out = child.wait_with_output()?;
+    if out.status.success() && out.stdout == b"connect\n\n" {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            "it does not answer as git-remote-sv2",
+        ))
+    }
+}
+
 fn examine(sources: &Sources, report: &mut Report) {
     let brew = agent::brew_prefix();
     report.section("homebrew");
     if brew.is_none() {
         report.note("Homebrew was not found; agents can still be installed with --native");
     }
+
+    check_git(
+        crate::identity::host_git(brew).as_deref(),
+        std::env::current_exe()
+            .and_then(|exe| exe.canonicalize())
+            .ok()
+            .as_deref(),
+        &std::env::var_os("PATH").unwrap_or_default(),
+        report,
+    );
 
     report.section("helper");
     if !Path::new(HELPER_PATH).is_file() {
@@ -692,6 +805,60 @@ fn check_home(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_needs_the_remote_helper_on_path() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("sv2-doctor-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let (sv2, helper) = (dir.join("bin/sv2"), dir.join("bin/git-remote-sv2"));
+        let program = |file: &Path, answer: &str| {
+            std::fs::write(
+                file,
+                format!("#!/bin/sh\ncat >/dev/null\nprintf '{answer}'\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        program(&sv2, "connect\\n\\n");
+        // No config of whoever runs the test: only what is about the helper.
+        let said = |path: &Path| {
+            let mut r = Report::default();
+            check_git(Some("/usr/bin/false"), Some(&sv2), path.as_os_str(), &mut r);
+            (r.problems(), r.text())
+        };
+        let (bin, other) = (dir.join("bin"), dir.join("other"));
+        let (n, text) = said(&bin);
+        assert!(
+            n == 1 && text.contains(&format!("ln -s sv2 {}", helper.display())),
+            "{text}"
+        );
+        symlink("sv2", &helper).unwrap();
+        let (n, text) = said(&bin);
+        assert!(
+            n == 0 && text.contains("git finds git-remote-sv2"),
+            "{text}"
+        );
+        let (n, text) = said(&other);
+        assert!(
+            n == 1 && text.contains(&format!("add {} to PATH", bin.display())),
+            "{text}"
+        );
+        // Another sv2's, and one that is something else.
+        program(&other.join("git-remote-sv2"), "connect\\n\\n");
+        let (n, text) = said(&other);
+        assert!(n == 0 && text.contains("another sv2"), "{text}");
+        program(&other.join("git-remote-sv2"), "hello");
+        let (n, text) = said(&other);
+        assert!(n == 1 && text.contains("does not work"), "{text}");
+        let mut r = Report::default();
+        check_git(None, Some(&sv2), bin.as_os_str(), &mut r);
+        assert_eq!(r.problems(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_users_configuration_is_reported_for_each_profile() {

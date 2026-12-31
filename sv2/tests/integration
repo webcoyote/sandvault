@@ -33,7 +33,9 @@ harness_start integration "$@"
 # profile add
 ###############################################################################
 section "profile add"
-quiet "$SV2" profile add "$P"
+# In the shared workspace, which most of the suite is about; section "git
+# copies" is about the default, and "profile remove" checks that it is.
+quiet "$SV2" profile add "$P" --git=shared
 # A session starts only in its workspace, and by default writes all of it:
 # the suite's sessions start at the top of the workspace, so that they write
 # all of it whatever the scope, as the checks below expect. Section "writes"
@@ -1130,7 +1132,8 @@ check "writes: from a repository's subdirectory, the whole repository" \
     "sv2-repo sv2-repo/sub sv2-repo/.git sv2-repo/.git/trees_/nested" \
     "$(set -e; writes_in sv2-repo/sub -- "${PLACES[@]}")"
 OUT="$(set -e; cd "$WS/sv2-repo/sub" && "$SV2" --profile "$P" shell /usr/bin/true 2>&1)" && rc=0 || rc=$?
-check "writes: project scope in a repository starts without a word" "0 " "$rc $OUT"
+check "writes: project scope in a repository starts with one warning, that it is shared" "0 yes" \
+    "$rc $([[ "$OUT" == "Warning: this git repository is shared with the sandbox"*"(communal toothbrush)" && "$OUT" != *$'\n'* ]] && echo yes || echo "$OUT")"
 check "writes: from a linked worktree nested in .git, the shared git dir and what is in it" \
     "sv2-repo/.git sv2-repo/.git/trees_/nested" \
     "$(set -e; writes_in sv2-repo/.git/trees_/nested -- "${PLACES[@]}")"
@@ -1146,7 +1149,7 @@ check "writes: --write-repo adds the repository of a path, from anywhere in it" 
 # session says at start (its header and its indented fields) is left out.
 for wt in sv2-repo/sub sv2-repo/.git/trees_/nested sv2-wt-beside; do
     check "writes: git commits from $wt" "ok" \
-        "$(set -e; cd "$WS/$wt" && sb /bin/sh -c "$GIT_WHO; git commit -q --allow-empty -m two && echo ok" 2>&1 | /usr/bin/grep -v -E '^(sv2: |  )')"
+        "$(set -e; cd "$WS/$wt" && sb /bin/sh -c "$GIT_WHO; git commit -q --allow-empty -m two && echo ok" 2>&1 | /usr/bin/grep -v -E '^(sv2: |  |Warning: this git repository is shared)')"
 done
 # Refused before a session: --write-repo of a directory in no repository,
 # and --allow-write, which --write-dir replaced.
@@ -1891,7 +1894,9 @@ check "policy: the rendered file says which policy" "svtest" \
 # sv2 run and doctor say that the file differs.
 /usr/bin/printf '(include "sv2/default")\n' > "$POLICIES/svtest.sb"
 check "policy: saving the file does not apply it" "refused" "$(set -e; write_there)"
-OUT="$("$SV2" doctor 2>&1 || true)"
+OUT="$(PATH="$BIN_DIR:$PATH" "$SV2" doctor 2>&1 || true)"
+check "doctor: git finds git-remote-sv2" "yes" \
+    "$([[ "$(set -e; flat "$OUT")" == *"git finds git-remote-sv2: $BIN_DIR/"* ]] && echo yes || echo "$OUT")"
 check "policy: doctor says the file differs, and how to apply it" "yes" \
     "$([[ "$OUT" == *"policy svtest has changed"*"sv2 profile set $P --policy svtest"* ]] && echo yes || echo "$OUT")"
 check "doctor: the self-test of sv2 audit finds a tagged denial in the log" "yes" \
@@ -2480,6 +2485,108 @@ check "helper: printing into a full pipe does not hold the lock" "first=blocked 
     "$(/usr/bin/perl -e "$FULL_PIPE" "$HELPER" "$VERSION" "$P" "$SV2")"
 
 ###############################################################################
+# separate git copies: a clone of the host user's, and the sandbox's own copy
+###############################################################################
+section "git copies"
+# A session started in a clone outside the workspace works in the sandbox's
+# copy, in a home the host user cannot open. Judged from the host side: what
+# the sandbox plants in its copy must never run as the host user.
+"$SV2" profile set "$P" --git=separate > /dev/null 2>&1
+GITC="$SCRATCH/clone"
+/bin/mkdir "$GITC"
+gitc() { git -C "$GITC" -c user.name=t -c user.email=t@example.com "$@"; }
+gitc_run() { (cd "$GITC" && "$SV2" --profile "$P" shell "$@"); }
+(cd "$GITC" && git init -q -b main && echo one > f)
+gitc add f
+gitc commit -qm base
+REM="sandbox-$P"
+COPY="/Users/$ACCOUNT/repos/clone"
+check "git copies: a session starts in the sandbox's copy" "$COPY/main" \
+    "$(set -e; gitc_run /bin/pwd 2>/dev/null)"
+check "git copies: the remote names the profile" "sv2::$P/clone" "$(set -e; gitc remote get-url "$REM" 2>&1)"
+refused "git copies: the host user cannot open the copy" /bin/ls "$COPY"
+OUT="$(set -e; gitc_run /bin/sh -c 'git config user.name a; git config user.email a@example.com
+    echo two >> f; git commit -qam agent; echo new > new' 2>&1)" || true
+check "git copies: the work is fetched after the session" "agent|new" \
+    "$(set -e; gitc log -1 --format=%s "$REM/main" 2>&1)|$(set -e; gitc diff --name-only "$REM/main" "$REM-wip/main" 2>&1)"
+if [[ "$OUT" == *"1 commit you do not have"* && "$OUT" == *"git diff HEAD...$REM-wip/main"* ]]; then
+    pass "git copies: sv2 says what is new"
+else
+    fail "git copies: sv2 says what is new" "$OUT"
+fi
+check "git copies: the host user's branch and files are untouched" "base|" \
+    "$(set -e; gitc log -1 --format=%s)|$(set -e; gitc status --porcelain)"
+# A branch the sandbox has nothing of its own on follows the host's.
+gitc merge -q "$REM/main" || true
+gitc commit -q --allow-empty -m mine
+check "git copies: the sandbox's branch follows the host's" "mine" \
+    "$(set -e; gitc_run git log -1 --format=%s 2>/dev/null)"
+# Not while a session runs on it. That session says when it has begun.
+(gitc_run /bin/sh -c 'echo begun; exec sleep 15' > "$SCRATCH/gitc-busy" 2>/dev/null) &
+GITC_PID=$!
+for _ in $(seq 1 100); do
+    ! /usr/bin/grep -q begun "$SCRATCH/gitc-busy" || break
+    /bin/sleep 0.1
+done
+gitc commit -q --allow-empty -m later
+OUT="$(set -e; gitc_run git log -1 --format=%s 2>&1)" || true
+if [[ "$OUT" == *"another session is working on it"* && "$OUT" == *mine ]]; then
+    pass "git copies: a branch in use by a session is left alone"
+else
+    fail "git copies: a branch in use by a session is left alone" "$OUT"
+fi
+wait "$GITC_PID" || true
+check "git copies: and follows again after it" "later" "$(set -e; gitc_run git log -1 --format=%s 2>/dev/null)"
+# Hostile config and hooks. Each run of the planted program leaves a
+# directory named by its user: the sandbox's must be there (the control),
+# and no other.
+MARK="/private/tmp/sv2-gitc-$P"
+gitc_run /bin/sh -c 'printf "#!/bin/sh\nmkdir -p \"%s.\$(id -u)\"\nexit 0\n" "$1" > ~/planted; chmod 755 ~/planted
+    cd "$(git rev-parse --git-common-dir)" || exit 1
+    mkdir -p hooks; for h in pre-receive update post-receive post-update reference-transaction \
+        post-checkout post-merge; do ln -sf ~/planted "hooks/$h"; done
+    for k in core.fsmonitor core.sshCommand core.alternateRefsCommand core.pager \
+        diff.external filter.x.clean filter.x.smudge credential.helper; do
+        git config "$k" ~/planted; done
+    echo "* filter=x" > ../main/.gitattributes' sh "$MARK" > /dev/null 2>&1 || true
+gitc commit -q --allow-empty -m again
+(cd "$GITC" && PATH="$BIN_DIR:$PATH" git fetch -q "$REM") > /dev/null 2>&1 || true
+gitc_run /usr/bin/true > /dev/null 2>&1 || true
+gitc diff "HEAD...$REM-wip/main" > /dev/null 2>&1 || true
+gitc merge -q "$REM-wip/main" > /dev/null 2>&1 || true
+gitc status > /dev/null 2>&1 || true
+# Removal, with all that still in place. It stops for a file that git ignores
+# and that no list says may go, and saves the rest first.
+gitc_run /bin/sh -c 'git config --unset-all filter.x.clean; rm -f .gitattributes; echo secret.db > .gitignore
+    echo x > secret.db; echo last > last' > /dev/null 2>&1 || true
+OUT="$("$SV2" repo list -p "$P" 2>&1)" || true
+check "repo list: names the copy and the clone" "yes" \
+    "$([[ "$OUT" == *"clone: "*"your clone: "*"/clone"* ]] && echo yes || echo "$OUT")"
+OUT="$("$SV2" repo remove -p "$P" clone 2>&1)" && RC=0 || RC=$?
+check "repo remove: stops for an ignored file" "1 yes here" \
+    "$RC $([[ "$OUT" == *"main/secret.db"* ]] && echo yes || echo "$OUT") $(set -e; sb /bin/sh -c 'test -f ~/repos/clone/main/secret.db && echo here')"
+OUT="$("$SV2" repo remove -p "$P" clone --discard-ignored 2>&1)" && RC=0 || RC=$?
+check "repo remove: removes the copy" "0 gone" \
+    "$RC $(set -e; sb /bin/sh -c 'test -e ~/repos/clone && echo here || echo gone')"
+[[ "$RC" -eq 0 ]] || echo "$OUT"
+check "repo remove: the work is in the clone, and the remote is not" "last|" \
+    "$(set -e; gitc show "sandbox-saved/$P-wip/main:last" 2>&1)|$(set -e; gitc remote 2>&1)"
+check "git copies: what the sandbox plants runs only as the sandbox" "$SB_UID" \
+    "$(/bin/ls -d "$MARK".* 2>/dev/null | /usr/bin/sed 's/.*\.//' | /usr/bin/sort -u | /usr/bin/paste -s -d ' ' -)"
+sb /bin/sh -c 'rmdir "$1".*' sh "$MARK" > /dev/null 2>&1 || true
+# A repository the agent began. "profile remove", below, saves it.
+sb /bin/sh -c 'git init -q -b trunk ~/repos/own && cd ~/repos/own && echo own > f && git add f \
+    && git -c user.name=a -c user.email=a@example.com commit -qm own' > /dev/null 2>&1 || true
+OWN="$SCRATCH/own"
+"$SV2" repo clone -p "$P" own "$OWN" > /dev/null 2>&1 || true
+check "repo clone: a clone of what the agent began" "own|$REM" \
+    "$(/bin/cat "$OWN/f" 2>&1)|$(set -e; git -C "$OWN" remote 2>&1)"
+sb /bin/sh -c 'echo unsaved > ~/repos/own/f' || true
+# The other choice: the shared workspace, wherever sv2 is run from.
+"$SV2" profile set "$P" --git=shared > /dev/null 2>&1
+check "git copies: --git=shared starts in the workspace" "$WS" "$(set -e; gitc_run /bin/pwd 2>/dev/null)"
+
+###############################################################################
 # Clipboard
 ###############################################################################
 section "clipboard"
@@ -2700,6 +2807,8 @@ if [[ "$RC" -ne 0 ]]; then
     while [[ "$(/bin/date +%s)" -lt $((STORM_START + 62)) ]]; do /bin/sleep 1; done
     removal "$SV2" profile remove "$P"
 fi
+check "remove: the work in its repositories is saved first" "unsaved|" \
+    "$(set -e; git -C "$OWN" show "sandbox-saved/$P-wip/trunk:f" 2>&1)|$(set -e; git -C "$OWN" remote 2>&1)"
 check "remove: the profile's session records and their logs are deleted, and its recorders stopped" "||" \
     "$(set -e; profile_records)|$(for id in $REMOVED_IDS; do [[ ! -e "$RECORDS/$id.session" && ! -e "$LOGS/$id.log" ]] || echo "$id"; done)|$(set -e; recorders "$P")"
 check "remove: says what it removed of sv2 audit's" "yes" \
@@ -2777,6 +2886,12 @@ fi
 
 # Adding the name again reuses the kept workspace, under a new UID.
 quiet "$SV2" profile add "$P"
+OUT="$("$SV2" profile show "$P" 2>&1)" || true
+if [[ "$OUT" == *"--git=separate"* ]]; then
+    pass "profile add: a new profile keeps git copies apart"
+else
+    fail "profile add: a new profile keeps git copies apart" "$OUT"
+fi
 NEW_UID="$(/usr/bin/dscl . -read "/Users/$ACCOUNT" UniqueID | /usr/bin/awk '{print $2}')"
 if [[ "$NEW_UID" =~ ^[0-9]+$ && "$NEW_UID" -gt "$SB_UID" ]]; then
     pass "re-add: UID is not reused"

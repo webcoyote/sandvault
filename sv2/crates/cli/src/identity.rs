@@ -19,7 +19,7 @@ pub const SEED_VAR: &str = "SV_SEED_GITCONFIG";
 /// Apple's when the Command Line Tools are installed. Apple's `/usr/bin/git`
 /// without them offers to install them, in a window, which a session start
 /// should not do.
-fn host_git(brew: Option<&str>) -> Option<String> {
+pub fn host_git(brew: Option<&str>) -> Option<String> {
     if let Some(brew) = brew {
         let git = format!("{brew}/bin/git");
         if crate::is_program(&git) {
