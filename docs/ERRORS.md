@@ -56,7 +56,6 @@ obelus stays the one of the place that found the problem.
 | blithe bagpipe | error | grants must be a short line of plain text | `cli/src/agent.rs` `parse` |
 | blithe metronome | error | «file»: «e» | `cli/src/agent.rs` `read_script` |
 | blithe pretzel | error | «ws_path» does not belong to you | `cli/src/repair.rs` `open_workspace` |
-| blithe puffin | error | cannot run «program»: «e» | `helper/src/ops.rs` `sandbox_run_succeeds` |
 | blithe saxophone | error | a filter starts with its name, such as subpath | `common/src/policy.rs` `filter` |
 | blustery dormouse | usage error | «a» needs a profile name | `cli/src/args.rs` `take_profile` |
 | blustery earwig | error | sv2 has no «what» «r»; see: sv2 policy list / you have no «what» «r» («…»); sv2's is «builtin_ref» / you have no «what» «r» («…»); see: sv2 policy list | `cli/src/policies.rs` `new_again` |
@@ -356,7 +355,7 @@ obelus stays the one of the place that found the problem.
 | lofty colander | error | a built-in policy has an unfilled placeholder «…» | `common/src/policy.rs` `fill_placeholders` |
 | lofty lozenge | error | pgrep failed: «…» | `helper/src/ops.rs` `processes_remain` |
 | lofty pretzel | error | tar could not read «…» («p») | `cli/src/home.rs` `send` |
-| lofty rutabaga | error | «program» must not run as root here | `helper/src/sys.rs` `run_timed_as` |
+| lofty rutabaga | error | «program» must not run as root here | `helper/src/sys.rs` `command_as` |
 | lofty saxophone | error | «ACCEPT_KEY» goes on the line above a rule or an include, with nothing but comments between | `common/src/policy.rs` `accepts` |
 | lofty weasel | error | line «start»: a string is not closed with " | `common/src/shadow.rs` `quoted` |
 | loitering pelican | error | another sv2 command«…» has not finished after «…» seconds; try again when it has. | `helper/src/sys.rs` `acquire_within` |
@@ -366,6 +365,7 @@ obelus stays the one of the place that found the problem.
 | lumbering lobster | usage error | sv2 install: needs a subcommand, an unknown subcommand, or wrong arguments | `cli/src/args.rs` `parse_install` |
 | lumbering turnip | error | «…» has an entry whose name is not UTF-8 | `cli/src/home.rs` `walk` |
 | lumbering unicycle | error | the installed helper or its files are out of date; an admin must run: sv2 install | `cli/src/main.rs` `explain_call_failure` |
+| marooned metronome | error | «program» «…» had not finished after «…» minutes, and was stopped; run the removal again. | `helper/src/ops.rs` `sandbox_run_succeeds` |
 | marooned stethoscope | error | sv2 audit reads your Mac's system log, which a sandbox cannot: run it on your Mac, in a terminal outside the sandbox | `cli/src/audit/show.rs` `can_audit` |
 | meandering albatross | error | the directory vanished | `cli/src/policies.rs` `new` |
 | meandering chinchilla | error | cannot run an editor: «e» | `cli/src/policies.rs` `run_editor` |
