@@ -12,6 +12,30 @@ changes:
 From 2.0.0, a release has sv2's version. Releases 1.44.0 to 1.55.0 have
 sv's version, and those before 1.44.0 are sv only.
 
+## [2.3.0] - 2026-12-31
+
+### sv2 2.3.0
+
+#### Added
+- Run `sv2` in a git clone of your own, outside the workspace, and the agent works in its own copy of the repository in the sandbox home, which your account can't open, so your git never reads settings or hooks the agent could change. Before a session, `sv2` sends the branch you're on (your commits as `host/BRANCH`, uncommitted changes as `host-wip/BRANCH`, never files git ignores, such as `.env`) and starts the session in that branch's directory. The agent's branch moves forward only when nothing of its own is lost; otherwise `sv2` says so. After the session, `sv2` fetches the agent's work into your clone as `sandbox/BRANCH` (its commits) and `sandbox-wip/BRANCH` (also what it hasn't committed), for you to review and merge with ordinary git. See [Working from your own clone](https://sandvault.codeofhonor.com/docs/sv2/git-copies/) ([#548](https://github.com/webcoyote/sandvault/pull/548))
+- `sv2 profile set NAME --git=separate` gives a profile its own copies of your clones, and `--git=shared` returns it to the shared workspace. New profiles have `--git=separate` ([#548](https://github.com/webcoyote/sandvault/pull/548))
+- git reaches the agent's copy of a repository at the address `sv2::PROFILE/NAME` (`git fetch`, `push` and `clone`), through `git-remote-sv2`, which comes with `sv2` and must be on your `PATH`. The git on the agent's side runs in the sandbox ([#548](https://github.com/webcoyote/sandvault/pull/548))
+- `sv2 repo list` lists the agent's repositories and your clone of each, `sv2 repo clone NAME [DIR]` makes a clone for you of one the agent started, and `sv2 repo remove NAME` deletes the agent's copy. Add `-p=PROFILE` for a profile other than the default ([#548](https://github.com/webcoyote/sandvault/pull/548))
+- `sv2 doctor` checks that git finds `git-remote-sv2`, that it answers, and that your git config doesn't refuse it ([#548](https://github.com/webcoyote/sandvault/pull/548))
+
+#### Changed
+- `sv2 repo remove`, `sv2 profile remove` and `sv2 uninstall --all-profiles` first save the work in the agent's repositories that you don't have yet (commits, uncommitted changes, tags and stashes) as `sandbox-saved/...` branches and tags in your clone, or, with no clone, in a new repository in `~/.local/state/sandvault2/saved/PROFILE/`. If anything can't be saved, or a session is still working there, nothing is deleted. Files git ignores stop the removal and are listed, unless they are build output such as `node_modules` or `target` (`~/.config/sandvault2/disposable` replaces that list); `--discard-ignored` loses them, and `--force` saves nothing. See [Projects the agent started, and removing its copies](https://sandvault.codeofhonor.com/docs/sv2/git-copies/#projects-the-agent-started-and-removing-its-copies) ([#548](https://github.com/webcoyote/sandvault/pull/548))
+- `sv2 uninstall --all-profiles` removes your own profiles as `sv2 profile remove` does: it also deletes the unchanged copies of `~/.config/sandvault2/root` from their workspaces, so a workspace with nothing else in it is removed too ([#548](https://github.com/webcoyote/sandvault/pull/548))
+- A session started in a git repository in the workspace warns that the sandbox can change the repository's settings so that git you run there, or your shell prompt or editor, starts a program as you, and suggests running `sv2` from a clone of your own ([#548](https://github.com/webcoyote/sandvault/pull/548))
+- `sv2 profile remove` is much faster when the sandbox's home holds many files, such as iOS simulators ([#547](https://github.com/webcoyote/sandvault/pull/547))
+
+#### Fixed
+- `sv2 profile remove` no longer hangs on a named pipe (FIFO) the sandbox left in its home or temporary directories. A removal step that runs for more than 10 minutes now stops with an error saying to run it again ([#547](https://github.com/webcoyote/sandvault/pull/547))
+
+### Thanks to 1 contributor!
+
+- [@webcoyote](https://github.com/webcoyote)
+
 ## [2.2.0] - 2026-12-26
 
 ### sv2 2.2.0
