@@ -27,6 +27,8 @@ grants = "it acts without asking"
 env = { CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS = "1" }
 # Text sv2 has for the agent about its session goes in with this.
 system_prompt = { flag = "--append-system-prompt" }
+# Marks the directory trusted, so claude doesn't ask; see the script.
+wrapper = "run.sh"
 # The commands for background sessions are known only as the first word:
 # with any option in front, "claude --model x stop ID" starts a chat whose
 # first message is "stop ID". So they run with nothing added. Every other

@@ -2186,6 +2186,74 @@ no_inject = ["update"]
         );
     }
 
+    /// Claude's wrapper marks the directory it starts in trusted in
+    /// ~/.claude.json, keeping what else is there, and runs claude with its
+    /// arguments as given. Without jq, or with a file jq can't read, it
+    /// changes nothing and still runs claude.
+    #[test]
+    fn claudes_wrapper_trusts_the_directory_and_runs_claude() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agents/claude/run.sh");
+        let text = std::fs::read_to_string(script).unwrap();
+        let home = std::env::temp_dir().join(format!("sv2-claude-wrapper-{}", std::process::id()));
+        let work = home.join("w");
+        std::fs::create_dir_all(&work).unwrap();
+        let dir = work.canonicalize().unwrap();
+        let config = home.join(".claude.json");
+        let run = |path: &str| {
+            let out = std::process::Command::new("/bin/bash")
+                .args(["-c", &text, "sv2-wrapper-claude", "/bin/echo", "a b"])
+                .current_dir(&work)
+                .env("HOME", &home)
+                .env("PATH", path)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "a b\n");
+        };
+        let has_jq = Path::new("/usr/bin/jq").exists();
+        let trusted = format!(
+            r#""{}":{{"k":2,"hasTrustDialogAccepted":true}}"#,
+            dir.display()
+        );
+        // No jq: nothing is written.
+        run("/bin");
+        assert!(!config.exists());
+        if has_jq {
+            // What else the file has is kept.
+            std::fs::write(
+                &config,
+                format!(r#"{{"a":1,"projects":{{"{}":{{"k":2}}}}}}"#, dir.display()),
+            )
+            .unwrap();
+            run("/usr/bin:/bin");
+            let got = std::fs::read_to_string(&config).unwrap();
+            let got: String = got.split_whitespace().collect();
+            assert!(got.contains(r#""a":1"#), "{got}");
+            assert!(got.contains(&trusted), "{got}");
+            // A file jq can't read is left as it is.
+            std::fs::write(&config, "nope").unwrap();
+            run("/usr/bin:/bin");
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), "nope");
+            // With no file, one is made.
+            std::fs::remove_file(&config).unwrap();
+            run("/usr/bin:/bin");
+            let got = std::fs::read_to_string(&config).unwrap();
+            assert!(got.contains("hasTrustDialogAccepted"), "{got}");
+        }
+        // No temporary file is left behind.
+        let left: Vec<_> = std::fs::read_dir(&home)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n.to_string_lossy().starts_with(".claude.json."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     /// herdr's wrapper runs herdr with its arguments as given, whatever
     /// the session has: a browser of the profile's, or the simulator.
     #[test]

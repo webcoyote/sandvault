@@ -31,6 +31,34 @@ if [[ -n "$TOOL_PROMPT" ]]; then
     EXTRA_ARGS+=(--append-system-prompt "$TOOL_PROMPT")
 fi
 
+# Claude Code asks whether to trust the files of each directory it starts
+# in. The sandbox is the boundary, so mark the directory trusted in
+# ~/.claude.json. With no jq this is skipped; when it fails, it says so and
+# claude asks as before. The file is replaced, not edited, so a claude that
+# reads it meanwhile never sees part of one.
+TRUST_DIR="$(pwd -P)"
+CLAUDE_JSON="$HOME/.claude.json"
+if command -v jq >/dev/null 2>&1 &&
+    ! jq -e --arg dir "$TRUST_DIR" '.projects[$dir].hasTrustDialogAccepted == true' \
+        "$CLAUDE_JSON" >/dev/null 2>&1; then
+    if [[ ! -e "$CLAUDE_JSON" ]]; then
+        CLAUDE_JSON_TEXT='{}'
+    else
+        CLAUDE_JSON_TEXT="$(/bin/cat "$CLAUDE_JSON")" || CLAUDE_JSON_TEXT=""
+    fi
+    if [[ -n "$CLAUDE_JSON_TEXT" ]] && TMP="$(/usr/bin/mktemp "$CLAUDE_JSON.XXXXXX")"; then
+        if jq --arg dir "$TRUST_DIR" \
+            '.projects[$dir] = ((.projects[$dir] // {}) + {hasTrustDialogAccepted: true})' \
+            <<<"$CLAUDE_JSON_TEXT" >"$TMP" &&
+            /bin/mv -f "$TMP" "$CLAUDE_JSON"; then
+            :
+        else
+            /bin/rm -f "$TMP"
+            echo >&2 "WARNING: could not mark $TRUST_DIR trusted in $CLAUDE_JSON; claude may ask whether to trust it"
+        fi
+    fi
+fi
+
 echo >&2 "$USER: running claude --dangerously-skip-permissions"
 export CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1
 exec "$CLAUDE" --dangerously-skip-permissions ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} "$@"
