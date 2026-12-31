@@ -5,6 +5,7 @@
 # as in a shell. To use your own list, copy this to
 # ~/.config/sandvault2/disposable, which then replaces it.
 .DS_Store
+.DerivedData
 .build
 .cache
 .eggs

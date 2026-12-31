@@ -6,8 +6,9 @@ cd "$SCRIPT_DIR/.."
 
 echo >&2 "Installing build tools ..."
 brew bundle --file=- <<EOF
-  brew "direnv"
   brew "backlog-md"
+  brew "direnv"
+  brew "jq"
 EOF
 
 # Rust: use the official rustup installer (user-local in ~/.cargo) rather than
