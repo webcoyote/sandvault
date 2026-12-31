@@ -897,19 +897,20 @@ fn hand_back_workspace(entry: &Entry) -> Res<()> {
 /// directory as root. Root never walks the tree, so nothing planted in it
 /// can redirect a root operation.
 ///
-/// The sandbox may have left entries its own `rm` cannot remove: immutable
-/// flags, mode-000 directories, deny ACLs. Each blocks the tool that would
-/// clear the next, so the clearing pass is repeated; every process of the
-/// account is dead, so the tree no longer changes underneath. A tree nested
-/// deeper than the passes reach is left for the user, with the entry still
+/// `rm` alone empties most homes. The sandbox may have left entries its
+/// own `rm` cannot remove: immutable flags, mode-000 directories, deny
+/// ACLs. Each blocks the tool that would clear the next, so the clearing
+/// pass is repeated (`clearing_passes`); every process of the account is
+/// dead, so the tree no longer changes underneath. A tree nested deeper
+/// than the passes reach is left for the user, with the entry still
 /// `removing`.
 fn remove_home(entry: &Entry, account: &str) -> Res<()> {
     let home = home_path(account);
     let users = sys::open_dir("/Users")?;
-    for _ in 0..8 {
+    for tools in clearing_passes(8) {
         // None of these can remove the home itself (the sandbox user cannot
         // write /Users), so their exit status says nothing: the rmdir decides.
-        for tool in CLEARING_TOOLS {
+        for tool in tools {
             let argv = on(tool, &home);
             run_as_sandbox(entry.id, argv[0], &argv[1..])?;
         }
@@ -966,8 +967,18 @@ const CLEARING_TOOLS: [&[&str]; 5] = [
     &["/usr/bin/find", "{}", "-type", "p", "-delete"],
     &["/bin/chmod", "-R", "-N", "{}"],
     &["/bin/chmod", "-R", "u+rwx", "{}"],
-    &["/bin/rm", "-rf", "--", "{}"],
+    REMOVE,
 ];
+
+/// The last of `CLEARING_TOOLS`, the one that removes.
+const REMOVE: &[&str] = &["/bin/rm", "-rf", "--", "{}"];
+
+/// The tools of each pass over a tree, until what is left of it is gone:
+/// `REMOVE` alone first, as most trees need nothing cleared and each tool
+/// walks all of it, then `CLEARING_TOOLS`, at most `passes` times.
+fn clearing_passes(passes: usize) -> impl Iterator<Item = &'static [&'static [&'static str]]> {
+    std::iter::once(&[REMOVE][..]).chain(std::iter::repeat_n(&CLEARING_TOOLS[..], passes))
+}
 
 /// `tool`, one of `CLEARING_TOOLS`, on `path`.
 fn on<'a>(tool: &[&'a str], path: &'a str) -> Vec<&'a str> {
@@ -1052,7 +1063,9 @@ fn user_dirs_of(id: u32) -> Vec<(std::os::fd::OwnedFd, String, String)> {
 /// As in `remove_home`, each clearing tool can be blocked by what the next
 /// one clears (an immutable file in a mode-000 directory stops `chflags`
 /// until `chmod` has opened the directory, and then stops `rm`), so the
-/// clearing pass is repeated, at most `TEMPORARIES_PASSES` times.
+/// clearing pass is repeated, at most `TEMPORARIES_PASSES` times. A
+/// directory under /private/var/folders is done once all that is left in
+/// it is what macOS protects.
 ///
 /// Nothing depends on the outcome: what cannot be removed (macOS protects
 /// some cache directories even from their owner) stays, as all of it did
@@ -1061,9 +1074,9 @@ fn user_dirs_of(id: u32) -> Vec<(std::os::fd::OwnedFd, String, String)> {
 /// Protection marks; only emptying it succeeds. `report_kept_user_dirs`
 /// says what stays.
 fn remove_temporaries(id: u32) {
-    for _ in 0..TEMPORARIES_PASSES {
+    for tools in clearing_passes(TEMPORARIES_PASSES) {
         let mut cleared = false;
-        for tool in CLEARING_TOOLS {
+        for tool in tools {
             let args = shared_temp_find_args(id, tool);
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             // What counts is the last tool's, rm's: find fails when any rm
@@ -1076,14 +1089,15 @@ fn remove_temporaries(id: u32) {
     }
     for (dir, group, name) in &user_dirs_of(id) {
         let path = format!("{USER_DIRS_ROOT}/{group}/{name}");
-        for _ in 0..TEMPORARIES_PASSES {
-            for tool in CLEARING_TOOLS {
+        for tools in clearing_passes(TEMPORARIES_PASSES) {
+            for tool in tools {
                 // rm cannot remove the directory itself, which is in root's,
-                // so its exit status says nothing: the rmdir decides.
+                // so its exit status says nothing: the rmdir decides, or,
+                // where macOS protects the directory, what is left in it.
                 let argv = on(tool, &path);
                 let _ = run_as_sandbox(id, argv[0], &argv[1..]);
             }
-            if remove_user_dir(dir, name, id) {
+            if remove_user_dir(dir, name, id) || only_protected_left(dir, name) {
                 break;
             }
         }
@@ -1112,29 +1126,7 @@ fn report_kept_user_dirs(id: u32) -> Vec<Value> {
         let Ok(own) = sys::open_dir_at(dir, name) else {
             continue;
         };
-        let (mut protected, mut unprotected) = (Vec::new(), Vec::new());
-        let mut sort = |parent: &std::os::fd::OwnedFd, entry: &str, shown: String| {
-            if sys::protected_at(parent, entry) {
-                protected.push(shown);
-            } else {
-                unprotected.push(shown);
-            }
-        };
-        for entry in sys::names_in(&own).unwrap_or_default() {
-            // Only the parts macOS makes are looked into, and only when
-            // they are not protected themselves.
-            let part = (USER_DIR_PARTS.contains(&entry.as_str())
-                && !sys::protected_at(&own, &entry))
-            .then(|| sys::open_dir_at(&own, &entry).ok())
-            .flatten();
-            let Some(part) = part else {
-                sort(&own, &entry, entry.clone());
-                continue;
-            };
-            for inner in sys::names_in(&part).unwrap_or_default() {
-                sort(&part, &inner, format!("{entry}/{inner}"));
-            }
-        }
+        let (protected, unprotected) = left_in(&own);
         let itself = sys::protected_at(dir, name);
         if !unprotected.is_empty() || (!itself && protected.is_empty()) {
             // Something macOS does not protect, or a directory nothing keeps
@@ -1159,6 +1151,43 @@ fn report_kept_user_dirs(id: u32) -> Vec<Value> {
         }
     }
     kept
+}
+
+/// What is left in `own`, an account's directory under /private/var/folders:
+/// the entries macOS protects, and the others, each shown by its path in
+/// `own`. Root reads only names and attributes, from handles opened without
+/// following a link, one level into each part: a protected entry covers
+/// what is in it.
+fn left_in(own: &std::os::fd::OwnedFd) -> (Vec<String>, Vec<String>) {
+    let (mut protected, mut unprotected) = (Vec::new(), Vec::new());
+    let mut sort = |parent: &std::os::fd::OwnedFd, entry: &str, shown: String| {
+        if sys::protected_at(parent, entry) {
+            protected.push(shown);
+        } else {
+            unprotected.push(shown);
+        }
+    };
+    for entry in sys::names_in(own).unwrap_or_default() {
+        // Only the parts macOS makes are looked into, and only when
+        // they are not protected themselves.
+        let part = (USER_DIR_PARTS.contains(&entry.as_str()) && !sys::protected_at(own, &entry))
+            .then(|| sys::open_dir_at(own, &entry).ok())
+            .flatten();
+        let Some(part) = part else {
+            sort(own, &entry, entry.clone());
+            continue;
+        };
+        for inner in sys::names_in(&part).unwrap_or_default() {
+            sort(&part, &inner, format!("{entry}/{inner}"));
+        }
+    }
+    (protected, unprotected)
+}
+
+/// Whether all that is left of the account's directory `name` is what
+/// macOS protects, which no further pass can remove.
+fn only_protected_left(dir: &std::os::fd::OwnedFd, name: &str) -> bool {
+    sys::open_dir_at(dir, name).map_or(true, |own| left_in(&own).1.is_empty())
 }
 
 /// How many times `remove_temporaries` repeats its clearing pass, as
@@ -1993,7 +2022,15 @@ mod tests {
             "/private/tmp /private/var/tmp -mindepth 1 -maxdepth 1 -user 1304 -exec /usr/bin/find {} -type p -delete ;"
         );
         // The last tool is the one that removes; the others only clear.
-        assert_eq!(CLEARING_TOOLS[4][0], "/bin/rm");
+        assert_eq!(CLEARING_TOOLS.last(), Some(&REMOVE));
+    }
+
+    /// rm alone first, as it is all most trees need; then the clearing
+    /// passes, as many as asked for.
+    #[test]
+    fn a_tree_is_cleared_only_when_rm_alone_has_not_removed_it() {
+        let passes: Vec<_> = clearing_passes(2).collect();
+        assert_eq!(passes, [&[REMOVE][..], &CLEARING_TOOLS, &CLEARING_TOOLS]);
     }
 
     /// A FIFO is deleted before `chmod -N`, which opens what it changes,
