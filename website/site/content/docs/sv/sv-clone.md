@@ -4,69 +4,70 @@ description = "Use sv-clone to copy a local or remote Git repository into the Sa
 weight = 40
 +++
 
-The sandbox cannot read your home directory. `sv-clone` runs as you, clones a repository into the shared workspace, and then starts an `sv` session in the clone.
+The sandbox can't read your home folder. `sv-clone` copies a git repository into the shared folder and starts a session there.
 
-## Clone and open a repository
+```bash
+sv-clone ~/src/my-app -- claude                              # a repository on your Mac
+sv-clone https://github.com/webcoyote/sandvault.git -- codex # one on GitHub
+```
+
+The copy goes to `/Users/Shared/sv-$USER/repos/NAME`.
+
+## Bring changes back
+
+> **Warning:** Don't run git in the sandbox's copy, or fetch from it, in your own account. That includes `git fetch sandvault`. An agent can change the copy's settings so that git runs a program **as you**, outside the sandbox.
+
+To get the agent's commits safely, have the sandbox pack them into one file, and fetch from that:
+
+```bash
+# In the sandbox, in the repository:
+git bundle create /Users/Shared/sv-$USER/tmp/changes.bundle HEAD
+
+# On your Mac, in your own repository:
+git fetch /Users/Shared/sv-$USER/tmp/changes.bundle
+git diff HEAD...FETCH_HEAD     # review the changes
+git merge FETCH_HEAD           # take them
+```
+
+Read the changes before you merge, build or run them.
+
+When you copy a repository from your Mac, `sv-clone` also adds a remote named `sandvault` to your original. It points to the sandbox's copy, so the warning above applies to it.
+
+## Clone options
 
 ```text
 sv-clone [OPTIONS] URL_OR_LOCAL_PATH [-- SV_ARGS]
 ```
 
-The clone goes to `/Users/Shared/sv-$USER/repos/<git-repository>`.
-
-```bash
-sv-clone https://github.com/webcoyote/sandvault.git -- codex
-sv-clone ~/src/my-app -- codex
-sv-clone https://github.com/webcoyote/sandvault.git -- shell
-sv-clone ../my-app -- shell
-```
-
-- For a local clone, give a full or relative path that includes a directory name. The repository must have an `origin` remote; `sv-clone` stops if it doesn't.
-- If the clone already exists, `sv-clone` doesn't clone again: it fetches inside the sandbox, from `origin` for a URL, or from a bundle of your local repository's `HEAD`.
-- Everything after `--` is passed to `sv`. If you don't give an `sv` command, it defaults to `shell`.
-- To pass arguments through to the agent too, add a second `--`:
-
-```bash
-sv-clone ~/src/my-app -- claude -- --model opus
-```
-
-## Options
-
 | Option | Meaning |
 |---|---|
-| `-P`, `--profile NAME` | Clone into a named [profile](@/docs/sv/profiles.md)'s workspace |
-| `-k`, `--repo-deploy-key` | Create a per-repository deploy key and upload it to GitHub (read-only) |
-| `-w`, `--allow-repo-write` | Allow the deploy key to push to this repository (implies `-k`) |
-| `-v`, `--verbose` | Verbose output; `-vv` / `-vvv` for more |
+| `-P`, `--profile NAME` | Use a [profile](@/docs/sv/profiles.md) |
+| `-k`, `--repo-deploy-key` | Let the sandbox pull from this GitHub repository |
+| `-w`, `--allow-repo-write` | Let it push too |
+| `-v`, `--verbose` | Show more detail. `-vv` and `-vvv` show more still. |
 | `-h`, `--help` | Show help |
 
-Run `sv-clone --help` for the full list.
+- Everything after `--` goes to `sv`. Without it, `sv-clone` opens a shell. To pass arguments to the agent, add a second `--`:
 
-### Deploy keys
+  ```bash
+  sv-clone ~/src/my-app -- claude -- --model opus
+  ```
 
-The sandbox user has no Git credentials of its own. `-k` gives the sandbox pull access to one GitHub repository; `-w` also allows push. Write access is never granted unless you ask for it with `-w`, because agents run in permission-bypass mode.
+- A repository on your Mac must have a remote named `origin`. Give a path that includes a folder name, such as `../my-app`.
+- If the copy already exists, `sv-clone` fetches new commits into it.
+
+## Deploy keys
+
+> **Warning:** With `-w`, an agent can push to your repository without asking. Use `-k`, which is read-only, unless it needs to push.
+
+The sandbox has none of your git credentials. A deploy key gives it access to one GitHub repository:
 
 ```bash
 sv-clone -k git@github.com:org/repo.git -- claude
 ```
 
-> **Note:** `-k`/`-w` are refused when the source is a local repository inside the sandbox workspace, or one writable by the sandbox group, because the sandbox could control its remote URL. Pass an explicit URL instead.
+`sv-clone` makes the key and adds it to GitHub. To end the access, delete the key in the repository's settings on GitHub.
 
-## Remotes for local repositories
+If you get an error when you use `-k` or `-w` with a repository in the shared folder, give its GitHub address instead.
 
-When you clone a local repository, SandVault also adds (or updates) a remote named `sandvault` in your original repository. It points at `/Users/Shared/sv-$USER/repos/<git-repository>`.
-
-> **Warning:** Do not run `git fetch sandvault` on the host. The `sandvault` remote points into the sandbox-writable workspace, so its Git config (hooks, fsmonitor, and so on) is untrusted.
-
-## Bring changes back
-
-Have the sandbox write a bundle, then fetch the bundle on the host:
-
-```bash
-# Inside the sandbox:
-git bundle create /Users/Shared/sv-$USER/tmp/changes.bundle HEAD
-# On the host:
-git fetch /Users/Shared/sv-$USER/tmp/changes.bundle
-```
-
-For read-only GitHub API access (issues, PRs, CI logs) alongside a deploy key, see [GitHub access](@/docs/sv/github.md).
+To let an agent read issues, pull requests and CI logs, see [GitHub access](@/docs/sv/github.md).

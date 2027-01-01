@@ -7,143 +7,82 @@ weight = 20
 ## Run a shell or an agent
 
 ```bash
-sv2 shell          # a shell in the default sandbox
-sv2 claude         # Claude Code; installed with Homebrew if it's missing
-sv2 agy            # Google Antigravity
-sv2 herdr          # many agents in one terminal; run again to reconnect
-sv2 orca           # a server the Orca desktop app pairs with
+sv2 claude         # Claude Code
+sv2 codex          # OpenAI's Codex
+sv2 shell          # a shell in the sandbox
+sv2 herdr          # many agents in one terminal
+sv2 orca           # a server for the Orca desktop app
 ```
 
-`sv2 --help` shows how to run an agent, the agents it knows and the commands used most. For more:
+If the agent isn't installed, `sv2` installs it. See [Built-in agents](#built-in-agents) for the full list.
 
-```bash
-sv2 help all        # every command and option
-sv2 help examples   # examples
-sv2 help profile    # one command; same as sv2 profile --help
-sv2 help host user  # one verb; same as sv2 host user --help
-```
+Where you run `sv2` decides what the agent works on:
 
-`sv2 claude --help` is Claude Code's own help; `sv2 help claude` is sv2's. See [Built-in agents](#built-in-agents) below.
-
-### Shorten names
-
-You can shorten commands: `sv2 s` means `sv2 shell`, and `sv2 help ex` means `sv2 help examples`. Some prefixes match more than one command (`sv2 p` could be `profile`, `pi` or `policy`), so type enough letters to pick one.
-
-### Commands that moved
-
-Some commands moved under `host`, `github` and `profile`. The old names still work for a release or two, written in full, and print a warning naming the new command.
-
-| Old | New |
+| You run `sv2` in | The agent works on |
 |---|---|
-| `sv2 user allow\|deny USER` | `sv2 host user allow\|deny USER` |
-| `sv2 completions SHELL` | `sv2 host completions SHELL` |
-| `sv2 migrate` | `sv2 profile migrate` |
-| `sv2 deploy-key OWNER/REPO` | `sv2 github key OWNER/REPO` |
-| `sv2 gh-token ...` | `sv2 github token ...` |
+| A git repository of yours | Its own copy of the repository. See [Working from your own clone](@/docs/sv2/git-copies.md). |
+| The profile's workspace, `/Users/sandvault/$USER/PROFILE` | The files there, starting in the same folder. |
+| Anywhere else | The workspace, starting at the top. |
 
-`sv2 install`, `sv2 uninstall` and `sv2 repair PATH` moved too, and are back at the top level, with no warning. `sv2 host install`, `sv2 host uninstall` and `sv2 profile repair PATH` still work, written in full, also without one.
-
-A completion script installed before the move keeps working. Print it again with `sv2 host completions SHELL` so it keeps working once the old names are gone.
-
-### Tab completion
-
-TAB completes commands, agents, browsers, profiles and policies in zsh, bash and fish, and after `sv2 audit --session` your most recent sessions' IDs. The completion script asks `sv2` at each TAB, so it keeps up with new profiles, policies and upgrades.
-
-Homebrew installs the scripts with `sv2`, where its shells look for them. Open a new shell after `brew install sandvault` or `brew upgrade sandvault`:
-
-- **zsh**: needs `compinit` in `~/.zshrc`, as for any Homebrew completion.
-- **bash**: needs the `bash-completion@2` package, set up as `brew info bash-completion@2` says.
-- **fish**: nothing more.
-
-For an `sv2` you built from source, `sv2 host completions zsh|bash|fish` prints the script. Install it once:
-
-```bash
-source <(sv2 host completions zsh)     # zsh: in ~/.zshrc, after compinit
-eval "$(sv2 host completions bash)"    # bash: in ~/.bashrc
-sv2 host completions fish > ~/.config/fish/completions/sv2.fish
-```
+Profiles made with an earlier version of `sv2` don't make their own copy of a repository until you run `sv2 profile set NAME --git=separate`.
 
 ### Run one command
-
-Anything after `shell` runs as one command in the sandbox, and then you're back in your own account:
 
 ```bash
 sv2 shell ls -la
 ```
 
-### Pipe input in
+The command runs in the sandbox, and then you're back in your own account.
 
-Input piped into `sv2` reaches the agent or the shell:
+### Pipe input in
 
 ```bash
 git diff | sv2 claude -p "review"   # give the agent the diff
-sv2 shell < setup.sh                # run a host script in the sandbox
+sv2 shell < setup.sh                # run a script of yours in the sandbox
 ```
 
-## Options
+### Get help
 
 ```bash
-sv2 --native claude        # the agent's own install, in the sandbox home
-sv2 -p work claude         # in the profile "work"
-sv2 --write-scope=project claude  # write only the project it starts in
-sv2 --write-scope=project --write-dir ../lib claude   # and ../lib
+sv2 --help          # the most used commands
+sv2 help all        # every command and option
+sv2 help examples   # examples
+sv2 help profile    # help for one command
 ```
 
-| Option | What it does |
-|---|---|
-| `-p NAME`, `-p=NAME`, `--profile=NAME` | Use the profile `NAME` instead of `default`. |
-| `--native` | Install the agent with its own installer, inside the sandbox home, instead of with Homebrew on your Mac. Refused for `shell`, which has nothing to install. |
-| `--write-scope=workspace` | Let the session write the whole workspace, wherever in it it starts. The default. See [What a session writes](#what-a-session-writes). |
-| `--write-scope=project` | Let the session write only the project it starts in: the git repository, or the directory and below when it's in none. |
-| `--write-dir PATH`, `--write-dir=PATH` | With `--write-scope=project`, let the session write `PATH` and below too. `PATH` must be in the workspace; a relative one is from your current directory. Repeatable. |
-| `--write-repo PATH`, `--write-repo=PATH` | With `--write-scope=project`, let the session write the git repository `PATH` is in too: the top of its worktree and its git directory. `PATH` must be in the workspace and in a repository. Repeatable. |
-| `-D`, `--pbcopy=decline` | Make `pbcopy` in the session fail, so programs that fall back to OSC 52 copy to your clipboard. See [Clipboard](@/docs/sv2/clipboard.md#programs-that-fall-back-to-osc-52). |
-| `--audit-recorder=off` | Start no recorder of the session's denials, so `sv2 audit` sees only what macOS keeps in its log. It saves the recorder's start (about 30 ms), its `log stream` process, and the test denial it makes. See [Troubleshooting](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused). |
-| `--color=auto`, `--color=always`, `--color=never` | Color is used on a terminal only (`auto`). Put this before the command to change that. `NO_COLOR=1` (no color) and `CLICOLOR_FORCE=1` (color in a pipe too) in the environment do the same. |
+`sv2 claude --help` shows Claude Code's own help. `sv2 help claude` shows what `sv2` says about it.
 
-Put options **before** the agent's name. Everything after the name goes to the agent unchanged.
-
-A profile can keep `--native`, `-D`, `--audit-recorder=off`, `--write-scope`, `--write-dir` and `--write-repo`, so every session of it has them without your typing them. See [Options a profile keeps](#options-a-profile-keeps).
-
-`-p` can also go before a command that takes a profile: `sv2 -p work github token` is `sv2 github token -p work`. Give the profile once, before the command or after it. The other options are for running an agent, and a command that doesn't take an option refuses it.
-
-The iOS simulator is not an option: it comes with a profile's policy, in every session of the profile (`sv2 profile set ios --policy sv2/default-ios`). `--ios` fails, and names that command. See [iOS simulator](@/docs/sv2/ios-simulator.md).
-
-Nor is a headless browser: it is a profile's setting (`sv2 profile set work --browser=chrome`), and a command in any session of the profile starts one for itself with `sv-browser run COMMAND`. `-b=NAME` and `--browser=NAME` fail, and name that command. See [Browser](@/docs/sv2/browser.md).
-
-### Homebrew or native install
-
-`sv2` never mixes the two. Without `--native`, it uses the agent installed with Homebrew on your Mac, and installs it for you if it's missing. An agent with no Homebrew package, such as `gemini` or `freehand`, always uses its copy in the sandbox's home. With `--native`, it uses only the copy installed in the sandbox's home. Use `--native` if Homebrew is missing, or if you can't write to Homebrew's folder (for example, as a user who isn't an administrator).
+You can shorten a command as long as it matches only one: `sv2 s` means `sv2 shell`.
 
 ## Profiles
 
-Each profile is a separate sandbox, with its own macOS account, home folder and workspace.
+Each profile is a separate sandbox, with its own macOS account, home folder, workspace, logins and [policy](@/docs/sv2/policies.md). Use separate profiles for projects that shouldn't reach each other.
 
 ```bash
-sv2 profile add NAME       # make a profile
-sv2 profile list           # list profiles, one line each
-sv2 profile show NAME      # everything about one profile
-sv2 profile remove NAME    # remove one; keeps a workspace with files, saves git work
-sv2 profile set NAME --simulators=2   # a setting of the profile's
-sv2 profile set NAME --browser=chrome # the browser sv-browser starts
-sv2 profile set NAME --write-dir lib  # an option of sv2 run every session has
+sv2 profile add work            # make a profile
+sv2 -p work claude              # use it
+sv2 profile list                # list your profiles
+sv2 profile show work           # details of one
+sv2 profile remove work         # remove it
 ```
 
-`--browser=BROWSER` (also accepted by `profile add`) is the headless browser that `sv-browser run COMMAND` starts in the profile's sessions; none unless set, and `--browser=none` takes it away. See [Browser](@/docs/sv2/browser.md).
+Without `-p`, `sv2` uses the profile `default`, and creates it the first time.
 
-`--simulators=N` (also accepted by `profile add`) is how many iOS simulators the profile's sessions may use at once through `sv-simulator`; 1 unless set. `--test-simulators=N` is how many simulators one `xcodebuild test` run may use (1: no clones for parallel testing); Xcode decides unless set. `--SETTING=default` returns a setting to its default. See [iOS simulator](@/docs/sv2/ios-simulator.md#simulators-per-test-run-test-simulators).
+A profile name has 1 to 16 characters, using only lowercase letters (`a`–`z`) and digits.
 
-`list` is the default: plain `sv2 profile` lists too.
+Removing a profile keeps its workspace if there are files in it, and [saves the agent's git work](@/docs/sv2/git-copies.md#projects-the-agent-started-and-removing-its-copies) to your clones. The agent's home folder, with its logins and settings, is deleted.
 
-`sv2 profile list` shows each profile in a line:
+### Change a profile
 
-```text
-PROFILE  STATE   POLICY       BROWSER
-default  active  sv2/default  -
-work     active  mine         chrome
+```bash
+sv2 profile set work --policy sv2/no-internet   # what the sandbox may reach
+sv2 profile set work --browser=chrome           # give it a headless browser
+sv2 profile set work --write-scope=project      # an option for every session
 ```
 
-`sv2 profile show NAME` shows the rest of how one is set up:
+See [Policies](@/docs/sv2/policies.md), [Browser](@/docs/sv2/browser.md), [iOS simulator](@/docs/sv2/ios-simulator.md) and [Options a profile keeps](#options-a-profile-keeps). `sv2 profile add` takes the same options.
+
+### What profile show tells you
 
 ```text
 sv2: Show profile work
@@ -157,27 +96,9 @@ sv2: Show profile work
   options:     --native --write-scope=project --write-dir=lib
 ```
 
-- The size after the workspace is its disk use. A `+` after it means some files in it could not be read, so there is more. The sandbox's home is not counted.
-- `deploy keys` is how many repositories `sv2 github key` made a key for. See [Git and GitHub](@/docs/sv2/git-and-github.md).
-- `gh token` is the kind of token `sv2 github token login` stored: `fine-grained` or `classic`. A token stored by an older `sv2`, or with `gh` in the sandbox, isn't shown; `sv2 github token status` asks the sandbox itself.
-- `browser` is the browser `sv2 profile set --browser` gave it.
-- `options` are the [options a profile keeps](#options-a-profile-keeps), as you'd type them. Only what differs from the default is shown: no `--write-scope` means the whole workspace.
-- `-` and `none` mean none.
-- These come from what `sv2` keeps on your Mac, not from the sandbox, which could change its own files.
-
-What `sv2` says after a command that changes something is laid out the same way: a line naming what it did, then a `key: value` line for each part of it. For example, `sv2 profile add work`:
-
-```text
-sv2: Add workspace work
-  account:     sv2-pat-work
-  workspace:   /Users/sandvault/pat/work
-  policy:      sv2/default
-```
-
-- The first run of `sv2` creates the `default` profile.
-- Making a profile can take a while. On a terminal, one line names the step under way (`Creating the account ...`) and is erased when the step is done, as `sv2 repair` shows how far its walk has got. In a pipe or a file these lines are left out.
-- A profile name is 1 to 16 characters, each a lowercase letter (`a`–`z`) or a digit.
-- Each profile has a policy: the rules for its sandbox. See [Policies](@/docs/sv2/policies.md).
+- A `+` after the workspace's size means some files couldn't be read, so the real size is larger.
+- `deploy keys` and `gh token` are the [GitHub credentials](@/docs/sv2/git-and-github.md) you gave it with `sv2`. A token added another way isn't listed. `sv2 github token status` checks the sandbox itself.
+- `options` lists only settings that differ from the defaults.
 
 ### Where things live
 
@@ -185,51 +106,88 @@ sv2: Add workspace work
 
 | What | Where |
 |---|---|
-| Workspace | `/Users/sandvault/$USER/PROFILE` |
-| Sandbox account | `sv2-$USER-PROFILE` |
-| Sandbox home | `/Users/sv2-$USER-PROFILE` |
+| Workspace, which you and the agent share | `/Users/sandvault/$USER/PROFILE` |
+| The agent's home folder | `/Users/sv2-$USER-PROFILE` |
+| The agent's macOS account | `sv2-$USER-PROFILE` |
 
-You and the sandbox can both read and write everything in the workspace, so it's where you put what the agent should work on. See [Your first session](@/docs/sv2/_index.md#your-first-session).
+## Options
 
-### What a session writes
-
-> **Note:** This is about sessions that work in the workspace. In a profile with `--git=separate`, the default for new ones, a session started in a git clone of your own works in the sandbox's copy instead. See [Working from your own clone](@/docs/sv2/git-copies.md).
-
-A session starts in your current directory when that's in the profile's workspace. By default the session writes the **whole workspace**, wherever in it you start; started from anywhere else, it starts at the top of the workspace.
-
-With `--write-scope=project` it writes only the **project** it starts in, so it must start in the workspace: `sv2` refuses to start anywhere else, and gives the `cd` command that goes to the workspace. If the directory is in a git repository, the project is the repository, from whichever of its directories you start in: the top of the current worktree and the repository's git directory, which a commit writes. Otherwise it's the directory it starts in, and below. The session doesn't write the rest of the workspace, so an agent working on one project doesn't change your other projects.
+Put options **before** the agent's name. Everything after the name goes to the agent.
 
 ```bash
-cd /Users/sandvault/$USER/default/app/src   # app/ is a git repository
-sv2 claude                                         # writes the whole workspace
-sv2 --write-scope=project claude                   # writes app/, with app/.git
-sv2 --write-scope=project --write-dir ../../lib claude    # and lib/
-sv2 --write-scope=project --write-repo ../../tools claude # and the repository tools/ is in
+sv2 -p work claude                     # use the profile "work"
+sv2 --write-scope=project claude       # write only this project
+sv2 --native claude                    # use the agent's own installer
 ```
 
-- In a linked worktree (`git worktree add`), a project-scoped session writes that worktree and the repository's shared git directory, so commits work there too. Worktrees kept inside the git directory, such as `app/.git/trees_/feature`, are part of it, so a session started in the repository or any of its worktrees writes all of them. Worktrees kept outside the repository, such as `../app-feature`, are written only by a session started in them.
-- `sv2` finds the repository by reading files: the `.git` directory, or the `gitdir:` line of a `.git` file, and the git directory's `commondir` file. It doesn't run git, which would obey a `.git/config` the sandbox wrote. With project scope, a repository whose git directory is outside the workspace is refused; use `--write-scope=workspace` to start there anyway.
-- `--write-dir PATH` adds `PATH` and below. It's repeatable, and a `PATH` outside the workspace is refused; see [Writing outside the workspace](#writing-outside-the-workspace).
-- `--write-repo PATH` adds the repository `PATH` is in, found the same way. It's repeatable; a `PATH` outside the workspace, or in no repository, is refused.
-- `--write-dir` and `--write-repo` count only with project scope. With the whole workspace, `sv2` says they have no effect, and doesn't look at them.
-- A session can be given at most 16 directories to write; a repository can take two (its worktree and its git directory). `sv2` refuses to start a session that needs more.
-- A profile can keep `--write-scope=project`, `--write-dir` and `--write-repo`, so every session of it has them. `--write-scope` on the command line wins over the profile's, either way. See [Options a profile keeps](#options-a-profile-keeps).
-- The sandbox home and the temporary directories are always writable, so agents keep their logins, settings and caches.
-- What a session can read doesn't change: it reads the whole workspace.
-- `sv2`'s own sessions, the ones that copy in [your configuration](@/docs/sv2/configuration.md) and that `sv2 github key`, `sv2 github token` and `sv2 clipboard` run, write the whole workspace.
+| Option | What it does |
+|---|---|
+| `-p NAME`, `--profile=NAME` | Use the profile `NAME` instead of `default`. |
+| `--write-scope=project` | Let the session write only the project it starts in. See [What a session writes](#what-a-session-writes). |
+| `--write-scope=workspace` | Let the session write the whole workspace. This is the default. |
+| `--write-dir PATH` | With `--write-scope=project`, also let it write this folder of the workspace. Repeatable. |
+| `--write-repo PATH` | With `--write-scope=project`, also let it write the git repository that `PATH` is in. Repeatable. |
+| `--native` | Install the agent in the sandbox with its own installer. See [below](#homebrew-or-native-install). |
+| `-D`, `--pbcopy=decline` | Make `pbcopy` fail, for programs that can copy through your terminal instead. See [Clipboard](@/docs/sv2/clipboard.md#programs-that-fall-back-to-osc-52). |
+| `--audit-recorder=off` | Don't record what the sandbox refuses. Sessions start about 30 ms faster, but `sv2 audit` may have nothing to show. See [Troubleshooting](@/docs/sv2/troubleshooting.md#what-sv2-records-about-your-sessions). |
+| `--color=WHEN` | `auto`, `always` or `never`. `NO_COLOR=1` in the environment also turns color off. |
 
-Project scope keeps an agent from changing other projects by mistake. It isn't a wall between projects against an agent that's trying: every session of a profile is the same account with the same home, so one session can change the startup files in the home that the next session runs, or reach a program another session left running. A session can also write a `.git` file naming another project of the workspace as its git directory, so that the next session started there writes that project too. Keep projects that must not reach each other in [separate profiles](#profiles).
+The [browser](@/docs/sv2/browser.md) and the [iOS simulator](@/docs/sv2/ios-simulator.md) are settings of a profile, not options of a session.
 
-> **Note:** Files you move into a workspace from somewhere else may not get the permissions that files created there get. `sv2 repair PATH` fixes them. See [Troubleshooting](@/docs/sv2/troubleshooting.md#you-or-the-sandbox-can-t-open-files-in-the-workspace).
+### Homebrew or native install
+
+By default, `sv2` uses the agent installed on your Mac with Homebrew. With `--native`, it uses a copy in the sandbox's home folder, installed with the agent's own installer. Use `--native` if you don't have Homebrew or can't write to its folder.
+
+`gemini` and `freehand` have no Homebrew package, so they always use a copy in the sandbox.
+
+## What a session writes
+
+An agent in the workspace can change **everything in the workspace**, not only the project you start it in. To protect your other projects from mistakes, limit it to one:
+
+```bash
+cd /Users/sandvault/$USER/default/app
+sv2 --write-scope=project claude
+```
+
+To make that the default for every session of a profile:
+
+```bash
+sv2 profile set default --write-scope=project
+```
+
+> **Warning:** Project scope prevents accidents. It won't stop an agent that is trying to reach your other projects, because all sessions of a profile share one account and home folder. Keep projects that must not reach each other in [separate profiles](#profiles).
+
+With project scope:
+
+- The project is the git repository you start in, even from one of its subfolders. Outside a repository, it's the folder you start in and everything below.
+- You must start in the workspace. `sv2` refuses to start anywhere else.
+- The agent can still **read** the whole workspace.
+- It can still write its own home folder and temporary folders, so that logins and settings work.
+
+To add another folder or repository of the workspace:
+
+```bash
+sv2 --write-scope=project --write-dir ../lib claude      # a folder
+sv2 --write-scope=project --write-repo ../tools claude   # a git repository
+```
+
+A session can write at most 16 folders this way. A repository can count as two.
+
+None of this applies when you run `sv2` in [your own clone](@/docs/sv2/git-copies.md). There, the agent works in the sandbox's home folder, and `sv2` refuses `--write-scope=project`.
+
+### Git worktrees
+
+With project scope, a session in a linked worktree can write that worktree and the repository's git directory, so commits work. It can't write other worktrees unless they're kept inside the git directory, as in `app/.git/trees_/feature`.
+
+A repository whose git directory is outside the workspace is refused. Use `--write-scope=workspace` for it.
 
 ### Writing outside the workspace
 
-`--write-dir` and `--write-repo`, and the [options a profile keeps](#options-a-profile-keeps), only pick which parts of the workspace a session writes. A path outside the workspace is refused, and so is a link that leads out of it. Here's why:
+Any folder you open to an agent is one it can damage, or fill with files that trick you or another program. That's why `--write-dir` and `--write-repo` refuse a path outside the workspace, and links that lead out of it.
 
-- **The workspace is the shared folder.** You and the sandbox can both read and write it, and `sv2` set up its permissions for that. Everywhere else, the sandbox's rules decide what it can write, and by default it writes only its own home and temporary folders.
-- **Some places would be dangerous to open.** `/Users/Shared` is writable by every account on the Mac, so the sandbox's rules are the only thing keeping a session out of it. Other users, their sandboxes, your other profiles and sandvault 1 keep files there. A session that could write it could change their files, or make a file or a link under a name that another program, or you, writes to later, and so redirect that write.
+Use the workspace to share files if you can. If another program needs them in a different place, put a link there that points into the workspace.
 
-If you need it anyway, give the profile a [policy](@/docs/sv2/policies.md) of your own that allows the folder. That's a decision about the profile's whole sandbox, so it's made in the policy, not with an option of `sv2 run`:
+If you still need to open another folder, write a [policy](@/docs/sv2/policies.md) that allows it:
 
 ```scheme
 ;; ~/.config/sandvault2/policies/handoff.sb
@@ -242,91 +200,85 @@ If you need it anyway, give the profile a [policy](@/docs/sv2/policies.md) of yo
 sv2 profile set work --policy handoff
 ```
 
-`sv2 policy new handoff` writes the same rule if you list the folder under "folders to read and write".
-
-- Every session of the profile gets it, wherever it starts and whatever `--write-*` options it has.
-- The folder's own permissions still apply: the sandbox's account (`account` in `sv2 profile show`) must be allowed to write it.
-- Allow as little as you can: one folder made for this, not `/Users/Shared` itself. Whatever a session can write, a confused or misled agent can change.
-- To share files with an agent, prefer the workspace. If another program expects them somewhere else, a link from there into the workspace is safe; a link in the workspace that leads out of it is refused.
+- Open one folder made for this purpose. Don't open all of `/Users/Shared`: other users and other programs keep files there, and an agent could change them or plant links among them.
+- Every session of the profile gets access, whatever its `--write-*` options.
+- The folder's own permissions must also let the sandbox's account write it. `sv2 profile show` gives the account's name.
 
 ### Options a profile keeps
 
-A profile can keep options of `sv2 run`, so every session of it has them, as if you had typed them. Set them with `sv2 profile set NAME` (or `sv2 profile add NAME`):
+A profile can remember options, so that every session has them:
 
 ```bash
 cd /Users/sandvault/$USER/work
-sv2 profile set work --write-scope=project      # every session writes only its project
+sv2 profile set work --write-scope=project      # write only the project
 sv2 profile set work --write-dir lib            # and lib/
-sv2 profile set work --write-repo tools         # and the git repo tools/ is in
-sv2 profile set work --no-write-dir lib         # take one out
-sv2 profile set work --write-scope=workspace    # the whole workspace again (the default)
-sv2 profile set work --native -D                # the agent's own install; pbcopy fails
-sv2 profile set work --no-native --pbcopy=default   # off again
-sv2 profile set work --audit-recorder=off                # no recorder; --audit-recorder=on undoes it
+sv2 profile set work --no-write-dir lib         # take lib/ out again
+sv2 profile set work --native                   # use the agent's own installer
 ```
 
-| Kept with | Taken out with | What every session gets |
-|---|---|---|
-| `--write-scope=project` | `--write-scope=workspace` | `--write-scope=project`. Without it, the whole workspace. |
-| `--write-dir PATH` | `--no-write-dir PATH` | `--write-dir`, with project scope. Repeatable. |
-| `--write-repo PATH` | `--no-write-repo PATH` | `--write-repo`, with project scope. Repeatable. |
-| `--native` | `--no-native` | `--native`, for an agent with an install of its own. `shell`, and an agent with none, run as they would without it; the option on the command line refuses them instead. |
-| `-D`, `--pbcopy=decline` | `--pbcopy=default` | `--pbcopy=decline`. |
-| `--audit-recorder=off` | `--audit-recorder=on` | `--audit-recorder=off`: no recorder. On, the default, isn't kept. `sv2 run --audit-recorder=on` is refused: a session's command line can't undo what its profile keeps. |
+| Turn on | Turn off |
+|---|---|
+| `--write-scope=project` | `--write-scope=workspace` |
+| `--write-dir PATH` | `--no-write-dir PATH` |
+| `--write-repo PATH` | `--no-write-repo PATH` |
+| `--native` | `--no-native` |
+| `-D`, `--pbcopy=decline` | `--pbcopy=default` |
+| `--audit-recorder=off` | `--audit-recorder=on` |
 
-- Give a path as you would to `sv2 run`: relative to your current directory, or in full. `sv2` keeps it from the **top of the workspace**, so it names the same directory wherever a session starts: `--write-dir ../lib`, run in `/Users/sandvault/$USER/work/app`, is kept as `lib`. `sv2 profile show` shows the kept form. A path outside the workspace is refused.
-- `--no-write-dir PATH` finds the path the same way, so give it from where you are, or in full.
-- The paths are checked again when each project-scoped session starts, as the command line's are. One that's gone, or that a link now takes out of the workspace, stops the session, and the error names the `sv2 profile set ... --no-write-dir PATH` that takes it out.
-- A profile that writes the whole workspace keeps its paths, which then have no effect; `sv2 profile set` and each session say so. `--write-scope=project` makes them count again.
-- The default, `--write-scope=workspace`, isn't kept: a profile made by `sv2 profile add`, or by an older `sv2`, writes the whole workspace until you give it `--write-scope=project`.
-- `--write-scope` on the command line wins over the profile's for that session, either way. Everything else the command line gives adds to what the profile keeps, and can't turn off what the profile keeps for one session: change the profile instead.
-- They're kept with the profile's other settings on your Mac (`~/.local/state/sandvault2/settings/PROFILE`), which the sandbox can't write, so a session can't give itself more to write. `sv2 profile show` shows them, and `sv2 profile remove` takes them away.
+- Give a path in full or relative to where you are. It must be in the workspace.
+- `--write-dir` and `--write-repo` have no effect until the profile or the session uses `--write-scope=project`.
+- `--write-scope` on the command line replaces the profile's setting for that session. To turn off any other option, change the profile.
+- If a folder you added is later deleted, project-scoped sessions won't start. The error shows the command that takes it out.
+
+The sandbox can't change these settings. `sv2 profile show` lists them.
 
 ## herdr and terminal multiplexers
 
-`sv2 herdr` runs [herdr](https://herdr.dev), which shows many coding agents side by side in one terminal. herdr's server and its panes keep running in the sandbox after you exit, and running `sv2 herdr` again reconnects to them.
+`sv2 herdr` runs [herdr](https://herdr.dev), which shows many coding agents side by side in one terminal. The agents keep running after you exit. Run `sv2 herdr` again to reconnect.
 
-Its panes have what every session of the profile has: on a profile with a browser, `sv-browser run COMMAND` in a pane starts one for COMMAND (the browser the profile had when herdr's server started); on a profile whose policy has the iOS simulator (`sv2/default-ios`), the panes can use it. `sv2 herdr` always makes `pbcopy` fail (as `-D` does), so herdr's mouse selections reach your clipboard through OSC 52.
+herdr's panes can use the profile's browser and iOS simulator. If you change the profile's browser, herdr keeps the one it had when it first started.
 
-tmux and screen work too, in either place:
+Text you select with the mouse in herdr reaches your clipboard only if your terminal allows OSC 52. Read about [the risk](@/docs/sv2/clipboard.md#osc-52-the-route-sv2-cannot-close) before you allow it.
 
-- **On the host:** run `sv2` inside a host tmux pane. Nothing special is needed.
-- **Inside the sandbox:** run `sv2 run shell tmux new -A -s main`, detach, and reattach later with the same command. The tmux server runs as the sandbox account, under the `sandbox-exec` profile.
+tmux and screen also work:
+
+- **Outside the sandbox:** run `sv2` in a tmux pane as usual.
+- **Inside the sandbox:** run `sv2 run shell tmux new -A -s main`. Detach, and run the same command later to reattach.
 
 ## Orca
 
-`sv2 orca` runs the server of [Orca](https://orca.dev), an app for running coding agents across terminals and worktrees, in the sandbox. The Orca app on your Mac pairs with it, and every terminal and agent you open from the app then runs as the sandbox account.
+`sv2 orca` runs the server of [Orca](https://orca.dev), an app for running coding agents across terminals and worktrees. You use the Orca app on your Mac, and the terminals and agents you open in it run in the sandbox.
 
-Orca is a desktop app, installed on your Mac, not in the sandbox, so `--native` doesn't apply to it. If it isn't in `/Applications`, `sv2 orca` installs it with Homebrew (`brew install --cask stablyai/orca/orca`), or you can download it from [orca.dev](https://orca.dev).
+> **Warning:** Pairing makes the Orca app on your Mac trust the sandbox. The app runs as you. An agent that takes over the sandbox could replace the server and send the app anything it likes. What that could make the app do, such as opening links or files, hasn't been checked.
 
-To pair:
+To set it up:
 
-1. Run `sv2 orca`. It prints a pairing link and keeps running; ctrl+c stops it.
-2. In the Orca app, open **Settings > Remote Orca Servers > Add Server** and paste the link.
+1. Give the profile a policy that Orca works under. Save this as `~/.config/sandvault2/policies/orca.sb`:
 
-The app keeps the pairing: when you run `sv2 orca` again, after a restart too, it reconnects by itself. To pair another app while the server runs, run `sv2 orca pair`.
+   ```scheme
+   (include "sv2/default")
+   (include "agent/orca")
+   ```
 
-- **It listens on this Mac only** (127.0.0.1). Every account on this Mac can reach that address, sandboxes included, so only the pairing link keeps them out: it gives full control of the sandbox account, so treat it as a password. To reach the server from another machine, give an address yourself: `sv2 orca serve --bind ADDRESS`.
-- **The Orca app trusts the server it pairs with.** The app runs as you, outside the sandbox, and the server runs inside it, so an agent that has taken over the sandbox can stop sv2's server and serve the app anything it likes on that port. What a server can make the app do (open links or files, show content) hasn't been checked, so pairing extends some trust from your Mac to the sandbox.
-- **Its terminals keep running** after the server stops, and are there again when it starts. As in herdr's panes, `sv-browser run COMMAND` starts a browser for a command in one of them, when the profile has a browser.
-- **The server's log** goes to a file in the sandbox's home, `~/.orca/logs/`, and `sv2 orca` shows the end of it when the server stops with an error. `sv2 orca serve --json` shows Orca's own output instead.
-- **Orca's own browser** doesn't start in the sandbox, and `sv2 orca status` reports Orca as degraded for that reason. Agents work without it.
-- **Orca's worktrees** are in the sandbox's home (`~/orca/workspaces/`), not in the workspace, unless you choose another place in the app.
+   ```bash
+   sv2 profile set default --policy orca
+   ```
 
-Orca keeps the lock files of its port scanner in `/private/var/tmp/orca-port-scan-UID`, where UID is the user ID of the account it runs as. `sv2/default` doesn't allow writing there, so give the profile a policy that includes `agent/orca`, the [sandbox rules of Orca's definition](@/docs/sv2/custom-agents.md#sandbox-rules), which allow that one directory for the profile's own account. In a policy of your own, `~/.config/sandvault2/policies/orca.sb`:
+2. Run `sv2 orca`. It installs the Orca app if you don't have it, prints a pairing link and keeps running. Press ctrl+c to stop it.
+3. In the Orca app, open **Settings > Remote Orca Servers > Add Server** and paste the link.
 
-```scheme
-(include "sv2/default")
-(include "agent/orca")
-```
+The app reconnects by itself the next time you run `sv2 orca`. To pair another app, run `sv2 orca pair` while the server runs.
 
-Then apply it: `sv2 profile set NAME --policy orca`. See [Policies](@/docs/sv2/policies.md).
+- **Treat the pairing link as a password.** It gives full control of the sandbox's account. Every account on this Mac can reach the server, including other sandboxes, and only the link keeps them out.
+- **Other machines can't connect** unless you allow it with `sv2 orca serve --bind ADDRESS`.
+- **Terminals keep running** after the server stops, and are there when it starts again.
+- **Worktrees are in the sandbox's home folder,** in `~/orca/workspaces/`, unless you choose another place in the app.
+- **`sv2 orca status` reports Orca as degraded,** because Orca's own browser doesn't start in the sandbox. Agents work without it.
+- If the server stops with an error, `sv2 orca` shows the end of its log. The full log is in `~/.orca/logs/` in the sandbox's home folder.
 
-A policy written for sv2 2.1.0 or earlier includes `sv2/component/orca` instead, which no longer allows anything. `sv2` says so when a session starts: include `agent/orca` in its place, and set the policy again.
+If you wrote a policy for sv2 2.1.0 or earlier, replace `sv2/component/orca` with `agent/orca` and set the policy again. The old name no longer allows anything.
 
-sv2 fills in the account's UID when it writes the profile's sandbox file, so the same policy works for every profile. `sv2 policy show orca --expanded` shows the path with the UID of your `default` profile's account, or with `UID` in its place before `sv2 profile add` has made that account.
-
-Don't write a rule for every `orca-port-scan-` directory instead: the sandbox could then create the one the Orca app on your Mac uses, before the app does, and put links in it.
+Don't write your own rule that allows every `orca-port-scan-` folder in `/private/var/tmp`. It would let the sandbox interfere with the Orca app in your account.
 
 ## Built-in agents
 
@@ -335,19 +287,45 @@ Don't write a rule for every `orca-port-scan-` directory instead: the sandbox co
 | `agy` | Google Antigravity |
 | `claude` | Anthropic's Claude Code |
 | `codex` | OpenAI's Codex CLI |
-| `freehand` | Microsoft's Freehand, a minimal agent harness (alpha). It runs commands without asking, and has no setting to change that. The first time in a folder, it asks whether to load the folder's `AGENTS.md` and skills. Homebrew has no package of it, so it's always installed in the sandbox's home. |
-| `gemini` | Google's Gemini CLI (deprecated in favor of `agy` on June 18, 2026). Homebrew no longer packages it, so it's always installed in the sandbox's home. |
-| `herdr` | herdr: a terminal multiplexer for coding agents |
+| `freehand` | Microsoft's Freehand, a minimal agent (alpha). It always runs commands without asking. |
+| `gemini` | Google's Gemini CLI. Deprecated in favor of `agy` on June 18, 2026. |
+| `herdr` | herdr, which runs [many agents in one terminal](#herdr-and-terminal-multiplexers) |
 | `muse` | Meta's Muse Code |
 | `opencode` | opencode, an open-source coding agent |
-| `orca` | Orca: a remote server for the Orca desktop app. See [Orca](#orca). |
+| `orca` | A server for the [Orca desktop app](#orca) |
 | `pi` | pi, a minimal coding agent |
 
-`shell` is built in too. For more about any agent, including its homepage:
-
 ```bash
-sv2 agent list              # every agent: built-in or yours
+sv2 agent list              # every agent, including yours
 sv2 agent describe claude   # what it is, what it runs with, and its homepage
 ```
 
 To add or change an agent, see [Custom agents](@/docs/sv2/custom-agents.md).
+
+## Tab completion
+
+TAB completes commands, agents, browsers, profiles and policies. Homebrew installs the scripts for zsh, bash and fish. Open a new shell after you install or upgrade.
+
+- **zsh** needs `compinit` in `~/.zshrc`, as for any Homebrew completion.
+- **bash** needs the `bash-completion@2` package, set up as `brew info bash-completion@2` says.
+- **fish** needs nothing more.
+
+If you didn't install `sv2` with Homebrew, add the script yourself:
+
+```bash
+source <(sv2 host completions zsh)     # zsh: in ~/.zshrc, after compinit
+eval "$(sv2 host completions bash)"    # bash: in ~/.bashrc
+sv2 host completions fish > ~/.config/fish/completions/sv2.fish
+```
+
+## Commands that moved
+
+The old names still work for now and print a warning. Use the new ones in your scripts.
+
+| Old | New |
+|---|---|
+| `sv2 user allow\|deny USER` | `sv2 host user allow\|deny USER` |
+| `sv2 completions SHELL` | `sv2 host completions SHELL` |
+| `sv2 migrate` | `sv2 profile migrate` |
+| `sv2 deploy-key OWNER/REPO` | `sv2 github key OWNER/REPO` |
+| `sv2 gh-token ...` | `sv2 github token ...` |

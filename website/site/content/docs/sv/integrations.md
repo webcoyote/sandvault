@@ -6,61 +6,42 @@ weight = 100
 
 ## Run many agents with herdr
 
-[herdr](https://herdr.dev) is a terminal multiplexer for coding agents. It runs several agents as panes in one session, with a sidebar showing which are working, blocked, or done.
+[herdr](https://herdr.dev) shows several agents side by side in one terminal, and which are working, blocked or done.
 
 ```bash
-sv herdr                          # start, or reattach to, herdr in the sandbox
-sv herdr -- --session experiments # arguments after -- go to herdr (separate server)
+sv herdr                          # start herdr, or reconnect to it
+sv herdr -- --session experiments # start a separate herdr session
 ```
 
-`sv hd` is the short form. Detach with `ctrl+b q`; the panes keep running, and the next `sv herdr` reattaches.
+Press `ctrl+b q` to leave. The agents keep running, and the next `sv herdr` reconnects.
 
 ### The herdr server outlives the session
 
-herdr runs a background server that keeps running after the `sv` command exits, and every pane is a child of that server. Panes therefore keep the sandbox and environment of the session that first started the server, not of a session that attaches later. That is why `sv` restricts how herdr starts:
+Because the agents keep running, they keep the settings that herdr first started with. So:
 
-| Restriction | Reason |
-|---|---|
-| `--no-sandbox` (`-x`) is refused | An unsandboxed first launch would leave every later pane unsandboxed. Running herdr inside `sv -x shell`, or in a nested `sv` session, is refused for the same reason. |
-| Browser options (`--browser`, `--lightpanda`, `--chrome`) and `--ios` are refused | Their endpoints are torn down when you detach, but the server's panes would keep the stale `SV_BROWSER_ENDPOINT` / `SV_IOS_SIMULATOR_ENDPOINT`. Run `sv --browser claude` (or another agent) in its own window instead. |
-| Starting directory and `-N` are fixed | They are set when the server starts. Use `-- --session NAME` to get a separate server. |
+- The starting folder and `-N` can't be changed later. To use different ones, start a separate session with `-- --session NAME`.
+- You can't use `--browser`, `--chrome`, `--lightpanda` or `--ios` with `sv herdr`. Run `sv --browser claude`, or another agent, in its own window.
+- You can't use `--no-sandbox`, because every agent you opened later would have less protection too.
 
-### State-reporting hooks
+### Show what each agent is doing
 
-herdr can install state-reporting hooks into other agents, for example:
+herdr can show an agent's status more accurately if you add its integration. Run the agent once first, then run this in the sandbox:
 
 ```bash
 herdr integration install claude
 ```
 
-SandVault does not do this automatically because it edits those agents' config files. Run each agent once first so its config folder exists.
+This changes the agent's settings in the sandbox.
 
 ## See sandbox sessions in agentsview
 
-[agentsview](https://www.agentsview.io) is a dashboard for AI coding agents with session history, search, and cost tracking. If agentsview is installed on the host, `sv-agentsview-setup` mirrors sandbox session data so it appears next to your host-side sessions.
+[agentsview](https://www.agentsview.io) shows the history and cost of your agents' sessions. To include sessions from the sandbox, install agentsview on your Mac, then run:
 
 ```bash
-# Detect agentsview, prompt to opt in, and configure
 sv-agentsview-setup
-```
-
-Then start the dashboard:
-
-```bash
 agentsview serve
 ```
 
-Your SandVault sessions appear in the dashboard.
+The first run asks for your permission. It adds the sandbox's session folders to `~/.agentsview/config.toml`, and shows each change before making it. Run it again after you upgrade SandVault, to add any new agents.
 
-### What setup does
-
-- You are prompted to opt in once, on the first run. After that, each run re-syncs.
-- It installs mirror symlinks and adds missing scan paths to `~/.agentsview/config.toml`.
-- Agents added in later SandVault releases appear the next time you run the command.
-- Before adding a new scan path, it shows a diff and asks for confirmation. If you decline, that agent is skipped permanently.
-
-To re-enable a declined agent, remove its key from:
-
-```text
-~/.config/codeofhonor/sandvault/agentsview-declined.keys
-```
+If you say no to an agent, you won't be asked about it again. To change your mind, remove its line from `~/.config/codeofhonor/sandvault/agentsview-declined.keys`.

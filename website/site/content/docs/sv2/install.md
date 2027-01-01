@@ -4,46 +4,20 @@ description = "Install sv2 with Homebrew, allow other users, upgrade, and uninst
 weight = 10
 +++
 
-## Requirements
-
-- A Mac with Apple silicon.
-- Homebrew. It installs `sv2` and, unless you use [`--native`](@/docs/sv2/usage.md#options), the agents that have a Homebrew package. `sv2` doesn't install Homebrew for you. See [Without Homebrew](@/docs/sv2/troubleshooting.md#without-homebrew) for what works without it.
-
 ## Install
 
-```bash
-brew install sandvault    # installs sv and sv2
-sv2 install               # asks for your password, once
-```
-
-This is the only time `sv2` needs your password for everyday use. After that, you can create, enter and remove sandboxes without `sudo`.
-
-### What `sv2 install` does
-
-- Copies the helper to `/Library/PrivilegedHelperTools`.
-- Writes a sudoers file that lets members of the `sv2-users` group call the helper.
-- Adds you to the `sv2-users` group.
-- Keeps sandbox accounts from logging in over SSH.
-
-It also creates a hidden account named `sandvault`, so that no one else can be given `/Users/sandvault`, where workspaces live, as their home folder.
-
-## Allow other users
-
-To let another user of the Mac have sandboxes:
+You need a Mac with Apple silicon and [Homebrew](https://brew.sh).
 
 ```bash
-sv2 host user allow USER
+brew install sandvault    # installs sv2, and the older sv
+sv2 install               # asks for your password
 ```
 
-To take that away again:
+After this, you can create, use and remove sandboxes without `sudo`.
 
-```bash
-sv2 host user deny USER
-```
+`sv2 install` needs your password because it installs a small helper that creates the sandbox accounts, and gives you permission to use it. It also creates a hidden account named `sandvault` and blocks SSH logins to sandbox accounts.
 
-After `deny`, the user can no longer create or enter sandboxes. Their existing profiles are not removed.
-
-Allowing or denying a user asks for your password (`sudo`). The user doesn't need to be an administrator.
+If you can't use Homebrew, see [what works without it](@/docs/sv2/troubleshooting.md#without-homebrew).
 
 ## Upgrade
 
@@ -51,22 +25,40 @@ Allowing or denying a user asks for your password (`sudo`). The user doesn't nee
 brew upgrade sandvault
 ```
 
-Most upgrades need nothing more. If an upgrade changes the helper or a file it installed, `sv2` won't start a session until you run `sv2 install` again, and it tells you what's out of date. Running it updates everything, including each profile's sandbox file, and asks for your password.
+After some upgrades, `sv2` asks you to run `sv2 install` again before it starts a session. It tells you what's out of date, and asks for your password.
+
+## Allow other users
+
+An administrator can let another user of the Mac have sandboxes. That user doesn't need to be an administrator.
+
+```bash
+sv2 host user allow USER
+sv2 host user deny USER     # take it away again
+```
+
+Both commands ask for your password. After `deny`, the user can't create or enter sandboxes, but their existing profiles stay.
 
 ## Uninstall
 
+Run `sv2 uninstall` **before** `brew uninstall`. Homebrew can't remove the sandbox accounts.
+
 ```bash
-sv2 profile remove NAME    # for each profile; keeps a workspace with files in it
+sv2 profile remove NAME    # for each profile
 sv2 uninstall              # asks for your password
-brew uninstall sandvault   # if installed with Homebrew
+brew uninstall sandvault
 ```
 
-Run `sv2 uninstall` **before** `brew uninstall`: the helper, the sudoers file and the sandbox accounts live outside Homebrew's folder, and only `sv2` can remove them.
+`sv2 uninstall` stops and lists your profiles if you still have any.
 
-- `sv2 uninstall` won't run while profiles exist; it lists them.
-- `sv2 uninstall --all-profiles` also removes every profile of every user. Your own profiles are removed as [`sv2 profile remove`](@/docs/sv2/usage.md#profiles) removes them: it first saves the work in their git repositories, as [`sv2 repo remove`](@/docs/sv2/git-copies.md#projects-the-agent-started-and-removing-its-copies) does, and deletes the unchanged copies of `~/.config/sandvault2/root` from their workspaces, so a workspace with nothing else in it is removed too. It can't do either for other users' profiles.
-- Workspaces that still have files in them are kept in `/Users/sandvault`, and `uninstall` lists them. Empty ones are removed.
-- The hidden `sandvault` account stays as long as any workspace does. Empty the workspaces and run `sv2 uninstall` again to remove both.
-- What `sv2 audit` kept of your sessions, in `~/.local/state/sandvault2/audit` (each session's record with its full command line, and the paths and services each was denied), is deleted by `sv2 uninstall`, and that of one profile by `sv2 profile remove NAME`; their recorders are stopped first. Each removes only yours: another user of the Mac removes their own with `rm -r ~/.local/state/sandvault2/audit`. See [What is kept, and removing it](@/docs/sv2/troubleshooting.md#a-command-fails-in-a-sandbox-see-what-was-refused).
+Your work is kept:
 
-> **Note:** When `sv2` removes a profile, macOS may ask whether your terminal may administer your computer. See [Troubleshooting](@/docs/sv2/troubleshooting.md#macos-asks-whether-your-terminal-may-administer-your-computer).
+- A workspace that has files in it stays in `/Users/sandvault`. Empty ones are removed.
+- Work in the agent's git repositories is [saved to your clone](@/docs/sv2/git-copies.md#projects-the-agent-started-and-removing-its-copies) first.
+
+To remove everything at once, `sv2 uninstall --all-profiles` removes every profile **of every user** of the Mac. It saves the git work in your profiles, but can't do that for other users.
+
+The hidden `sandvault` account stays while any workspace does. To remove it too, empty the workspaces and run `sv2 uninstall` again.
+
+Uninstalling also deletes your [record of past sessions](@/docs/sv2/troubleshooting.md#what-sv2-records-about-your-sessions). Other users remove their own with `rm -r ~/.local/state/sandvault2/audit`.
+
+macOS may ask whether your terminal may administer your computer when `sv2` removes a profile. Choose **Allow**. See [Troubleshooting](@/docs/sv2/troubleshooting.md#macos-asks-whether-your-terminal-may-administer-your-computer) if you chose otherwise.

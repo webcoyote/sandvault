@@ -4,143 +4,116 @@ description = "Give an sv2 sandbox narrow GitHub access with deploy keys and rea
 weight = 60
 +++
 
-A sandbox has none of your credentials. Two commands give it some, as narrowly as GitHub allows:
+A sandbox starts with no access to your GitHub account. If you run `sv2` in [your own clone](@/docs/sv2/git-copies.md), the agent may not need any: `sv2` sends it your commits, and you push the results.
 
-```bash
-sv2 github key OWNER/REPO            # a key for one repository, read-only
-sv2 github key OWNER/REPO --write    # the same, with push
-sv2 github token login               # install a read-only token for gh
-sv2 github token login --classic     # install a classic token, after asking
-sv2 github token status              # show the sandbox's gh login (the default)
-sv2 github token logout              # remove the token from the sandbox
-sv2 github token url [OWNER/REPO]    # print the form for one repository's token
-sv2 profile show NAME                # whether a profile has deploy keys and a token
-```
+> **Warning:** An agent can misuse or leak any credential you give it. Issues and pull requests can contain text written to trick it into doing so. Give read-only access, to as few repositories as you can.
+
+| The agent needs to | Give it |
+|---|---|
+| Clone, pull or push one private repository | A [deploy key](#deploy-keys) |
+| Read issues, pull requests and CI logs with `gh` | A [read-only token](#a-read-only-token-for-gh) |
+| Work on Projects owned by your user account | A [classic token](#a-classic-token), which is much riskier |
 
 ## Deploy keys
 
-A deploy key is an SSH key that GitHub accepts for exactly one repository, read-only unless you allow it to write. It is the narrowest credential you can hand an agent.
+A deploy key works for one repository only. It's read-only unless you add `--write`.
 
-### Add one
+1. Make the key, from your own account:
 
-On the host:
+   ```bash
+   sv2 github key acme/api              # read-only
+   sv2 github key acme/api --write      # can also push
+   sv2 github key -p work acme/api      # in the profile "work"
+   ```
 
-```bash
-sv2 github key acme/api              # read-only
-sv2 github key acme/api --write      # may also push
-sv2 github key -p work acme/api      # in the profile "work"
-```
+2. **Run the `gh repo deploy-key add ...` command that it prints.** That adds the key on GitHub. Check that it names the right repository and access.
 
-`sv2` makes the key inside the sandbox and prints a `gh repo deploy-key add ...` command that adds its public half to the repository. **Run that command yourself:** it names the repository and says whether the key may write, and `sv2` adds nothing to GitHub on its own.
+3. Start a **new** session, and clone with the SSH address. An `https://` address doesn't use the key.
 
-Then, in a **new** session, clone with the SSH form of the address:
+   ```bash
+   git clone git@github.com:acme/api.git
+   ```
 
-```bash
-git clone git@github.com:acme/api.git
-```
+The private key stays in the sandbox. Your own git and SSH settings don't change. Git LFS uses the key too.
 
-An `https://` address never uses a deploy key.
+If git can't reach the repository, see [Troubleshooting](@/docs/sv2/troubleshooting.md#git-can-t-reach-a-repository-after-sv2-github-key).
 
-### How it works
+### What doesn't use the key
 
-- The sandbox account makes an ed25519 key pair in its own home. The private key never leaves the sandbox.
-- `sv2` keeps its own copy of the public key on the host, in `~/.local/state/sandvault2/deploy-keys/PROFILE/`, and the command it prints adds that copy, which the sandbox cannot change.
-- The repository in the command is the one you typed. The sandbox is never asked which repository the key is for.
-- In the sandbox, everything is in `~/.ssh/sv2-deploy-keys/`: the key pairs (named `owner--repo` in lower case), GitHub's pinned host key, and an `ssh` program that git uses.
-- Each session gets `GIT_SSH_COMMAND` pointing at that program. When git connects to a repository the sandbox has a key for, it uses that key and no other, and says `sv2: using the deploy key for acme/api`. Git LFS goes through the same program and gets the same key. For anything else, it runs plain `ssh`.
+- `ssh git@github.com` typed by hand.
+- Tools with their own git code, such as Cargo. Set `CARGO_NET_GIT_FETCH_WITH_CLI=true` to make Cargo use git.
 
-Nothing is written to the sandbox's `~/.gitconfig` or `~/.ssh/config`, and your own git and SSH configuration on the host are never touched.
-
-### Things that can surprise you
-
-- A session that was already running when you made the **first** key does not have `GIT_SSH_COMMAND`. Start a new one. Later keys are picked up at once.
-- `GIT_SSH_COMMAND` wins over `core.sshCommand`, so a `core.sshCommand` in your `.gitconfig` or a repository's configuration is ignored in a sandbox that has deploy keys.
-- Only git goes through it. `ssh git@github.com` typed by hand does not use a deploy key.
-- Tools with their own git client, such as Cargo's, do not use it. `CARGO_NET_GIT_FETCH_WITH_CLI=true` makes Cargo use `git`.
-- The sandbox can change or delete these files, since they are in its home. That can break its own access and nothing else.
+Git ignores a `core.sshCommand` setting in a sandbox that has deploy keys.
 
 ### Remove a key
 
-Delete it in the repository's settings on GitHub ("Deploy keys"), and delete the two key files in the sandbox. Removing the profile removes its keys from the sandbox and `sv2`'s copies on the host; the entries on GitHub stay until you delete them there.
+Delete it in the repository's settings on GitHub, under **Deploy keys**. That's what ends the access. You can then delete the key's two files from `~/.ssh/sv2-deploy-keys/` in the sandbox.
 
-If git can't reach a repository, see [Troubleshooting](@/docs/sv2/troubleshooting.md#git-can-t-reach-a-repository-after-sv2-github-key).
+Removing a profile deletes its keys from your Mac but **not from GitHub**.
 
 ## A read-only token for gh
 
-1. Get the address of GitHub's form for a read-only token:
+```bash
+sv2 github token login
+```
 
-   ```bash
-   sv2 github token url [OWNER/REPO]
-   ```
+1. `sv2` opens GitHub's form in your browser, with read-only permissions filled in.
+2. Choose **Only select repositories** and pick the ones the agent needs.
+3. Check the permissions, generate the token, and paste it into the terminal.
 
-   It prints one line and does nothing else. It needs no profile and no `sudo`, so an agent can run it in a session and hand you the link. With no repository, it uses the one the current directory was cloned from.
-
-2. Open the link on the host, choose **Only select repositories**, pick the repository it names, and generate the token.
-
-3. Install it in the sandbox:
-
-   ```bash
-   sv2 github token login
-   ```
-
-   Type `login`: plain `sv2 github token` only shows the sandbox's login, as `status` does, and changes nothing.
-
-On a terminal, `login` prints the steps, opens GitHub's form in your browser, and asks for the token without showing it. Without a terminal, it reads the token from standard input.
+The token can read issues, pull requests, files, CI runs and statuses, Dependabot alerts and code scanning alerts. It can't change anything, unless you change the permissions on the form.
 
 | Option | What it does |
 |---|---|
-| `--days=N` | The token's lifetime in days, 1 to 366 (default 90). |
-| `--owner=NAME` | The user or organization the token is for. |
-| `--no-browser` | Print GitHub's form address instead of opening it. |
-| `--classic` | Accept a classic token, after asking. See [A classic token](#a-classic-token). |
+| `--days=N` | How long the token lasts, from 1 to 366 days. The default is 90. |
+| `--owner=NAME` | The user or organization that owns the repositories. |
+| `--no-browser` | Print the form's address instead of opening it. |
 | `-p NAME` | Use another profile. |
 
-`url` takes only `--days`: the owner is the repository's, and it never opens a browser.
+Without a terminal, `login` reads the token from standard input.
 
-To check or remove the token later:
+### Check or remove the token
 
 ```bash
-sv2 github token status    # runs gh auth status in the sandbox; plain sv2 github token does the same
-sv2 github token logout    # runs gh auth logout in the sandbox
+sv2 github token status
+sv2 github token logout
 ```
 
-After gh's own report, `status` sums up the profile's access to GitHub: the kind of token gh has (`fine-grained`, `classic`, or `not added by sv2` for one logged in some other way) and how many deploy keys `sv2 github key` made, as `sv2 profile show` lists them.
+`status` also shows the kind of token and how many deploy keys the profile has.
 
-`logout` only removes the token from the sandbox. The token keeps working until you revoke it: `logout` names the page, GitHub's [token settings](https://github.com/settings/personal-access-tokens), or its [classic token settings](https://github.com/settings/tokens) for a classic token.
+`logout` removes the token from the sandbox only. **The token still works until you revoke it** in GitHub's [token settings](https://github.com/settings/personal-access-tokens).
 
-The form asks to read issues, pull requests, contents, Actions runs, commit statuses, Dependabot alerts and code scanning alerts, and nothing else. A token made before an alert kind was on the form can't read those alerts; make a new one and run `login` again.
+### Let an agent ask for a token
 
-> **Note:** GitHub lets you change anything on the form, so the link cannot promise what the token will be allowed to do. Check the form before you generate the token.
+```bash
+sv2 github token url [OWNER/REPO]
+```
+
+This prints the address of GitHub's form for one repository, and does nothing else. An agent can run it in a session and give you the link. Without a repository, it uses the one the current folder was cloned from. Check the form before you generate the token, then run `sv2 github token login`.
 
 ## A classic token
 
-`login` refuses a classic token (one that begins with `ghp_`). A classic token is not limited to some repositories: whatever its scopes grant, they grant for every repository you can reach, and its `repo` scope can push to all of them, public and private.
+> **Warning:** A classic token can give an agent write access to **every repository you can reach**, public and private. One malicious issue could trick the agent into using it on any of them. Use a fine-grained token unless it can't do what you need.
 
-But only a classic token reaches [Projects owned by a user account](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations): GitHub does not let a fine-grained token reach them. If an agent has to work on your own Projects, you can give it a classic token:
+`sv2` refuses classic tokens (those that begin with `ghp_`) by default. The usual reason to need one is [Projects owned by a user account](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations), which fine-grained tokens can't reach.
 
 ```bash
 sv2 github token login --classic
 ```
 
-1. On a terminal, it opens GitHub's form for a classic token, with the scopes `repo` and `read:org` (which `gh` needs) and `project` (which lets the agent change your Projects) checked.
-2. When you paste the token, `sv2` asks GitHub, from the host, what the token's scopes are, and prints what each one grants.
-3. It asks `Store it anyway? [y/N]`. Only `y` (or `yes`) stores it; any other answer stores nothing.
+1. `sv2` opens GitHub's form with the scopes `repo`, `read:org` and `project` checked.
+2. After you paste the token, `sv2` shows what its scopes allow.
+3. Answer `y` to store it. Any other answer stores nothing.
 
-Without a terminal, `--classic` refuses a classic token and stores nothing, so an agent cannot give itself one. `--classic` takes no `--owner` or `--days`: GitHub's form for a classic token has neither. A fine-grained token is accepted with or without it.
+This needs a terminal, so an agent can't give itself a classic token. `--owner` and `--days` don't apply.
 
-`sv2 github token status` then ends with a warning that the profile holds a classic token, with its scopes. A later `login` with a fine-grained token, or `logout`, ends the warning. Revoke a classic token in GitHub's [classic token settings](https://github.com/settings/tokens).
-
-Issues and pull requests are untrusted input: a prompt injection in one can make the agent use the token against any repository it reaches.
+While the profile has the token, `sv2 github token status` shows a warning. When you're done, run `sv2 github token logout` and revoke the token in GitHub's [classic token settings](https://github.com/settings/tokens).
 
 ## Your name on commits
 
-A sandbox home that has no git configuration (no `~/.gitconfig` and no `~/.config/git/config`) gets a `~/.gitconfig` at its first session, with the `user.name` and `user.email` from your own `git config --global`. It is the sandbox's file from then on, and `sv2` does not change it again.
+The first time a profile runs, it gets the `user.name` and `user.email` from your own global git settings. Later changes to yours aren't copied.
 
-For another identity, either:
+To use another name or email, either:
 
-- put a `.gitconfig` in `~/.config/sandvault2/home` (see [Configuration](@/docs/sv2/configuration.md)), which takes precedence; or
-- run `git config --global user.email ...` in `sv2 shell`.
-
-## "Detected dubious ownership"
-
-git refuses a repository whose files belong to another account. In a session, every repository in the profile's own workspace is marked safe, so repositories you made yourself, or moved in, work. Nothing is written to `~/.gitconfig` for it.
+- put a `.gitconfig` in `~/.config/sandvault2/home`, which applies to every profile (see [Configuration](@/docs/sv2/configuration.md)), or
+- run `git config --global user.email ...` in `sv2 shell`, which applies to that profile.

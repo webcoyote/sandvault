@@ -6,56 +6,51 @@ weight = 140
 
 ## Rebuild or reinstall
 
-If your sandbox misbehaves, a rebuild or an uninstall/reinstall usually fixes it. Both keep your files in the shared sandbox folder. An uninstall deletes only what SandVault put there, including deploy keys.
+This fixes most problems, and keeps your files in the shared folder:
 
 ```bash
-# Force rebuild
 sv --rebuild build
+```
 
-# Uninstall, then reinstall
+If that doesn't help, reinstall the sandbox. This deletes its deploy keys.
+
+```bash
 sv uninstall
 sv build
 ```
 
 ## Security popup asking for the login keychain
 
-**Symptom:** a macOS security dialog about the login keychain appears. ([See a screenshot of the dialog.](https://webcoyote.github.io/images/shared/sandvault/security-keychain.jpg))
-
-**Cause:** files in the shared SandVault folder (`/Users/Shared/sv-$USER`) may not have the correct ACLs. This happens when another user's files are copied into that folder.
-
-**Fix:** run a rebuild, or add the rebuild flag to any command. You only need to do this once.
+macOS may show a dialog about the login keychain ([screenshot](https://webcoyote.github.io/images/shared/sandvault/security-keychain.jpg)). This can happen when files you copied into the shared folder have the wrong permissions. Rebuild once to fix them:
 
 ```bash
 sv --rebuild build
-sv -r shell
 ```
 
 ## "Permission denied" errors from a restrictive umask
 
-**Symptom:** `sv` reports "Permission denied" errors.
-
-**Cause:** your shell may have a restrictive `umask`, such as `077` instead of the default `022`. Check it:
+Your `umask` sets the permissions of new files. A strict one, such as `077`, can stop the sandbox from reading files it needs. Check yours:
 
 ```bash
 umask
 ```
 
-SandVault detects this and warns you.
-
-**Fix:** add `--fix-permissions`, either on its own or with `build`:
+If it isn't `022`, run:
 
 ```bash
 sv --fix-permissions
-sv --fix-permissions build
 ```
 
-If you installed Homebrew while using a restrictive umask, you may also need to fix its directory permissions:
+If you installed Homebrew with a strict `umask`, you may also need to let other users read its folder:
 
 ```bash
 sudo chmod -R o+rX /opt/homebrew
 ```
 
+## swift or xcodebuild fails
+
+They have a sandbox of their own, which can't run inside SandVault. See [Nested sandboxes](@/docs/sv/nested-sandboxes.md).
+
 ## Still stuck?
 
-- Add `-v`, `-vv`, or `-vvv` to any `sv` command for more verbose output.
-- Report bugs at [github.com/webcoyote/sandvault](https://github.com/webcoyote/sandvault).
+Add `-v`, `-vv` or `-vvv` to any `sv` command to see more detail. Report bugs on [GitHub](https://github.com/webcoyote/sandvault/issues).
