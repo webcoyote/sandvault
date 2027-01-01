@@ -10,7 +10,7 @@ given by position, often the operating system's own error. A message
 may be shown with more around it ("…; going on without it"); its
 obelus stays the one of the place that found the problem.
 
-788 obelus.
+793 obelus.
 
 | Obelus | Kind | Message | Where |
 |---|---|---|---|
@@ -191,6 +191,7 @@ obelus stays the one of the place that found the problem.
 | flustered flagon | error | «what»: «…» | `helper/src/sys.rs` `open_dir_at` |
 | flustered foghorn | error | Homebrew could not install «name» («status»). Fix that«…» | `cli/src/main.rs` `ensure_installed` |
 | flustered locket | error | rmdir «name»: Operation not permitted | `helper/src/sys.rs` `rmdir_at` |
+| flustered tollbooth | error | the «group» group is missing or was not created by sv2; an admin must run: sv2 install | `helper/src/ops.rs` `check_group_is_ours` |
 | forbidden marmot | error | macOS refused to change the account: «PERMISSION», and it has been refused. Run 'tccutil reset SystemPolicySysAdminFiles' so that macOS asks again, run this command again, and answer "Allow". | `helper/src/ds.rs` `refused_message` |
 | forgetful periscope | error | who am I? | `cli/src/policies/replay.rs` `check_replay` |
 | forgetful satchel | usage error | a file to write | `cli/src/args.rs` `parse_audit` |
@@ -331,6 +332,7 @@ obelus stays the one of the place that found the problem.
 | intrepid radish | error | cannot run /usr/bin/osascript: «e» | `cli/src/clipboard.rs` `copy` |
 | intrepid saxophone | error | invalid profile name '«profile»' | `helper/src/launch.rs` `stage1` |
 | jammed turnstile | error | cannot run «…»: «err» | `cli/src/repo.rs` `remote_helper` |
+| jaunty barnacle | error | «CAVEAT_KEY» needs what to warn of after it, on the same line | `common/src/policy.rs` `caveats_in` |
 | jaunty gondola | usage error | '«word»' is short for '«one»', which must be written in full | `cli/src/args.rs` `resolve` |
 | jaunty jackdaw | error | a policy may be at most «…» KiB, and this one is «…» bytes | `common/src/policy.rs` `parse` |
 | jaunty mandolin | usage error | --native does not apply to shell: there is nothing to install | `cli/src/args.rs` `parse_run` |
@@ -487,7 +489,7 @@ obelus stays the one of the place that found the problem.
 | persnickety croquet | error | cannot read an ACL: «…» | `cli/src/repair.rs` `bytes` |
 | petulant bellows | error | «…»: «e» | `cli/src/repair.rs` `target` |
 | petulant cassowary | error | its account has an unexpected name | `cli/src/doctor.rs` `examine` |
-| petulant cauldron | error | cannot run «SUDO»: «e» / cannot wait for «SUDO»: «e» | `cli/src/main.rs` `admin` |
+| petulant cauldron | error | cannot run «SUDO»: «e» / cannot wait for «SUDO»: «e» | `cli/src/main.rs` `admin_told` |
 | petulant mongoose | error | «kind» takes one of «…», not '«family»' | `common/src/policy.rs` `filter` |
 | petulant puffin | error | «…»: «e» | `cli/src/policies.rs` `check_items` |
 | phantom coatrack | error | profile '«profile»' has no «…» «path» to take out (a relative path is from the current directory); its «…» paths, from the top of its workspace: «kept» | `cli/src/settings.rs` `change_writes` |
@@ -515,6 +517,7 @@ obelus stays the one of the place that found the problem.
 | porous umbrella | error | --write-scope=project cannot limit a session to one project when profile '«profile»' has «…»: the projects are in the sandbox home, which every session writes. Add --write-scope=workspace | `cli/src/main.rs` `run` |
 | possessive bookend | error | «…» is there already: sv2 audit --save replaces a file only with --force | `cli/src/audit/denials.rs` `nothing_at` |
 | prickly doormat | error | cannot read «…»: «e» | `cli/src/shell.rs` `repo_dirs` |
+| prickly gondola | error | a group named «SSH_SELF_GROUP» already exists ('«real»') and was not created by sv2; refusing to use it. | `helper/src/ops.rs` `ensure_ssh_self_group` |
 | prim abacus | error | «form» has more in it than it may: expected ) | `common/src/policy.rs` `close` |
 | prim chinchilla | error | unsupported user name '«host_user»' | `cli/src/repair.rs` `run` |
 | prim mandolin | usage error | unexpected '«…»' after the topic | `cli/src/args.rs` `parse_help` |
@@ -719,6 +722,7 @@ obelus stays the one of the place that found the problem.
 | twitchy hedgehog | error | «…»: «e» | `cli/src/home.rs` `source` |
 | twitchy nutmeg | error | sudo did not end cleanly: «e» | `cli/src/clipboard.rs` `paste` |
 | twitchy pickle | error | registry line «lineno»: unrecognized record | `helper/src/registry.rs` `parse` |
+| twitchy semaphore | error | a caveat may not have control characters | `common/src/policy.rs` `caveats_in` |
 | twitchy weasel | error | a modifier such as (with no-sandbox) is not part of a policy | `common/src/policy.rs` `filter` |
 | twitchy wombat | error | «kind» needs a name | `common/src/policy.rs` `filter` |
 | unclaimed haversack | error | «…» does not belong to you (UID «…»). If it is your sandvault 1 workspace, run 'sv --fix-permissions' first. | `cli/src/migrate.rs` `open_source` |
@@ -748,6 +752,7 @@ obelus stays the one of the place that found the problem.
 | vanishing porthole | error | «…»: «e» | `cli/src/shell.rs` `repo_dirs` |
 | velvet drawbridge | error | sv2 audit reads the system log, which macOS lets only administrators read: run it as a user in the admin group, or ask an administrator to | `cli/src/audit/show.rs` `can_audit` |
 | verbose crankshaft | error | cannot run sudo: «e» | `cli/src/clipboard.rs` `paste` |
+| verbose gazebo | error | the caveat is «…» bytes, and one may be at most «MAX_CAVEAT_BYTES»; split it over two «CAVEAT_KEY» lines | `common/src/policy.rs` `caveats_in` |
 | verbose mongoose | error | who am I? | `cli/src/policies.rs` `vars_for` |
 | verbose muffin | error | unexpected line from sv2-helper: «line» | `cli/src/main.rs` `parse_profile_list` |
 | verbose narwhal | error | no profile named '«profile»'; run: sv2 profile add «profile» | `helper/src/ops.rs` `active_entry` |

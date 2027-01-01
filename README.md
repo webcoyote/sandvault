@@ -205,6 +205,14 @@ internet. See [No internet](https://sandvault.codeofhonor.com/docs/sv2/no-intern
 sv2 profile set work --policy sv2/no-internet
 ```
 
+`sv2/default-ssh-to-self` and `sv2/default-ssh-remote` lift the SSH
+refusal for a profile: its sessions can `ssh localhost` (or, under
+`ssh-remote`, anyone the agent gives a key can log in from anywhere) and
+get a shell as the account, outside `sandbox-exec`. `sv2 profile add` and
+`set` print a policy's caveats, its `;; sv2-caveat:` lines and those of
+what it includes; `--no-policy-warnings` leaves them out. See
+[SSH to self](https://sandvault.codeofhonor.com/docs/sv2/ssh-to-self/).
+
 A policy is built of components, and a component is a piece of a policy,
 not one by itself: `sv2/default` includes `sv2/component/core`,
 `sv2/component/basic-read`, `sv2/component/network` and others. Each name

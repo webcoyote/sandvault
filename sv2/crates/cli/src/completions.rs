@@ -183,6 +183,7 @@ const RUN_OPTIONS: &[&str] = &[
     "--pbcopy=decline",
     "--audit-recorder=off",
     "--color=",
+    crate::policies::NO_POLICY_WARNINGS_FLAG,
     "--help",
 ];
 
@@ -240,8 +241,9 @@ pub fn complete(before: &[String], current: &str, names: &dyn Names) -> Reply {
 }
 
 /// The words without the `--color=WHEN` that `args::take_color` takes out
-/// before the parser sees them: among the options before the command, and
-/// after a first `run`.
+/// before the parser sees them, and `--no-policy-warnings`, which
+/// `args::take_policy_warnings` takes from the same places: among the
+/// options before the command, and after a first `run`.
 fn without_color(before: &[String]) -> Vec<String> {
     let mut kept = Vec::with_capacity(before.len());
     let mut it = before.iter().enumerate();
@@ -254,7 +256,7 @@ fn without_color(before: &[String]) -> Vec<String> {
             kept.extend(before[i..].iter().cloned());
             break;
         }
-        if w.starts_with(COLOR_FLAG) {
+        if w.starts_with(COLOR_FLAG) || w == crate::policies::NO_POLICY_WARNINGS_FLAG {
             continue;
         }
         kept.push(w.clone());
@@ -425,6 +427,11 @@ fn repair(rest: &[String]) -> Reply {
 /// which is `repair` (`args::ALSO`): never offered, but completed when
 /// written in full.
 fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
+    // Taken out anywhere in `sv2 profile` (`args::take_policy_warnings`).
+    let no_warnings = crate::policies::NO_POLICY_WARNINGS_FLAG;
+    let warnings_given = rest.iter().any(|w| w == no_warnings);
+    let rest: Vec<String> = rest.iter().filter(|w| *w != no_warnings).cloned().collect();
+    let rest = &rest[..];
     let Some(first) = rest.first() else {
         return words(PROFILE_VERBS);
     };
@@ -515,6 +522,9 @@ fn profile(rest: &[String], current: &str, names: &dyn Names) -> Reply {
         offered.extend(settings::WriteScope::ALL.map(settings::WriteScope::option));
     }
     offered.extend(paths.iter().map(|f| format!("{f}=")));
+    if !warnings_given {
+        offered.push(no_warnings.to_string());
+    }
     Reply::Words(offered)
 }
 

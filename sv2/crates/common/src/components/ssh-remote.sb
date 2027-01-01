@@ -1,0 +1,20 @@
+;; ssh-remote: ssh from anywhere logs in, unsandboxed
+;;
+;; Not in sv2/default: sv2/default-ssh-remote is sv2/default with this. It
+;; is sv2/component/ssh-to-self without the limit to this Mac's loopback
+;; addresses, and more to be careful of.
+;;
+;; It has no rules. The helper reads it as a mark: a profile whose policy
+;; includes it gets no deny of this Mac's SSH ports in its sandbox file,
+;; and its account is in neither group the helper's sshd drop-in refuses,
+;; so sshd treats it as it treats any other account of this Mac. With
+;; sv2/component/ssh-to-self in the same policy, this one decides.
+;;
+;; The caveats are printed when a profile is given a policy that includes
+;; this, unless sv2 is given --no-policy-warnings.
+;;
+;; sv2-caveat: This policy gives the agent a way out of the sandbox. The agent can ssh to localhost and get an ordinary shell without sandbox-exec and without auditing by sv2. Only macOS file permissions limit what that shell can read and write.
+;; sv2-caveat: The sandbox can enable other people to log in. The agent controls its own ~/.ssh/authorized_keys, so anyone it gives a key can log in from any network that reaches this Mac.
+;; sv2-caveat: Only use this policy on networks you trust, or block SSH at your firewall.
+;; sv2-caveat: The agent can try to log in to your account using a password. Use a strong password on your account, or turn off password logins in sshd. sv2 doctor gives you the command.
+;; sv2-caveat: Switching policies later won't close shells that are already open. Say yes when sv2 offers to end the profile's processes.

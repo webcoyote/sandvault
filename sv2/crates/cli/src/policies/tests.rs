@@ -829,3 +829,86 @@ fn a_policy_with_a_component_that_moved_says_what_to_include() {
         .contains("Include agent/orca in its place, then run: sv2 profile set work --policy mine"));
     assert!(moved_lines("work", &kept("(include \"sv2/default\")\n")).is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Caveats
+// ---------------------------------------------------------------------------
+
+#[test]
+fn caveats_are_wrapped_between_words() {
+    assert_eq!(wrap("a bb ccc", 4), ["a bb", "ccc"]);
+    assert_eq!(wrap("  a   b  ", 10), ["a b"]);
+    assert_eq!(wrap("", 10), Vec::<String>::new());
+    // A word longer than the width has a line of its own.
+    assert_eq!(wrap("a abcdefgh b", 4), ["a", "abcdefgh", "b"]);
+    for c in policy::caveats(policy::SSH_REMOTE_POLICY, &|_| Ok(None)).unwrap() {
+        for line in wrap(&c.text, CAVEAT_WIDTH) {
+            assert!(line.chars().count() <= CAVEAT_WIDTH, "{line}");
+        }
+    }
+}
+
+/// A policy of the user's has the caveats of its own text and of every
+/// include, built-ins too; each says whose it is when it is not the
+/// policy's own.
+#[test]
+fn a_policy_of_the_users_says_its_includes_caveats() {
+    let s = Scratch::new("caveats");
+    s.put(
+        "mine",
+        ";; sv2-caveat: my own\n(include \"component/tools\")\n(include \"sv2/component/ssh-to-self\")\n",
+    );
+    s.put("component/tools", ";; sv2-caveat: the tools'\n");
+    let store = s.store();
+    let caveats = store.caveats(&r("mine")).unwrap();
+    assert_eq!(caveats[0].text, "my own");
+    assert_eq!(caveats[1].from, "component/tools");
+    assert!(caveats[2..]
+        .iter()
+        .all(|c| c.from == policy::SSH_TO_SELF_COMPONENT));
+    let block = caveats_block("mine", &caveats, "(note)").unwrap();
+    let lines = crate::said::lines(std::slice::from_ref(&block), false);
+    assert_eq!(lines[0], "sv2: Caveats of policy mine (note)");
+    assert_eq!(lines[1].trim(), "caveat:      my own");
+    assert!(
+        lines.iter().any(|l| l.trim() == "(from component/tools)"),
+        "{lines:?}"
+    );
+    assert!(lines.iter().all(|l| l.chars().count() <= 80), "{lines:?}");
+    // None, nothing to say.
+    // Yellow, each line of its own, and where it is from dim.
+    let colored = crate::said::lines(std::slice::from_ref(&block), true);
+    assert!(colored[1].ends_with("\x1b[33mmy own\x1b[0m"), "{colored:?}");
+    assert!(
+        colored[3].contains("\x1b[2m(from component/tools)"),
+        "{colored:?}"
+    );
+    assert!(caveats_block("mine", &[], "(note)").is_none());
+    assert!(store.caveats(&r("sv2/default")).unwrap().is_empty());
+    // A caveat with nothing in it stops the policy where its others would.
+    s.put("component/tools", ";; sv2-caveat:\n");
+    assert!(store.caveats(&r("mine")).is_err());
+    assert!(store.expand(&r("mine"), None).is_err());
+}
+
+/// The caveats printed when a profile is given a policy, and none with
+/// --no-policy-warnings.
+#[test]
+fn no_policy_warnings_leaves_the_caveats_out() {
+    let kept = Kept {
+        name: policy::SSH_TO_SELF_POLICY.to_string(),
+        items: vec![Item::Include {
+            name: policy::SSH_TO_SELF_POLICY.to_string(),
+            line: 1,
+        }],
+    };
+    set_policy_warnings(true);
+    let block = caveats_on_set(&kept).unwrap().unwrap();
+    assert_eq!(block.name, policy::SSH_TO_SELF_POLICY);
+    assert!(block.note.contains(NO_POLICY_WARNINGS_FLAG));
+    assert!(!block.fields.is_empty());
+    set_policy_warnings(false);
+    assert!(caveats_on_set(&kept).unwrap().is_none());
+    set_policy_warnings(true);
+    assert!(caveats_on_set(&Kept::default_policy()).unwrap().is_none());
+}

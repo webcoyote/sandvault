@@ -1156,7 +1156,7 @@ fn only_policies_can_be_set() {
     assert!(check_settable(NO_INTERNET_POLICY).is_ok());
     assert!(
         e.message()
-            .contains("(sv2/default, sv2/default-ps, sv2/default-ios, sv2/no-internet)"),
+            .contains("(sv2/default, sv2/default-ps, sv2/default-ios, sv2/no-internet, sv2/default-ssh-to-self, sv2/default-ssh-remote)"),
         "{e:?}"
     );
     for b in BUILTINS.iter().filter(|b| b.is_component()) {
@@ -1722,5 +1722,243 @@ fn every_built_in_can_be_tagged() {
         "(denyx file-read*)\n",
     ] {
         assert!(tag(bad).is_err(), "{bad:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Caveats, and the SSH marks
+// ---------------------------------------------------------------------------
+
+#[test]
+fn caveats_are_comments_with_their_key() {
+    let text = "\
+;; sv2-caveat: first
+(allow file-read* (subpath \"$HOME/a\"))
+   ;sv2-caveat:   second, trimmed  
+; not one: sv2-caveat: third
+(allow signal) ; sv2-caveat: not a comment line of its own
+";
+    assert_eq!(
+        caveats_in(text).unwrap(),
+        [(1, "first".to_string()), (3, "second, trimmed".to_string())]
+    );
+    for (bad, words) in [
+        (";; sv2-caveat:\n", "needs what to warn of"),
+        (";; sv2-caveat:    \n", "needs what to warn of"),
+        (";; sv2-caveat: a\tb\n", "control characters"),
+    ] {
+        let e = caveats_in(bad).unwrap_err();
+        assert_eq!(e.line, 1, "{bad:?}");
+        assert!(e.error.message().contains(words), "{bad:?}: {e:?}");
+    }
+    let long = format!(";; sv2-caveat: {}\n", "x".repeat(MAX_CAVEAT_BYTES + 1));
+    assert!(caveats_in(&long)
+        .unwrap_err()
+        .error
+        .message()
+        .contains("at most"));
+    let longest = format!(";; sv2-caveat: {}\n", "x".repeat(MAX_CAVEAT_BYTES));
+    assert_eq!(caveats_in(&longest).unwrap().len(), 1);
+}
+
+/// A policy whose caveat cannot be printed is refused as its other
+/// mistakes are, with its line.
+#[test]
+fn expanding_refuses_an_empty_caveat() {
+    let read = files(&[
+        ("mine", "(include \"component/c\")\n"),
+        ("component/c", "\n;; sv2-caveat:\n"),
+    ]);
+    let e = expand_user_includes("mine", &read).unwrap_err();
+    assert_eq!(e.policy, "component/c");
+    assert_eq!(e.error.line, 2);
+}
+
+/// A policy has the caveats of its own text and of what it includes, at
+/// any depth, the built-ins too; each once, where it is first said.
+#[test]
+fn a_policy_has_the_caveats_of_what_it_includes() {
+    let read = files(&[
+        (
+            "mine",
+            ";; sv2-caveat: mine says\n(include \"component/a\")\n(include \"sv2/default-ssh-to-self\")\n(include \"component/b\")\n",
+        ),
+        ("component/a", ";; sv2-caveat: a says\n(include \"component/b\")\n"),
+        ("component/b", ";; sv2-caveat: b says\n;; sv2-caveat: a says\n"),
+    ]);
+    let got = caveats("mine", &read).unwrap();
+    let pairs: Vec<(&str, &str)> = got
+        .iter()
+        .map(|c| (c.from.as_str(), c.text.as_str()))
+        .collect();
+    let ssh = caveats_in(builtin(SSH_TO_SELF_COMPONENT).unwrap().text).unwrap();
+    assert!(ssh.len() >= 2);
+    let mut want = vec![
+        ("mine", "mine says"),
+        ("component/a", "a says"),
+        ("component/b", "b says"),
+    ];
+    want.extend(ssh.iter().map(|(_, t)| (SSH_TO_SELF_COMPONENT, t.as_str())));
+    assert_eq!(pairs, want);
+    // A built-in alone: its components' caveats.
+    let got = caveats(SSH_REMOTE_POLICY, &files(&[])).unwrap();
+    assert!(
+        got.iter().all(|c| c.from == SSH_REMOTE_COMPONENT),
+        "{got:?}"
+    );
+    assert_eq!(
+        got.len(),
+        caveats_in(builtin(SSH_REMOTE_COMPONENT).unwrap().text)
+            .unwrap()
+            .len()
+    );
+    // No caveats, no list.
+    assert!(caveats(DEFAULT_POLICY, &files(&[])).unwrap().is_empty());
+    // A mistake in one is said with whose it is.
+    let read = files(&[
+        ("mine", "(include \"component/c\")\n"),
+        ("component/c", ";; sv2-caveat:\n"),
+    ]);
+    assert_eq!(caveats("mine", &read).unwrap_err().policy, "component/c");
+}
+
+/// With both SSH marks, in either order, `ssh-remote` decides: what only
+/// `ssh-to-self` says ("only from 127.0.0.1") is not true, and left out.
+#[test]
+fn with_both_ssh_marks_only_what_is_true_is_said() {
+    let texts = |list: Vec<Caveat>| -> Vec<String> {
+        let mut t: Vec<String> = list.into_iter().map(|c| c.text).collect();
+        t.sort();
+        t
+    };
+    let remote = texts(caveats(SSH_REMOTE_COMPONENT, &files(&[])).unwrap());
+    let own = texts(caveats(SSH_TO_SELF_COMPONENT, &files(&[])).unwrap());
+    assert!(own.iter().any(|t| !remote.contains(t)));
+    let (a, b) = (SSH_TO_SELF_COMPONENT, SSH_REMOTE_COMPONENT);
+    for (first, second) in [(a, b), (b, a)] {
+        let text = format!("(include \"{first}\")\n(include \"{second}\")\n");
+        let read = files(&[("mine", text.as_str())]);
+        assert_eq!(texts(caveats("mine", &read).unwrap()), remote);
+    }
+}
+
+/// Of the built-ins, only the SSH marks have caveats, and every one of
+/// those warns of the shell outside sandbox-exec and of the user's own
+/// account. Looked for by a word or two, so that they can be reworded.
+#[test]
+fn the_ssh_marks_have_no_rules_and_say_their_caveats() {
+    for b in BUILTINS {
+        let said = caveats_in(b.text).unwrap();
+        let mark = [SSH_TO_SELF_COMPONENT, SSH_REMOTE_COMPONENT].contains(&b.reference);
+        assert_eq!(!said.is_empty(), mark, "{}", b.reference);
+        if mark {
+            assert!(parse(b.text).unwrap().is_empty(), "{}", b.reference);
+            assert!(
+                said.iter().any(|(_, t)| t.contains("out of the sandbox")),
+                "{}",
+                b.reference
+            );
+            assert!(
+                said.iter().any(|(_, t)| t.contains("your account")),
+                "{}",
+                b.reference
+            );
+        }
+    }
+    let own = caveats_in(builtin(SSH_TO_SELF_COMPONENT).unwrap().text).unwrap();
+    assert!(own.iter().any(|(_, t)| t.contains("proxy")));
+    let remote = caveats_in(builtin(SSH_REMOTE_COMPONENT).unwrap().text).unwrap();
+    assert!(remote.iter().any(|(_, t)| t.contains("authorized_keys")));
+}
+
+/// sv2/default-ssh-to-self and sv2/default-ssh-remote are sv2/default and
+/// one mark more.
+#[test]
+fn the_ssh_policies_are_default_and_a_mark() {
+    let includes = |reference: &str| -> Vec<String> {
+        parse(builtin(reference).unwrap().text)
+            .unwrap()
+            .into_iter()
+            .map(|item| match item {
+                Item::Include { name, .. } => name,
+                _ => panic!("{reference} has a rule"),
+            })
+            .collect()
+    };
+    for (policy, mark) in [
+        (SSH_TO_SELF_POLICY, SSH_TO_SELF_COMPONENT),
+        (SSH_REMOTE_POLICY, SSH_REMOTE_COMPONENT),
+    ] {
+        let mut expected = includes(DEFAULT_POLICY);
+        assert!(!expected.iter().any(|n| n == mark));
+        expected.push(mark.to_string());
+        assert_eq!(includes(policy), expected, "{policy}");
+    }
+}
+
+#[test]
+fn the_marks_say_where_sshd_takes_a_login() {
+    let of = |text: &str| kept("mine", parse(text).unwrap()).ssh_login();
+    assert_eq!(of(""), SshLogin::Refused);
+    assert_eq!(of("(include \"sv2/default\")"), SshLogin::Refused);
+    assert_eq!(
+        of("(include \"sv2/default-ssh-to-self\")"),
+        SshLogin::FromThisMac
+    );
+    assert_eq!(
+        of("(include \"sv2/component/ssh-to-self\")"),
+        SshLogin::FromThisMac
+    );
+    assert_eq!(
+        of("(include \"sv2/default-ssh-remote\")"),
+        SshLogin::FromAnywhere
+    );
+    // Both: the wider one decides, in either order.
+    assert_eq!(
+        of("(include \"sv2/component/ssh-remote\")\n(include \"sv2/component/ssh-to-self\")"),
+        SshLogin::FromAnywhere
+    );
+    assert_eq!(
+        of("(include \"sv2/component/ssh-to-self\")\n(include \"sv2/component/ssh-remote\")"),
+        SshLogin::FromAnywhere
+    );
+    assert_eq!(Kept::default_policy().ssh_login(), SshLogin::Refused);
+}
+
+/// A profile whose policy has a mark gets no rule on this Mac's SSH ports,
+/// and its file says why; every other profile gets one a port.
+#[test]
+fn a_mark_leaves_the_ssh_ports_open() {
+    let closed = render(
+        &kept("mine", parse("(include \"sv2/default\")").unwrap()),
+        &vars(),
+        &[2222],
+    )
+    .unwrap();
+    assert!(closed.contains(&ssh_port_rule(22)));
+    assert!(closed.contains(&ssh_port_rule(2222)));
+    assert!(!closed.contains(SSH_OPEN_KEY));
+    assert_eq!(
+        crate::local_ports_left_open(&closed, &[22, 2222]),
+        Vec::<u16>::new()
+    );
+    for (policy, about) in [
+        (SSH_TO_SELF_POLICY, SshLogin::FromThisMac.about()),
+        (SSH_REMOTE_POLICY, SshLogin::FromAnywhere.about()),
+    ] {
+        let items = parse(&format!("(include \"{policy}\")")).unwrap();
+        let open = render(&kept("mine", items), &vars(), &[2222]).unwrap();
+        assert!(!open.contains(&ssh_port_rule(22)), "{policy}");
+        assert!(!open.contains(&ssh_port_rule(2222)), "{policy}");
+        assert_eq!(
+            crate::local_ports_left_open(&open, &[22, 2222]),
+            vec![22, 2222]
+        );
+        assert!(
+            open.contains(&format!("{SSH_OPEN_KEY}mine (sshd: login {about})")),
+            "{policy}"
+        );
+        // The rest of the last part is there all the same.
+        assert!(open.contains("(subpath \"/Library/Keychains\")"));
     }
 }

@@ -33,6 +33,8 @@ pub enum Look {
     Ok,
     /// Worth knowing, nothing broken (doctor's ·).
     Note,
+    /// What to be careful of (a policy's caveats): yellow.
+    Warn,
     /// Something to put right (doctor's ✗), and its line: red.
     Problem,
     /// A command to copy, in backticks: never broken across lines.
@@ -40,7 +42,7 @@ pub enum Look {
 }
 
 impl Look {
-    const ALL: [(Look, char); 9] = [
+    const ALL: [(Look, char); 10] = [
         (Look::Plain, 'p'),
         (Look::Name, 'n'),
         (Look::Path, 'f'),
@@ -48,6 +50,7 @@ impl Look {
         (Look::Dim, 'd'),
         (Look::Ok, 'o'),
         (Look::Note, 'i'),
+        (Look::Warn, 'w'),
         (Look::Problem, 'x'),
         (Look::Command, 'k'),
     ];

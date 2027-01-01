@@ -113,11 +113,28 @@ main() {
     ###############################################################################
     section "uninstall --all-profiles"
     ###############################################################################
+    # Let in through Remote Login, as the docs say for SSH to self: the entry
+    # must go with the account, or the next one of its name has it.
+    REMOTE_LOGIN="com.apple.access_ssh"
+    ACCOUNT_UUID="$(set -e; attr "$ACCOUNT" GeneratedUID)"
+    if group_exists "$REMOTE_LOGIN"; then
+        quiet /usr/bin/sudo /usr/sbin/dseditgroup -o edit -a "$ACCOUNT" -t user "$REMOTE_LOGIN"
+    else
+        REMOTE_LOGIN=""
+    fi
     run "$SV2" uninstall --all-profiles
     check "uninstall --all-profiles: succeeds" "0" "$RC"
     [[ "$RC" -eq 0 ]] || echo "     $OUT"
     check "uninstall: every sandbox account is gone" "" \
         "$(/usr/bin/dscl . -list /Users | /usr/bin/grep '^sv2-' | /usr/bin/tr '\n' ' ')"
+    if [[ -z "$REMOTE_LOGIN" ]]; then
+        note "skip: Remote Login is not limited to some users, so it has no list to leave"
+    elif /usr/bin/grep -qxE "$ACCOUNT|$ACCOUNT_UUID" \
+        < <(/usr/bin/dscl . -read "/Groups/$REMOTE_LOGIN" GroupMembership GroupMembers | /usr/bin/tr ' ' '\n'); then
+        fail "uninstall: the account is off Remote Login's list"
+    else
+        pass "uninstall: the account is off Remote Login's list"
+    fi
     # What sv2 audit kept of the sessions (the one above, at least): the
     # invoking user's records, saved logs and folder (TASK-0126).
     AUDIT_DIR="$HOME/.local/state/sandvault2/audit"
@@ -134,7 +151,7 @@ main() {
     for file in "$HELPER" "$SUDOERS" "$SSHD_DROPIN"; do
         if [[ -e "$file" ]]; then fail "uninstall: $file is removed"; else pass "uninstall: $file is removed"; fi
     done
-    for group in sv2-users sv2-sandboxes; do
+    for group in sv2-users sv2-sandboxes sv2-sshself; do
         if group_exists "$group"; then fail "uninstall: the group $group is removed"; else pass "uninstall: the group $group is removed"; fi
     done
     # The SSH lockdown must not leave sshd with a configuration it cannot read.
@@ -205,7 +222,7 @@ main() {
         run "$SV2" uninstall
         check "uninstall, with files in $ROOT: succeeds" "0" "$RC"
         check "uninstall, with files in $ROOT: the account $RESERVED is kept" "sandvault2 reserved name" "$(set -e; attr "$RESERVED" RealName)"
-        if [[ "$OUT" == *"kept account $RESERVED"* ]]; then pass "uninstall: says the account is kept"; else fail "uninstall: says the account is kept" "$OUT"; fi
+        if [[ "$OUT" == *"account:"*"$RESERVED kept: "* ]]; then pass "uninstall: says the account is kept"; else fail "uninstall: says the account is kept" "$OUT"; fi
         if [[ "$OUT" == *"  $ROOT/root-checks/kept"* ]]; then pass "uninstall: names the workspace that keeps it"; else fail "uninstall: names the workspace that keeps it" "$OUT"; fi
         if [[ -e "$ROOT/root-checks/emptied" ]]; then
             fail "uninstall: removes an empty workspace"

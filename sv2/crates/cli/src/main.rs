@@ -1797,6 +1797,9 @@ fn main() -> ExitCode {
             return usage_error(&e);
         }
     };
+    // --no-policy-warnings: no caveats when a profile is given a policy.
+    let (argv, warnings) = args::take_policy_warnings(argv);
+    policies::set_policy_warnings(warnings);
     // An old name (`gh-token`) is its new one (`github token`); it says so,
     // and goes on.
     let (argv, moved) = args::take_moved(argv);
@@ -1863,11 +1866,11 @@ fn main() -> ExitCode {
                 toggles.push((&settings::GIT_SEPARATE, true));
             }
             let added = match &policy {
-                None => call("profile-add", &[&name]),
+                None => call("profile-add", &[&name]).map(|blocks| (blocks, None)),
                 Some(policy) => policies::profile_add(&name, policy),
             };
-            let blocks = match added {
-                Ok(blocks) => blocks,
+            let (blocks, caveats) = match added {
+                Ok(added) => added,
                 Err(code) => return code,
             };
             let mut block = first_block(blocks, "Add workspace", &name);
@@ -1886,6 +1889,9 @@ fn main() -> ExitCode {
                 block.push(key, value.clone());
             }
             kept.say_with(block);
+            if let Some(c) = &caveats {
+                said::say(c);
+            }
             match set {
                 Ok(_) => ExitCode::SUCCESS,
                 Err(code) => code,
@@ -1905,11 +1911,13 @@ fn main() -> ExitCode {
             // The policy first, so that what is said of the settings is
             // said of the policy the profile has now.
             let mut running = None;
+            let mut caveats = None;
             if let Some(policy) = policy {
                 match policies::profile_set(&name, &policy) {
-                    Ok((fields, p)) => {
-                        block.fields.extend(fields);
-                        running = p;
+                    Ok(set) => {
+                        block.fields.extend(set.fields);
+                        running = set.running;
+                        caveats = set.caveats;
                     }
                     Err(code) => return code,
                 }
@@ -1930,6 +1938,11 @@ fn main() -> ExitCode {
             }
             if !block.fields.is_empty() {
                 said::say(&block);
+            }
+            // After what was done, and before the question of the processes
+            // that run under the policy the profile had.
+            if let Some(c) = &caveats {
+                said::say(c);
             }
             if let Err(code) = set {
                 return code;

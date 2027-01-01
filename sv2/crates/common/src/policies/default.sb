@@ -1,4 +1,4 @@
-;; default: what every profile uses unless another policy is set
+;; default: what every profile uses unless another is set
 ;;
 ;; A list of includes, so that it follows the components at every upgrade.
 ;; basic-read comes before workspace: the second cuts the session's

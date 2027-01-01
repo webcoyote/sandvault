@@ -21,6 +21,8 @@
 //! sv2 [--help | help [all | examples | COMMAND [VERB] | AGENT]]
 //! sv2 COMMAND [VERB] --help
 //! sv2 --color=auto|always|never ...  before the command, see `take_color`
+//! sv2 --no-policy-warnings ...        before the command, or anywhere in
+//!                                     `sv2 profile`; see `take_policy_warnings`
 //! sv2 agent [list] | describe NAME | new NAME [--from AGENT]
 //! sv2 browser [list] | describe NAME | new NAME [--from BROWSER]
 //! sv2 clipboard [--profile NAME] copy | paste [--force]
@@ -1796,6 +1798,48 @@ pub fn take_color(args: &[OsString]) -> Result<(Vec<OsString>, When), UsageError
         }
     }
     Ok((kept, when))
+}
+
+/// `--no-policy-warnings`, taken out of `args` so that no command sees it:
+/// before the command (or after `run`), as `--color` is, and anywhere in
+/// `sv2 profile ...`, whose `add` and `set` print a policy's caveats. Never
+/// after an agent's name: what follows is the agent's. True (warnings on)
+/// when it is not there.
+pub fn take_policy_warnings(args: Vec<OsString>) -> (Vec<OsString>, bool) {
+    const FLAG: &str = crate::policies::NO_POLICY_WARNINGS_FLAG;
+    let mut on = true;
+    let mut kept = Vec::with_capacity(args.len());
+    let mut it = args.into_iter().enumerate().peekable();
+    // The options before the command, as `take_color` steps over them.
+    while let Some((i, arg)) = it.peek() {
+        let a = arg.to_str().unwrap_or("");
+        if a == "run" && *i == 0 {
+            kept.extend(it.next().map(|(_, a)| a));
+            continue;
+        }
+        if !a.starts_with('-') {
+            break;
+        }
+        let a = a.to_string();
+        let (_, arg) = it.next().unwrap_or_default();
+        if a == FLAG {
+            on = false;
+            continue;
+        }
+        kept.push(arg);
+        if a == "-p" || a == "--profile" {
+            kept.extend(it.next().map(|(_, v)| v));
+        }
+    }
+    let profile = it.peek().is_some_and(|(_, a)| a == "profile");
+    for (_, arg) in it {
+        if profile && arg == FLAG {
+            on = false;
+        } else {
+            kept.push(arg);
+        }
+    }
+    (kept, on)
 }
 
 /// `agents` is every agent name there is. Nothing else is ever run.
@@ -3832,6 +3876,65 @@ mod tests {
         assert!(p(&["-p=Bad", "shell"]).is_err());
         assert!(p(&["-p=", "shell"]).is_err());
         assert!(p(&["clipboard", "-p=", "copy"]).is_err());
+    }
+
+    fn warnings(v: &[&str]) -> (Vec<OsString>, bool) {
+        take_policy_warnings(os(v))
+    }
+
+    /// `--no-policy-warnings` is taken out before the command, after a
+    /// first `run`, and anywhere in `sv2 profile`; never from an agent's
+    /// words.
+    #[test]
+    fn policy_warnings_are_taken_where_sv2_reads_options() {
+        let n = "--no-policy-warnings";
+        assert_eq!(
+            warnings(&["profile", "list"]),
+            (os(&["profile", "list"]), true)
+        );
+        assert_eq!(warnings(&[]), (os(&[]), true));
+        assert_eq!(
+            warnings(&[n, "profile", "set", "work", "--policy", "x"]),
+            (os(&["profile", "set", "work", "--policy", "x"]), false)
+        );
+        assert_eq!(
+            warnings(&["profile", "set", "work", "--policy", "x", n]),
+            (os(&["profile", "set", "work", "--policy", "x"]), false)
+        );
+        assert_eq!(
+            warnings(&["profile", "add", n, "work"]),
+            (os(&["profile", "add", "work"]), false)
+        );
+        // With the profile's name after -p, which is not the command.
+        assert_eq!(
+            warnings(&["-p", "work", n, "shell"]),
+            (os(&["-p", "work", "shell"]), false)
+        );
+        assert_eq!(
+            warnings(&["-p", "profile", n, "shell"]),
+            (os(&["-p", "profile", "shell"]), false)
+        );
+        assert_eq!(
+            warnings(&["run", n, "-D", "shell"]),
+            (os(&["run", "-D", "shell"]), false)
+        );
+        // An agent's words are the agent's, as are another command's.
+        assert_eq!(warnings(&["claude", n]), (os(&["claude", n]), true));
+        assert_eq!(
+            warnings(&["run", "shell", n]),
+            (os(&["run", "shell", n]), true)
+        );
+        assert_eq!(
+            warnings(&["policy", "show", n]),
+            (os(&["policy", "show", n]), true)
+        );
+        // What is left parses as without it.
+        let (rest, on) = warnings(&[n, "profile", "set", "work", "--policy=x", n]);
+        assert!(!on);
+        assert_eq!(
+            parse(&rest, &["shell"]).map_err(|e| text(&e)),
+            parse(&os(&["profile", "set", "work", "--policy=x"]), &["shell"]).map_err(|e| text(&e))
+        );
     }
 
     fn color(v: &[&str]) -> Result<(Vec<OsString>, When), String> {

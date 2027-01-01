@@ -375,6 +375,12 @@ fn all(p: &mut Page, agents: &[String], browsers: &[String]) {
         Note::Dim("(default: auto)"),
         COL,
     );
+    p.row(
+        &format!("    {}", crate::policies::NO_POLICY_WARNINGS_FLAG),
+        "print no policy caveats",
+        Note::Dim("(sv2 profile add|set)"),
+        COL,
+    );
 
     let col = 40;
     p.heading("COMMANDS");
@@ -674,6 +680,10 @@ fn command(p: &mut Page, name: &str, agents: &[String]) {
             p.usage("sv2 profile migrate [PROFILE] [--from=PATH] [--dry-run]");
             p.nl();
             p.line("list is the default.");
+            p.line(&format!(
+                "add and set print the policy's caveats; {} leaves them out.",
+                crate::policies::NO_POLICY_WARNINGS_FLAG
+            ));
             p.heading("SETTINGS");
             let col = 22;
             for s in crate::settings::ALL {

@@ -1985,6 +1985,58 @@ check "policy: sv2/no-internet, the internet is refused, localhost is not" "refu
 "$SV2" profile set "$P" --policy sv2/default </dev/null >/dev/null 2>&1
 check "policy: back on default, the internet is reached" "reached own" \
     "$(set -e; sb /usr/bin/python3 -I -c "$OFFLINE" 2>&1 | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/ $//')"
+# SSH to self (docs/POLICY-CAVEATS.md). The account's sshd groups, the port
+# rules of its sandbox file, what sshd applies from another host and from
+# this Mac, and whether a session reaches the port: refused is the
+# sandbox's refusal (EPERM); "connection refused" (Remote Login off) is not.
+in_group() { # GROUP
+    /usr/bin/grep -qx "$1" < <(/usr/bin/id -Gn "$ACCOUNT" | /usr/bin/tr ' ' '\n') && echo in || echo out
+}
+ssh_groups() { echo "sandboxes $(set -e; in_group sv2-sandboxes) sshself $(set -e; in_group sv2-sshself)"; }
+sshd_from() { # ADDRESS
+    /usr/bin/grep -qix 'forcecommand /usr/bin/false' \
+        < <(/usr/sbin/sshd -T -h "$SCRATCH/hostkey" -C "user=$ACCOUNT,addr=$1,host=x,laddr=127.0.0.1,lport=22" 2>&1) \
+        && echo refused || echo taken
+}
+SSH_PORT='import socket
+s = socket.socket(); s.settimeout(5)
+try:
+    s.connect(("127.0.0.1", 22)); print("reached")
+except PermissionError:
+    print("refused")
+except OSError:
+    print("reached")'
+ssh_state() {
+    local port; port="$(set -e; sb /usr/bin/python3 -I -c "$SSH_PORT" 2>&1)"
+    echo "$(set -e; ssh_groups); file $(/usr/bin/grep -q '(remote tcp "localhost:22")' "$SB" && echo closes || echo opens); elsewhere $(set -e; sshd_from 192.0.2.1); here $(set -e; sshd_from 127.0.0.1); session $port"
+}
+check "ssh: on default, refused everywhere" \
+    "sandboxes in sshself out; file closes; elsewhere refused; here refused; session refused" "$(set -e; ssh_state)"
+OUT="$("$SV2" profile set "$P" --policy sv2/default-ssh-to-self </dev/null 2>&1)"
+check "ssh: sv2/default-ssh-to-self prints its caveats" "yes" \
+    "$([[ "$OUT" == *"Caveats of policy sv2/default-ssh-to-self"*"out of the sandbox"*"(from sv2/component/ssh-to-self)"* ]] && echo yes || echo "$OUT")"
+check "ssh: profile set says what sshd does" "from this Mac only (127.0.0.1, ::1) (a shell outside the sandbox)" \
+    "$(set -e; said_field "ssh login" "$OUT")"
+check "ssh: sv2/default-ssh-to-self, taken from this Mac only" \
+    "sandboxes out sshself in; file opens; elsewhere refused; here taken; session reached" "$(set -e; ssh_state)"
+# The host user's password: spoken of when sshd takes one, as it says itself.
+own_password() {
+    /usr/bin/grep -qixE '(password|kbdinteractive)authentication yes' \
+        < <(/usr/sbin/sshd -T -h "$SCRATCH/hostkey" -C "user=$HOST_USER,addr=127.0.0.1,host=x,laddr=127.0.0.1,lport=22" 2>&1) \
+        && echo said || echo "not said"
+}
+doctor_password() { [[ "$("$SV2" doctor 2>&1 || true)" == *"for your account $HOST_USER, and profile"*"'$P'"*"can reach sshd"* ]] && echo said || echo "not said"; }
+check "ssh: doctor speaks of the host user's password when sshd takes one" "$(set -e; own_password)" "$(set -e; doctor_password)"
+OUT="$("$SV2" --no-policy-warnings profile set "$P" --policy sv2/default-ssh-remote </dev/null 2>&1)"
+check "ssh: --no-policy-warnings leaves the caveats out" "yes" \
+    "$([[ "$OUT" == *"sv2/default-ssh-remote"* && "$OUT" != *Caveats* ]] && echo yes || echo "$OUT")"
+check "ssh: sv2/default-ssh-remote, taken from anywhere" \
+    "sandboxes out sshself out; file opens; elsewhere taken; here taken; session reached" "$(set -e; ssh_state)"
+OUT="$("$SV2" profile set "$P" --policy sv2/default </dev/null 2>&1)"
+check "ssh: sv2/default has no caveats" "yes" "$([[ "$OUT" != *Caveats* ]] && echo yes || echo "$OUT")"
+check "ssh: on default, doctor does not speak of the host user's password" "not said" "$(set -e; doctor_password)"
+check "ssh: back on default, refused everywhere" \
+    "sandboxes in sshself out; file closes; elsewhere refused; here refused; session refused" "$(set -e; ssh_state)"
 # Outside the workspace a session writes only what a policy allows: the
 # documented way to share a folder of /Users/Shared ("Writing outside the
 # workspace" in the usage docs), with that example's one rule. The folder
@@ -2846,6 +2898,8 @@ if [[ -e "$SB" ]]; then fail "remove: sandbox profile deleted"; else pass "remov
 # dscl says so on standard error.)
 check "remove: account is no longer listed in sv2-sandboxes" "" \
     "$(/usr/bin/dscl . -read /Groups/sv2-sandboxes GroupMembership 2>/dev/null | /usr/bin/tr ' ' '\n' | /usr/bin/grep -x "$ACCOUNT" || true)"
+check "remove: account is no longer listed in sv2-sshself" "" \
+    "$(/usr/bin/dscl . -read /Groups/sv2-sshself GroupMembership 2>/dev/null | /usr/bin/tr ' ' '\n' | /usr/bin/grep -x "$ACCOUNT" || true)"
 # host-file is still there: the user's files are never deleted.
 if [[ -f "$WS/host-file" && "$(set -e; said_field workspace "$OUT")" == "$WS kept: not empty "* ]]; then
     pass "remove: non-empty workspace is kept and reported"
