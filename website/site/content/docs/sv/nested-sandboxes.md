@@ -1,18 +1,14 @@
 +++
 title = "Nested sandboxes & GUI apps"
-description = "Run swift, xcodebuild, and other self-sandboxing tools inside SandVault, understand the -x / --no-sandbox trade-offs, and why GUI apps cannot run."
+description = "Run swift, xcodebuild and other tools that have their own sandbox, and understand the risks of --no-sandbox."
 weight = 110
 +++
 
-## Why some tools fail in the sandbox
-
-Besides running in a separate macOS user account, SandVault runs applications under macOS `sandbox-exec`, which further limits what they can reach.
-
-Some applications, like `swift`, already run inside their own sandbox. macOS does not support nested (recursive) sandboxes, so these applications fail inside sandvault. There are two ways around this.
+Some tools, such as `swift`, run parts of their work in a sandbox of their own. macOS doesn't allow one sandbox inside another, so these tools fail in SandVault. Turn off the tool's own sandbox if you can (option 1). Turning off SandVault's (option 2) leaves you with less protection.
 
 ## Option 1: turn off the tool's own sandbox
 
-Inside SandVault, `SV_SESSION_ID` is set (by sv2 too). Build scripts can check it and disable the tool's sandbox only when running there.
+`SV_SESSION_ID` is set in every session, so a build script can turn off the tool's sandbox only when it runs in SandVault.
 
 ### swift
 
@@ -52,24 +48,18 @@ xcodebuild \
 
 ## Option 2: run without sandbox-exec (-x)
 
-If a tool can't turn off its own sandbox, run SandVault without `sandbox-exec` using `-x` / `--no-sandbox`. The app still runs as the sandbox user.
+> **Warning:** With `-x`, an agent can read and change files on your external and network drives, and any file on your Mac that every user may write. Only the separate account still protects you. Disconnect drives you care about first.
 
 ```bash
-sv -x           claude
-sv --no-sandbox codex
-sv --no-sandbox shell $HOME/projects/my-app -- xcodebuild ...
+sv -x claude
+sv -x shell /Users/Shared/sv-$USER/repos/my-app -- xcodebuild ...
 ```
 
-> **Warning:** Disabling `sandbox-exec` removes part of the defense in depth:
->
-> - No protection against reading or writing removable drives (`/Volumes/...`).
-> - No protection against writing files that have `o+w` (`0002`, world-writable) permissions.
-
-`sv herdr` refuses `--no-sandbox`; see [herdr & agentsview](@/docs/sv/integrations.md#the-herdr-server-outlives-the-session).
+You can't use it with [`sv herdr`](@/docs/sv/integrations.md#the-herdr-server-outlives-the-session).
 
 ### Find world-writable files
 
-Before relying on `-x`, check which files on your Mac are world-writable. Run this from your own account, not inside SandVault:
+To see which files an agent could change with `-x`, run this in your own account:
 
 ```bash
 find / \
@@ -80,10 +70,6 @@ find / \
 
 ## GUI applications
 
-GUI applications (for example, browsers or Claude Desktop) cannot run in the sandbox account. macOS security limitations prevent it.
+Apps with windows, such as browsers and Claude Desktop, can't run in the sandbox. macOS doesn't let another account's apps show windows on your screen.
 
-The issue appears to be that an application cannot report to a WindowServer owned by a different user. Old internet posts suggest workarounds with `sudo su`, `sudo launchctl asuser`, and `sudo launchctl bsexec`, but Apple's later macOS security improvements have likely closed those doors.
-
-If you find a way that works, please [send a pull request](https://github.com/webcoyote/sandvault).
-
-For web and app testing, SandVault instead offers a [headless browser](@/docs/sv/browser.md) and an [iOS Simulator bridge](@/docs/sv/ios-simulator.md), where the simulator runs on the host.
+To test web pages and apps, use the [headless browser](@/docs/sv/browser.md) or the [iOS Simulator](@/docs/sv/ios-simulator.md).

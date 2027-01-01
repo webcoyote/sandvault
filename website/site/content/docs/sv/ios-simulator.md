@@ -1,82 +1,88 @@
 +++
 title = "iOS Simulator"
-description = "Let sandboxed agents test iOS apps through an HTTP bridge to a per-session iOS Simulator on the host."
+description = "Let an agent in the sandbox test iOS apps in a simulator, and understand the risk."
 weight = 90
 +++
 
-SandVault can expose the iOS Simulator to sandboxed AI agents for app testing. The simulator runs on the host, because it is a GUI app and cannot run inside the sandbox. An HTTP bridge on localhost translates requests from the sandbox into `xcrun simctl` and [`iosef`](https://github.com/riwsky/iosef) commands.
+An agent can install, run and tap through an iOS app in a simulator.
 
-## Requirements
-
-- Xcode with at least one iOS runtime installed (Xcode → Settings → Platforms).
-- Homebrew. It is used to install `uv`, which installs `iosef`. SandVault installs both automatically on first use.
-
-## Start a session with a simulator
+> **Warning:** The simulator runs in **your account**, outside the sandbox. An app in a simulator isn't confined as it would be on an iPhone, so an app that an agent builds can do what other programs in your account can. Use `--ios` only if you trust the agent's code that far. With [`sv2`](@/docs/sv2/ios-simulator.md), the simulator runs in the sandbox's account instead.
 
 ```bash
-sv --ios claude
-sv --ios shell
+sv --ios claude          # no window
+sv --ios-gui claude      # show the simulator's window
 ```
 
-The simulator boots headless by default. Add `--ios-gui` (`-I`) to also show the Simulator.app window, which is useful for debugging or watching what an agent does:
+You need:
 
-```bash
-sv --ios-gui shell
-```
+- Xcode with an iOS runtime (Xcode → Settings → Platforms);
+- Homebrew, which `sv` uses to install the other tools it needs.
 
-Simulator.app is left running when the session exits, so other simulators (yours or other tools') aren't disrupted.
+Each session gets a new simulator, which is deleted when the session ends. If you use `--ios-gui`, the Simulator app stays open afterwards. Real devices aren't supported.
 
 ## Drive the simulator from the sandbox
 
-Inside the sandbox, `SV_IOS_SIMULATOR_ENDPOINT` points at the HTTP bridge, for example `http://127.0.0.1:52861`.
+Agents other than Muse Code are told how to do this, so you need this section only for your own scripts.
 
-Every request must carry the session's token, which is in `SV_IOS_BRIDGE_TOKEN`: send it as `Authorization: Bearer $SV_IOS_BRIDGE_TOKEN`, or append `?token=$SV_IOS_BRIDGE_TOKEN` to the URL. Without it the bridge answers `403 Forbidden`.
-
-`sv` returns as soon as the bridge is listening, but the simulator takes a while to finish booting. Poll `/ready` until it succeeds before sending other requests; until then, other endpoints return `503 Service Unavailable`.
+The sandbox controls the simulator by sending HTTP requests to the address in `SV_IOS_SIMULATOR_ENDPOINT`. Each request needs the session's token:
 
 ```bash
 AUTH="Authorization: Bearer $SV_IOS_BRIDGE_TOKEN"
 
-# Check whether the simulator is ready
-curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/ready
+# Wait until the simulator has started
+until curl -sf -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/ready; do sleep 2; done
 
-# Read the accessibility tree
+# Install an app and launch it
+curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d "{\"app_path\":\"$SHARED_WORKSPACE/build/My.app\"}" \
+  $SV_IOS_SIMULATOR_ENDPOINT/install
+curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"bundle_id":"com.example.my"}' \
+  $SV_IOS_SIMULATOR_ENDPOINT/launch
+
+# See what's on the screen, then tap a button
 curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/describe
-
-# Tap a button by accessibility name
 curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"name":"Sign In"}' \
   $SV_IOS_SIMULATOR_ENDPOINT/tap
 
-# Launch an app by bundle id
-curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"bundle_id":"com.apple.Preferences"}' \
-  $SV_IOS_SIMULATOR_ENDPOINT/launch
-
-# Take a screenshot; the reply is the path of the saved image
-curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/view          # in points (small)
-curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/view_pixels   # in native pixels, PNG
+# Take a screenshot; the reply is the image's path
+curl -H "$AUTH" $SV_IOS_SIMULATOR_ENDPOINT/view
 ```
 
-The accessibility tree from `/describe` is the most reliable source of tap positions.
+Use `/describe` to find things to tap. It's more reliable than a screenshot.
+
+An app you install must be in the profile's shared folder.
 
 ### Full endpoint list
 
-See [`guest/home/bin/prompts/ios-simulator.md`](https://github.com/webcoyote/sandvault/blob/main/guest/home/bin/prompts/ios-simulator.md) for every endpoint. This file is automatically included in your agent's prompt when you use `--ios` or `--ios-gui`. For a runnable example, see [`tests/sv1/ios-simulator/scripts/tests`](https://github.com/webcoyote/sandvault/tree/main/tests/sv1/ios-simulator/scripts/tests).
+| Request | What it does | Parameters |
+|---|---|---|
+| `GET /ready` | Says `OK` when the simulator is ready | |
+| `GET /describe` | Lists what's on the screen | `?x=&y=&depth=`, optional |
+| `POST /tap` | Taps an element or a point | `{"name":"..."}`, `{"identifier":"..."}`, `{"role":"..."}` or `{"x":N,"y":N}` |
+| `POST /type` | Types into the current field | `{"text":"..."}` |
+| `POST /swipe` | Swipes | `{"from_x":N,"from_y":N,"to_x":N,"to_y":N}` |
+| `GET /view` | Takes a small screenshot | |
+| `GET /view_pixels` | Takes a full-size screenshot | |
+| `POST /install` | Installs an app | `{"app_path":"..."}` |
+| `POST /uninstall` | Removes an app | `{"bundle_id":"..."}` |
+| `POST /launch` | Starts an app | `{"bundle_id":"..."}` |
+| `POST /terminate` | Stops an app | `{"bundle_id":"..."}` |
+| `POST /openurl` | Opens a link | `{"url":"..."}` |
+| `GET /log` | Shows recent log messages | `?last=30s`, optional |
+
+Add `?format=json` to get a reply as JSON. You can send the token as `?token=...` instead of in a header.
+
+| Error | Meaning |
+|---|---|
+| `403 Forbidden` | The token is missing or wrong. |
+| `503 Service Unavailable` | The simulator is still starting. |
 
 ## Muse Code
 
-`sv --ios muse` boots the simulator, but Muse Code is not told the bridge exists. It is the one agent with no way to inject a system prompt. `SV_IOS_SIMULATOR_ENDPOINT` is still set in its environment, so mention it in your prompt or in the project's `AGENTS.md`.
+`sv --ios muse` starts the simulator, but can't tell Muse Code about it. Describe the requests above in your prompt or in the project's `AGENTS.md`.
 
 ## herdr
 
-`--ios` is refused with `sv herdr`. See [herdr & agentsview](@/docs/sv/integrations.md#run-many-agents-with-herdr).
-
-## How it works
-
-- Each `--ios` session creates and boots a fresh scratch simulator on the host, named `sandvault-<session-id>`, and deletes it on exit. Parallel sessions each get their own.
-- A Python HTTP bridge (`helpers/sv-ios-bridge`) listens on a dynamic localhost port and fronts a whitelisted set of `iosef` and `xcrun simctl` subcommands.
-- `.app` bundles passed to `/install` must live in the profile's shared folder (`/Users/Shared/sv-$USER`, or `/Users/Shared/sv-$USER-<name>` for another profile). The bridge rejects paths outside it.
-- Each session gets its own token, so only that session can drive its simulator.
-- All subprocess calls use explicit argument lists, not shells.
-- Real devices are not supported; `simctl` and `iosef` target simulators only.
+You can't use `--ios` with [`sv herdr`](@/docs/sv/integrations.md#run-many-agents-with-herdr).

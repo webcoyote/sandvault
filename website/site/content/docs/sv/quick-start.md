@@ -4,9 +4,14 @@ description = "Run Claude Code, Codex, OpenCode, Gemini, pi, Muse Code, herdr, o
 weight = 20
 +++
 
-Each `sv` command opens a tool inside the sandbox. Every command has a short form.
-
 ## Run an agent
+
+The sandbox can't read your home folder, so work in the shared folder, `/Users/Shared/sv-$USER`. The easiest way to put a git repository there is [`sv-clone`](@/docs/sv/sv-clone.md).
+
+```bash
+sv-clone ~/src/my-app -- claude                       # copy a project in and start Claude Code
+sv claude /Users/Shared/sv-$USER/repos/my-app         # start in a project that's already there
+```
 
 | Command | Shortcut | Runs |
 |---|---|---|
@@ -16,15 +21,22 @@ Each `sv` command opens a tool inside the sandbox. Every command has a short for
 | `sv gemini` | `sv g` | Google Gemini |
 | `sv pi` | `sv p` | pi |
 | `sv muse` | `sv m` | Muse Code |
-| `sv herdr` | `sv hd` | herdr (many agents, one terminal) |
+| `sv herdr` | `sv hd` | herdr (many agents in one terminal) |
 
-For example:
+Log in to the agent the first time. The sandbox is a separate account and doesn't have your login.
 
-```bash
-sv claude
-```
+> **Warning:** Agents run **without asking for approval**. They can change or delete anything in the shared folder, and use any credential you give the sandbox. Keep a copy of your work elsewhere, and review changes before you run them in your own account.
 
-Agents run in their permission-bypass modes (for example, Claude Code with `--dangerously-skip-permissions`), because the sandbox, not the agent, is the security boundary. See [Why SandVault?](@/docs/sv/_index.md#why-sandvault) for each agent's settings.
+These are the settings `sv` uses:
+
+| Agent | Setting |
+|---|---|
+| Claude Code | `--dangerously-skip-permissions` |
+| OpenAI Codex | `--dangerously-bypass-approvals-and-sandbox` |
+| OpenCode | `OPENCODE_PERMISSION='{"*":"allow"}'` |
+| Google Gemini | `--yolo` |
+| pi | `--approve`, which trusts the project's own files. pi never asks for approval to run commands. |
+| Muse Code | `--yolo`, which also turns off Muse's own sandbox |
 
 ## Open a shell
 
@@ -32,18 +44,9 @@ Agents run in their permission-bypass modes (for example, Claude Code with `--da
 sv shell   # shortcut: sv s
 ```
 
-## Start in a specific directory
-
-Each command takes an optional path:
-
-```bash
-sv claude /Users/Shared/sv-$USER/repos/my-app
-```
-
-The sandbox cannot read your home directory, so work in the shared folder `/Users/Shared/sv-$USER`. The easiest way to get a repository there is [`sv-clone`](@/docs/sv/sv-clone.md).
-
 ## Next steps
 
-- [Usage](@/docs/sv/usage.md): pass arguments to agents, run one-off commands, and use SSH mode
-- [Cloning repositories](@/docs/sv/sv-clone.md): copy a repository into the sandbox and start an agent there
+- [Security model](@/docs/sv/security-model.md): what the sandbox does and doesn't protect
+- [Cloning repositories](@/docs/sv/sv-clone.md): get changes back safely
+- [Usage](@/docs/sv/usage.md): pass arguments to agents and set options
 - [Profiles](@/docs/sv/profiles.md): keep separate sandboxes for separate work

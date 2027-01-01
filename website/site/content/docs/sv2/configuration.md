@@ -4,62 +4,48 @@ description = "Copy your dotfiles into every sv2 sandbox home, and files into th
 weight = 40
 +++
 
-`sv2` keeps two directories on your Mac whose contents it copies into each profile: one for the sandbox home, one for the workspace.
+To use your own dotfiles, scripts or other files in every sandbox, put them in one of these folders on your Mac:
 
-| Directory | Copied to |
+| Folder | Copied to |
 |---|---|
-| `~/.config/sandvault2/home/` | Each profile's sandbox home |
-| `~/.config/sandvault2/root/` | The top of each profile's workspace |
+| `~/.config/sandvault2/home/` | The home folder of each of your sandboxes |
+| `~/.config/sandvault2/root/` | The top of each of your workspaces |
 
-> **Warning:** Do not put secrets in either directory. Every sandbox of yours gets what is in them.
+> **Warning:** Don't put secrets in either folder. Every one of your sandboxes gets a copy, and an agent can read it and send it out.
 
-## Files for the sandbox home
+For example, to use your zsh and git settings:
 
-Put the files you want in every sandbox home, such as `.zshrc`, `.gitconfig` or a `bin` directory, into:
-
-```text
-~/.config/sandvault2/home/
+```bash
+mkdir -p ~/.config/sandvault2/home
+cp ~/.zshrc ~/.gitconfig ~/.config/sandvault2/home/
 ```
 
-They are copied into a profile's sandbox home when you next run `sv2` in that profile, and again whenever the directory has changed. `sv2` says so when it copies, and `sv2 doctor` shows which profiles are up to date.
+Check the files for tokens and passwords first.
 
-## Files for the workspace
+## When files are copied
 
-Put files you want at the top of every profile's workspace (`/Users/sandvault/$USER/PROFILE`), such as a ripgrep `.ignore` file, into:
+`sv2` copies the files the next time you run it in a profile, and again whenever you change them. `sv2 doctor` shows which profiles are up to date.
 
-```text
-~/.config/sandvault2/root/
-```
+- **Your version wins.** A file with the same name in the sandbox is replaced. Changes an agent makes to its copy last until you next change yours.
+- **Removing a file from the folder doesn't remove it from sandboxes** that already have it.
+- **Links are followed.** If you link to a file somewhere else, the sandbox gets the file itself.
 
-They are copied the same way, and under the same rules, as the home directory. The sandbox account does the copying, so the copies belong to it.
+Set `SV_NO_SYNC` in your environment to turn off copying.
 
-## How copying works
+## Detect a sandbox in a script
 
-Both directories follow the same rules:
-
-- **Symbolic links are followed.** A link to a file kept elsewhere arrives as the file.
-- **Files of the same name are replaced.** A file in the sandbox with the same name as one of yours is overwritten.
-- **Nothing is deleted while a profile exists.** A file you take out of the directory stays in the sandboxes it was already copied to. When you remove a profile, files copied from `~/.config/sandvault2/root` that are still unchanged are deleted from its workspace, along with directories left empty, so an otherwise empty workspace can go too.
-- **Changes in the sandbox are temporary.** A change made inside the sandbox to a copied file lasts until your own copy changes.
-
-### Turning copying off
-
-Set `SV_NO_SYNC` to turn off both copies.
-
-## What a session's environment says
-
-Every session has these, under the same names `sv` uses, so a script reads one name in either:
+These environment variables are set in every session:
 
 | Variable | Value |
 |---|---|
-| `SV_SESSION_ID` | A new UUID for each session. Set means "in a sandbox". |
-| `SV_HOST_USER` | Your user name on the Mac. |
-| `SV_PROFILE` | The profile's name, `default` for the default profile. |
+| `SV_SESSION_ID` | A different ID for each session. If it's set, the script is running in a sandbox. |
+| `SV_HOST_USER` | Your macOS username. |
+| `SV_PROFILE` | The profile's name. |
 | `SV_WORKSPACE` | The profile's workspace, `/Users/sandvault/$USER/PROFILE`. |
 
-`sv` sets the same four, and keeps `SHARED_WORKSPACE` beside `SV_WORKSPACE`.
+The older `sv` sets the same variables.
 
 ## Related
 
-- Your git identity in the sandbox: [Git and GitHub](@/docs/sv2/git-and-github.md#your-name-on-commits).
-- The rules of the sandbox itself: [Policies](@/docs/sv2/policies.md).
+- [Your name on commits](@/docs/sv2/git-and-github.md#your-name-on-commits)
+- [Policies](@/docs/sv2/policies.md): what the sandbox may reach

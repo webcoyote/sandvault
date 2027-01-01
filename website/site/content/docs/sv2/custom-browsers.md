@@ -1,60 +1,87 @@
 +++
 title = "Custom browsers"
-description = "Add or change a headless browser in sv2 with a configuration file, without changing sv2."
+description = "Add a headless browser to sv2, or change a built-in one, with a configuration file."
 weight = 95
 +++
 
-You can add a headless browser that `sv2` doesn't know, or change a built-in one, with a configuration file. Each browser is a folder holding a `browser.toml` and the shell scripts it names, which run in the sandbox.
+If `sv2` doesn't support a headless browser you want, you can add it with a configuration file and a start script. You can also change a built-in one.
 
-```bash
-sv2 browser list                     # every browser: built-in or yours
-sv2 browser describe moli            # what it is, and its homepage
-sv2 browser new mine                 # a definition from a template
-sv2 browser new mine --from chrome   # a copy of a built-in, to change
-```
+> **Warning:** A definition can install Homebrew packages in your account. Read one that someone else wrote before you use it.
 
-`list` is the default: plain `sv2 browser` lists too.
+## Add a browser
 
-Definitions live in `~/.config/sandvault2/browsers/NAME/` and take precedence over the built-ins of the same name. The template shows every key:
+1. Make a definition from a template, or copy a built-in one that's similar:
 
-| Key | What it is |
+   ```bash
+   sv2 browser new mine
+   sv2 browser new mine --from chrome
+   ```
+
+2. Edit `browser.toml` and the scripts in `~/.config/sandvault2/browsers/mine/`. The template explains every key.
+
+3. Give the browser to a profile:
+
+   ```bash
+   sv2 profile set work --browser=mine
+   ```
+
+4. In a session, start it with `sv-browser run COMMAND`. See [Browser](@/docs/sv2/browser.md#use-the-browser).
+
+`sv2 browser list` shows every browser, and `sv2 browser describe NAME` shows the details of one. A browser of yours replaces a built-in one with the same name.
+
+## What goes in `browser.toml`
+
+| Key | What it does |
 |---|---|
 | `description` | One line for `sv2 browser list`. Required. |
 | `summary` | A few lines and the homepage's address, for `sv2 browser describe`. Required. |
-| `[install.host]` | A Homebrew package `sv2` installs on your Mac, as you, when it is missing, as a profile is given the browser and as a session of it starts (as for Lightpanda). `optional = true` when the browser has another way without it (as for Chrome's node). |
-| `[install.guest]` | A script run in the sandbox before each start of the browser by `sv-browser run`, one at a time, which returns at once when there is nothing to do (Moli's installer, Chrome's headless shell). |
-| `[run]` | `start`: a script that runs in the sandbox and `exec`s the browser, listening on 127.0.0.1 on a port of its choosing, with `TMPDIR` a directory of its own that is removed when it stops. `ready`: what the browser writes to its log when it listens, with `{port}` standing for the port. `told`: a line for the agent. |
-| `[sandbox]` | `rules`: a file of sandbox rules the browser needs. Optional; see [Sandbox rules](#sandbox-rules). |
+| `[install.host]` | The Homebrew package to install on your Mac. Add `optional = true` if the browser can work without it. |
+| `[install.guest]` | A script that installs the browser inside the sandbox. It runs before every start, so it should exit at once when there's nothing to do. |
+| `[run]` `start` | A script that starts the browser. |
+| `[run]` `ready` | The text the browser prints to its log when it's ready, with `{port}` in place of the port number. |
+| `[run]` `told` | A line of instructions for the agent. |
+| `[sandbox]` `rules` | A file of extra [sandbox rules](#sandbox-rules). Optional. |
 
-Both scripts get the program of the host's install, or nothing, as `$1`.
+Both scripts run in the sandbox. They get the path of the program Homebrew installed as `$1`, or nothing if there isn't one.
 
-Give a profile your browser with `sv2 profile set PROFILE --browser=mine`; in its sessions, `sv-browser run COMMAND` starts it. See [Browser](@/docs/sv2/browser.md).
+The start script must:
+
+- replace itself with the browser, using `exec`;
+- have the browser listen on `127.0.0.1`, on any free port;
+- keep temporary files in `$TMPDIR`, which is deleted when the browser stops.
 
 ## Sandbox rules
 
-Most programs need nothing here. If yours needs something the sandbox refuses (run `sv2 audit` on your Mac to see what), put the rules in a file beside `browser.toml` and name it:
+> **Warning:** Rules you add open the sandbox further, for everything in the profile. Allow only what the browser needs.
 
-```toml
-[sandbox]
-rules = "sandbox.sb"
-```
+If the sandbox refuses something the browser needs, run `sv2 audit` on your Mac to see what.
 
-```scheme
-;; mine: its lock files
-(allow file-write* (subpath "/private/var/tmp/mine-locks-$UID"))
-```
+1. Put the rules in a file next to `browser.toml`, such as `sandbox.sb`. It uses the [format of a policy](@/docs/sv2/policies.md#rules). A browser based on Chromium usually needs this one, with its own bundle ID:
 
-The file has the [format of a policy](@/docs/sv2/policies.md#rules). `$UID` in a path is the user ID of the sandbox's account.
+   ```scheme
+   (allow mach-lookup mach-register
+     (global-name-prefix "BUNDLE-ID.MachPortRendezvousServer."))
+   ```
 
-A definition never widens a sandbox by itself. A profile gets the rules only when its policy includes them:
+2. Name the file in `browser.toml`:
 
-```scheme
-(include "sv2/default")
-(include "browser/mine")
-```
+   ```toml
+   [sandbox]
+   rules = "sandbox.sb"
+   ```
 
-`sv2 policy check browser/mine` checks the rules, and `sv2 browser describe mine` says whether a definition has any. After you change them, set the profile's policy again with `sv2 profile set`; `sv2` tells you when it's out of date.
+3. Check the rules with `sv2 policy check browser/mine`.
 
-A browser built on Chromium usually needs one: a Mach service it registers under its own bundle ID, as in `(allow mach-lookup mach-register (global-name-prefix "BUNDLE-ID.MachPortRendezvousServer."))`. `sv2/default` has that rule for Chromium and Google Chrome only.
+4. Include them in a policy of your own, and give that policy to the profile. The rules have no effect until you do.
 
-> **Note:** `sv2` refuses a definition kept where a sandbox could change it.
+   ```scheme
+   ;; ~/.config/sandvault2/policies/with-mine.sb
+   (include "sv2/default")
+   (include "browser/mine")
+   ```
+
+   ```bash
+   sv2 profile set work --policy with-mine
+   ```
+
+Set the policy again whenever you change the rules.

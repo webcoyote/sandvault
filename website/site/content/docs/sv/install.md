@@ -8,40 +8,41 @@ weight = 10
 
 ```bash
 brew install sandvault
+sv build
 ```
 
-The Homebrew package also includes `sv2`, which replaces `sv` on Macs with Apple silicon. It is separate from `sv`, which gets security fixes. See the [sv2 documentation](@/docs/sv2/_index.md) and [Moving from sv to sv2](@/docs/sv/_index.md#moving-from-sv-to-sv2).
+`sv build` sets up the sandbox and asks for your password. After that, using the sandbox doesn't ask for one. If you skip `sv build`, the first `sv` command does the same.
 
-## First run
+The package also includes [`sv2`](@/docs/sv2/_index.md), which replaces `sv` on Macs with Apple silicon.
 
-The first `sv` command sets up the sandbox. To set it up without running anything, use `sv build` (see [Maintenance](#maintenance) below). After setup, switching into the sandbox does not prompt for a password.
+## Uninstall
+
+```bash
+sv uninstall          # the current profile's sandbox
+sv uninstall --all    # all of your sandboxes
+brew uninstall sandvault
+```
+
+Run `sv uninstall` before `brew uninstall`. Your files in `/Users/Shared/sv-$USER` are kept. Deploy keys are deleted from your Mac, but not from GitHub.
+
+## Maintenance
+
+| Task | Command | Short form |
+|---|---|---|
+| Set up the sandbox without running anything | `sv build` | `sv b` |
+| Rebuild it, and fix permissions in the shared folder | `sv build --rebuild` | `sv b -r` |
+| Fix "Permission denied" errors caused by a [restrictive umask](@/docs/sv/troubleshooting.md#permission-denied-errors-from-a-restrictive-umask) | `sv --fix-permissions` | |
+| Show the version | `sv --version` | |
+| Show help | `sv --help` | `sv -h` |
 
 ## Set up SandVault for a non-admin user
 
-Setting up SandVault needs administrator rights: it creates a new user account, shared directories, a sudoers file, and more. A standard account that cannot run `sudo` cannot configure SandVault by itself.
+> **Warning:** These steps briefly give the user full control of the Mac without a password. Don't skip the last command, which takes it away again.
 
-An administrator can set it up on behalf of a standard user (here, `somebody`) by granting temporary admin rights and revoking them afterwards. This assumes SandVault is already installed with `brew install sandvault`:
+Setting up the sandbox needs administrator rights. After installing SandVault with Homebrew, an administrator can set it up for a standard user, here named `somebody`:
 
 ```bash
 echo 'somebody ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/tmp-somebody
 sudo -u somebody -i sv build
 sudo rm /etc/sudoers.d/tmp-somebody
 ```
-
-> **Warning:** Remember the last step. Until `/etc/sudoers.d/tmp-somebody` is removed, `somebody` has passwordless root access.
-
-## Maintenance
-
-| Task | Command | Short form |
-|---|---|---|
-| Build SandVault without running a command | `sv build` | `sv b` |
-| Rebuild, including all file permissions and ACLs in the shared folder | `sv build --rebuild` | `sv b -r` |
-| Fix permissions under a restrictive umask (such as `077`) | `sv --fix-permissions` or `sv --fix-permissions build` | |
-| Uninstall the current profile's sandbox | `sv uninstall` | `sv u` |
-| Uninstall all your sandboxes and sweep orphan files | `sv uninstall --all` | |
-| Show the version | `sv --version` | |
-| Show help | `sv --help` | `sv -h` |
-
-`sv uninstall` keeps your files in the shared folder (`/Users/Shared/sv-$USER`) and deletes only what SandVault put there: the `_sandvault/` folder (including deploy keys) and `SANDVAULT-README.md`.
-
-For more on rebuilding and permission problems, see [Troubleshooting](@/docs/sv/troubleshooting.md).

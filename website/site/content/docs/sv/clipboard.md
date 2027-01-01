@@ -4,31 +4,32 @@ description = "How SandVault isolates the sandbox from your clipboard, and how t
 weight = 60
 +++
 
-## Why the sandbox has its own clipboard
-
-For security, the sandbox is not allowed direct access to your clipboard:
-
-- It cannot read secrets you may have copied.
-- It cannot paste dangerous commands into your prompt.
-
-So SandVault provides its own `pbcopy` and `pbpaste` inside the sandbox. They work on a separate sandbox clipboard and cannot read or write yours.
+The sandbox has its own clipboard, so that an agent can't read a password you copied or replace what you're about to paste. Your terminal may still allow it: see [OSC 52](#programs-that-fall-back-to-osc-52) below.
 
 ## Copy text between the sandbox and your clipboard
 
-Run these on the host, not in the sandbox:
+Run these on your Mac, not in the sandbox:
 
 ```bash
-sv clipboard copy                # copy the sandbox clipboard into yours
-sv clipboard paste               # copy yours into the sandbox clipboard
-sv clipboard --profile work copy # copy from another profile's sandbox
+sv clipboard copy                # from the sandbox to your clipboard
+sv clipboard paste               # from your clipboard to the sandbox
+sv clipboard --profile work copy # for another profile
 ```
 
-You can also copy from a session by selecting text in your terminal with the mouse.
+> **Warning:** An agent chooses what's on the sandbox's clipboard. Look at the text before you paste it into a terminal, because it could be a harmful command.
+
+You can also select text in your terminal with the mouse and copy it.
+
+In a session, `pbcopy` and `pbpaste` use the sandbox's clipboard.
 
 ## Programs that fall back to OSC 52
 
-Some programs copy through `pbcopy` and fall back to the terminal escape sequence OSC 52 only when `pbcopy` fails; the terminal then puts the copy on your clipboard. `sv -D` (`--pbcopy=decline`) makes `pbcopy` in the session fail, for those programs. `sv herdr` does this always, so herdr's mouse selections reach your clipboard.
+> **Warning:** If your terminal allows a feature called OSC 52, any program in a session can put text on **your** clipboard without asking. `sv` can't block it. In your terminal's settings, turn it off or set it to ask.
 
-Any program in a session can write OSC 52 itself, with or without `-D`: whether that reaches your clipboard is your terminal's setting. Set your terminal to refuse OSC 52, or to ask.
+Some programs use OSC 52 only when `pbcopy` fails. If you allow it and want those programs to reach your clipboard, use `-D` to make `pbcopy` fail:
 
-See [Profiles](@/docs/sv/profiles.md) for more on `--profile`.
+```bash
+sv -D claude
+```
+
+`sv herdr` always works this way, so that selecting text with the mouse can reach your clipboard.

@@ -4,59 +4,45 @@ description = "Why ps, pgrep and pkill are refused in an sv2 sandbox by default,
 weight = 35
 +++
 
-Under the default policy, a sandbox can't run `ps`, `pgrep` or `pkill`. On macOS these show the full command line of every process of every user, and command lines often hold secrets.
-
-## What the process list shows
-
-On macOS, `ps` and `pgrep` show any user:
-
-- every process on the Mac, yours and root's included;
-- each one's whole command line: the program and all its arguments.
-
-A password, token or key given to a program as an argument is in that list for as long as the program runs:
+On macOS, `ps` shows the full command line of every program that every user is running. Those often contain secrets:
 
 ```bash
 curl -H "Authorization: Bearer ghp_..." https://api.github.com/user
 mysql --password=hunter2
 ```
 
-An agent in a sandbox that can run `ps` can read those while you run them in your own terminal, and the sandbox has the network to send them anywhere. So `sv2/default` leaves `ps`, `pgrep` and `pkill` out.
-
-## What a sandbox can still do
-
-- **Start, stop and signal its own processes.** `kill PID`, `kill %1`, `jobs`, `wait` and `$!` work as usual. Use them where a script would use `pgrep` or `pkill`.
-- **See that other processes exist.** A program can still ask macOS for the PID, name and program path of every process. sv2's policies don't close that. It can't get the arguments of another user's processes that way: macOS gives a program the arguments of its own user's processes only.
-
-## What stops working
-
-Tools and scripts that call `ps`, `pgrep` or `pkill` fail in a sandbox:
-
-- `ps` fails with `Operation not permitted`.
-- `pgrep` and `pkill` print `sysmon request failed with error: sysmond service not found` and `Cannot get process list`, and exit with status 3.
-
-A script that finds a process's children with `pgrep -P` and then ends them will end only the parent.
+If an agent could run `ps` while you run one of these in your own terminal, it could read the password or token and send it to someone. So by default a sandbox can't run `ps`, `pgrep` or `pkill`.
 
 ## Allow the process list for a profile
 
-If a profile's tools need the process list, and you accept that its sandbox can read every command line on this Mac, give it the policy `sv2/default-ps`:
+If a profile's tools need these commands, and you accept that its agent can read every command line on this Mac:
 
 ```bash
 sv2 profile set work --policy sv2/default-ps
 ```
 
-`sv2/default-ps` is `sv2/default` with one more component, `sv2/component/process-list`. To allow it in a policy of your own, include the component:
+It applies to sessions you start afterwards.
+
+To allow it in a [policy](@/docs/sv2/policies.md) of your own, add one line:
 
 ```scheme
-;; ~/.config/sandvault2/policies/mine.sb
 (include "sv2/default")
 (include "sv2/component/process-list")
 ```
 
-The change applies to sessions you start afterwards. See [Policies](@/docs/sv2/policies.md).
+## If a tool fails without it
 
-## Limits
+- `ps` says `Operation not permitted`.
+- `pgrep` and `pkill` say `Cannot get process list`, and exit with status 3.
 
-- **Keep secrets out of command lines anyway.** Any user of your Mac, and any program you run, can read them. Pass a secret in an environment variable, a file or standard input.
-- **Profiles with the iOS simulator.** Code that runs in the simulator isn't held by the sandbox profile, so it can run `ps` whatever the policy says. See [iOS simulator](@/docs/sv2/ios-simulator.md#what-the-simulator-policy-grants).
-- **Names and paths stay visible.** A sandbox can tell which programs you run, though not with which arguments.
-- **A sandbox's own command lines.** Sessions of the same profile run as one account and can read each other's arguments.
+You may not need the process list. A session can always start and stop its own processes, so scripts can use `kill PID`, `kill %1`, `jobs`, `wait` and `$!` instead.
+
+Watch for cleanup scripts that use `pgrep -P` to find child processes. They stop the parent but leave the children running.
+
+## What a sandbox can still see
+
+- **The names of your programs.** A sandbox can always list running programs and their paths, though not their arguments.
+- **Command lines in its own profile.** Sessions of one profile can read each other's.
+- **Everything, if the profile has the iOS simulator.** Apps in the [simulator](@/docs/sv2/ios-simulator.md#what-the-simulator-policy-grants) can run `ps` whatever the policy says.
+
+Other users of your Mac can read your command lines too. Pass secrets to programs in a file, an environment variable or standard input.

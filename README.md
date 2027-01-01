@@ -27,8 +27,8 @@
 
 1. Run [Browser Automation](#a-browser-in-the-sandbox) from within the sandbox that can be used for testing web interactions.
 1. Run [iOS Simulator Automation](#an-ios-simulator) from within the sandbox that can be used for iOS app testing.
-1. To run `xcodebuild` or `swift` see [Sandboxing xcodebuild and swift](#Sandboxing-xcodebuild-and-swift) for details.
-1. It's not possible to run GUI applications from within the sandbox; see [Running GUI Applications](#Running-GUI-Applications) for details.
+1. To run `xcodebuild` or `swift` see [Sandboxing xcodebuild and swift](#sandboxing-xcodebuild-and-swift) for details.
+1. It's not possible to run GUI applications from within the sandbox; see [Running GUI Applications](#running-gui-applications) for details.
 
 
 # Sandvault 2 (`sv2`)
@@ -175,7 +175,7 @@ reading `.git`, its `gitdir:` line and the git directory's `commondir`
 file, without running git, and refuses a repository whose git directory
 is outside the workspace.
 
-Start in the top of the workspace to write all of it. This keeps an agent
+`--write-scope=project` keeps an agent
 from changing other projects by mistake; it is not a wall between projects
 against a hostile one. Every session of a profile is the same account with
 the same home, so one session can change the home's startup files that the
@@ -188,9 +188,9 @@ separate profiles.
 Each profile has a policy: the rules its sandbox is given. A new profile
 has `sv2/default`, which is what every sandbox had before policies: it
 reads every file but other homes, `/Volumes` and the keychains in
-`/Library/Keychains`; it writes its home, the temporary directories, and
-in its workspace the directory a session starts in
-([What a session writes](#what-a-session-writes)); and it has the
+`/Library/Keychains`; it writes its home, the temporary directories and
+its whole workspace, unless `--write-scope=project` limits a session to one
+project ([What a session writes](#what-a-session-writes)); and it has the
 network, but not this Mac's SSH port.
 
 `sv2/no-internet` is `sv2/default` without `sv2/component/network`,
@@ -245,7 +245,7 @@ sv2 policy rename OLD NEW               # yours only, and not while in use
 sv2 policy remove REF                   # yours only, not while in use; written in full
 ```
 
-[Policy documentation](docs/sv2/policies.md)
+See [Policies](https://sandvault.codeofhonor.com/docs/sv2/policies/).
 
 
 ## Your configuration in the sandbox
@@ -310,7 +310,7 @@ mouse selections reach your clipboard.
 A program in a session can also set your clipboard with the escape sequence
 OSC 52, if your terminal allows it; sv2 cannot stop that. Set your terminal
 to refuse or ask for OSC 52, and never to allow clipboard reads. See
-[The clipboard](sv2/clipboard.md).
+[Clipboard](https://sandvault.codeofhonor.com/docs/sv2/clipboard/).
 
 ## Git and GitHub from a sandbox
 
@@ -325,7 +325,7 @@ sv2 github token url [OWNER/REPO]   # print the form for one repository's token
 
 `github key` makes the key inside the sandbox and prints the command that
 adds its public half to the repository; you run that yourself. See
-[Git and GitHub](docs/sv2/git-and-github.md).
+[Git and GitHub](https://sandvault.codeofhonor.com/docs/sv2/git-and-github/).
 
 `github token url` prints one line, the address of GitHub's form for a
 read-only token, and does nothing else: it needs no profile and no sudo, so
@@ -565,7 +565,7 @@ says `(include "agent/NAME")` or `(include "browser/NAME")`.
 
 ## Migrating from `sv` to `sv2` (and back)
 
-`sv2 profile migrate` moves a sandvault 1 (`sv`) workspace into an `sv2` profile. It's also straightforward to migrate back from `sv2` to `sv`; see [Migrating from `sv`](docs/sv2/migrating-from-sv.md) for details for both.
+`sv2 profile migrate` moves a sandvault 1 (`sv`) workspace into an `sv2` profile. It's also straightforward to migrate back from `sv2` to `sv`; see [Migrating from sv](https://sandvault.codeofhonor.com/docs/sv2/migrating-from-sv/) for both.
 
 
 ## Troubleshooting
@@ -589,6 +589,8 @@ sv2 audit --session ID --save FILE   # its denials, to replay against an edited 
 sv2 audit --session ID --json # the same as JSON (also: sv2 audit --json, watch --json)
 sv2 --color=always audit      # color in a pipe (--color goes before the command)
 ```
+
+For the keys of the JSON, see [Audit JSON format](https://sandvault.codeofhonor.com/docs/sv2/audit-json/).
 
 `sv2 audit` reads the system log, which macOS lets only administrators
 read: for a user who is not one, sessions are not recorded and `sv2 audit`
@@ -627,7 +629,19 @@ brew uninstall sandvault    # Remove applications from your computer
 
 ## Security Model
 
-SandVault has limited access to your computer:
+A sandbox keeps an agent away from your files and passwords. Some risks remain:
+
+- **The network is open by default.** An agent can be tricked into sending
+  out anything it can read, so keep secrets out of the sandbox, or use the
+  policy `sv2/no-internet`.
+- **The agent's code can attack you if you run it yourself.** Read it before
+  you build or run it in your own account, and don't run git in the
+  workspace: work from your own clone.
+- **It isn't a virtual machine.** The sandbox shares the macOS kernel with you.
+
+See [Security](https://sandvault.codeofhonor.com/security) for the rest.
+
+Under the default policy, a sandbox:
 
 - Cannot access your home directory
 - Runs with standard user privileges
@@ -636,7 +650,7 @@ SandVault has limited access to your computer:
 
 ```
 - writable:  /Users/sandvault/$USER/PROFILE -- the profile's workspace; only you & sv2-$USER-PROFILE
-                                               (a session: its git repository, or the directory it starts in)
+                                               (--write-scope=project: only the project a session starts in)
 - writable:  /Users/sv2-$USER-PROFILE       -- the sandbox account's home directory
 - readable:  /usr, /bin, /etc, /opt         -- system directories
 - no access: /Users/*                       -- other user directories

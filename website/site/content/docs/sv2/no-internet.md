@@ -4,7 +4,7 @@ description = "The sv2/no-internet policy: a sandbox that reaches servers on thi
 weight = 36
 +++
 
-Under the policy `sv2/no-internet`, a sandbox reaches this Mac's own addresses and no other host, and can't look up host names.
+The policy `sv2/no-internet` stops a sandbox from connecting to other computers. An agent, or a script it downloaded, can't connect out to send your code to someone.
 
 ```bash
 sv2 profile add offline --policy sv2/no-internet    # a new profile
@@ -12,43 +12,42 @@ sv2 profile set work --policy sv2/no-internet       # or change one
 sv2 -p offline shell
 ```
 
-The change applies to sessions you start afterwards. See [Policies](@/docs/sv2/policies.md).
+It applies to sessions you start afterwards.
 
-## What it is for
+> **Warning:** Claude Code, Codex, Gemini and other agents that use an online service **don't work** under this policy. Use it for agents that run a model on this Mac, such as with ollama, and for builds, tests and code you don't trust.
 
-- `sv2 shell` and `sv2 run` with commands that don't need the internet: builds, tests, scripts, and tools run on code you don't trust.
-- Agents that use a model running on this Mac, such as one served by ollama.
+## Ways data can still get out
 
-Agents that call their provider's API on the internet, such as `claude`, `codex` and `gemini`, can't reach it under this policy, and fail to connect.
+- **Through programs on this Mac.** The sandbox can still connect to them, and they can use the internet. A proxy, a DNS forwarder or ollama could pass on what the sandbox sends. Stop any you don't want it to use.
+- **Through connections from other computers.** If the sandbox runs a server on your Mac's network address, this policy doesn't stop other computers from connecting to it. Use your firewall for that.
+- **Through your own actions.** Code you copy out and run in your account isn't limited.
+
+To block connections to this Mac as well, see [below](#block-this-mac-too).
 
 ## What works
 
-Connections to this Mac's own addresses: `127.0.0.1`, `::1`, and the addresses it has on its networks. That covers:
+The sandbox can connect to this Mac's own addresses, including `localhost`. So these work:
 
-- development servers and the tests that connect to them, by address or as `localhost`, including servers that listen on every address (`0.0.0.0`);
-- the browser of `sv-browser`, which tools reach over its debugging port on `127.0.0.1`;
-- a model server on this Mac, such as ollama on `127.0.0.1:11434`.
+- development servers and the tests that use them;
+- the headless [browser](@/docs/sv2/browser.md), for pages served on this Mac;
+- a model running on this Mac, such as ollama on `127.0.0.1:11434`.
 
-Everything in `sv2/default` other than the network is the same: files, processes, the keychain, file change notifications, and the browsers, for pages served on this Mac.
+Files and processes work as they do under the default policy.
 
-## What is refused
+## What fails
 
-- **Other hosts.** A connection to any address that isn't this Mac's is refused with `Operation not permitted`. Some tools word it their own way: `curl` says `Couldn't connect to server`, and shows the reason only with `-v`.
-- **Host names.** The sandbox can't reach macOS's name service (mDNSResponder), so no host name is looked up through it, and none can be used to carry data out in a lookup.
-- **This Mac's SSH port**, as under every policy but [SSH to self](@/docs/sv2/ssh-to-self.md).
+- **Connections to other computers** fail with `Operation not permitted`. Some tools say it differently: `curl` says `Couldn't connect to server`.
+- **Looking up host names** fails, so a name such as `github.com` can't be found.
+- **SSH to this Mac** is blocked, as it is by default.
 
-## Limits
+## Block this Mac too
 
-- **Servers on this Mac can still reach the internet.** The policy holds the sandbox's own connections. A server on this Mac that fetches what it is asked to, such as a proxy, a DNS forwarder, or ollama pulling a model, does so for the sandbox too. A name server on one of this Mac's addresses can be asked directly, and carries names out.
-- **Who connects is not checked.** The rules limit the addresses the sandbox listens on, not where a connection comes from. A server the sandbox runs on this Mac's network address, or on every address, is not kept by these rules from accepting connections from other computers that can reach this Mac.
-- **Services of yours on this Mac are open to it**, as under `sv2/default`: any that listens here and doesn't ask for a password.
+To turn off all IP networking, including `localhost`, write a policy with `sv2 policy new offline`. Answer "no" to both Internet and This Mac.
 
-## In a policy of your own
-
-`sv2/no-internet` is `sv2/default` without `sv2/component/network`; `sv2/default` includes `sv2/component/localhost` after it. To start from it:
+To write a policy of your own that starts from this one:
 
 ```bash
 sv2 policy new mine --from sv2/no-internet
 ```
 
-Or answer "no" to Internet and "yes" to This Mac in `sv2 policy new NAME`, or write the includes yourself: `sv2 policy show sv2/no-internet` lists them.
+See [Policies](@/docs/sv2/policies.md).

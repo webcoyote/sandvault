@@ -7,85 +7,119 @@ page_template = "docs-page.html"
 weight = 1
 +++
 
-> **Note:** `sv2` replaces SandVault's original tool, [`sv`](@/docs/sv/_index.md), which gets security fixes. `sv2` needs a Mac with Apple silicon, and ships in the `sandvault` Homebrew package with `sv`. To move an `sv` sandbox to `sv2`, see [Migrating from sv](@/docs/sv2/migrating-from-sv.md).
+`sv2` runs an AI coding agent in its own macOS account. The agent can work without asking you to approve each step, and it can't read your home folder, keychain or passwords.
+
+It can still use the internet and send out anything you give it. Read [the risks that remain](@/security.md#the-risks-that-remain) before you rely on it.
 
 ## Quick start
 
+You need a Mac with Apple silicon and [Homebrew](https://brew.sh).
+
 ```bash
-brew install sandvault              # installs sv and sv2
-sv2 install                         # asks for your password, once
-sv2 profile add default             # the default sandbox and its workspace
-cd /Users/sandvault/$USER/default   # the workspace, where a session starts
-sv2 claude                          # run Claude Code in the default sandbox
+brew install sandvault     # installs sv2, and the older sv
+sv2 install                # asks for your password
+cd ~/src/myrepo            # a git repository of yours
+sv2 claude                 # run Claude Code in the sandbox
 ```
 
-`$USER` is your macOS username. A session writes the whole workspace, wherever in it you start; `--write-scope=project` holds it to the git repository you start it in, or else the directory and below. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes), and [Usage](@/docs/sv2/usage.md) for everything else.
+The first time you run an agent, log in to it. The sandbox is a separate account, so it doesn't have your login.
+
+To use another agent, replace `claude` with a name from the list of [built-in agents](@/docs/sv2/usage.md#built-in-agents). `sv2 shell` opens a plain shell.
 
 ## Your first session
 
-The agent works in the **workspace**, a folder that you and the sandbox can both read and write. Here's one way to get a project from GitHub into it and start working.
+### In a git repository you already have
 
-1. **Create the default sandbox and go to its workspace.** A session starts in your current directory when it's in the workspace:
+The agent gets its own copy of the repository. Your files don't change until you merge its work.
+
+1. **Start the agent in your repository.** It can be anywhere on your Mac outside the workspace, and needs at least one commit.
+
+   ```bash
+   cd ~/src/myrepo
+   sv2 claude
+   ```
+
+2. **Give it a task,** and exit when it's done.
+
+3. **Review what it did,** then merge what you want. Replace `main` with your branch.
+
+   ```bash
+   git diff HEAD...sandbox-wip/main     # everything it changed
+   git merge sandbox/main               # take its commits
+   ```
+
+Read the changes before you build or run them. In your account, the agent's code can do anything you can. See [Working from your own clone](@/docs/sv2/git-copies.md) for more.
+
+If you made the profile with an earlier version of `sv2`, turn this on first with `sv2 profile set default --git=separate`.
+
+### In the shared workspace
+
+Use the workspace for files that aren't in git, or for a project that exists only in the sandbox. It's a folder that you and the agent can both read and write: `/Users/sandvault/$USER/default`, where `$USER` is your macOS username.
+
+> **Warning:** An agent can set a trap in this folder that runs a program as you. Git is the easiest way to trigger it, and many editors and shell prompts run git on their own. Don't run git, or an editor that does, in the workspace. Run scripts and builds there with `sv2 shell`.
+
+1. **Create the sandbox and go to its workspace.**
 
    ```bash
    sv2 profile add default
    cd /Users/sandvault/$USER/default
    ```
 
-2. **For a private repository, give the sandbox a deploy key.** This makes a key for that one repository and prints a `gh` command that adds it on GitHub. Add `--write` if the agent should push. Skip this step for a public repository.
+2. **Put a project there.** Move in files you already have, and fix their permissions so that the agent can use them:
 
    ```bash
-   sv2 github key OWNER/REPO
+   mv ~/code/PROJECT .
+   sv2 repair PROJECT
    ```
 
-3. **Clone the repository from inside the sandbox**, so the sandbox account owns the files:
+   Or clone a repository from inside the sandbox. For a private one, first [give the sandbox a deploy key](@/docs/sv2/git-and-github.md#deploy-keys).
 
    ```bash
-   sv2 shell git clone git@github.com:OWNER/REPO.git
+   sv2 shell git clone https://github.com/OWNER/REPO.git
    ```
 
-   For a public repository, the `https://` address works too.
-
-4. **Start the agent in the project's folder.** A session starts in your current directory, and can write the whole workspace. Once you have several projects there, `--write-scope=project` keeps the agent to the repository it starts in, so it can't change your other projects by mistake; `sv2 profile set default --write-scope=project` makes that every session's:
+3. **Start the agent in the project.**
 
    ```bash
-   cd REPO
-   sv2 claude                          # writes the whole workspace
-   sv2 --write-scope=project claude    # writes only REPO
+   cd PROJECT
+   sv2 claude
    ```
 
-   The first time you run an agent in a profile, log in to it there. Each profile is its own macOS account, so logins aren't shared with yours or with other profiles.
-
-5. **Review the agent's work.** Git run in a folder the sandbox can write can be made to run a program as you, so don't run git, or an editor that does, in the workspace. For a git project, it's safer and simpler to run `sv2` in your own clone: see [Working from your own clone](@/docs/sv2/git-copies.md).
-
-> **Note:** The agent controls the files in the workspace. Be careful about running its scripts, build steps or git hooks from your own account, where they would run as you. Run them in the sandbox instead, with `sv2 shell`.
-
-To bring in a project that's already on your Mac, move it into the workspace and fix its permissions:
-
-```bash
-mv ~/code/PROJECT /Users/sandvault/$USER/default/
-sv2 repair /Users/sandvault/$USER/default/PROJECT
-```
+The agent can change everything in the workspace. To keep it to the project you start it in, use `sv2 --write-scope=project claude`. See [What a session writes](@/docs/sv2/usage.md#what-a-session-writes).
 
 ## If you use `sv`
 
-`sv` and `sv2` are installed by the same Homebrew package and can be used on the same Mac. They share nothing: separate accounts, workspaces and configuration. Moving over is optional; see [Migrating from sv](@/docs/sv2/migrating-from-sv.md) for what's different and how to move a workspace.
+`sv2` replaces [`sv`](@/docs/sv/_index.md), which now gets only security fixes. You can use both on the same Mac, and moving is optional. See [Migrating from sv](@/docs/sv2/migrating-from-sv.md).
 
 ## Documentation
 
-- [Install](@/docs/sv2/install.md): requirements, install, upgrade, uninstall.
-- [Usage](@/docs/sv2/usage.md): running shells and agents, options, profiles, built-in agents.
-- [Policies](@/docs/sv2/policies.md): choosing and writing the rules of a profile's sandbox.
-- [Configuration](@/docs/sv2/configuration.md): your dotfiles and workspace files in every sandbox.
-- [Clipboard](@/docs/sv2/clipboard.md): copying text between your clipboard and the sandbox's.
-- [Git and GitHub](@/docs/sv2/git-and-github.md): deploy keys, `gh` tokens and commit identity.
-- [Browser](@/docs/sv2/browser.md): a headless browser inside the sandbox.
-- [iOS simulator](@/docs/sv2/ios-simulator.md): an iOS simulator inside the sandbox, and what it grants.
-- [Custom agents](@/docs/sv2/custom-agents.md): adding an agent with a definition file.
-- [Custom browsers](@/docs/sv2/custom-browsers.md): adding a headless browser with a definition file.
-- [Security model](@/docs/sv2/security-model.md): what a sandbox can and cannot do.
-- [Migrating from sv](@/docs/sv2/migrating-from-sv.md): moving an `sv` workspace into `sv2`, and back.
-- [FAQ](@/docs/sv2/faq.md): logins, editors, dotfiles, updates and other common questions.
-- [Troubleshooting](@/docs/sv2/troubleshooting.md): `sv2 doctor`, `sv2 audit`, `sv2 repair` and common problems.
+**Start here**
 
-The source is on [GitHub](https://github.com/webcoyote/sandvault).
+- [Install](@/docs/sv2/install.md): install, upgrade and uninstall.
+- [Usage](@/docs/sv2/usage.md): run agents, set options and manage profiles.
+- Run many agents at once with [herdr](@/docs/sv2/usage.md#herdr-and-terminal-multiplexers), in one terminal, or [Orca](@/docs/sv2/usage.md#orca), a desktop app.
+- [Working from your own clone](@/docs/sv2/git-copies.md): review and merge the agent's work.
+- [Security model](@/docs/sv2/security-model.md): what a sandbox can and can't do.
+
+**Control what a sandbox can reach**
+
+- [Policies](@/docs/sv2/policies.md): choose or write a sandbox's rules.
+- [No internet](@/docs/sv2/no-internet.md): keep a sandbox off the internet.
+- [Process list](@/docs/sv2/process-list.md): allow `ps`, `pgrep` and `pkill`.
+- [SSH to self](@/docs/sv2/ssh-to-self.md): let a session log in to its own account over SSH.
+
+**Set up a sandbox**
+
+- [Configuration](@/docs/sv2/configuration.md): bring your dotfiles.
+- [Clipboard](@/docs/sv2/clipboard.md): copy text in and out.
+- [Git and GitHub](@/docs/sv2/git-and-github.md): deploy keys and GitHub tokens.
+- [Browser](@/docs/sv2/browser.md): test web pages in a headless browser.
+- [iOS simulator](@/docs/sv2/ios-simulator.md): test iOS apps.
+- [Custom agents](@/docs/sv2/custom-agents.md) and [custom browsers](@/docs/sv2/custom-browsers.md): add your own.
+
+**Get help**
+
+- [FAQ](@/docs/sv2/faq.md): common questions.
+- [Troubleshooting](@/docs/sv2/troubleshooting.md): find and fix problems.
+- [Audit JSON format](@/docs/sv2/audit-json.md): read `sv2 audit` from a script.
+- [Migrating from sv](@/docs/sv2/migrating-from-sv.md): move an `sv` workspace.
